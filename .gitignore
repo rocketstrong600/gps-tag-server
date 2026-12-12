@@ -15,3 +15,6 @@ Cargo.lock
 .direnv/
 
 node_modules/
+
+# Server Config can contain confidential stuff
+Config.toml

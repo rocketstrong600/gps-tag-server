@@ -1,9 +1,8 @@
 use cfg_if::cfg_if;
-
 cfg_if! {if #[cfg(feature = "ssr")] {
 use gps_tag_server::state::AppState;
 use std::time::Duration;
-
+use gps_tag_server::server_config;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -21,8 +20,10 @@ async fn main() {
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
 
+    let server_config = server_config::open_config("Config.toml");
+
     //setup and connect DB
-    let pool = open("game.db").await.unwrap();
+    let pool = open(&server_config.db_path).await.unwrap();
 
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
@@ -32,6 +33,7 @@ async fn main() {
     let app_state = AppState {
         leptos_options: leptos_options,
         pool: pool,
+        server_config: server_config,
     };
 
     let app = Router::<AppState>::new()

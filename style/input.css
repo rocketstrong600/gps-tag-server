@@ -1,1 +1,68 @@
 @import "tailwindcss";
+
+
+@layer components {
+    /* Page containers */
+    .page-narrow {
+        @apply mx-auto max-w-md px-4 py-8 space-y-6;
+    }
+    .page-wide {
+        @apply mx-auto max-w-2xl px-4 py-8 space-y-6;
+    }
+
+    /* Surfaces */
+    .card {
+        @apply rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6 shadow-xl shadow-black/30 backdrop-blur;
+    }
+    .section-title {
+        @apply text-lg font-semibold tracking-tight text-slate-100;
+    }
+
+    /* Form controls */
+    .field-label {
+        @apply block text-xs font-medium uppercase tracking-wider text-slate-400;
+    }
+    .input {
+        @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100
+               placeholder:text-slate-500 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 focus:outline-none;
+    }
+
+    /* Buttons */
+    .btn-primary {
+        @apply inline-flex w-full cursor-pointer items-center justify-center rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-semibold text-slate-950
+               shadow-sm shadow-cyan-500/20 transition
+               hover:bg-cyan-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-secondary {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-sm font-medium text-slate-200
+               transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:opacity-50;
+    }
+    .btn-ghost {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-800 px-3 py-1.5 text-xs font-medium text-slate-400
+               transition hover:border-slate-700 hover:text-slate-200;
+    }
+    .btn-danger-ghost {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-lg border border-slate-800 px-3 py-1.5 text-xs font-medium text-slate-400
+               transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300;
+    }
+
+    /* Status badges (great for Active game, Setup/Running/Paused, Hunted/Hunter) */
+    .badge-emerald {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300;
+    }
+    .badge-amber {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300;
+    }
+    .badge-muted {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs font-medium text-slate-400;
+    }
+
+    /* Feedback banners */
+    .alert-success {
+        @apply rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-emerald-300;
+    }
+    .alert-error {
+        @apply rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-300;
+    }
+}

@@ -32,7 +32,7 @@ CREATE TABLE players (
     confirmation_code TEXT,
     number_confirmed BOOLEAN NOT NULL DEFAULT 0,
     UNIQUE (game_id, player_name),
-    UNIQUE (game_id, phone_number)
+    UNIQUE (game_id, phone_number)h
 );
 
 

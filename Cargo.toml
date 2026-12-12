@@ -21,6 +21,8 @@ rumqttd =  { version = "0.20.0", optional = true }
 serde = { version = "1.0.229", features = ["derive"] }
 cfg-if = "1.0.5"
 axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
+toml = { version = "1.2.3", optional = true }
+uuid = { version = "1.29.3", optional = true }
 
 [features]
 hydrate = [
@@ -35,6 +37,8 @@ ssr = [
     "dep:leptos_axum",
     "dep:sqlx",
     "dep:rumqttd",
+    "dep:toml",
+    "dep:uuid",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",
