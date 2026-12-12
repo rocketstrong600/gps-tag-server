@@ -1,0 +1,14 @@
+{
+  "dependencies": {
+    "tailwindcss": "^4.3.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5"
+  },
+  "main": "index.js",
+  "name": "gps-tag-server",
+  "scripts": {
+    "build": "npx tailwindcss -i ./style/input.css -o ./style/output.css",
+    "watch": "npx tailwindcss -i ./style/input.css -o ./style/output.css --watch"
+  }
+}
