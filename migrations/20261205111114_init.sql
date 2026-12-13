@@ -6,7 +6,7 @@ CREATE TABLE game_sessions (
         CHECK (status IN ('setup', 'running', 'paused', 'completed')),
     team_alloc_rule TEXT NOT NULL DEFAULT 'user'
         CHECK (team_alloc_rule IN ('user', 'admin', 'auto')),
-    team_size_rule INTEGER DEFAULT 2 CHECK (team_size_rule IS NULL OR team_size_rule > 0),
+    max_teams_rule INTEGER DEFAULT 2 CHECK (max_teams_rule IS NULL OR max_teams_rule > 0),
     created_at INTEGER NOT NULL DEFAULT (unixepoch())  
 );
 

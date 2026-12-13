@@ -3,9 +3,9 @@ use crate::cookies;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 use leptos_router::{
-    components::{Outlet, ParentRoute, Route, Router, Routes, A},
-    hooks::use_params_map,
-    path, StaticSegment,
+    components::{Route, Router, Routes, A},
+    hooks::{use_navigate, use_params_map},
+    path, SsrMode, StaticSegment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +72,7 @@ pub struct GameSession {
     pub is_active: bool,
     pub status: GameStatus,
     pub team_alloc_rule: TeamAllocRule,
-    pub team_size_rule: Option<i64>,
+    pub max_teams_rule: Option<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -116,6 +116,19 @@ pub enum SessionState {
         game: GameSession,
         player: Option<Player>,
     }, // Game has completed show scores or extra info if logged in
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AdminHomeState {
+    Unauthorized,
+    Authorized { games: Vec<GameSession> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AdminGameState {
+    Unauthorized,
+    NotFound,
+    Authorized { game: GameSession },
 }
 
 // #[server]
@@ -206,19 +219,19 @@ pub async fn get_team(team_id: i64) -> Result<Team, ServerFnError> {
 pub async fn create_game(
     game_name: String,
     team_alloc_rule: TeamAllocRule,
-    team_size_rule: Option<i64>,
+    max_teams_rule: Option<i64>,
 ) -> Result<GameSession, ServerFnError> {
     require_admin().await?;
     let pool = db()?;
 
     let game = sqlx::query_as::<_, GameSession>(
-        "INSERT INTO game_sessions (game_name, team_alloc_rule, team_size_rule)
+        "INSERT INTO game_sessions (game_name, team_alloc_rule, max_teams_rule)
          VALUES (?, ?, ?)
-         RETURNING id, game_name, is_active, status, team_alloc_rule, team_size_rule",
+         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule",
     )
     .bind(&game_name)
     .bind(team_alloc_rule)
-    .bind(team_size_rule)
+    .bind(max_teams_rule)
     .fetch_one(&pool)
     .await?;
     Ok(game)
@@ -226,17 +239,17 @@ pub async fn create_game(
 
 /// Get Games
 #[server]
-pub async fn get_game(id: i64) -> Result<GameSession, ServerFnError> {
+pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
     let pool = db()?;
 
     let games = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, team_size_rule
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule
         FROM game_sessions
         WHERE id = ?
         LIMIT 1",
     )
     .bind(id)
-    .fetch_one(&pool)
+    .fetch_optional(&pool)
     .await?;
 
     Ok(games)
@@ -249,7 +262,7 @@ pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
     let pool = db()?;
 
     let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, team_size_rule
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule
         FROM game_sessions
         ORDER BY created_at DESC",
     )
@@ -257,6 +270,43 @@ pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
     .await?;
 
     Ok(games)
+}
+
+/// Delete Game
+#[server]
+pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+
+    sqlx::query("DELETE FROM game_sessions WHERE id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    Ok(())
+}
+
+#[server]
+pub async fn get_admin_home() -> Result<AdminHomeState, ServerFnError> {
+    if !is_admin().await? {
+        return Ok(AdminHomeState::Unauthorized);
+    }
+
+    let games = get_games().await?;
+    Ok(AdminHomeState::Authorized { games })
+}
+
+#[server]
+pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
+    if !is_admin().await? {
+        return Ok(AdminGameState::Unauthorized);
+    }
+
+    let game = get_game(id).await?;
+
+    match game {
+        Some(game) => Ok(AdminGameState::Authorized { game }),
+        None => Ok(AdminGameState::NotFound),
+    }
 }
 
 #[server]
@@ -286,7 +336,7 @@ pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
     let pool = db()?;
 
     let active_game = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, team_size_rule
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule
         FROM game_sessions
         WHERE is_active = 1
         LIMIT 1",
@@ -302,9 +352,10 @@ pub async fn is_admin() -> Result<bool, ServerFnError> {
     if let Some(token) = cookies::get_cookie(cookies::ADMIN_COOKIE).await? {
         let pool = db()?;
         let admin_session_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token = ? AND is_admin = 1)",
+            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?)",
         )
         .bind(token)
+        .bind(cookies::SESSION_MAX_AGE_SECS)
         .fetch_one(&pool)
         .await?;
         Ok(admin_session_exists)
@@ -383,12 +434,8 @@ pub fn App() -> impl IntoView {
             <main>
                 <Routes fallback=|| "Page not found.".into_view()>
                     <Route path=StaticSegment("") view=HomePage />
-                    <ParentRoute path=path!("/admin") view=AdminLayout>
-                        // GameCreationUI + GameListUI
-                        <Route path=path!("") view=AdminHome />
-                        // Full GM dashboard for 1 game
-                        <Route path=path!("game/:id") view=AdminGamePage />
-                    </ParentRoute>
+                    <Route path=path!("/admin") view=AdminHome ssr=SsrMode::Async />
+                    <Route path=path!("/admin/game/:id") view=AdminGamePage ssr=SsrMode::Async />
                 </Routes>
             </main>
         </Router>
@@ -415,115 +462,67 @@ fn HomePage() -> impl IntoView {
 }
 
 #[component]
-fn AdminLayout() -> impl IntoView {
-    let login = ServerAction::<AdminLogin>::new();
-    let logout = ServerAction::<AdminLogout>::new();
+fn AdminHeader(logout: ServerAction<AdminLogout>) -> impl IntoView {
+    view! {
+        <header class="flex items-center justify-between border-b border-slate-800/80 pb-4">
+            <div class="flex items-center gap-3">
+                <h1 class="text-2xl font-bold tracking-tight text-slate-100">"Gamemaster"</h1>
+                <span class="badge-emerald">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
+                    "Authorised"
+                </span>
+            </div>
+            <ActionForm action=logout>
+                <button type="submit" class="btn-danger-ghost">
+                    "Log out"
+                </button>
+            </ActionForm>
+        </header>
+    }
+}
 
+#[component]
+fn AdminLoginCard(login: ServerAction<AdminLogin>) -> impl IntoView {
     let login_pending = login.pending();
-
-    let admin_res = Resource::new(
-        move || (login.version().get(), logout.version().get()),
-        |_| is_admin(),
-    );
-
     let wrong_password = move || matches!(login.value().get(), Some(Ok(false)));
 
     view! {
-        <div class="mx-auto max-w-md p-6 space-y-6">
-            <Suspense fallback=|| {
-                view! { <p class="text-slate-400">"Loading..."</p> }
-            }>
-                {move || Suspend::new(async move {
-                    match admin_res.await {
-                        Ok(true) => {
-                            view! {
-                                <header class="flex items-center justify-between border-b border-slate-800/80 pb-4">
-                                    <div class="flex items-center gap-3">
-                                        <h1 class="text-2xl font-bold tracking-tight text-slate-100">
-                                            "Gamemaster"
-                                        </h1>
-                                        <span class="badge-emerald">
-                                            <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                                            "Authorised"
-                                        </span>
-                                    </div>
-                                    <ActionForm action=logout>
-                                        <button type="submit" class="btn-danger-ghost">
-                                            "Log out"
-                                        </button>
-                                    </ActionForm>
-                                </header>
-                                <Outlet />
-                            }
-                                .into_any()
-                        }
-                        Ok(false) => {
-                            view! {
-                                <div class="pt-12">
-                                    <section class="card space-y-5">
-                                        <div>
-                                            <h1 class="section-title">"Gamemaster Sign In"</h1>
-                                            <p class="mt-0.5 text-sm text-slate-400">
-                                                "Enter the server admin password to manage games."
-                                            </p>
-                                        </div>
+        <div class="pt-12">
+            <section class="card space-y-5">
+                <div>
+                    <h1 class="section-title">"Gamemaster Sign In"</h1>
+                    <p class="mt-0.5 text-sm text-slate-400">
+                        "Enter the server admin password to manage games."
+                    </p>
+                </div>
 
-                                        <ActionForm action=login attr:class="space-y-4">
-                                            <label class="field-label">
-                                                "Admin Password"
-                                                <input
-                                                    type="password"
-                                                    name="password"
-                                                    required
-                                                    placeholder="••••••••"
-                                                    class="input"
-                                                />
-                                            </label>
+                <ActionForm action=login attr:class="space-y-4">
+                    <label class="field-label">
+                        "Admin Password"
+                        <input
+                            type="password"
+                            name="password"
+                            required
+                            placeholder="••••••••"
+                            class="input"
+                        />
+                    </label>
 
-                                            <Show when=wrong_password>
-                                                <div class="alert-error">"Incorrect password"</div>
-                                            </Show>
+                    <Show when=wrong_password>
+                        <div class="alert-error">"Incorrect password"</div>
+                    </Show>
 
-                                            <button
-                                                type="submit"
-                                                disabled=login_pending
-                                                class="btn-primary"
-                                            >
-                                                {move || {
-                                                    if login_pending.get() {
-                                                        "Signing in..."
-                                                    } else {
-                                                        "Sign In"
-                                                    }
-                                                }}
-                                            </button>
-                                        </ActionForm>
-                                    </section>
-                                </div>
-                            }
-                                .into_any()
-                        }
-                        Err(e) => {
-                            view! { <p class="text-rose-400">{format!("Error: {e}")}</p> }
-                                .into_any()
-                        }
-                    }
-                })}
-            </Suspense>
+                    <button type="submit" disabled=login_pending class="btn-primary">
+                        {move || if login_pending.get() { "Signing in..." } else { "Sign In" }}
+                    </button>
+                </ActionForm>
+            </section>
         </div>
     }
 }
 
 #[component]
-fn GameListUI(
-    /// Increment this from GameCreationUI whenever a new game is created
-    reload: RwSignal<u32>,
-) -> impl IntoView {
-    let games_res = Resource::new(
-        move || reload.get(),
-        |_| get_games(), // your #[server] fn returning Result<Vec<GameSession>, ServerFnError>
-    );
-
+fn GameListUI(games: Vec<GameSession>) -> impl IntoView {
     view! {
         <section class="card space-y-4">
             <div class="flex items-center justify-between">
@@ -533,163 +532,183 @@ fn GameListUI(
                 </div>
             </div>
 
-            <Suspense fallback=|| {
-                view! { <p class="text-sm text-slate-400">"Loading games..."</p> }
-            }>
-                {move || Suspend::new(async move {
-                    match games_res.await {
-                        Ok(games) if games.is_empty() => {
-                            view! {
-                                <p class="rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500">
-                                    "No games yet — create one above."
-                                </p>
-                            }
-                                .into_any()
-                        }
-                        Ok(games) => {
-                            view! {
-                                <div class="max-h-80 space-y-2 overflow-y-auto pr-1">
-                                    {games
-                                        .into_iter()
-                                        .map(|game| {
-                                            let id = game.id;
-                                            let is_active = game.is_active;
+            {if games.is_empty() {
+                view! {
+                    <p class="rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500">
+                        "No games yet — create one above."
+                    </p>
+                }
+                    .into_any()
+            } else {
+                view! {
+                    <div class="max-h-80 space-y-2 overflow-y-auto pr-1">
+                        {games
+                            .into_iter()
+                            .map(|game| {
+                                let id = game.id;
+                                let is_active = game.is_active;
 
-                                            view! {
-                                                <A
-                                                    href=format!("/admin/game/{id}")
-                                                    attr:class=move || {
-                                                        if is_active {
-                                                            "flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-3 transition hover:border-emerald-400/70 hover:bg-emerald-500/10"
-                                                        } else {
-                                                            "flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 transition hover:border-cyan-500/50 hover:bg-slate-900"
-                                                        }
-                                                    }
-                                                >
-                                                    <div class="min-w-0">
-                                                        <div class="flex items-center gap-2">
-
-                                                            <span class="truncate font-medium text-slate-100">
-                                                                {game.game_name}
-                                                            </span>
-                                                            {is_active
-                                                                .then(|| {
-                                                                    view! { <span class="badge-emerald">"Active"</span> }
-                                                                })}
-                                                            <span class="badge-muted">
-                                                                {format!("{:?}", game.status)}
-                                                            </span>
-                                                        </div>
-                                                        <p class="mt-0.5 font-mono text-xs text-slate-400">
-                                                            {format!(
-                                                                "#{} · {:?} · size {}",
-                                                                id,
-                                                                game.team_alloc_rule,
-                                                                game.team_size_rule.map_or("∞".into(), |n| n.to_string()),
-                                                            )}
-                                                        </p>
-                                                    </div>
-                                                </A>
-                                            }
-                                        })
-                                        .collect_view()}
-                                </div>
-                            }
-                                .into_any()
-                        }
-                        Err(e) => {
-                            view! {
-                                <div class="alert-error">
-                                    {format!("Failed to load games: {e}")}
-                                </div>
-                            }
-                                .into_any()
-                        }
-                    }
-                })}
-            </Suspense>
+                                view! {
+                                    <A
+                                        href=format!("/admin/game/{id}")
+                                        attr:class=if is_active {
+                                            "flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-3 transition hover:border-emerald-400/70 hover:bg-emerald-500/10"
+                                        } else {
+                                            "flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 transition hover:border-cyan-500/50 hover:bg-slate-900"
+                                        }
+                                    >
+                                        <div class="min-w-0">
+                                            <div class="flex items-center gap-2">
+                                                <span class="truncate font-medium text-slate-100">
+                                                    {game.game_name}
+                                                </span>
+                                                {is_active
+                                                    .then(|| {
+                                                        view! { <span class="badge-emerald">"Active"</span> }
+                                                    })}
+                                                <span class="badge-muted">
+                                                    {format!("{:?}", game.status)}
+                                                </span>
+                                            </div>
+                                            <p class="mt-0.5 font-mono text-xs text-slate-400">
+                                                {format!(
+                                                    "#{} · {:?} · max {} teams",
+                                                    id,
+                                                    game.team_alloc_rule,
+                                                    game.max_teams_rule.map_or("∞".into(), |n| n.to_string()),
+                                                )}
+                                            </p>
+                                        </div>
+                                    </A>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }
+                    .into_any()
+            }}
         </section>
     }
 }
 
 #[component]
 fn AdminHome() -> impl IntoView {
+    let login = ServerAction::<AdminLogin>::new();
+    let logout = ServerAction::<AdminLogout>::new();
     let create_game = ServerAction::<CreateGame>::new();
     let pending = create_game.pending();
 
-    let list_reload = RwSignal::new(0u32);
-
-    Effect::new(move |_| {
-        if matches!(create_game.value().get(), Some(Ok(_))) {
-            list_reload.update(|n| *n += 1);
-        }
-    });
+    let state = Resource::new(
+        move || {
+            (
+                login.version().get(),
+                logout.version().get(),
+                create_game.version().get(),
+            )
+        },
+        |_| get_admin_home(),
+    );
 
     view! {
-        <section class="card space-y-5">
-            <div>
-                <h2 class="section-title">"Create New Game"</h2>
-                <p class="mt-0.5 text-sm text-slate-400">
-                    "Configure lobby rules before activating."
-                </p>
-            </div>
+        <div class="mx-auto max-w-md p-6 space-y-6">
+            <Suspense fallback=|| {
+                view! { <p class="text-slate-400">"Loading..."</p> }
+            }>
+                {move || {
+                    state
+                        .get()
+                        .map(|res| match res {
+                            Ok(AdminHomeState::Unauthorized) => {
+                                view! { <AdminLoginCard login=login /> }.into_any()
+                            }
+                            Ok(AdminHomeState::Authorized { games }) => {
+                                view! {
+                                    <div class="space-y-6">
+                                        <AdminHeader logout=logout />
 
-            <ActionForm action=create_game attr:class="space-y-4">
-                <label class="field-label">
-                    "Game Name"
-                    <input
-                        type="text"
-                        name="game_name"
-                        required
-                        placeholder="Funsy Game"
-                        class="input"
-                    />
-                </label>
+                                        <section class="card space-y-5">
+                                            <div>
+                                                <h2 class="section-title">"Create New Game"</h2>
+                                                <p class="mt-0.5 text-sm text-slate-400">
+                                                    "Configure lobby rules before activating."
+                                                </p>
+                                            </div>
 
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                    <label class="field-label sm:col-span-2">
-                        "Team Allocation" <select name="team_alloc_rule" class="input">
-                            <option value="user" selected>
-                                "Players pick teams"
-                            </option>
-                            <option value="admin">"Gamemaster assigns"</option>
-                            <option value="auto">"Auto-assign randomly"</option>
-                        </select>
-                    </label>
+                                            <ActionForm action=create_game attr:class="space-y-4">
+                                                <label class="field-label">
+                                                    "Game Name"
+                                                    <input
+                                                        type="text"
+                                                        name="game_name"
+                                                        required
+                                                        placeholder="Funsy Game"
+                                                        class="input"
+                                                    />
+                                                </label>
 
-                    <label class="field-label">
-                        "Team Size"
-                        <input
-                            type="number"
-                            name="team_size_rule"
-                            min="1"
-                            value="2"
-                            class="input font-mono"
-                        />
-                    </label>
-                </div>
+                                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                                                    <label class="field-label sm:col-span-2">
+                                                        "Team Allocation"
+                                                        <select name="team_alloc_rule" class="input">
+                                                            <option value="user" selected>
+                                                                "Players pick teams"
+                                                            </option>
+                                                            <option value="admin">"Gamemaster assigns"</option>
+                                                            <option value="auto">"Auto-assign randomly"</option>
+                                                        </select>
+                                                    </label>
 
-                <button type="submit" disabled=pending class="btn-primary">
-                    {move || if pending.get() { "Creating..." } else { "Create Game" }}
-                </button>
+                                                    <label class="field-label">
+                                                        "Max Teams"
+                                                        <input
+                                                            type="number"
+                                                            name="max_teams_rule"
+                                                            min="1"
+                                                            value="2"
+                                                            class="input font-mono"
+                                                        />
+                                                    </label>
+                                                </div>
 
-                {move || match create_game.value().get() {
-                    None => ().into_any(),
-                    Some(Ok(game)) => {
-                        view! {
-                            <div class="alert-success">
-                                {format!("Created '{}' (ID {})", game.game_name, game.id)}
-                            </div>
-                        }
-                            .into_any()
-                    }
-                    Some(Err(e)) => {
-                        view! { <div class="alert-error">{format!("Failed: {e}")}</div> }.into_any()
-                    }
+                                                <button type="submit" disabled=pending class="btn-primary">
+                                                    {move || {
+                                                        if pending.get() { "Creating..." } else { "Create Game" }
+                                                    }}
+                                                </button>
+
+                                                {move || match create_game.value().get() {
+                                                    None => ().into_any(),
+                                                    Some(Ok(game)) => {
+                                                        view! {
+                                                            <div class="alert-success">
+                                                                {format!("Created '{}' (ID {})", game.game_name, game.id)}
+                                                            </div>
+                                                        }
+                                                            .into_any()
+                                                    }
+                                                    Some(Err(e)) => {
+                                                        view! {
+                                                            <div class="alert-error">{format!("Failed: {e}")}</div>
+                                                        }
+                                                            .into_any()
+                                                    }
+                                                }}
+                                            </ActionForm>
+                                        </section>
+
+                                        <GameListUI games=games />
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                            Err(e) => {
+                                view! { <div class="alert-error">{format!("Error: {e}")}</div> }
+                                    .into_any()
+                            }
+                        })
                 }}
-            </ActionForm>
-        </section>
-        <GameListUI reload=list_reload />
+            </Suspense>
+        </div>
     }
 }
 
@@ -698,44 +717,198 @@ fn AdminGamePage() -> impl IntoView {
     let params = use_params_map();
     let game_id = move || params.read().get("id").and_then(|s| s.parse::<i64>().ok());
 
-    let game_res = Resource::new(game_id, |id| async move {
-        match id {
-            Some(id) => get_game(id).await, // #[server] fn fetching one GameSession by id
-            None => Err(ServerFnError::new("Invalid game ID")),
+    let login = ServerAction::<AdminLogin>::new();
+    let logout = ServerAction::<AdminLogout>::new();
+    let set_active = ServerAction::<SetActiveGame>::new();
+    let delete_game = ServerAction::<DeleteGame>::new();
+    let confirming_delete = RwSignal::new(false);
+
+    let navigate = use_navigate();
+    Effect::new(move |_| {
+        if matches!(delete_game.value().get(), Some(Ok(()))) {
+            navigate("/admin", Default::default());
         }
     });
 
+    let state = Resource::new(
+        move || {
+            (
+                game_id(),
+                login.version().get(),
+                logout.version().get(),
+                set_active.version().get(),
+            )
+        },
+        |(id, _, _, _)| async move {
+            match id {
+                Some(id) => get_admin_game(id).await,
+                None => Ok(AdminGameState::NotFound),
+            }
+        },
+    );
+
     view! {
-        <div class="space-y-6">
-            <A href="/admin" attr:class="btn-ghost">
-                "← Back to Games"
-            </A>
-        // <Suspense> rendering game controls, Set Active, Status, Teams, etc.
+        <div class="mx-auto max-w-md p-6 space-y-6">
+            <Suspense fallback=|| {
+                view! { <p class="text-slate-400">"Loading..."</p> }
+            }>
+                {move || {
+                    state
+                        .get()
+                        .map(|res| match res {
+                            Ok(AdminGameState::Unauthorized) => {
+                                view! { <AdminLoginCard login=login /> }.into_any()
+                            }
+                            Ok(AdminGameState::NotFound) => {
+                                view! {
+                                    <div class="space-y-6">
+                                        <AdminHeader logout=logout />
+                                        <A href="/admin" attr:class="btn-ghost">
+                                            "← Back to Games"
+                                        </A>
+                                        <div class="alert-error">"Game not found."</div>
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                            Ok(AdminGameState::Authorized { game }) => {
+                                let id = game.id;
+                                let is_active = game.is_active;
+
+                                view! {
+                                    <div class="space-y-6">
+                                        <AdminHeader logout=logout />
+                                        <A href="/admin" attr:class="btn-ghost">
+                                            "← Back to Games"
+                                        </A>
+                                        <section class="card space-y-4">
+                                            <div class="space-y-2">
+                                                <div class="flex items-center gap-2">
+                                                    <h2 class="section-title">{game.game_name}</h2>
+                                                    {is_active
+                                                        .then(|| {
+                                                            view! { <span class="badge-emerald">"Active"</span> }
+                                                        })}
+                                                    <span class="badge-muted">
+                                                        {format!("{:?}", game.status)}
+                                                    </span>
+                                                </div>
+                                                <p class="font-mono text-xs text-slate-400">
+                                                    {format!(
+                                                        "#{} · {:?} · max {} teams",
+                                                        id,
+                                                        game.team_alloc_rule,
+                                                        game.max_teams_rule.map_or("∞".into(), |n| n.to_string()),
+                                                    )}
+                                                </p>
+                                            </div>
+
+                                            <div class="flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-4">
+                                                {if is_active {
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            disabled=set_active.pending()
+                                                            class="btn-secondary"
+                                                            on:click=move |_| {
+                                                                set_active.dispatch(SetActiveGame { game_id: None });
+                                                            }
+                                                        >
+                                                            "Deactivate"
+                                                        </button>
+                                                    }
+                                                        .into_any()
+                                                } else {
+                                                    view! {
+                                                        <button
+                                                            type="button"
+                                                            disabled=set_active.pending()
+                                                            class="btn-primary w-auto"
+                                                            on:click=move |_| {
+                                                                set_active.dispatch(SetActiveGame { game_id: Some(id) });
+                                                            }
+                                                        >
+                                                            "Set Active"
+                                                        </button>
+                                                    }
+                                                        .into_any()
+                                                }}
+
+                                                <div class="ml-auto flex items-center gap-2">
+                                                    {move || {
+                                                        if confirming_delete.get() {
+                                                            view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn-ghost"
+                                                                    on:click=move |_| confirming_delete.set(false)
+                                                                >
+                                                                    "Cancel"
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled=delete_game.pending()
+                                                                    class="cursor-pointer rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white transition hover:bg-rose-500 disabled:opacity-50"
+                                                                    on:click=move |_| {
+                                                                        delete_game.dispatch(DeleteGame { id });
+                                                                    }
+                                                                >
+                                                                    "Confirm Delete"
+                                                                </button>
+                                                            }
+                                                                .into_any()
+                                                        } else {
+                                                            view! {
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn-danger-ghost"
+                                                                    on:click=move |_| confirming_delete.set(true)
+                                                                >
+                                                                    "Delete Game"
+                                                                </button>
+                                                            }
+                                                                .into_any()
+                                                        }
+                                                    }}
+                                                </div>
+                                            </div>
+                                        </section>
+                                    </div>
+                                }
+                                    .into_any()
+                            }
+                            Err(e) => {
+                                view! { <div class="alert-error">{format!("Error: {e}")}</div> }
+                                    .into_any()
+                            }
+                        })
+                }}
+            </Suspense>
         </div>
     }
 }
 #[component]
 fn PlayerCreationUI() -> impl IntoView {
-    view! {  }
+    view! {}
 }
 
 #[component]
 fn TeamCreationUI() -> impl IntoView {
-    view! {  }
+    view! {}
 }
 
 /// Login Component
 #[component]
 fn LoginUI() -> impl IntoView {
-    view! {  }
+    view! {}
 }
 
 #[component]
 fn TeamSelectionUI() -> impl IntoView {
-    view! {  }
+    view! {}
 }
 
 #[component]
 fn AdminTeamAllocationUI() -> impl IntoView {
-    view! {  }
+    view! {}
 }

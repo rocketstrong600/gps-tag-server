@@ -25,6 +25,23 @@ async fn main() {
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
 
+    let cleanup_pool = pool.clone();
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60)); // every hour
+        loop {
+            interval.tick().await;
+            if let Err(e) = sqlx::query(
+                "DELETE FROM auth_sessions WHERE created_at < unixepoch() - ?",
+            )
+            .bind(gps_tag_server::cookies::SESSION_MAX_AGE_SECS)
+            .execute(&cleanup_pool)
+            .await
+            {
+                eprintln!("Session cleanup failed: {e}");
+            }
+        }
+    });
+
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
 
@@ -64,6 +81,7 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .connect_with(options)
         .await?;
     sqlx::migrate!().run(&pool).await?;
+
     Ok(pool)
 }
 
