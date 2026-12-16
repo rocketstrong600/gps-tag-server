@@ -1,0 +1,408 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum TeamAllocRule {
+    User,
+    Admin,
+    Auto,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum GameStatus {
+    Setup,
+    Running,
+    Paused,
+    Completed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct GameSession {
+    pub id: i64,
+    pub game_name: String,
+    pub is_active: bool,
+    pub status: GameStatus,
+    pub team_alloc_rule: TeamAllocRule,
+    pub max_teams_rule: Option<i64>,
+    pub hunted_team_id: Option<i64>,
+    pub tag_immunity_secs: i64,
+    pub photo_tag_freeze_secs: Option<i64>,
+    pub points_per_minute: i64,
+    pub starting_cash: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct Player {
+    pub id: i64,
+    pub game_id: i64,
+    pub team_id: Option<i64>,
+    pub player_name: String,
+    pub phone_number: String,
+    pub number_confirmed: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct PublicPlayer {
+    pub id: i64,
+    pub team_id: Option<i64>,
+    pub player_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct Team {
+    pub id: i64,
+    pub game_id: i64,
+    pub team_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LobbyRoster {
+    pub teams: Vec<Team>,
+    pub players: Vec<PublicPlayer>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdminGameRoster {
+    pub teams: Vec<Team>,
+    pub players: Vec<Player>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SessionState {
+    NoActiveGame, // No active Game log in to admin page to create one.
+    LoggedOut {
+        game: GameSession,
+    }, // Login or create a new player
+    PhoneConfirm {
+        game: GameSession,
+        player: Player,
+    }, // Player Created but not confirmed
+    GameSetup {
+        game: GameSession,
+        player: Player,
+    }, // Player Logged in but Game is in configuration stage
+    GameRunning {
+        game: GameSession,
+        player: Player,
+    }, // Player Logged in and game is running
+    GameCompleted {
+        game: GameSession,
+        player: Option<Player>,
+    }, // Game has completed show scores or extra info if logged in
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AdminHomeState {
+    Unauthorized,
+    Authorized { games: Vec<GameSession> },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum AdminGameState {
+    Unauthorized,
+    NotFound,
+    Authorized {
+        game: GameSession,
+        spectator_code: String,
+        claim_code: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ClaimPageState {
+    NeedLogin {
+        game_name: String,
+    },
+    NeedPhoneConfirm,
+    InvalidOrExpired,
+    GameNotRunning {
+        game_name: String,
+        status: GameStatus,
+    },
+    NotOnTeam,
+    AlreadyHunted {
+        team_name: String,
+    },
+    ImmunityActive {
+        remaining_secs: i64,
+    },
+    ReadyToClaim {
+        game_name: String,
+        team_name: String,
+        code: String,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpectatorBoxInfo {
+    pub box_id: String,
+    pub online: bool,
+    pub last_seen_unix: i64,
+    pub fix: Option<box_proto::BoxGnssFix>,
+    pub ribbon_pulled: bool,
+    pub active_curse_ids: Vec<i64>,
+    pub recent_events: Vec<box_proto::BoxEventEnvelope>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum SpectatorState {
+    NeedCode,
+    InvalidCode,
+    Authorized {
+        game: GameSession,
+        code: String,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
+pub enum HoldStartReason {
+    GameStart,
+    Claim,
+    Resume,
+    AdminOverride,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
+pub enum HoldEndReason {
+    Claimed,
+    Paused,
+    Completed,
+    AdminOverride,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct BoxHold {
+    pub id: i64,
+    pub game_id: i64,
+    pub team_id: i64,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub start_reason: HoldStartReason,
+    pub end_reason: Option<HoldEndReason>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TeamScore {
+    pub team_id: i64,
+    pub team_name: String,
+    /// Total closed hold seconds already banked in `box_holds`.
+    pub banked_secs: i64,
+    /// Unix timestamp (`started_at`) if this team currently has an open hold span.
+    pub holding_since: Option<i64>,
+    /// Net bonus/penalty points from `team_ledger` (`currency = 'points'`).
+    pub bonus_points: i64,
+    /// Current team cash balance (`None` when hidden from opposing player teams).
+    pub cash: Option<i64>,
+    /// Count of currently active curses on this team (always visible, anonymised).
+    pub active_curse_count: i64,
+    pub is_hunted: bool,
+    pub hold_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Scoreboard {
+    pub game_id: i64,
+    pub status: GameStatus,
+    pub hunted_team_id: Option<i64>,
+    pub points_per_minute: i64,
+    /// Server Unix epoch seconds when this snapshot was built (for client clock-skew adjustment).
+    pub server_now: i64,
+    pub teams: Vec<TeamScore>,
+    pub history: Vec<BoxHold>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum LedgerCurrency {
+    Cash,
+    Points,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
+pub enum LedgerSourceType {
+    StartingCash,
+    Challenge,
+    Curse,
+    Powerup,
+    Radar,
+    Shop,
+    Admin,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct TeamLedgerEntry {
+    pub id: i64,
+    pub game_id: i64,
+    pub team_id: i64,
+    pub currency: LedgerCurrency,
+    pub delta: i64,
+    pub reason: String,
+    pub source_type: LedgerSourceType,
+    pub source_id: Option<i64>,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
+pub enum TimedEffectKind {
+    Curse,
+    Powerup,
+    ChannelCooldown,
+    Immunity,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum TimedEffectStatus {
+    Active,
+    Expired,
+    Violated,
+    Cancelled,
+}
+
+/// Role-filtered view of a `timed_effects` row.
+/// Respects Curse Anonymity Until Expiry: while `kind == Curse && status == Active`,
+/// `source_team_*` is stripped for the cursed target, and both curse identity and caster
+/// are redacted for other teams/spectators until the curse ends.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TimedEffectView {
+    pub id: i64,
+    pub game_id: i64,
+    pub kind: TimedEffectKind,
+    pub effect_type: String,
+    pub label: String,
+    pub channel_key: Option<String>,
+    pub target_team_id: Option<i64>,
+    pub target_team_name: Option<String>,
+    pub source_team_id: Option<i64>,
+    pub source_team_name: Option<String>,
+    pub duration_secs: i64,
+    pub remaining_secs: i64,
+    /// Set when actively counting down (`GameStatus::Running`); `None` when paused or ended.
+    pub started_at: Option<i64>,
+    pub status: TimedEffectStatus,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+    /// True when the curse identity was redacted for this viewer (active curse on another team).
+    pub is_identity_redacted: bool,
+    /// True when the caster was redacted for this viewer (active curse).
+    pub is_caster_redacted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GameLogCategory {
+    Hold,
+    Economy,
+    Effect,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameLogEntry {
+    pub key: String,
+    pub timestamp: i64,
+    pub category: GameLogCategory,
+    pub badge: String,
+    pub title: String,
+    pub detail: String,
+    pub tone: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GameLogSnapshot {
+    pub game_id: i64,
+    pub status: GameStatus,
+    pub server_now: i64,
+    pub teams: Vec<Team>,
+    pub active_effects: Vec<TimedEffectView>,
+    pub entries: Vec<GameLogEntry>,
+}
+
+/// Wire events pushed from `/api/events` (SSE) to connected browsers.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerEvent {
+    /// Active game switched, game created/deleted, or game status changed.
+    GameChanged { game_id: Option<i64> },
+    /// Players or teams in a game changed (signup, confirm, team create/delete, assignment).
+    RosterChanged { game_id: i64 },
+    /// Box ownership, hold ledger, or economy ledger changed.
+    ScoresChanged { game_id: i64 },
+    /// Timed effects (curses, power-ups, cooldowns) created, paused/resumed, expired, or ended.
+    EffectsChanged { game_id: i64 },
+    /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).
+    BoxUpdated { box_id: String },
+    /// Receiver lagged behind the broadcast buffer — refetch current state.
+    Resync,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum CommsChannel {
+    Sms,
+    Call,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum CommsStatus {
+    Pending,
+    Sending,
+    Sent,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct CommsItem {
+    pub id: i64,
+    pub game_id: Option<i64>,
+    pub channel: CommsChannel,
+    pub to_number: String,
+    pub body: String,
+    pub fallback_sms: Option<String>,
+    pub status: CommsStatus,
+    pub attempts: i64,
+    pub max_attempts: i64,
+    pub created_at: i64,
+    pub sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioClipInfo {
+    pub name: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}

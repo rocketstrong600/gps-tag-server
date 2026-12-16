@@ -7,6 +7,14 @@ CREATE TABLE game_sessions (
     team_alloc_rule TEXT NOT NULL DEFAULT 'user'
         CHECK (team_alloc_rule IN ('user', 'admin', 'auto')),
     max_teams_rule INTEGER DEFAULT 2 CHECK (max_teams_rule IS NULL OR max_teams_rule > 0),
+    hunted_team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+    spectator_code TEXT NOT NULL UNIQUE,
+    claim_code TEXT NOT NULL UNIQUE,
+    tag_immunity_secs INTEGER NOT NULL DEFAULT 0 CHECK (tag_immunity_secs >= 0),
+    photo_tag_freeze_secs INTEGER DEFAULT NULL
+        CHECK (photo_tag_freeze_secs IS NULL OR photo_tag_freeze_secs > 0),
+    points_per_minute INTEGER NOT NULL DEFAULT 60 CHECK (points_per_minute >= 0),
+    starting_cash INTEGER NOT NULL DEFAULT 0 CHECK (starting_cash >= 0),
     created_at INTEGER NOT NULL DEFAULT (unixepoch())  
 );
 
@@ -29,8 +37,11 @@ CREATE TABLE players (
     player_name TEXT NOT NULL,
     phone_number TEXT NOT NULL,
     pin TEXT NOT NULL,
-    confirmation_code TEXT,
+    confirmation_code TEXT NOT NULL,
     number_confirmed BOOLEAN NOT NULL DEFAULT 0,
+    last_code_sent_at INTEGER NOT NULL DEFAULT 0,
+    code_expires_at INTEGER NOT NULL DEFAULT 0,
+    failed_verify_attempts INTEGER NOT NULL DEFAULT 0,
     UNIQUE (game_id, player_name),
     UNIQUE (game_id, phone_number)
 );
@@ -45,7 +56,96 @@ CREATE TABLE auth_sessions (
 
 
 
+CREATE TABLE box_holds (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    started_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    ended_at INTEGER CHECK (ended_at IS NULL OR ended_at >= started_at),
+    start_reason TEXT NOT NULL
+        CHECK (start_reason IN ('game_start', 'claim', 'resume', 'admin_override')),
+    end_reason TEXT
+        CHECK (end_reason IS NULL OR end_reason IN ('claimed', 'paused', 'completed', 'admin_override'))
+);
+
+CREATE UNIQUE INDEX idx_one_open_hold_per_game
+ON box_holds(game_id)
+WHERE ended_at IS NULL;
+
 CREATE INDEX idx_players_game_id ON players(game_id);
 CREATE INDEX idx_team_game_id ON teams(game_id);
 CREATE INDEX idx_players_team_id ON players(team_id);
 CREATE INDEX idx_auth_sessions_player_id ON auth_sessions(player_id);
+CREATE INDEX idx_box_holds_game_id ON box_holds(game_id);
+CREATE INDEX idx_box_holds_team_id ON box_holds(team_id);
+
+CREATE TABLE comms_queue (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER REFERENCES game_sessions(id) ON DELETE CASCADE,
+    parent_id INTEGER UNIQUE REFERENCES comms_queue(id) ON DELETE CASCADE,
+    channel TEXT NOT NULL CHECK (channel IN ('sms', 'call')),
+    to_number TEXT NOT NULL,
+    body TEXT NOT NULL,
+    fallback_sms TEXT,
+    status TEXT NOT NULL DEFAULT 'pending'
+        CHECK (status IN ('pending', 'sending', 'sent', 'failed')),
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_attempt_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    sent_at INTEGER,
+    last_error TEXT
+);
+
+CREATE INDEX idx_comms_queue_pending ON comms_queue(status, next_attempt_at);
+
+CREATE TABLE box_events (
+    id INTEGER PRIMARY KEY,
+    box_id TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    occurred_at_unix INTEGER NOT NULL,
+    event_json TEXT NOT NULL,
+    received_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    UNIQUE (box_id, event_id)
+);
+
+CREATE INDEX idx_box_events_box_time ON box_events(box_id, occurred_at_unix DESC);
+
+CREATE TABLE team_ledger (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+    currency TEXT NOT NULL CHECK (currency IN ('cash', 'points')),
+    delta INTEGER NOT NULL,
+    reason TEXT NOT NULL,
+    source_type TEXT NOT NULL
+        CHECK (source_type IN ('starting_cash', 'challenge', 'curse', 'powerup', 'radar', 'shop', 'admin')),
+    source_id INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE INDEX idx_team_ledger_game_time ON team_ledger(game_id, created_at DESC, id DESC);
+CREATE INDEX idx_team_ledger_team ON team_ledger(game_id, team_id, currency);
+
+CREATE TABLE timed_effects (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL
+        CHECK (kind IN ('curse', 'powerup', 'channel_cooldown', 'immunity', 'other')),
+    effect_type TEXT NOT NULL,
+    label TEXT NOT NULL,
+    channel_key TEXT,
+    target_team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE,
+    source_team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+    params_json TEXT NOT NULL DEFAULT '{}',
+    duration_secs INTEGER NOT NULL CHECK (duration_secs > 0),
+    remaining_secs INTEGER NOT NULL CHECK (remaining_secs >= 0),
+    started_at INTEGER,
+    status TEXT NOT NULL DEFAULT 'active'
+        CHECK (status IN ('active', 'expired', 'violated', 'cancelled')),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    ended_at INTEGER
+);
+
+CREATE INDEX idx_timed_effects_game_status ON timed_effects(game_id, status);
+CREATE INDEX idx_timed_effects_target ON timed_effects(game_id, target_team_id, status);

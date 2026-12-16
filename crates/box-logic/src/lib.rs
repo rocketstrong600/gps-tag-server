@@ -1,0 +1,1021 @@
+//! Hot-swappable WASM game-logic guest for `gps-tag-box`.
+//!
+//! Pure deterministic state machine: `BoxLogic::handle(GuestInput) -> Vec<HostAction>`.
+//! Exported to `wasmi` via 4 tiny C ABI functions (`abi_version`, `alloc`, `free`, `handle`)
+//! with `postcard` binary serialization over linear memory.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+
+use box_proto::{
+    wasm_abi::{decode_postcard, encode_postcard, GuestInput, HostAction, WASM_ABI_VERSION},
+    BoxCommand, BoxCurseKind, BoxEvent, BoxLedMode, CommandAck, CurseJob, GuardKind,
+    GuardThreshold,
+};
+
+const SPEED_VIOLATION_HOLDOFF_SECS: i64 = 5;
+const GNSS_STALE_SECS: i64 = 30;
+
+/// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
+/// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
+pub const RTTTL_CURSE_WARNING: &str = "warn:d=8,o=5,b=180:a,p,a,p,c6";
+pub const RTTTL_CURSE_VIOLATION: &str = "alarm:d=16,o=6,b=200:c,g5,c,g5,c,g5";
+pub const RTTTL_CURSE_CLEAR: &str = "clear:d=8,o=5,b=160:c,e,g,c6";
+
+/// Imperative action builder passed through guest handlers.
+struct Ctx {
+    now_unix: i64,
+    actions: Vec<HostAction>,
+}
+
+impl Ctx {
+    fn new(now_unix: i64) -> Self {
+        Self {
+            now_unix,
+            actions: Vec::new(),
+        }
+    }
+
+    fn play_sound(&mut self, name: &str, repeat: u8) {
+        self.actions.push(HostAction::PlaySound {
+            name: name.to_string(),
+            repeat,
+        });
+    }
+
+    fn set_guard(&mut self, check: GuardKind, levels: Vec<GuardThreshold>) {
+        self.actions.push(HostAction::SetGuard {
+            check,
+            levels,
+            debounce_ms: None,
+            window_ms: None,
+            holdoff_ms: None,
+        });
+    }
+
+    fn set_led(&mut self, mode: BoxLedMode) {
+        self.actions.push(HostAction::SetLed(mode));
+    }
+
+    fn emit_event(&mut self, event: BoxEvent) {
+        self.actions.push(HostAction::EmitEvent {
+            occurred_at_unix: self.now_unix,
+            event,
+        });
+    }
+
+    fn ack_ok(&mut self, req_id: String, message: Option<String>) {
+        self.actions.push(HostAction::SendAck(CommandAck {
+            req_id,
+            ok: true,
+            message,
+            rtt_ms: None,
+        }));
+    }
+
+    fn log(&mut self, msg: impl Into<String>) {
+        self.actions.push(HostAction::Log(msg.into()));
+    }
+}
+
+#[derive(Clone, Debug)]
+struct RibbonLockConfig {
+    enabled: bool,
+    accel_mg: u16,
+    gyro_dps: u16,
+}
+
+impl Default for RibbonLockConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            accel_mg: 300,
+            gyro_dps: 60,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ActiveCurse {
+    job: CurseJob,
+    arm_at_unix: i64,
+    armed: bool,
+    violation_count: u32,
+    last_violation_unix: i64,
+}
+
+#[derive(Default)]
+pub struct BoxLogic {
+    stm32_link_up: bool,
+    mqtt_connected: bool,
+    last_fix_unix: Option<i64>,
+    ribbon_pulled: bool,
+    ribbon_cfg: RibbonLockConfig,
+    curses: Vec<ActiveCurse>,
+    speed_samples: VecDeque<(i64, f32)>,
+    manual_move_guard: Vec<GuardThreshold>,
+    manual_shock_guard: Vec<GuardThreshold>,
+    last_move_guard: Option<Vec<GuardThreshold>>,
+    last_shock_guard: Option<Vec<GuardThreshold>>,
+    last_led: Option<BoxLedMode>,
+    manual_led_override: Option<BoxLedMode>,
+}
+
+impl BoxLogic {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn handle(&mut self, input: GuestInput) -> Vec<HostAction> {
+        let now = input_now(&input);
+        let mut ctx = Ctx::new(now);
+
+        match input {
+            GuestInput::Init {
+                now_unix: _,
+                ribbon_pulled,
+                stm32_link_up,
+                mqtt_connected,
+            } => {
+                self.ribbon_pulled = ribbon_pulled;
+                self.stm32_link_up = stm32_link_up;
+                self.mqtt_connected = mqtt_connected;
+                self.last_move_guard = None;
+                self.last_shock_guard = None;
+                self.last_led = None;
+                ctx.log(format!(
+                    "box-logic initialized (abi v{WASM_ABI_VERSION}, ribbon_pulled={ribbon_pulled})"
+                ));
+                self.sync_guards(&mut ctx, true);
+                self.sync_led(&mut ctx, true);
+                self.emit_active_curses(&mut ctx);
+            }
+            GuestInput::Tick { now_unix } => {
+                self.on_tick(now_unix, &mut ctx);
+            }
+            GuestInput::GnssFix { now_unix, fix } => {
+                let first = self.last_fix_unix.is_none();
+                self.last_fix_unix = Some(now_unix);
+                if first {
+                    ctx.play_sound("ok", 0);
+                }
+                if let Some(speed) = fix.speed_mps {
+                    self.on_speed_sample(now_unix, speed, &mut ctx);
+                }
+                self.sync_led(&mut ctx, false);
+            }
+            GuestInput::ImuMoved {
+                now_unix,
+                level: _,
+                accel_mg,
+                gyro_dps,
+            } => {
+                self.on_imu_moved(now_unix, accel_mg, gyro_dps, &mut ctx);
+            }
+            GuestInput::ImuShock {
+                now_unix,
+                level: _,
+                accel_mg,
+                gyro_dps,
+            } => {
+                self.on_imu_shock(now_unix, accel_mg, gyro_dps, &mut ctx);
+            }
+            GuestInput::Pin3Changed {
+                now_unix: _,
+                pulled,
+            } => {
+                self.ribbon_pulled = pulled;
+                ctx.emit_event(BoxEvent::RibbonLockChanged { pulled });
+                if self.ribbon_cfg.enabled {
+                    ctx.play_sound(if pulled { "alert" } else { "ok" }, 0);
+                }
+                self.sync_guards(&mut ctx, false);
+                self.sync_led(&mut ctx, false);
+            }
+            GuestInput::NfcWritten {
+                now_unix: _,
+                summary,
+            } => {
+                ctx.play_sound("success", 0);
+                ctx.emit_event(BoxEvent::NfcWritten { summary });
+            }
+            GuestInput::LinkState {
+                now_unix: _,
+                stm32_link_up,
+                mqtt_connected,
+            } => {
+                let stm32_came_up = !self.stm32_link_up && stm32_link_up;
+                self.stm32_link_up = stm32_link_up;
+                self.mqtt_connected = mqtt_connected;
+                if stm32_came_up {
+                    // Re-push guards & LED after an STM32 link drop.
+                    self.sync_guards(&mut ctx, true);
+                    self.sync_led(&mut ctx, true);
+                } else {
+                    self.sync_led(&mut ctx, false);
+                }
+            }
+            GuestInput::Command {
+                now_unix,
+                req_id,
+                cmd,
+            } => {
+                self.on_command(now_unix, req_id, cmd, &mut ctx);
+            }
+        }
+
+        ctx.actions
+    }
+
+    fn on_tick(&mut self, now_unix: i64, ctx: &mut Ctx) {
+        let mut guards_dirty = false;
+        let mut curses_changed = false;
+
+        // 1. Expire finished curses FIRST so a delayed tick never arms an already-expired job.
+        let mut i = 0;
+        while i < self.curses.len() {
+            if now_unix >= self.curses[i].job.expires_at_unix {
+                let finished = self.curses.remove(i);
+                guards_dirty = true;
+                curses_changed = true;
+                ctx.play_sound("ok", 0);
+                ctx.emit_event(BoxEvent::CurseFinished {
+                    curse_id: finished.job.curse_id,
+                    violation_count: finished.violation_count,
+                });
+                ctx.log(format!(
+                    "curse #{} finished ({} violations)",
+                    finished.job.curse_id, finished.violation_count
+                ));
+            } else {
+                i += 1;
+            }
+        }
+
+        // 2. Arm remaining curses whose warmup window has elapsed.
+        for curse in &mut self.curses {
+            if !curse.armed && now_unix >= curse.arm_at_unix {
+                curse.armed = true;
+                guards_dirty = true;
+                ctx.play_sound("go", 0);
+                ctx.emit_event(BoxEvent::CurseArmed {
+                    curse_id: curse.job.curse_id,
+                });
+                ctx.log(format!("curse #{} armed", curse.job.curse_id));
+            }
+        }
+
+        if guards_dirty {
+            self.sync_guards(ctx, false);
+        }
+        // Always check LED on tick so stale GNSS fixes flip the status LED accurately.
+        self.sync_led(ctx, false);
+        if curses_changed {
+            self.emit_active_curses(ctx);
+        }
+    }
+
+    fn on_imu_moved(&mut self, now_unix: i64, accel_mg: u16, gyro_dps: u16, ctx: &mut Ctx) {
+        let mut alarm = false;
+
+        if self.ribbon_pulled && self.ribbon_cfg.enabled {
+            let tripped = (self.ribbon_cfg.accel_mg > 0 && accel_mg >= self.ribbon_cfg.accel_mg)
+                || (self.ribbon_cfg.gyro_dps > 0 && gyro_dps >= self.ribbon_cfg.gyro_dps);
+            if tripped {
+                alarm = true;
+                ctx.emit_event(BoxEvent::RibbonViolation { accel_mg, gyro_dps });
+            }
+        }
+
+        for curse in &mut self.curses {
+            if !curse.armed || now_unix >= curse.job.expires_at_unix {
+                continue;
+            }
+            if let BoxCurseKind::DontMove {
+                accel_mg: max_a,
+                gyro_dps: max_g,
+            } = curse.job.kind
+            {
+                let tripped =
+                    (max_a > 0 && accel_mg >= max_a) || (max_g > 0 && gyro_dps >= max_g);
+                if tripped {
+                    alarm = true;
+                    curse.violation_count += 1;
+                    ctx.emit_event(BoxEvent::CurseViolation {
+                        curse_id: curse.job.curse_id,
+                        accel_mg: Some(accel_mg),
+                        gyro_dps: Some(gyro_dps),
+                        speed_mps: None,
+                    });
+                }
+            }
+        }
+
+        if alarm {
+            ctx.play_sound("error", 0);
+        }
+    }
+
+    fn on_imu_shock(&mut self, now_unix: i64, accel_mg: u16, gyro_dps: u16, ctx: &mut Ctx) {
+        let mut alarm = false;
+
+        for curse in &mut self.curses {
+            if !curse.armed || now_unix >= curse.job.expires_at_unix {
+                continue;
+            }
+            if let BoxCurseKind::FragileBox {
+                max_accel_mg,
+                max_gyro_dps,
+            } = curse.job.kind
+            {
+                let tripped = (max_accel_mg > 0 && accel_mg >= max_accel_mg)
+                    || (max_gyro_dps > 0 && gyro_dps >= max_gyro_dps);
+                if tripped {
+                    alarm = true;
+                    curse.violation_count += 1;
+                    ctx.emit_event(BoxEvent::CurseViolation {
+                        curse_id: curse.job.curse_id,
+                        accel_mg: Some(accel_mg),
+                        gyro_dps: Some(gyro_dps),
+                        speed_mps: None,
+                    });
+                }
+            }
+        }
+
+        if alarm {
+            ctx.play_sound("error", 0);
+        }
+    }
+
+    fn on_speed_sample(&mut self, now_unix: i64, speed_mps: f32, ctx: &mut Ctx) {
+        // Ignore backward clock jump samples relative to the newest recorded sample.
+        if self
+            .speed_samples
+            .back()
+            .is_some_and(|(ts, _)| now_unix < *ts)
+        {
+            self.speed_samples.clear();
+        }
+        self.speed_samples.push_back((now_unix, speed_mps));
+        // Retain at most 5 minutes of rolling speed history.
+        while self
+            .speed_samples
+            .front()
+            .is_some_and(|(ts, _)| now_unix - *ts > 300)
+        {
+            self.speed_samples.pop_front();
+        }
+
+        let mut alarm = false;
+        for curse in &mut self.curses {
+            if !curse.armed || now_unix >= curse.job.expires_at_unix {
+                continue;
+            }
+            if let BoxCurseKind::SpeedLimit {
+                max_speed_mps,
+                window_secs,
+            } = curse.job.kind
+            {
+                let win = window_secs.max(1) as i64;
+                // Only count samples recorded AFTER the curse armed (never pre-curse travel!).
+                let (sum, count) = self
+                    .speed_samples
+                    .iter()
+                    .filter(|(ts, _)| *ts >= curse.arm_at_unix && *ts <= now_unix && now_unix - *ts <= win)
+                    .fold((0.0f32, 0u32), |(acc, n), (_, v)| (acc + *v, n + 1));
+
+                // Require at least 2 samples so a single GPS jump doesn't false-trip.
+                if count >= 2 {
+                    let avg = sum / count as f32;
+                    if avg > max_speed_mps
+                        && now_unix - curse.last_violation_unix >= SPEED_VIOLATION_HOLDOFF_SECS
+                    {
+                        alarm = true;
+                        curse.violation_count += 1;
+                        curse.last_violation_unix = now_unix;
+                        ctx.emit_event(BoxEvent::CurseViolation {
+                            curse_id: curse.job.curse_id,
+                            accel_mg: None,
+                            gyro_dps: None,
+                            speed_mps: Some(avg),
+                        });
+                    }
+                }
+            }
+        }
+
+        if alarm {
+            ctx.play_sound("error", 0);
+        }
+    }
+
+    fn on_command(&mut self, now_unix: i64, req_id: String, cmd: BoxCommand, ctx: &mut Ctx) {
+        match cmd {
+            BoxCommand::StartCurse(job) => {
+                self.start_curse(now_unix, job, ctx);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::CancelCurse { curse_id } => {
+                let before = self.curses.len();
+                self.curses.retain(|c| c.job.curse_id != curse_id);
+                if self.curses.len() != before {
+                    ctx.play_sound("ok", 0);
+                    self.sync_guards(ctx, false);
+                    self.sync_led(ctx, false);
+                    self.emit_active_curses(ctx);
+                }
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SyncCurses { active } => {
+                self.curses.clear();
+                for job in active {
+                    if job.expires_at_unix > now_unix {
+                        self.start_curse(now_unix, job, ctx);
+                    }
+                }
+                self.sync_guards(ctx, false);
+                self.sync_led(ctx, false);
+                self.emit_active_curses(ctx);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetRibbonLock {
+                enabled,
+                accel_mg,
+                gyro_dps,
+            } => {
+                self.ribbon_cfg = RibbonLockConfig {
+                    enabled,
+                    accel_mg,
+                    gyro_dps,
+                };
+                self.sync_guards(ctx, false);
+                self.sync_led(ctx, false);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetClaimNfc { uri, code } => {
+                ctx.actions.push(HostAction::SetClaimNfc { uri, code });
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetGnss {
+                enabled,
+                interval_ms,
+            } => {
+                ctx.actions.push(HostAction::SetGnss {
+                    enabled,
+                    interval_ms,
+                });
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetGuard {
+                check,
+                levels,
+                debounce_ms: _,
+                window_ms: _,
+                holdoff_ms: _,
+            } => {
+                match check {
+                    GuardKind::Move => self.manual_move_guard = levels,
+                    GuardKind::Shock => self.manual_shock_guard = levels,
+                }
+                self.sync_guards(ctx, true);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetLed(mode) => {
+                self.manual_led_override = if mode == BoxLedMode::Off {
+                    None
+                } else {
+                    Some(mode)
+                };
+                self.sync_led(ctx, true);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::PlaySound { name, repeat } => {
+                ctx.play_sound(&name, repeat);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::PlayRtttl { tune, repeat } => {
+                ctx.actions.push(HostAction::PlayRtttl { tune, repeat });
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::BuzzerStop => {
+                ctx.actions.push(HostAction::BuzzerStop);
+                ctx.ack_ok(req_id, None);
+            }
+            BoxCommand::SetVolume { percent } => {
+                ctx.actions.push(HostAction::SetVolume { percent });
+                ctx.ack_ok(req_id, None);
+            }
+            // Safety/infra commands (`Ping`, `SendSms`, `PlaceCall`, `PrefetchAudio`, `AckEvent`, `PowerOff`, `UpdateWasm`) are handled by host directly.
+            BoxCommand::Ping
+            | BoxCommand::SendSms { .. }
+            | BoxCommand::PlaceCall { .. }
+            | BoxCommand::PrefetchAudio { .. }
+            | BoxCommand::AckEvent { .. }
+            | BoxCommand::PowerOff { .. }
+            | BoxCommand::UpdateWasm { .. } => {
+                ctx.ack_ok(req_id, Some("handled by host".into()));
+            }
+        }
+    }
+
+    fn start_curse(&mut self, now_unix: i64, job: CurseJob, ctx: &mut Ctx) {
+        if now_unix >= job.expires_at_unix {
+            return;
+        }
+        if self.curses.iter().any(|c| c.job.curse_id == job.curse_id) {
+            return;
+        }
+        let arm_at_unix = now_unix + job.warmup_secs as i64;
+        let armed = job.warmup_secs == 0;
+        let curse_id = job.curse_id;
+
+        self.curses.push(ActiveCurse {
+            job,
+            arm_at_unix,
+            armed,
+            violation_count: 0,
+            last_violation_unix: 0,
+        });
+
+        ctx.play_sound(if armed { "go" } else { "alert" }, 0);
+        if armed {
+            ctx.emit_event(BoxEvent::CurseArmed { curse_id });
+        }
+        self.sync_guards(ctx, false);
+        self.sync_led(ctx, false);
+        self.emit_active_curses(ctx);
+    }
+
+    /// Reconciles the tightest required STM32 `Move` and `Shock` guard across
+    /// Pin 3 pull-ribbon lock and all armed curses.
+    fn sync_guards(&mut self, ctx: &mut Ctx, force: bool) {
+        let mut move_accel: Option<u16> = None;
+        let mut move_gyro: Option<u16> = None;
+
+        if self.ribbon_pulled && self.ribbon_cfg.enabled {
+            merge_min_nonzero(&mut move_accel, self.ribbon_cfg.accel_mg);
+            merge_min_nonzero(&mut move_gyro, self.ribbon_cfg.gyro_dps);
+        }
+
+        for lvl in &self.manual_move_guard {
+            merge_min_nonzero(&mut move_accel, lvl.accel_mg);
+            merge_min_nonzero(&mut move_gyro, lvl.gyro_dps);
+        }
+
+        let mut shock_accel: Option<u16> = None;
+        let mut shock_gyro: Option<u16> = None;
+
+        for lvl in &self.manual_shock_guard {
+            merge_min_nonzero(&mut shock_accel, lvl.accel_mg);
+            merge_min_nonzero(&mut shock_gyro, lvl.gyro_dps);
+        }
+
+        for curse in &self.curses {
+            if !curse.armed {
+                continue;
+            }
+            match curse.job.kind {
+                BoxCurseKind::DontMove { accel_mg, gyro_dps } => {
+                    merge_min_nonzero(&mut move_accel, accel_mg);
+                    merge_min_nonzero(&mut move_gyro, gyro_dps);
+                }
+                BoxCurseKind::FragileBox {
+                    max_accel_mg,
+                    max_gyro_dps,
+                } => {
+                    merge_min_nonzero(&mut shock_accel, max_accel_mg);
+                    merge_min_nonzero(&mut shock_gyro, max_gyro_dps);
+                }
+                BoxCurseKind::SpeedLimit { .. } => {}
+            }
+        }
+
+        let want_move = match (move_accel, move_gyro) {
+            (None, None) => Vec::new(),
+            (a, g) => vec![GuardThreshold {
+                accel_mg: a.unwrap_or(0),
+                gyro_dps: g.unwrap_or(0),
+            }],
+        };
+        if force || self.last_move_guard.as_ref() != Some(&want_move) {
+            self.last_move_guard = Some(want_move.clone());
+            ctx.set_guard(GuardKind::Move, want_move);
+        }
+
+        let want_shock = match (shock_accel, shock_gyro) {
+            (None, None) => Vec::new(),
+            (a, g) => vec![GuardThreshold {
+                accel_mg: a.unwrap_or(0),
+                gyro_dps: g.unwrap_or(0),
+            }],
+        };
+        if force || self.last_shock_guard.as_ref() != Some(&want_shock) {
+            self.last_shock_guard = Some(want_shock.clone());
+            ctx.set_guard(GuardKind::Shock, want_shock);
+        }
+    }
+
+    fn sync_led(&mut self, ctx: &mut Ctx, force: bool) {
+        let enforcing = !self.curses.is_empty() || (self.ribbon_pulled && self.ribbon_cfg.enabled);
+        let has_fresh_fix = self
+            .last_fix_unix
+            .is_some_and(|ts| ctx.now_unix >= ts && ctx.now_unix - ts <= GNSS_STALE_SECS);
+
+        // Active enforcement (Pin 3 or curses) always takes priority over manual LED overrides.
+        let want = if enforcing {
+            BoxLedMode::Blink {
+                on_ms: 120,
+                off_ms: 120,
+            }
+        } else if let Some(manual) = self.manual_led_override {
+            manual
+        } else if !self.mqtt_connected {
+            BoxLedMode::Blink {
+                on_ms: 500,
+                off_ms: 500,
+            }
+        } else if !has_fresh_fix {
+            BoxLedMode::Blink {
+                on_ms: 100,
+                off_ms: 1900,
+            }
+        } else {
+            BoxLedMode::Blink {
+                on_ms: 30,
+                off_ms: 2970,
+            }
+        };
+
+        if force || self.last_led != Some(want) {
+            self.last_led = Some(want);
+            ctx.set_led(want);
+        }
+    }
+
+    fn emit_active_curses(&self, ctx: &mut Ctx) {
+        let ids = self.curses.iter().map(|c| c.job.curse_id).collect();
+        ctx.actions.push(HostAction::SetActiveCurses(ids));
+    }
+}
+
+fn merge_min_nonzero(slot: &mut Option<u16>, candidate: u16) {
+    if candidate == 0 {
+        return;
+    }
+    *slot = Some(match *slot {
+        Some(existing) => existing.min(candidate),
+        None => candidate,
+    });
+}
+
+fn input_now(input: &GuestInput) -> i64 {
+    match input {
+        GuestInput::Init { now_unix, .. }
+        | GuestInput::Tick { now_unix }
+        | GuestInput::GnssFix { now_unix, .. }
+        | GuestInput::ImuMoved { now_unix, .. }
+        | GuestInput::ImuShock { now_unix, .. }
+        | GuestInput::Pin3Changed { now_unix, .. }
+        | GuestInput::NfcWritten { now_unix, .. }
+        | GuestInput::LinkState { now_unix, .. }
+        | GuestInput::Command { now_unix, .. } => *now_unix,
+    }
+}
+
+// ============================================================================
+// WASM C ABI Exports (4 tiny functions: abi_version, alloc, dealloc, handle)
+// ============================================================================
+
+static STATE: Mutex<Option<BoxLogic>> = Mutex::new(None);
+
+#[no_mangle]
+pub extern "C" fn abi_version() -> u32 {
+    WASM_ABI_VERSION
+}
+
+/// Allocate a zeroed byte buffer of `len` bytes in linear memory for the host.
+#[no_mangle]
+pub extern "C" fn alloc(len: u32) -> u32 {
+    let mut buf = vec![0u8; len as usize].into_boxed_slice();
+    let ptr = buf.as_mut_ptr();
+    std::mem::forget(buf);
+    ptr as u32
+}
+
+/// Free a buffer previously allocated by `alloc` or returned from `handle`.
+#[no_mangle]
+pub extern "C" fn dealloc(ptr: u32, len: u32) {
+    if ptr == 0 || len == 0 {
+        return;
+    }
+    unsafe {
+        let slice = std::ptr::slice_from_raw_parts_mut(ptr as *mut u8, len as usize);
+        drop(Box::from_raw(slice));
+    }
+}
+
+/// Deserialize `GuestInput` (postcard), run `BoxLogic::handle`, and return
+/// packed `(out_ptr << 32) | out_len` pointing to postcard-encoded `Vec<HostAction>`.
+/// The host must release the returned slice by calling `dealloc(out_ptr, out_len)`.
+#[no_mangle]
+pub extern "C" fn handle(ptr: u32, len: u32) -> u64 {
+    let input_bytes = unsafe { std::slice::from_raw_parts(ptr as *const u8, len as usize) };
+    let Ok(input) = decode_postcard::<GuestInput>(input_bytes) else {
+        return 0;
+    };
+
+    let actions = {
+        let mut guard = STATE.lock().unwrap();
+        let logic = guard.get_or_insert_with(BoxLogic::new);
+        logic.handle(input)
+    };
+
+    let Ok(out) = encode_postcard(&actions) else {
+        return 0;
+    };
+    let mut boxed = out.into_boxed_slice();
+    let out_ptr = boxed.as_mut_ptr() as u64;
+    let out_len = boxed.len() as u64;
+    std::mem::forget(boxed);
+    (out_ptr << 32) | out_len
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use box_proto::BoxGnssFix;
+
+    #[test]
+    fn pin3_pull_arms_and_reinsert_disarms_unless_curse_active() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 1000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+
+        // Pull Pin 3 -> arms move guard
+        let acts = logic.handle(GuestInput::Pin3Changed {
+            now_unix: 1005,
+            pulled: true,
+        });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Move, levels, .. } if !levels.is_empty()
+        )));
+
+        // Start a DontMove curse with 0 warmup while pin is pulled
+        logic.handle(GuestInput::Command {
+            now_unix: 1010,
+            req_id: "r1".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 9,
+                kind: BoxCurseKind::DontMove {
+                    accel_mg: 200,
+                    gyro_dps: 40,
+                },
+                warmup_secs: 0,
+                duration_secs: 60,
+                expires_at_unix: 1070,
+            }),
+        });
+
+        // Reinsert Pin 3 -> Move guard MUST remain armed for the active DontMove curse!
+        let acts = logic.handle(GuestInput::Pin3Changed {
+            now_unix: 1020,
+            pulled: false,
+        });
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Move, levels, .. } if levels.is_empty()
+        )));
+
+        // Advance past curse deadline offline -> auto-disarms Move guard & emits CurseFinished
+        let acts = logic.handle(GuestInput::Tick { now_unix: 1070 });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Move, levels, .. } if levels.is_empty()
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseFinished { curse_id: 9, .. }, .. }
+        )));
+    }
+
+    #[test]
+    fn fragile_box_warmup_violation_and_offline_expiry() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 2000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: false,
+        });
+
+        // Start FragileBox with 10s warmup
+        let acts = logic.handle(GuestInput::Command {
+            now_unix: 2000,
+            req_id: "c1".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 3,
+                kind: BoxCurseKind::FragileBox {
+                    max_accel_mg: 1200,
+                    max_gyro_dps: 0,
+                },
+                warmup_secs: 10,
+                duration_secs: 60,
+                expires_at_unix: 2070,
+            }),
+        });
+        // Not armed yet during warmup
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Shock, levels, .. } if !levels.is_empty()
+        )));
+
+        // Shock during warmup should NOT count as violation
+        let acts = logic.handle(GuestInput::ImuShock {
+            now_unix: 2005,
+            level: 0,
+            accel_mg: 2000,
+            gyro_dps: 0,
+        });
+        assert!(acts.is_empty());
+
+        // Tick at t=2010 arms shock guard
+        let acts = logic.handle(GuestInput::Tick { now_unix: 2010 });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Shock, levels, .. } if !levels.is_empty()
+        )));
+
+        // Shock after arming records CurseViolation
+        let acts = logic.handle(GuestInput::ImuShock {
+            now_unix: 2015,
+            level: 0,
+            accel_mg: 1800,
+            gyro_dps: 10,
+        });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseViolation { curse_id: 3, .. }, .. }
+        )));
+
+        // Tick at expiry disarms shock guard & reports violation_count = 1
+        let acts = logic.handle(GuestInput::Tick { now_unix: 2070 });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent {
+                event: BoxEvent::CurseFinished {
+                    curse_id: 3,
+                    violation_count: 1
+                },
+                ..
+            }
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::SetGuard { check: GuardKind::Shock, levels, .. } if levels.is_empty()
+        )));
+    }
+
+    #[test]
+    fn speed_limit_uses_rolling_average() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 3000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        logic.handle(GuestInput::Command {
+            now_unix: 3000,
+            req_id: "s1".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 5,
+                kind: BoxCurseKind::SpeedLimit {
+                    max_speed_mps: 2.0,
+                    window_secs: 10,
+                },
+                warmup_secs: 0,
+                duration_secs: 60,
+                expires_at_unix: 3060,
+            }),
+        });
+
+        let fix = |speed: f32| BoxGnssFix {
+            latitude: -33.86,
+            longitude: 151.20,
+            accuracy_m: Some(5.0),
+            altitude_m: None,
+            speed_mps: Some(speed),
+            heading_deg: None,
+            satellites_used: Some(8),
+            utc_ms: None,
+        };
+
+        // Single high sample shouldn't trip (requires >= 2 samples)
+        let acts = logic.handle(GuestInput::GnssFix {
+            now_unix: 3001,
+            fix: fix(3.5),
+        });
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseViolation { .. }, .. }
+        )));
+
+        // Second high sample brings rolling average > 2.0 -> triggers violation
+        let acts = logic.handle(GuestInput::GnssFix {
+            now_unix: 3003,
+            fix: fix(3.1),
+        });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseViolation { curse_id: 5, .. }, .. }
+        )));
+    }
+
+    #[test]
+    fn speed_limit_ignores_pre_curse_samples_and_expires_first() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 4000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        let fix = |speed: f32| BoxGnssFix {
+            latitude: -33.86,
+            longitude: 151.20,
+            accuracy_m: Some(5.0),
+            altitude_m: None,
+            speed_mps: Some(speed),
+            heading_deg: None,
+            satellites_used: Some(8),
+            utc_ms: None,
+        };
+
+        // High speed BEFORE the curse is armed
+        logic.handle(GuestInput::GnssFix {
+            now_unix: 4001,
+            fix: fix(8.0),
+        });
+        logic.handle(GuestInput::GnssFix {
+            now_unix: 4002,
+            fix: fix(8.0),
+        });
+
+        // Start SpeedLimit at t=4005 (arm_at_unix = 4005)
+        logic.handle(GuestInput::Command {
+            now_unix: 4005,
+            req_id: "sl-pre".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 11,
+                kind: BoxCurseKind::SpeedLimit {
+                    max_speed_mps: 2.0,
+                    window_secs: 30,
+                },
+                warmup_secs: 0,
+                duration_secs: 20,
+                expires_at_unix: 4025,
+            }),
+        });
+
+        // Slow compliant sample after arming must NOT be penalized by pre-curse 8.0 m/s samples!
+        let acts = logic.handle(GuestInput::GnssFix {
+            now_unix: 4007,
+            fix: fix(1.0),
+        });
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseViolation { .. }, .. }
+        )));
+
+        // Delayed tick past expiry on a warmup curse must expire without arming
+        logic.handle(GuestInput::Command {
+            now_unix: 4010,
+            req_id: "sl-exp".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 12,
+                kind: BoxCurseKind::FragileBox {
+                    max_accel_mg: 1000,
+                    max_gyro_dps: 0,
+                },
+                warmup_secs: 5,
+                duration_secs: 10,
+                expires_at_unix: 4025,
+            }),
+        });
+        let acts = logic.handle(GuestInput::Tick { now_unix: 4030 });
+        assert!(!acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseArmed { curse_id: 12 }, .. }
+        )));
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseFinished { curse_id: 12, .. }, .. }
+        )));
+    }
+}

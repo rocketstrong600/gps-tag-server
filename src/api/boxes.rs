@@ -1,0 +1,105 @@
+use box_proto::{BoxCommand, BoxSnapshot, CommandAck};
+use leptos::prelude::*;
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "ssr")]
+use std::time::Duration;
+
+#[cfg(feature = "ssr")]
+use crate::api::{auth::require_admin, boxes, db, srv_cfg};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoxWasmInfo {
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+#[server]
+pub async fn admin_list_boxes() -> Result<Vec<BoxSnapshot>, ServerFnError> {
+    require_admin().await?;
+    Ok(boxes()?.list_boxes())
+}
+
+#[server]
+pub async fn admin_box_wasm_info() -> Result<Option<BoxWasmInfo>, ServerFnError> {
+    require_admin().await?;
+    let cfg = srv_cfg()?;
+    match crate::server::box_ota::load_box_wasm(&cfg.box_wasm_path) {
+        Ok(artifact) => Ok(Some(BoxWasmInfo {
+            sha256: artifact.sha256,
+            size_bytes: artifact.bytes.len() as u64,
+        })),
+        Err(_) => Ok(None),
+    }
+}
+
+#[server]
+pub async fn admin_send_box_command(
+    box_id: String,
+    cmd: BoxCommand,
+) -> Result<CommandAck, ServerFnError> {
+    require_admin().await?;
+    boxes()?
+        .send_command(&box_id, cmd, Duration::from_secs(5))
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+pub async fn admin_ping_box(box_id: String) -> Result<CommandAck, ServerFnError> {
+    admin_send_box_command(box_id, BoxCommand::Ping).await
+}
+
+#[server]
+pub async fn admin_beep_box(box_id: String) -> Result<CommandAck, ServerFnError> {
+    admin_send_box_command(
+        box_id,
+        BoxCommand::PlaySound {
+            name: "alert".to_string(),
+            repeat: 0,
+        },
+    )
+    .await
+}
+
+#[server]
+pub async fn admin_sync_box_nfc(box_id: String) -> Result<CommandAck, ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+    let claim_code: Option<String> =
+        sqlx::query_scalar("SELECT claim_code FROM game_sessions WHERE is_active = 1 LIMIT 1")
+            .fetch_optional(&pool)
+            .await?;
+    let Some(code) = claim_code else {
+        return Err(ServerFnError::new(
+            "Activate a game first so there is a claim code to write",
+        ));
+    };
+    boxes()?
+        .sync_claim_nfc_to_box(&box_id, &code, Duration::from_secs(5))
+        .await
+        .map_err(ServerFnError::new)
+}
+
+#[server]
+pub async fn admin_update_box_wasm(box_id: String) -> Result<CommandAck, ServerFnError> {
+    require_admin().await?;
+    let cfg = srv_cfg()?;
+    let artifact = crate::server::box_ota::load_box_wasm(&cfg.box_wasm_path)
+        .map_err(ServerFnError::new)?;
+    let url = format!(
+        "{}/api/box/logic.wasm",
+        cfg.effective_box_base_url().trim_end_matches('/')
+    );
+    boxes()?
+        .send_command(
+            &box_id,
+            BoxCommand::UpdateWasm {
+                url,
+                sha256: artifact.sha256,
+            },
+            Duration::from_secs(30),
+        )
+        .await
+        .map_err(ServerFnError::new)
+}

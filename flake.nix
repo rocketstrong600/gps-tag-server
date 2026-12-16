@@ -30,7 +30,7 @@
         packages.default = my-crate;
         
         devShells.default = with pkgs; mkShell {
-          buildInputs = [ cargo rustc rustfmt pre-commit rustPackages.clippy rust-analyzer nodejs dart-sass cargo-leptos pkg-config openssl lld wasm-bindgen-cli ];
+          buildInputs = [ cargo rustc rustfmt pre-commit rustPackages.clippy rust-analyzer nodejs dart-sass cargo-leptos sqlx-cli pkg-config openssl lld wasm-bindgen-cli ];
           RUST_SRC_PATH = rustPlatform.rustLibSrc;
         };
       }

@@ -1,0 +1,517 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fmt,
+    net::SocketAddr,
+    sync::{Arc, Mutex, RwLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use box_proto::{
+    filter_for, parse_topic, topic_for, BoxChannel, BoxCommand, BoxEventEnvelope, BoxOnlineStatus,
+    BoxSnapshot, BoxTelemetry, CommandAck, CommandEnvelope,
+};
+use rumqttd::{
+    local::{LinkRx, LinkTx},
+    Broker, Config, ConnectionSettings, Notification, RouterConfig, ServerSettings,
+};
+use sqlx::SqlitePool;
+use tokio::sync::oneshot;
+
+use crate::{
+    models::ServerEvent,
+    server::{config::ServerConfig, events::EventBus},
+};
+
+const MAX_RECENT_EVENTS: usize = 50;
+const MAX_DEDUP_IDS: usize = 512;
+
+struct TrackedBox {
+    online: bool,
+    last_seen_unix: i64,
+    status: Option<BoxOnlineStatus>,
+    telemetry: Option<BoxTelemetry>,
+    recent_events: VecDeque<BoxEventEnvelope>,
+    seen_event_order: VecDeque<String>,
+    seen_event_set: HashSet<String>,
+}
+
+impl TrackedBox {
+    fn new(now: i64) -> Self {
+        Self {
+            online: false,
+            last_seen_unix: now,
+            status: None,
+            telemetry: None,
+            recent_events: VecDeque::with_capacity(MAX_RECENT_EVENTS),
+            seen_event_order: VecDeque::with_capacity(MAX_DEDUP_IDS),
+            seen_event_set: HashSet::with_capacity(MAX_DEDUP_IDS),
+        }
+    }
+
+    fn record_event(&mut self, env: BoxEventEnvelope) -> bool {
+        if !self.seen_event_set.insert(env.event_id.clone()) {
+            return false;
+        }
+        self.seen_event_order.push_back(env.event_id.clone());
+        if self.seen_event_order.len() > MAX_DEDUP_IDS {
+            if let Some(old) = self.seen_event_order.pop_front() {
+                self.seen_event_set.remove(&old);
+            }
+        }
+        self.recent_events.push_front(env);
+        if self.recent_events.len() > MAX_RECENT_EVENTS {
+            self.recent_events.pop_back();
+        }
+        true
+    }
+
+    fn snapshot(&self, box_id: &str) -> BoxSnapshot {
+        BoxSnapshot {
+            box_id: box_id.to_string(),
+            online: self.online,
+            last_seen_unix: self.last_seen_unix,
+            status: self.status.clone(),
+            telemetry: self.telemetry.clone(),
+            recent_events: self.recent_events.iter().cloned().collect(),
+        }
+    }
+}
+
+struct BoxManagerInner {
+    link_tx: Mutex<LinkTx>,
+    boxes: RwLock<HashMap<String, TrackedBox>>,
+    /// Maps `req_id` -> `(expected_box_id, waiter)` so one box cannot spoof another box's ACK.
+    pending_acks: Mutex<HashMap<String, (String, oneshot::Sender<CommandAck>)>>,
+    pool: SqlitePool,
+    public_base_url: String,
+}
+
+#[derive(Clone)]
+pub struct BoxManager {
+    inner: Arc<BoxManagerInner>,
+}
+
+impl fmt::Debug for BoxManager {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = self.inner.boxes.read().map(|m| m.len()).unwrap_or(0);
+        f.debug_struct("BoxManager")
+            .field("tracked_boxes", &count)
+            .finish()
+    }
+}
+
+impl BoxManager {
+    /// Start the embedded `rumqttd` MQTT broker and return a `BoxManager` connected
+    /// via an in-process local link.
+    pub fn start(
+        cfg: &ServerConfig,
+        pool: SqlitePool,
+        events: EventBus,
+    ) -> Result<Self, String> {
+        let listen: SocketAddr = cfg
+            .mqtt_bind
+            .parse()
+            .map_err(|e| format!("Invalid mqtt_bind '{}': {e}", cfg.mqtt_bind))?;
+
+        let auth = if cfg.mqtt_username.is_empty() {
+            eprintln!("WARNING: MQTT broker running without authentication (mqtt_username is empty)");
+            None
+        } else {
+            let mut users = HashMap::new();
+            users.insert(cfg.mqtt_username.clone(), cfg.mqtt_password.clone());
+            Some(users)
+        };
+
+        let server_settings = ServerSettings {
+            name: "v4-1".to_string(),
+            listen,
+            tls: None,
+            next_connection_delay_ms: 1,
+            connections: ConnectionSettings {
+                connection_timeout_ms: 10_000,
+                max_payload_size: 262_144,
+                max_inflight_count: 100,
+                auth,
+                external_auth: None,
+                dynamic_filters: true,
+            },
+        };
+
+        let mut v4 = HashMap::new();
+        v4.insert("1".to_string(), server_settings);
+
+        let broker_config = Config {
+            id: 0,
+            router: RouterConfig {
+                max_connections: 64,
+                max_outgoing_packet_count: 200,
+                max_segment_size: 104_857,
+                max_segment_count: 10,
+                ..Default::default()
+            },
+            v4: Some(v4),
+            ..Default::default()
+        };
+
+        let mut broker = Broker::new(broker_config);
+        let (mut link_tx, link_rx) = broker
+            .link("gps-tag-server")
+            .map_err(|e| format!("Failed to create rumqttd local link: {e}"))?;
+
+        // Subscribe to all box uplink channels before opening the TCP listener.
+        for channel in [
+            BoxChannel::Status,
+            BoxChannel::Telemetry,
+            BoxChannel::Event,
+            BoxChannel::Ack,
+        ] {
+            link_tx
+                .subscribe(filter_for(channel))
+                .map_err(|e| format!("Failed to subscribe to {}: {e}", channel.as_str()))?;
+        }
+
+        std::thread::Builder::new()
+            .name("rumqttd-broker".to_string())
+            .spawn(move || {
+                if let Err(e) = broker.start() {
+                    eprintln!("MQTT broker exited with error: {e}");
+                }
+            })
+            .map_err(|e| format!("Failed to spawn rumqttd thread: {e}"))?;
+
+        eprintln!("MQTT broker listening on mqtt://{listen}");
+
+        let mgr = Self {
+            inner: Arc::new(BoxManagerInner {
+                link_tx: Mutex::new(link_tx),
+                boxes: RwLock::new(HashMap::new()),
+                pending_acks: Mutex::new(HashMap::new()),
+                pool,
+                public_base_url: cfg.public_base_url.clone(),
+            }),
+        };
+
+        tokio::spawn(run_link_consumer(mgr.clone(), link_rx, events));
+        Ok(mgr)
+    }
+
+    pub fn list_boxes(&self) -> Vec<BoxSnapshot> {
+        let guard = self.inner.boxes.read().unwrap();
+        let mut list: Vec<BoxSnapshot> = guard
+            .iter()
+            .map(|(id, state)| state.snapshot(id))
+            .collect();
+        list.sort_by(|a, b| a.box_id.cmp(&b.box_id));
+        list
+    }
+
+    pub fn get_box(&self, box_id: &str) -> Option<BoxSnapshot> {
+        let guard = self.inner.boxes.read().unwrap();
+        guard.get(box_id).map(|state| state.snapshot(box_id))
+    }
+
+    pub fn build_claim_uri(&self, claim_code: &str) -> String {
+        format!(
+            "{}/claim/{}",
+            self.inner.public_base_url.trim_end_matches('/'),
+            claim_code
+        )
+    }
+
+    /// Push the rolling NFC claim URI + code to all currently online boxes.
+    pub fn sync_claim_nfc_all(&self, claim_code: &str) {
+        let online_ids: Vec<String> = {
+            let guard = self.inner.boxes.read().unwrap();
+            guard
+                .iter()
+                .filter(|(_, st)| st.online)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        let uri = self.build_claim_uri(claim_code);
+        for box_id in online_ids {
+            let cmd = BoxCommand::SetClaimNfc {
+                uri: uri.clone(),
+                code: claim_code.to_string(),
+            };
+            if let Err(e) = self.send_command_no_wait(&box_id, cmd) {
+                eprintln!("MQTT NFC sync to '{box_id}' failed: {e}");
+            }
+        }
+    }
+
+    /// Play a built-in sound on all currently online boxes (best-effort).
+    pub fn play_sound_all(&self, name: &str) {
+        let online_ids: Vec<String> = {
+            let guard = self.inner.boxes.read().unwrap();
+            guard
+                .iter()
+                .filter(|(_, st)| st.online)
+                .map(|(id, _)| id.clone())
+                .collect()
+        };
+        for box_id in online_ids {
+            let cmd = BoxCommand::PlaySound {
+                name: name.to_string(),
+                repeat: 0,
+            };
+            let _ = self.send_command_no_wait(&box_id, cmd);
+        }
+    }
+
+    /// Push a claim code to a single box and await its ack.
+    pub async fn sync_claim_nfc_to_box(
+        &self,
+        box_id: &str,
+        claim_code: &str,
+        timeout: Duration,
+    ) -> Result<CommandAck, String> {
+        let cmd = BoxCommand::SetClaimNfc {
+            uri: self.build_claim_uri(claim_code),
+            code: claim_code.to_string(),
+        };
+        self.send_command(box_id, cmd, timeout).await
+    }
+
+    /// Publish a command without waiting for an ack; returns the generated `req_id`.
+    pub fn send_command_no_wait(&self, box_id: &str, cmd: BoxCommand) -> Result<String, String> {
+        let req_id = uuid::Uuid::new_v4().to_string();
+        self.publish_command(box_id, req_id.clone(), cmd)?;
+        Ok(req_id)
+    }
+
+    /// Publish a command and wait up to `timeout` for the box's correlated `CommandAck`.
+    pub async fn send_command(
+        &self,
+        box_id: &str,
+        cmd: BoxCommand,
+        timeout: Duration,
+    ) -> Result<CommandAck, String> {
+        let req_id = uuid::Uuid::new_v4().to_string();
+        let (tx, rx) = oneshot::channel();
+        self.inner
+            .pending_acks
+            .lock()
+            .unwrap()
+            .insert(req_id.clone(), (box_id.to_string(), tx));
+
+        if let Err(e) = self.publish_command(box_id, req_id.clone(), cmd) {
+            self.inner.pending_acks.lock().unwrap().remove(&req_id);
+            return Err(e);
+        }
+
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(ack)) => Ok(ack),
+            Ok(Err(_)) => Err("Command ack channel closed".to_string()),
+            Err(_) => {
+                self.inner.pending_acks.lock().unwrap().remove(&req_id);
+                Err(format!("Timed out waiting for ack from '{box_id}'"))
+            }
+        }
+    }
+
+    fn publish_command(&self, box_id: &str, req_id: String, cmd: BoxCommand) -> Result<(), String> {
+        let env = CommandEnvelope {
+            req_id,
+            issued_at_unix: unix_now(),
+            cmd,
+        };
+        let payload = serde_json::to_vec(&env)
+            .map_err(|e| format!("Failed to serialize command: {e}"))?;
+        let topic = topic_for(box_id, BoxChannel::Cmd);
+
+        let mut tx = self.inner.link_tx.lock().unwrap();
+        tx.publish(topic, payload)
+            .map_err(|e| format!("MQTT publish failed: {e}"))?;
+        Ok(())
+    }
+
+    fn handle_message(&self, topic: &str, payload: &[u8], events: &EventBus) {
+        let Some((box_id, channel)) = parse_topic(topic) else {
+            return;
+        };
+
+        let now = unix_now();
+        match channel {
+            BoxChannel::Status => match serde_json::from_slice::<BoxOnlineStatus>(payload) {
+                Ok(status) => {
+                    let online = matches!(status, BoxOnlineStatus::Online { .. });
+                    let mut boxes = self.inner.boxes.write().unwrap();
+                    let entry = boxes
+                        .entry(box_id.to_string())
+                        .or_insert_with(|| TrackedBox::new(now));
+                    entry.online = online;
+                    entry.last_seen_unix = now;
+                    entry.status = Some(status);
+                    drop(boxes);
+
+                    events.emit_admins_and_spectators(ServerEvent::BoxUpdated {
+                        box_id: box_id.to_string(),
+                    });
+
+                    // Whenever a box comes online/reconnects, sync the active game's rolling NFC claim code.
+                    if online {
+                        let mgr = self.clone();
+                        let target_box = box_id.to_string();
+                        tokio::spawn(async move {
+                            let code: Option<String> = sqlx::query_scalar(
+                                "SELECT claim_code FROM game_sessions WHERE is_active = 1 LIMIT 1",
+                            )
+                            .fetch_optional(&mgr.inner.pool)
+                            .await
+                            .ok()
+                            .flatten();
+                            if let Some(claim_code) = code {
+                                let cmd = BoxCommand::SetClaimNfc {
+                                    uri: mgr.build_claim_uri(&claim_code),
+                                    code: claim_code,
+                                };
+                                if let Err(e) = mgr.send_command_no_wait(&target_box, cmd) {
+                                    eprintln!("MQTT reconnect NFC sync to '{target_box}' failed: {e}");
+                                }
+                            }
+                        });
+                    }
+                }
+                Err(e) => eprintln!("MQTT bad status JSON from '{box_id}': {e}"),
+            },
+            BoxChannel::Telemetry => match serde_json::from_slice::<BoxTelemetry>(payload) {
+                Ok(telemetry) => {
+                    let mut boxes = self.inner.boxes.write().unwrap();
+                    let entry = boxes
+                        .entry(box_id.to_string())
+                        .or_insert_with(|| TrackedBox::new(now));
+                    entry.online = true;
+                    entry.last_seen_unix = now;
+                    entry.telemetry = Some(telemetry);
+                    drop(boxes);
+
+                    events.emit_admins_and_spectators(ServerEvent::BoxUpdated {
+                        box_id: box_id.to_string(),
+                    });
+                }
+                Err(e) => eprintln!("MQTT bad telemetry JSON from '{box_id}': {e}"),
+            },
+            BoxChannel::Event => match serde_json::from_slice::<BoxEventEnvelope>(payload) {
+                Ok(env) => {
+                    let mgr = self.clone();
+                    let box_id_owned = box_id.to_string();
+                    let events_bus = events.clone();
+                    tokio::spawn(async move {
+                        let event_json = match serde_json::to_string(&env.event) {
+                            Ok(j) => j,
+                            Err(e) => {
+                                eprintln!("Failed to serialize box event for DB: {e}");
+                                return;
+                            }
+                        };
+                        let db_res = sqlx::query(
+                            "INSERT OR IGNORE INTO box_events (box_id, event_id, occurred_at_unix, event_json)
+                             VALUES (?, ?, ?, ?)",
+                        )
+                        .bind(&box_id_owned)
+                        .bind(&env.event_id)
+                        .bind(env.occurred_at_unix)
+                        .bind(&event_json)
+                        .execute(&mgr.inner.pool)
+                        .await;
+
+                        match db_res {
+                            Ok(done) => {
+                                // Send durable delivery receipt AFTER SQLite commit (even on dupes so box clears outbox).
+                                let _ = mgr.send_command_no_wait(
+                                    &box_id_owned,
+                                    BoxCommand::AckEvent {
+                                        event_id: env.event_id.clone(),
+                                    },
+                                );
+
+                                let is_new = {
+                                    let mut boxes = mgr.inner.boxes.write().unwrap();
+                                    let entry = boxes
+                                        .entry(box_id_owned.clone())
+                                        .or_insert_with(|| TrackedBox::new(now));
+                                    entry.online = true;
+                                    entry.last_seen_unix = now;
+                                    let mem_new = entry.record_event(env.clone());
+                                    done.rows_affected() > 0 || mem_new
+                                };
+
+                                if is_new {
+                                    eprintln!(
+                                        "MQTT event from '{}' ({}): {:?}",
+                                        box_id_owned, env.event_id, env.event
+                                    );
+                                    events_bus.emit_admins_and_spectators(
+                                        ServerEvent::BoxUpdated {
+                                            box_id: box_id_owned,
+                                        },
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                eprintln!(
+                                    "Failed to persist box_event '{}' from '{}': {e} (box will retry)",
+                                    env.event_id, box_id_owned
+                                );
+                            }
+                        }
+                    });
+                }
+                Err(e) => eprintln!("MQTT bad event JSON from '{box_id}': {e}"),
+            },
+            BoxChannel::Ack => match serde_json::from_slice::<CommandAck>(payload) {
+                Ok(ack) => {
+                    let mut boxes = self.inner.boxes.write().unwrap();
+                    let entry = boxes
+                        .entry(box_id.to_string())
+                        .or_insert_with(|| TrackedBox::new(now));
+                    entry.online = true;
+                    entry.last_seen_unix = now;
+                    drop(boxes);
+
+                    let waiter = {
+                        let mut pending = self.inner.pending_acks.lock().unwrap();
+                        if pending
+                            .get(&ack.req_id)
+                            .is_some_and(|(expected, _)| expected == box_id)
+                        {
+                            pending.remove(&ack.req_id).map(|(_, tx)| tx)
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(tx) = waiter {
+                        let _ = tx.send(ack);
+                    }
+                }
+                Err(e) => eprintln!("MQTT bad ack JSON from '{box_id}': {e}"),
+            },
+            BoxChannel::Cmd => {}
+        }
+    }
+}
+
+async fn run_link_consumer(mgr: BoxManager, mut link_rx: LinkRx, events: EventBus) {
+    loop {
+        match link_rx.next().await {
+            Ok(Some(Notification::Forward(forward))) => {
+                if let Ok(topic) = std::str::from_utf8(&forward.publish.topic) {
+                    mgr.handle_message(topic, &forward.publish.payload, &events);
+                }
+            }
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(e) => {
+                eprintln!("MQTT local link consumer stopped: {e}");
+                break;
+            }
+        }
+    }
+}
+
+fn unix_now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}

@@ -1,0 +1,139 @@
+# GPS Tag Server — Architecture & Implementation Plan
+
+Living design and roadmap document for `gps-tag-server` (web backend + player/Gamemaster UI) and its integration with the custom EC21-AU + STM32 hardware box (`ec21-mainline-alpine`).
+
+---
+
+## 1. Current State (Implemented)
+
+- **Server & Storage:** Axum 0.8 + Leptos 0.8 (SSR + WASM hydration), SQLite (WAL mode) via SQLx 0.9, `Config.toml` loader, hourly expired-session cleanup.
+- **Auth:** Admin password login (`admin_session` cookie) and Player signup/login (`player_session` cookie) with Argon2 PIN hashing, name-or-phone login, and 6-digit phone confirmation (currently printed to stderr until SMS queue lands).
+- **Games & Teams:** Game CRUD, single-active-game invariant, team management across `User` / `Admin` / `Auto` allocation rules (player create/join/switch/leave + admin create/delete/assign/auto-shuffle), and game lifecycle transitions (`Setup → Running ↔ Paused → Completed`).
+- **Ledgers, Timed Effects & Game Log (M1 — implemented):** `box_holds` span ledger, `team_ledger` (`cash` & `points` deltas + `points_per_minute` & `starting_cash` rules + GM adjustment controls), pause-aware `timed_effects` + event-driven `EffectsManager` (`src/server/effects.rs`) with Curse Anonymity Until Expiry DTO projection, live-reordering `ScoreboardUI` (`src/ui/scoreboard.rs`), and unified filterable `GameLogUI` (`src/ui/game_log.rs`).
+- **Live Updates (SSE):** Fine-grained `EventBus` (`src/server/events.rs`) exposed at `GET /api/events` with live DB-backed audience filtering (`All`, `Admins`, `AdminsAndSpectators`, `Game`, `Team`, `ExceptTeam`, `Player`) and a leak-free WASM `EventSource` context (`src/ui/events.rs`).
+- **Spectator View (`/spectate` & `/spectate/:code`):** Per-game `spectator_code` generated at game creation (viewable & rotatable on `/admin/game/:id`), setting an `HttpOnly` `spectator_session` cookie so non-players can watch live `ScoreboardUI`, team rosters (`PublicPlayer` only), and active box GNSS/Pin 3/curse status (filtering out SMS) without leaking live box coordinates to Hunters.
+- **Hardware Box & Rolling NFC (M2 — implemented):** Shared `crates/box-proto`, embedded `rumqttd` (`:1883`), live `BoxManager`, `gps-tag-box` (`armv7` + `wasmi 2.0.6` + 51 KiB `box_logic.wasm` + HTTP/SHA-256 OTA), rolling NFC `claim_code` synced to ST25DV16K on game start / claim / reconnect, `/claim/:code` claim flow with `tag_immunity_secs` and optional `photo_tag_freeze_secs` rule.
+- **Audio Split & Outbound Comms (M3 — implemented):** Piezo RTTTL jingles embedded inside `box_logic.wasm`, while VoLTE voice-call `.wav` packs are served from `audio_dir` (`GET /api/box/audio` + `/api/box/audio/{name}`) and cached by SHA-256 on the box's `/data/gps-tag-box/audio/`. Durable `comms_queue` + sequential MQTT worker dispatches SMS (`sms.send`) and VoLTE calls (`call.dial` + `call.play` + `call.hangup`) with automatic SMS fallback, player signup/resend/change-number SMS, GM Verify/Kick escape hatches, and `/admin` Comms Panel.
+- **Module Layout:** Clean separation between `models.rs`, `server/` (`ssr`-only), `api/` (`#[server]` RPC), and `ui/` (`player/`, `admin/`, `spectator`, `claim`).
+
+---
+
+## 2. Core Architectural Decisions
+
+### Separate Timestamped Ledgers (No 1 Hz Game Loop)
+Scores, economy, and timers are derived from **separate purpose-built timestamped ledgers** rather than a busy background tick loop or a single untyped god-table. Keeping each ledger focused preserves strict SQLite foreign keys and invariants while allowing all ledgers to be merged chronologically into a unified **live game log & post-game history timeline**:
+
+1. **Box Hold Ledger (`box_holds` — implemented):** Exclusive ownership spans `(id, game_id, team_id, started_at, ended_at, start_reason, end_reason)`.
+   - `start_reason` (`game_start`, `claim`, `resume`, `admin_override`) and `end_reason` (`claimed`, `paused`, `completed`, `admin_override`) keep true capture counts (`start_reason != 'resume'`) accurate across pauses and feed the post-game timeline.
+   - Partial unique index `idx_one_open_hold_per_game` (`WHERE ended_at IS NULL`) guarantees at most one team holds The Box at any moment.
+   - **Start / Claim / Resume:** Close any open span (`ended_at = MAX(started_at, now)`) and open a new span for the holding team at the exact same timestamp.
+   - **Pause / Complete:** Close the open span while keeping `hunted_team_id` on `game_sessions` so **Resume** re-opens a span for the same team.
+   - **Live UI:** Server sends `{ banked_secs, holding_since: Option<i64>, server_now }` on state changes; browsers adjust for clock skew and interpolate `banked_secs + (now - holding_since)` locally every second while `Running` (freezing automatically while `Paused` / `Completed`).
+2. **Economy & Points Ledger (`team_ledger` — implemented):** Append-only accounting table for all `cash` and `points` deltas:
+   - `(id, game_id, team_id, currency ['cash' | 'points'], delta, reason, source_type, source_id, created_at)`
+   - Reused by challenge rewards, power-up purchases, curse penalties, Radar penalties, and GM manual adjustments/refunds.
+   - Derived totals: `cash = SUM(delta WHERE currency = 'cash')` and `points = hold_secs * points_per_minute / 60 + SUM(delta WHERE currency = 'points')`.
+3. **Pausable Timed Effects Ledger (`timed_effects` — implemented):** Finite countdown spans for every timed curse, power-up, and cooldown (*Fragile Box*, *Don't Move*, *40 Minute Mile*, *Stranded*, *Lethargy*, *Dowsing*, *Decoy*, *Projection*, *Radar* deadlines, post-tag immunity):
+   - `(id, game_id, kind, effect_type, label, channel_key, target_team_id, source_team_id, params_json, duration_secs, remaining_secs, started_at, status ['active' | 'expired' | 'violated' | 'cancelled'], created_at, ended_at)`
+   - On **Pause**, one `UPDATE` banks elapsed time into `remaining_secs` and clears `started_at = NULL`; on **Resume**, one `UPDATE` sets `started_at = now`.
+   - Driven by a single `Notify`-woken `EffectsManager` (`src/server/effects.rs`) sleeping until the next SQLite deadline (`MIN(started_at + remaining_secs)`), catching up automatically on restart and emitting `EffectsChanged` + `ScoresChanged` on expiry.
+4. **Unified Game Log / Post-Game History (implemented):** `get_game_log` (`src/api/effects.rs`) & `GameLogUI` (`src/ui/game_log.rs`) compose `box_holds`, `team_ledger`, and `timed_effects` chronologically with role-based Curse Anonymity redaction while active and automatic reveal on expiry.
+
+### Pause Semantics
+- While `GameStatus::Paused`, players stay in `SessionState::GameRunning` and can inspect their cards, scores, map, and team state.
+- Timers freeze visually and server-side, and all gameplay mutations reject requests unless `game.status == GameStatus::Running`.
+
+### Fine-Grained SSE & Invalidation First
+- Use lightweight invalidation events (`GameChanged`, `RosterChanged`, `ScoresChanged`, `HandChanged`) where clients refetch authorized `Resource`s—preventing accidental leaks of phone numbers, Hunted GPS, active curse details, or opponent hands.
+- Use targeted audiences for role-specific pushes:
+  - `EventAudience::Admins` — GM evidence review queue, box diagnostics.
+  - `EventAudience::Team { game_id, team_id }` — Hunted-only curse warnings, team challenge verdicts, private power-up results.
+  - `EventAudience::ExceptTeam { game_id, excluded_team_id }` — Hunter-only **Radar** summons.
+
+### Curse Visibility & Anonymity Until Expiry
+Active curses in `timed_effects` and the live Game Log are redacted server-side per viewer until the curse ends (`status != 'active'`):
+- **Cursed Team (`target_team_id`):** Sees the active curse type, rules, and timer, **but `source_team_id` (the curse giver) is anonymised** (`None`) until expiry.
+- **Curse Giver (`source_team_id`):** Sees the active curse type, target team, and timer for curses they cast.
+- **Other Player Teams:** Can see *that* a team currently has an active curse (e.g., an anonymised `"Active Curse"` badge/count), **without** seeing *which* curse it is or *who* cast it.
+- **Gamemasters (Admins):** Always see full unredacted curse details and casters.
+- **On Expiry / Completion / Violation:** Once the curse ends, both the curse identity and the curse giver are revealed publicly in the Game Log / post-game history.
+
+### Dual-Cookie Safety
+- Keep separate thin `#[server]` entrypoints for player vs. admin mutations (sharing `#[cfg(feature = "ssr")]` transaction helpers) so a browser holding both `admin_session` and `player_session` cookies never triggers the wrong authorization or side-effect path.
+
+### Box Claiming, Physical Tag Lock & Offline Autonomy
+- **Rolling NFC Claim Code:** Box claiming uses a rolling `claim_code` stored on `game_sessions` and written to the ST25DV16K as an NDEF URI (`https://<host>/claim/<code>`). The code rotates on game start and after every claim change (box skips redundant EEPROM writes when unchanged; server re-syncs latest code on reconnect).
+- **Pull-Ribbon Pin 3 (GPIO 42) Tag Lock:** Pulling the pin out of The Box (Pin 3 falling / LOW with internal pull-up) immediately puts The Box into local **"Do Not Move" mode** (arms STM32 `move` guard + alert, even without LTE) to enforce physical tags. Disarms automatically on **pin reinsertion** (Pin 3 rising / HIGH).
+- **Optional Photo-Tag Freeze Rule (`photo_tag_freeze_secs: Option<i64>`):** Game-level option allowing Hunters to take a live in-app photo of the Hunted team holding The Box; once verified (AI / GM), the server dispatches a timed `DontMove` curse for X seconds so groups have a non-running way to tag safely.
+- **Offline-Capable Box Execution & Store-and-Forward:** Because LTE can drop in dead zones, The Box runs timed curses (`FragileBox`, `DontMove`, `SpeedLimit`) and Pin 3 lock **autonomously** (warmup countdown → arm → record timestamped violations → auto-disarm on deadline). Discrete events are wrapped in `BoxEventEnvelope { event_id, occurred_at_unix, event }`, buffered to `/data/` on NAND when offline, and deduplicated by `event_id` on the server when reconnected.
+- **WASM OTA Box Game Logic (`wasmi`):** Since `ec21d` and `ec21-boardd` expose a stable hardware surface, the on-box Rust host (`../gps-tag-box`) handles daemons, MQTT, and the `/data/` outbox while executing a ~51 KiB `.wasm` game-logic bundle (`crates/box-logic`) via `wasmi 2.0.6` with fuel/memory sandboxing and HTTP+SHA-256 OTA hot-swap. See [`docs/BOX_WASM_ABI.md`](docs/BOX_WASM_ABI.md) for the full ABI spec and developer workflow.
+- **Card Packs, Templates & Card Studio (`docs/CARD_PACKS.md` — designed):**
+  - Self-contained packs stored under `Config.toml`'s `packs_dir` (`packs/<pack_id>/{pack.toml, cards.toml, assets/}`) for easy text-editor authoring, Git versioning, and `.zip` sharing, paired with a browser **Card Studio** (`/admin/packs`) for uploading shared front/back artwork + fonts, tuning `%` text regions with CSS container-query font hints (`cqh`), and editing single-step or multi-checkpoint cards visually.
+  - Enabled packs are **snapshotted into SQLite** on game start so live games and post-game history never break if a pack on disk is edited or removed.
+  - Declarative TOML `verify` blocks (per card or per `[[cards.checkpoints]]` step, `any_order` or `sequential`) directly drive live capture widgets, Gemini Decision Model rubrics/thresholds + anti-spoof checks, player appeals, and Gamemaster escalation; declarative `effects`/`on_play`/`on_violation` cover standard cards while leaving a clean `wasmi` hook for bespoke mechanics. See [`docs/CARD_PACKS.md`](docs/CARD_PACKS.md).
+
+---
+
+## 3. Future Milestones & Boilerplate Systems
+
+### M1 — Ledger Foundations (Box Holds, Economy, Timed Effects & Game Log) *(Done)*
+- Completed: Game lifecycle transitions (`admin_start/pause/resume/complete_game`), `box_holds` ledger, `team_ledger` (`cash` & `points` deltas + `points_per_minute` & `starting_cash` rules + GM manual adjustments), pause-aware `timed_effects` hooked into pause/resume/complete with `EffectsManager` (`src/server/effects.rs`) and Curse Anonymity Until Expiry DTO projection, pause-aware `tag_immunity_secs`, live-reordering `ScoreboardUI`, and unified filterable `GameLogUI` across Admin, Player, and Spectator views.
+
+### M2 — Shared `box-proto`, Embedded `rumqttd`, Box Host/WASM Runtime & Rolling NFC *(Done)*
+- Completed: `crates/box-proto` (MQTT + `postcard` WASM ABI), `crates/box-logic` (`box_logic.wasm`), embedded `rumqttd` + `BoxManager`, `../gps-tag-box` with `wasmi 2.0.6` + OTA hot-swap (`GET /api/box/logic.wasm`), rolling NFC `claim_code` auto-synced on start/claim/reconnect, `/claim/:code` player claim flow, `tag_immunity_secs` & `photo_tag_freeze_secs` settings, and `/admin` `AdminBoxPanel`.
+
+### M3 — Audio Split & Outbound SMS / Voice Call Queue *(Done)*
+- Completed: RTTTL buzzer tunes embedded in `crates/box-logic`, server-hosted `.wav` sound packs (`audio_dir`, auto-synthesized default `alert_tone.wav`, `GET /api/box/audio/{name}` + manifest), SHA-256 content-addressed `/data/gps-tag-box/audio/` cache with 16 MiB LRU pruning on the box, `BoxCommand::{PlaceCall, PrefetchAudio}` wired to `ec21d` (`call.dial`, `call.play`, `call.hangup`), durable `comms_queue` + sequential worker with retry backoff & unanswered-call SMS fallback, player signup/resend/change-number SMS, GM **Verify / Kick Player** escape hatches, and `/admin` **SMS & Voice Calls** + **Sync Audio** controls.
+
+### M4 — Live Camera Capture, Media Uploads & AI + Gamemaster Verification
+- **In-App Live Capture (`ui/camera.rs` — no file picker / gallery access):**
+  - Uses `navigator.mediaDevices.getUserMedia` with an inline `<video autoplay playsinline>` viewfinder and rear/front camera toggle (`facingMode: "environment"` default, `"user"` for selfies).
+  - **Photos:** Captures a frame from `<video>` via offscreen `<canvas>` → `toBlob("image/jpeg", 0.85)` (prevents gallery picking and auto-compresses large phone photos for LTE).
+  - **Videos:** Records directly from the live `MediaStream` via `MediaRecorder` (`audio: true` for audio/video challenges like *traffic light beeping* / *busker*, with a max duration & bitrate cap).
+  - Requires HTTPS on mobile browsers (same Secure Context requirement as Geolocation).
+- **Upload Pipeline (`src/server/media.rs`):**
+  - Opening the camera requests a short-lived, single-use `capture_token` bound to `(player_id, challenge_id)` to prevent replaying old uploads.
+  - `POST /api/upload` (Axum multipart): validates `capture_token`, player auth, max file size, and image/video MIME types; writes to `uploads_dir` (from `Config.toml`); records metadata in `submissions`.
+  - `GET /api/media/:id`: auth-gated file serving (only the submitting team and Gamemasters).
+- **Decision AI Worker (`src/server/ai.rs`):**
+  - Driven directly by each card's `[cards.verify]` spec ([`docs/CARD_PACKS.md`](docs/CARD_PACKS.md)): sends uploaded evidence + `ai_rubric` + optional `anti_spoof` instructions to **Gemini Decisions API** (API key & default confidence thresholds in `Config.toml`, overridable per card).
+  - Stores structured decision + calibrated confidence score.
+  - Auto-approves (`>= approve_threshold`), auto-rejects (`>= reject_threshold`, with optional player **Appeal to Gamemaster**), or escalates uncertain/mid-confidence/API-error submissions to `needs_gm_review` (`events.emit_admins(...)`, showing private `gm_notes`).
+- **UI:** Fullscreen/modal live camera viewfinder for challenge submissions; live GM review queue with inline image/video preview, AI confidence/reasoning readout, `gm_notes`, and Approve/Reject buttons.
+
+### M5 — Card Packs, Card Studio, Economy, Curses & Power-Ups
+Build out the full game systems from `Wide Game.md` on top of the [`docs/CARD_PACKS.md`](docs/CARD_PACKS.md) pack system:
+- **Pack System & Card Studio (`/admin/packs`):** `packs_dir` loader, asset/font serving (`/api/packs/{pack_id}/assets/{path}`), `.zip` import/export, reusable `CardView` renderer (`container-type: size` + `cqh` font hints), full in-browser Pack/Template/Card Studio, per-game pack toggles, and SQLite start-of-game snapshots (`game_card_templates`, `game_cards`).
+- **Decks, Inventory & Risky Curse Shop:** Challenge categories (*Tourist*, *Bridge Troll*, *Get to work*, *Do I know you?*, *New Me*, *Treasure Hunt*), numeric card `rarity` (`1..=100`), team cash balance, challenge hand, curse & power-up inventory, and the **Risky Curse Shop** (spend any amount `>= min_curse_cost`; higher spend shifts the draw probability distribution toward rarer curses while increasing self-curse backfire probability — contrasting with risk-free curse rewards from hard challenges).
+- **Tag-Triggered Mandatory Challenge Lock:** Whenever a tag/claim transfers The Box, every other Hunter team must pick a card from their challenge hand and lock it as a **mandatory challenge** — they are blocked from claiming The Box (`claim_box_with_code` / `/claim/:code`) until that challenge is verified complete. This disperses clustered Hunters across the city (since many challenges require traveling somewhere) while rewarding hand-management strategy (holding an easy/nearby card in reserve as a quick unlock).
+- **Curse Channels & Per-Channel Cooldowns (Configurable per Game):** Curses belong to pack-defined channels (`[channels.*]` in `pack.toml`, e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`) with user-friendly names, `applies_to` (`"hunted"` default | `"all"` | `"none"` — GM-overridable per game on Setup to suit small vs. large games), `max_active`, and pause-aware per-channel `cooldown_secs` tracked via `timed_effects` — preserving cross-channel combos with clear Ready / Active (anonymised) / Cooling Down status rows in the player UI and Cast Modal.
+- **Curse Anonymity Until Expiry:** Server-side DTO projection redacts active curses so other teams only see that a team is cursed (not *what* curse or *who* cast it), the cursed team sees the curse details but not the caster, and the caster/GM see full details — revealing both the curse and caster in the Game Log once the curse expires.
+- **Hardware-Backed Hunted Curses:**
+  - *Fragile Box:* Warning countdown + buzzer cue → arm STM32 `shock` guard → IMU violation triggers penalty + alert.
+  - *Don't Move:* Warning countdown → arm STM32 `move` guard (captures at-rest pose) → motion event triggers penalty.
+  - *40 Minute Mile:* Rolling average of GNSS `speed_mps` over N seconds to avoid GPS-jitter false positives.
+  - *Stranded:* Honor-system / GM-monitored road-crossing restriction.
+- **Other Curses:** *Lethargy* (block Hunter power-ups), *Not It*, *Paparazzi*, *Floor is Lava*, and inventory-slot curse card.
+- **Power-Ups:**
+  - *Hunter:* *Dowsing* (bearing), *Echo* (sector grid), *Scrying* (prompt Hunted photo), *Farsighted* / *Nearsighted* (radius check), *Thermometer* (hotter/colder with cooldown & press count), *Take-Out* (nearest restaurant lookup).
+  - *Hunted:* *Decoy* (synthetic moving signature overriding reported box coordinates for Hunter intel), *Projection* (offset reported signature), *Radar* (`ExceptTeam` SSE + SMS summon requiring Hunters to report phone GPS before deadline).
+  - *Mixed:* *Change of Plans* (swap hands with another team).
+
+### M6 — Browser Geolocation, Map UI & Field Readiness
+- **Player Geolocation (`ui/geo.rs` + `api/location.rs`):** WASM wrapper around `navigator.geolocation.getCurrentPosition` for *Radar*, *Thermometer*, *Dowsing*, and distance checks.
+- **Mobile Player HUD:** Bottom navigation bar (`.bottom-nav`) switching between **Status / Map**, **Challenges**, **Power-Ups / Curses**, and **Feed / Scores**.
+- **Deployment & Ops:**
+  - `Config.toml` `dev_mode = false` production guard (already implemented): enforces strong admin & MQTT credentials, `https://` `public_base_url`, `Secure` cookies, disabled stderr code logs, private-interface `mqtt_bind`, and separate private/WireGuard `box_base_url` for box OTA & WAV downloads.
+  - HTTPS reverse proxy (e.g., Caddy / Cloudflare Tunnel) for player browsers (required for Geolocation & `getUserMedia` camera) + WireGuard tunnel between box and server for encrypted/authenticated MQTT, WASM OTA, and WAV packs (optionally adding Ed25519 OTA bundle signatures).
+  - Structured logging with `tracing` + `tracing-subscriber`.
+  - Untrack/ignore `game.db*` and `uploads/` in `.gitignore` before production runs.
+
+---
+
+## 4. Open Design Questions
+
+- [x] **Post-Tag Grace / Immunity Period:** Implemented as configurable `tag_immunity_secs` on `game_sessions` (pause-aware running time; rejects claims on `/claim/:code` until elapsed). Still need to pick a default field value.
+- [ ] **Tag-Triggered Mandatory Challenge Edge Cases:** (1) Does the *previously* Hunted team (just tagged) also get a mandatory challenge lock, or only the other Hunter teams? (2) If a locked team's hand is empty, auto-draw a challenge? (3) If another tag occurs before a team finishes its current mandatory challenge, keep the existing lock or replace/stack?
+- [ ] **Scoring & Economy Tuning:** Points per minute held, starting cash, challenge cash/card rewards, default `photo_tag_freeze_secs`, and curse stacking / cooldown limits against the Hunted.
+- [ ] **IMU Calibration Defaults:** Real-world walking/backpack thresholds (`accel_mg`, `gyro_dps`, `debounce_ms`) for *Fragile Box*, *Don't Move*, and Pin 3 ribbon-lock settle delay.
+- [x] **On-Box Host Repo Location:** Decided — sibling repo `../gps-tag-box` sharing `crates/box-proto` (with `crates/box-logic` WASM guest inside `gps-tag-server`).

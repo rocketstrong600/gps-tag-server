@@ -18,3 +18,10 @@ node_modules/
 
 # Server Config can contain confidential stuff
 Config.toml
+
+# Local runtime SQLite database, uploads, and auto-generated audio cache
+game.db
+game.db-shm
+game.db-wal
+uploads/
+audio/

@@ -1,8 +1,13 @@
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
-use gps_tag_server::state::AppState;
+use gps_tag_server::server::{
+    audio, box_ota, comms::CommsQueue, config, cookies,
+    effects::EffectsManager,
+    events::{self, EventBus},
+    mqtt::BoxManager,
+    state::AppState,
+};
 use std::time::Duration;
-use gps_tag_server::server_config;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
 };
@@ -10,7 +15,7 @@ use sqlx::sqlite::{
 
 #[tokio::main]
 async fn main() {
-    use axum::Router;
+    use axum::{routing::get, Router};
     use gps_tag_server::app::*;
     use leptos::logging::log;
     use leptos::prelude::*;
@@ -20,7 +25,18 @@ async fn main() {
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
 
-    let server_config = server_config::open_config("Config.toml");
+    let server_config = config::open_config("Config.toml");
+    if let Err(errors) = server_config.validate() {
+        eprintln!("Refusing to start in production mode (dev_mode = false):");
+        for err in errors {
+            eprintln!("  - {err}");
+        }
+        std::process::exit(1);
+    }
+    if server_config.dev_mode {
+        eprintln!("WARNING: Running in dev_mode = true (relaxed TLS/HTTPS/credentials) — set dev_mode = false for production");
+    }
+    audio::ensure_default_audio(&server_config.audio_dir);
 
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
@@ -33,7 +49,7 @@ async fn main() {
             if let Err(e) = sqlx::query(
                 "DELETE FROM auth_sessions WHERE created_at < unixepoch() - ?",
             )
-            .bind(gps_tag_server::cookies::SESSION_MAX_AGE_SECS)
+            .bind(cookies::SESSION_MAX_AGE_SECS)
             .execute(&cleanup_pool)
             .await
             {
@@ -47,13 +63,33 @@ async fn main() {
 
     let ctx_leptos_options = leptos_options.clone();
 
+    let event_bus = EventBus::new();
+    let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone())
+        .expect("failed to start embedded MQTT broker");
+    let comms_queue = CommsQueue::start(
+        pool.clone(),
+        server_config.clone(),
+        box_mgr.clone(),
+        event_bus.clone(),
+    );
+    let effects_mgr = EffectsManager::start(pool.clone(), event_bus.clone());
+
     let app_state = AppState {
-        leptos_options: leptos_options,
-        pool: pool,
-        server_config: server_config,
+        leptos_options,
+        pool,
+        server_config,
+        events: event_bus,
+        boxes: box_mgr,
+        comms: comms_queue,
+        effects: effects_mgr,
     };
 
     let app = Router::<AppState>::new()
+        .route("/api/events", get(events::sse_handler))
+        .route("/api/box/logic.wasm", get(box_ota::wasm_handler))
+        .route("/api/box/logic.sha256", get(box_ota::sha256_handler))
+        .route("/api/box/audio", get(audio::manifest_handler))
+        .route("/api/box/audio/{name}", get(audio::clip_handler))
         .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
         .with_state(app_state); // run our app with hyper

@@ -8,6 +8,7 @@ use leptos_axum::{extract, ResponseOptions};
 
 pub const PLAYER_COOKIE: &str = "player_session";
 pub const ADMIN_COOKIE: &str = "admin_session";
+pub const SPECTATOR_COOKIE: &str = "spectator_session";
 
 pub const SESSION_MAX_AGE_SECS: i64 = 604_800;
 
@@ -17,11 +18,17 @@ pub async fn get_cookie(name: &str) -> Result<Option<String>, ServerFnError> {
 }
 
 pub fn set_cookie(name: &'static str, value: String) -> Result<(), ServerFnError> {
-    let cookie = Cookie::build((name, value))
+    let secure = leptos::prelude::use_context::<crate::server::state::AppState>()
+        .is_some_and(|s| s.server_config.effective_secure_cookies());
+
+    let mut builder = Cookie::build((name, value))
         .path("/")
         .http_only(true)
-        .same_site(SameSite::Lax)
-        .build();
+        .same_site(SameSite::Lax);
+    if secure {
+        builder = builder.secure(true);
+    }
+    let cookie = builder.build();
 
     let header_str = format!("{cookie}; Max-Age={SESSION_MAX_AGE_SECS}");
     let res = expect_context::<ResponseOptions>();

@@ -1,0 +1,411 @@
+use std::{collections::HashMap, sync::Arc, time::Duration};
+
+use sqlx::SqlitePool;
+use tokio::sync::Notify;
+
+use crate::{
+    models::{ServerEvent, TimedEffectKind, TimedEffectStatus, TimedEffectView},
+    server::events::EventBus,
+};
+
+#[derive(Clone, Debug)]
+pub struct EffectsManager {
+    notify: Arc<Notify>,
+}
+
+impl EffectsManager {
+    /// Start the single event-driven background expiry scheduler for `timed_effects`.
+    /// Uses SQLite deadlines (`started_at + remaining_secs`) + `Notify` so it does zero
+    /// polling when idle and catches up automatically after server restarts.
+    pub fn start(pool: SqlitePool, events: EventBus) -> Self {
+        let notify = Arc::new(Notify::new());
+        let worker_notify = notify.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let now = unix_now();
+                match expire_due_effects(&pool, now).await {
+                    Ok(affected_games) => {
+                        for game_id in affected_games {
+                            events.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
+                            events.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("EffectsManager expiry sweep failed: {e}");
+                    }
+                }
+
+                let next_deadline: Option<i64> = sqlx::query_scalar(
+                    "SELECT MIN(started_at + remaining_secs)
+                     FROM timed_effects
+                     WHERE status = 'active' AND started_at IS NOT NULL",
+                )
+                .fetch_optional(&pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+
+                match next_deadline {
+                    Some(deadline) => {
+                        let wait_secs = (deadline - unix_now()).max(1) as u64;
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
+                            _ = worker_notify.notified() => {}
+                        }
+                    }
+                    None => {
+                        worker_notify.notified().await;
+                    }
+                }
+            }
+        });
+
+        Self { notify }
+    }
+
+    /// Wake the scheduler immediately after any effect insert, pause, resume, or cancellation.
+    pub fn notify(&self) {
+        self.notify.notify_one();
+    }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Atomically expire all running `timed_effects` whose deadline has elapsed at `now`,
+/// returning the deduplicated list of affected `game_id`s.
+pub async fn expire_due_effects(pool: &SqlitePool, now: i64) -> Result<Vec<i64>, sqlx::Error> {
+    let mut game_ids: Vec<i64> = sqlx::query_scalar(
+        "UPDATE timed_effects
+         SET status = 'expired',
+             ended_at = MIN(?, started_at + remaining_secs),
+             remaining_secs = 0,
+             started_at = NULL
+         WHERE status = 'active'
+           AND started_at IS NOT NULL
+           AND (started_at + remaining_secs) <= ?
+         RETURNING game_id",
+    )
+    .bind(now)
+    .bind(now)
+    .fetch_all(pool)
+    .await?;
+
+    game_ids.sort_unstable();
+    game_ids.dedup();
+    Ok(game_ids)
+}
+
+/// Bank elapsed seconds into `remaining_secs` and freeze all active effects in `game_id`.
+pub async fn pause_game_effects_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    now: i64,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE timed_effects
+         SET remaining_secs = MAX(0, remaining_secs - MAX(0, ? - started_at)),
+             started_at = NULL
+         WHERE game_id = ? AND status = 'active' AND started_at IS NOT NULL",
+    )
+    .bind(now)
+    .bind(game_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Resume all frozen active effects in `game_id` by anchoring `started_at = now`.
+pub async fn resume_game_effects_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    now: i64,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE timed_effects
+         SET started_at = ?
+         WHERE game_id = ? AND status = 'active' AND started_at IS NULL",
+    )
+    .bind(now)
+    .bind(game_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Cancel all remaining active effects when a game completes.
+pub async fn cancel_game_effects_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    now: i64,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE timed_effects
+         SET remaining_secs = CASE
+                 WHEN started_at IS NOT NULL THEN MAX(0, remaining_secs - MAX(0, ? - started_at))
+                 ELSE remaining_secs
+             END,
+             started_at = NULL,
+             status = 'cancelled',
+             ended_at = ?
+         WHERE game_id = ? AND status = 'active'",
+    )
+    .bind(now)
+    .bind(now)
+    .bind(game_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct TimedEffectRow {
+    pub id: i64,
+    pub game_id: i64,
+    pub kind: TimedEffectKind,
+    pub effect_type: String,
+    pub label: String,
+    pub channel_key: Option<String>,
+    pub target_team_id: Option<i64>,
+    pub source_team_id: Option<i64>,
+    pub duration_secs: i64,
+    pub remaining_secs: i64,
+    pub started_at: Option<i64>,
+    pub status: TimedEffectStatus,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+}
+
+/// Who is viewing the active effects / game log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectViewer {
+    Admin,
+    Spectator,
+    Player { team_id: Option<i64> },
+    PublicCompleted,
+}
+
+/// Project a raw `timed_effects` row into a viewer-safe `TimedEffectView`.
+///
+/// Enforces **Curse Anonymity Until Expiry**:
+/// - While `kind == Curse && status == Active`:
+///   - `Admin`: sees full curse identity and caster.
+///   - `Caster` (`viewer_team_id == source_team_id`): sees full curse identity and caster.
+///   - `Target` (`viewer_team_id == target_team_id`): sees curse identity, **caster is redacted**.
+///   - Everyone else (other player teams & spectators): **both curse identity and caster are redacted**
+///     (they only see that the target has an active curse, plus channel/timer).
+/// - Once `status != Active` (`Expired`, `Violated`, `Cancelled`): full curse identity & caster are revealed.
+pub fn project_effect_view(
+    row: &TimedEffectRow,
+    team_names: &HashMap<i64, String>,
+    viewer: EffectViewer,
+) -> TimedEffectView {
+    let target_team_name = row
+        .target_team_id
+        .and_then(|id| team_names.get(&id).cloned());
+    let raw_source_name = row
+        .source_team_id
+        .and_then(|id| team_names.get(&id).cloned());
+
+    let is_active_curse =
+        row.kind == TimedEffectKind::Curse && row.status == TimedEffectStatus::Active;
+
+    let (redact_identity, redact_caster) = if !is_active_curse {
+        (false, false)
+    } else {
+        match viewer {
+            EffectViewer::Admin | EffectViewer::PublicCompleted => (false, false),
+            EffectViewer::Spectator => (true, true),
+            EffectViewer::Player { team_id } => {
+                let is_caster = team_id.is_some() && team_id == row.source_team_id;
+                let is_target = team_id.is_some() && team_id == row.target_team_id;
+                if is_caster {
+                    (false, false)
+                } else if is_target {
+                    (false, true)
+                } else {
+                    (true, true)
+                }
+            }
+        }
+    };
+
+    TimedEffectView {
+        id: row.id,
+        game_id: row.game_id,
+        kind: row.kind,
+        effect_type: if redact_identity {
+            "active_curse".to_string()
+        } else {
+            row.effect_type.clone()
+        },
+        label: if redact_identity {
+            "Active Curse".to_string()
+        } else {
+            row.label.clone()
+        },
+        channel_key: row.channel_key.clone(),
+        target_team_id: row.target_team_id,
+        target_team_name,
+        source_team_id: if redact_caster {
+            None
+        } else {
+            row.source_team_id
+        },
+        source_team_name: if redact_caster {
+            row.source_team_id.map(|_| "Anonymous".to_string())
+        } else {
+            raw_source_name
+        },
+        duration_secs: row.duration_secs,
+        remaining_secs: row.remaining_secs,
+        started_at: row.started_at,
+        status: row.status,
+        created_at: row.created_at,
+        ended_at: row.ended_at,
+        is_identity_redacted: redact_identity,
+        is_caster_redacted: redact_caster,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    fn sample_curse_row(status: TimedEffectStatus) -> TimedEffectRow {
+        TimedEffectRow {
+            id: 1,
+            game_id: 10,
+            kind: TimedEffectKind::Curse,
+            effect_type: "box_fragile".to_string(),
+            label: "Fragile Box".to_string(),
+            channel_key: Some("box_movement".to_string()),
+            target_team_id: Some(100),
+            source_team_id: Some(200),
+            duration_secs: 300,
+            remaining_secs: 250,
+            started_at: Some(1000),
+            status,
+            created_at: 950,
+            ended_at: (status != TimedEffectStatus::Active).then_some(1250),
+        }
+    }
+
+    #[test]
+    fn curse_anonymity_redacts_until_expiry() {
+        let mut names = HashMap::new();
+        names.insert(100, "Red".to_string());
+        names.insert(200, "Blue".to_string());
+        names.insert(300, "Green".to_string());
+
+        let active = sample_curse_row(TimedEffectStatus::Active);
+
+        // Admin sees everything
+        let admin_view = project_effect_view(&active, &names, EffectViewer::Admin);
+        assert_eq!(admin_view.label, "Fragile Box");
+        assert_eq!(admin_view.source_team_id, Some(200));
+        assert!(!admin_view.is_identity_redacted);
+        assert!(!admin_view.is_caster_redacted);
+
+        // Caster (Blue = 200) sees everything
+        let caster_view =
+            project_effect_view(&active, &names, EffectViewer::Player { team_id: Some(200) });
+        assert_eq!(caster_view.label, "Fragile Box");
+        assert_eq!(caster_view.source_team_id, Some(200));
+        assert!(!caster_view.is_identity_redacted);
+        assert!(!caster_view.is_caster_redacted);
+
+        // Cursed Target (Red = 100) sees what curse it is, but NOT who cast it
+        let target_view =
+            project_effect_view(&active, &names, EffectViewer::Player { team_id: Some(100) });
+        assert_eq!(target_view.label, "Fragile Box");
+        assert_eq!(target_view.source_team_id, None);
+        assert_eq!(target_view.source_team_name.as_deref(), Some("Anonymous"));
+        assert!(!target_view.is_identity_redacted);
+        assert!(target_view.is_caster_redacted);
+
+        // Other Team (Green = 300) sees only that Red is cursed — neither identity nor caster
+        let other_view =
+            project_effect_view(&active, &names, EffectViewer::Player { team_id: Some(300) });
+        assert_eq!(other_view.label, "Active Curse");
+        assert_eq!(other_view.effect_type, "active_curse");
+        assert_eq!(other_view.source_team_id, None);
+        assert!(other_view.is_identity_redacted);
+        assert!(other_view.is_caster_redacted);
+
+        // Once expired, everyone sees both curse identity and caster
+        let expired = sample_curse_row(TimedEffectStatus::Expired);
+        let expired_other =
+            project_effect_view(&expired, &names, EffectViewer::Player { team_id: Some(300) });
+        assert_eq!(expired_other.label, "Fragile Box");
+        assert_eq!(expired_other.source_team_id, Some(200));
+        assert_eq!(expired_other.source_team_name.as_deref(), Some("Blue"));
+        assert!(!expired_other.is_identity_redacted);
+        assert!(!expired_other.is_caster_redacted);
+    }
+
+    #[tokio::test]
+    async fn pause_resume_and_expire_timed_effects() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
+             VALUES (1, 'Test', 1, 'running', 'SPEC1234', 'CLAIM12345')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        // Start a 100s curse at t = 1000
+        sqlx::query(
+            "INSERT INTO timed_effects
+                 (id, game_id, kind, effect_type, label, target_team_id, duration_secs, remaining_secs, started_at, status, created_at)
+             VALUES (1, 1, 'curse', 'box_fragile', 'Fragile Box', 1, 100, 100, 1000, 'active', 1000)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Pause at t = 1040 -> 60s remaining, started_at = NULL
+        let mut tx = pool.begin().await.unwrap();
+        pause_game_effects_tx(&mut tx, 1, 1040).await.unwrap();
+        tx.commit().await.unwrap();
+
+        // Even if wall clock jumps to t = 2000 while paused, it must NOT expire!
+        let affected = expire_due_effects(&pool, 2000).await.unwrap();
+        assert!(affected.is_empty());
+
+        // Resume at t = 2000 -> deadline becomes 2060
+        let mut tx = pool.begin().await.unwrap();
+        resume_game_effects_tx(&mut tx, 1, 2000).await.unwrap();
+        tx.commit().await.unwrap();
+
+        assert!(expire_due_effects(&pool, 2059).await.unwrap().is_empty());
+        assert_eq!(expire_due_effects(&pool, 2060).await.unwrap(), vec![1]);
+
+        let (status, remaining, ended_at): (TimedEffectStatus, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status, remaining_secs, ended_at FROM timed_effects WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, TimedEffectStatus::Expired);
+        assert_eq!(remaining, 0);
+        assert_eq!(ended_at, Some(2060));
+    }
+}

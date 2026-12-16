@@ -1,0 +1,585 @@
+use leptos::prelude::*;
+
+use crate::models::{AdminGameState, AdminHomeState, GameSession, SessionState, TeamAllocRule};
+
+#[cfg(feature = "ssr")]
+use crate::{
+    api::{
+        auth::{get_active_player, is_admin, require_admin},
+        boxes, db, effects_mgr, events,
+        ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx, unix_now},
+        teams::auto_assign_teams_tx,
+    },
+    models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
+    server::effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
+};
+
+#[cfg(feature = "ssr")]
+fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError> {
+    let bus = events()?;
+    let ev = ServerEvent::GameChanged {
+        game_id: Some(game_id),
+    };
+    if is_active {
+        bus.emit_all(ev);
+    } else {
+        bus.emit_admins(ev);
+    }
+    Ok(())
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) fn generate_code(len: usize) -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let bytes = uuid::Uuid::new_v4();
+    bytes.as_bytes()[..len]
+        .iter()
+        .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+        .collect()
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) fn generate_spectator_code() -> String {
+    generate_code(8)
+}
+
+#[cfg(feature = "ssr")]
+pub(crate) fn generate_claim_code() -> String {
+    generate_code(10)
+}
+
+/// Create Game
+#[server]
+pub async fn create_game(
+    game_name: String,
+    team_alloc_rule: TeamAllocRule,
+    max_teams_rule: Option<i64>,
+    tag_immunity_secs: Option<i64>,
+    photo_tag_freeze_secs: Option<i64>,
+    points_per_minute: Option<i64>,
+    starting_cash: Option<i64>,
+) -> Result<GameSession, ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+    let spectator_code = generate_spectator_code();
+    let claim_code = generate_claim_code();
+    let immunity = tag_immunity_secs.unwrap_or(0).max(0);
+    let photo_freeze = photo_tag_freeze_secs.filter(|&s| s > 0);
+    let ppm = points_per_minute.unwrap_or(60).max(0);
+    let cash = starting_cash.unwrap_or(0).max(0);
+
+    let game = sqlx::query_as::<_, GameSession>(
+        "INSERT INTO game_sessions (
+             game_name, team_alloc_rule, max_teams_rule,
+             spectator_code, claim_code, tag_immunity_secs, photo_tag_freeze_secs,
+             points_per_minute, starting_cash
+         )
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   points_per_minute, starting_cash",
+    )
+    .bind(&game_name)
+    .bind(team_alloc_rule)
+    .bind(max_teams_rule)
+    .bind(&spectator_code)
+    .bind(&claim_code)
+    .bind(immunity)
+    .bind(photo_freeze)
+    .bind(ppm)
+    .bind(cash)
+    .fetch_one(&pool)
+    .await?;
+    events()?.emit_admins(ServerEvent::GameChanged {
+        game_id: Some(game.id),
+    });
+    Ok(game)
+}
+
+/// Get Game by ID
+#[server]
+pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
+    let pool = db()?;
+
+    let game = sqlx::query_as::<_, GameSession>(
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                points_per_minute, starting_cash
+         FROM game_sessions
+         WHERE id = ?
+         LIMIT 1",
+    )
+    .bind(id)
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(game)
+}
+
+/// Get All Games
+#[server]
+pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+
+    let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                points_per_minute, starting_cash
+         FROM game_sessions
+         ORDER BY created_at DESC",
+    )
+    .fetch_all(&pool)
+    .await?;
+
+    Ok(games)
+}
+
+/// Delete Game
+#[server]
+pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+
+    sqlx::query("DELETE FROM game_sessions WHERE id = ?")
+        .bind(id)
+        .execute(&pool)
+        .await?;
+    events()?.emit_all(ServerEvent::GameChanged { game_id: Some(id) });
+    Ok(())
+}
+
+#[server]
+pub async fn get_admin_home() -> Result<AdminHomeState, ServerFnError> {
+    if !is_admin().await? {
+        return Ok(AdminHomeState::Unauthorized);
+    }
+
+    let games = get_games().await?;
+    Ok(AdminHomeState::Authorized { games })
+}
+
+#[server]
+pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
+    if !is_admin().await? {
+        return Ok(AdminGameState::Unauthorized);
+    }
+
+    let Some(game) = get_game(id).await? else {
+        return Ok(AdminGameState::NotFound);
+    };
+
+    let pool = db()?;
+    let (spectator_code, claim_code): (String, String) = sqlx::query_as(
+        "SELECT spectator_code, claim_code FROM game_sessions WHERE id = ? LIMIT 1",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await?;
+
+    Ok(AdminGameState::Authorized {
+        game,
+        spectator_code,
+        claim_code,
+    })
+}
+
+/// Rotate a game's rolling NFC claim code and push it to any connected boxes if active.
+#[server]
+pub async fn admin_rotate_claim_code(game_id: i64) -> Result<String, ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+    let new_code = generate_claim_code();
+
+    let is_active: Option<bool> = sqlx::query_scalar(
+        "UPDATE game_sessions
+         SET claim_code = ?
+         WHERE id = ?
+         RETURNING is_active",
+    )
+    .bind(&new_code)
+    .bind(game_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    let Some(is_active) = is_active else {
+        return Err(ServerFnError::new("Game not found"));
+    };
+
+    if is_active {
+        boxes()?.sync_claim_nfc_all(&new_code);
+    }
+    events()?.emit_admins(ServerEvent::GameChanged {
+        game_id: Some(game_id),
+    });
+    Ok(new_code)
+}
+
+/// Rotate a game's spectator code, immediately revoking all previously shared links/cookies.
+#[server]
+pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+    let new_code = generate_spectator_code();
+
+    let rows = sqlx::query("UPDATE game_sessions SET spectator_code = ? WHERE id = ?")
+        .bind(&new_code)
+        .bind(game_id)
+        .execute(&pool)
+        .await?
+        .rows_affected();
+
+    if rows == 0 {
+        return Err(ServerFnError::new("Game not found"));
+    }
+
+    // Emit to All so revoked spectator sessions immediately refetch and lose access.
+    events()?.emit_all(ServerEvent::GameChanged {
+        game_id: Some(game_id),
+    });
+    Ok(new_code)
+}
+
+#[server]
+pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    let pool = db()?;
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE game_sessions SET is_active = 0 WHERE is_active = 1")
+        .execute(&mut *tx)
+        .await?;
+
+    let mut activated_claim_code: Option<String> = None;
+    if let Some(id) = game_id {
+        activated_claim_code = sqlx::query_scalar(
+            "UPDATE game_sessions
+             SET is_active = 1
+             WHERE id = ?
+             RETURNING claim_code",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    if let Some(code) = activated_claim_code {
+        boxes()?.sync_claim_nfc_all(&code);
+    }
+    events()?.emit_all(ServerEvent::GameChanged { game_id });
+    Ok(())
+}
+
+/// Start a game (`Setup` -> `Running`), randomly assigning teams in `Auto` mode,
+/// randomly picking the initial Hunted team, and opening the first `box_holds` span.
+#[server]
+pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError> {
+    require_admin().await?;
+    let game = get_game(game_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+
+    if !game.is_active {
+        return Err(ServerFnError::new(
+            "Activate this game before starting it",
+        ));
+    }
+    if game.status != GameStatus::Setup {
+        return Err(ServerFnError::new("Game has already started"));
+    }
+
+    let pool = db()?;
+    let now = unix_now();
+    let mut tx = pool.begin().await?;
+
+    let did_auto_assign = game.team_alloc_rule == TeamAllocRule::Auto;
+    if did_auto_assign {
+        auto_assign_teams_tx(&mut tx, &game).await?;
+    }
+
+    let initial_hunted = pick_random_team_tx(&mut tx, game.id).await?;
+    let fresh_claim_code = generate_claim_code();
+    let started_rows = sqlx::query(
+        "UPDATE game_sessions
+         SET status = 'running', claim_code = ?
+         WHERE id = ? AND is_active = 1 AND status = 'setup'",
+    )
+    .bind(&fresh_claim_code)
+    .bind(game.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if started_rows == 0 {
+        return Err(ServerFnError::new(
+            "Game could not be started (must be active and in setup)",
+        ));
+    }
+    open_hold_tx(
+        &mut tx,
+        game.id,
+        initial_hunted,
+        now,
+        HoldStartReason::GameStart,
+        HoldEndReason::AdminOverride,
+    )
+    .await?;
+
+    if game.starting_cash > 0 {
+        sqlx::query(
+            "INSERT INTO team_ledger
+                 (game_id, team_id, currency, delta, reason, source_type, created_at)
+             SELECT ?, id, 'cash', ?, 'Starting cash', 'starting_cash', ?
+             FROM teams
+             WHERE game_id = ?",
+        )
+        .bind(game.id)
+        .bind(game.starting_cash)
+        .bind(now)
+        .bind(game.id)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let updated = sqlx::query_as::<_, GameSession>(
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                points_per_minute, starting_cash
+         FROM game_sessions
+         WHERE id = ?
+         LIMIT 1",
+    )
+    .bind(game.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    boxes()?.sync_claim_nfc_all(&fresh_claim_code);
+    emit_game_changed(updated.id, updated.is_active)?;
+    let bus = events()?;
+    if did_auto_assign {
+        bus.emit_game(updated.id, ServerEvent::RosterChanged { game_id: updated.id });
+    }
+    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
+    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
+
+    Ok(updated)
+}
+
+/// Pause a running game (`Running` -> `Paused`), close the active `box_holds` span,
+/// and freeze all active `timed_effects`.
+#[server]
+pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError> {
+    require_admin().await?;
+    let game = get_game(game_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+
+    if game.status != GameStatus::Running {
+        return Err(ServerFnError::new("Only a running game can be paused"));
+    }
+
+    let pool = db()?;
+    let now = unix_now();
+    let mut tx = pool.begin().await?;
+
+    let updated = sqlx::query_as::<_, GameSession>(
+        "UPDATE game_sessions
+         SET status = 'paused'
+         WHERE id = ? AND status = 'running'
+         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   points_per_minute, starting_cash",
+    )
+    .bind(game.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ServerFnError::new("Only a running game can be paused"))?;
+
+    close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::Paused).await?;
+    pause_game_effects_tx(&mut tx, game.id, now).await?;
+
+    tx.commit().await?;
+
+    effects_mgr()?.notify();
+    emit_game_changed(updated.id, updated.is_active)?;
+    let bus = events()?;
+    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
+    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
+    Ok(updated)
+}
+
+/// Resume a paused game (`Paused` -> `Running`), open a new `box_holds` span,
+/// and resume all paused `timed_effects`.
+#[server]
+pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnError> {
+    require_admin().await?;
+    let game = get_game(game_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+
+    if game.status != GameStatus::Paused {
+        return Err(ServerFnError::new("Only a paused game can be resumed"));
+    }
+
+    let pool = db()?;
+    let now = unix_now();
+    let mut tx = pool.begin().await?;
+
+    let resumed = sqlx::query(
+        "UPDATE game_sessions SET status = 'running' WHERE id = ? AND status = 'paused'",
+    )
+    .bind(game.id)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if resumed == 0 {
+        return Err(ServerFnError::new("Only a paused game can be resumed"));
+    }
+
+    let current_hunted: Option<i64> =
+        sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ? LIMIT 1")
+            .bind(game.id)
+            .fetch_one(&mut *tx)
+            .await?;
+
+    let hunted_id = match current_hunted {
+        Some(tid) => tid,
+        None => pick_random_team_tx(&mut tx, game.id).await?,
+    };
+
+    open_hold_tx(
+        &mut tx,
+        game.id,
+        hunted_id,
+        now,
+        HoldStartReason::Resume,
+        HoldEndReason::AdminOverride,
+    )
+    .await?;
+    resume_game_effects_tx(&mut tx, game.id, now).await?;
+
+    let updated = sqlx::query_as::<_, GameSession>(
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                points_per_minute, starting_cash
+         FROM game_sessions
+         WHERE id = ?
+         LIMIT 1",
+    )
+    .bind(game.id)
+    .fetch_one(&mut *tx)
+    .await?;
+
+    tx.commit().await?;
+
+    effects_mgr()?.notify();
+    emit_game_changed(updated.id, updated.is_active)?;
+    let bus = events()?;
+    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
+    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
+    Ok(updated)
+}
+
+/// Complete a game (`Running` | `Paused` -> `Completed`), close any open `box_holds` span,
+/// and cancel any remaining active `timed_effects`.
+#[server]
+pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnError> {
+    require_admin().await?;
+    let game = get_game(game_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+
+    if !matches!(game.status, GameStatus::Running | GameStatus::Paused) {
+        return Err(ServerFnError::new(
+            "Only a running or paused game can be completed",
+        ));
+    }
+
+    let pool = db()?;
+    let now = unix_now();
+    let mut tx = pool.begin().await?;
+
+    let updated = sqlx::query_as::<_, GameSession>(
+        "UPDATE game_sessions
+         SET status = 'completed'
+         WHERE id = ? AND status IN ('running', 'paused')
+         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   points_per_minute, starting_cash",
+    )
+    .bind(game.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ServerFnError::new("Only a running or paused game can be completed"))?;
+
+    close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::Completed).await?;
+    cancel_game_effects_tx(&mut tx, game.id, now).await?;
+
+    tx.commit().await?;
+
+    effects_mgr()?.notify();
+    emit_game_changed(updated.id, updated.is_active)?;
+    let bus = events()?;
+    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
+    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
+    Ok(updated)
+}
+
+/// Gets the currently activated game
+#[server]
+pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
+    let pool = db()?;
+
+    let active_game = sqlx::query_as::<_, GameSession>(
+        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
+                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                points_per_minute, starting_cash
+         FROM game_sessions
+         WHERE is_active = 1
+         LIMIT 1",
+    )
+    .fetch_optional(&pool)
+    .await?;
+
+    Ok(active_game)
+}
+
+#[server]
+pub async fn get_active_game_id() -> Result<i64, ServerFnError> {
+    Ok(get_active_game()
+        .await?
+        .ok_or_else(|| ServerFnError::new("ActiveGameRequired"))?
+        .id)
+}
+
+#[server]
+pub async fn get_session_state() -> Result<SessionState, ServerFnError> {
+    let Some(game) = get_active_game().await? else {
+        return Ok(SessionState::NoActiveGame);
+    };
+
+    let player = get_active_player().await?;
+
+    if game.status == GameStatus::Completed {
+        return Ok(SessionState::GameCompleted { game, player });
+    }
+
+    let Some(player) = player else {
+        return Ok(SessionState::LoggedOut { game });
+    };
+
+    if !player.number_confirmed {
+        return Ok(SessionState::PhoneConfirm { game, player });
+    }
+
+    match game.status {
+        GameStatus::Setup => Ok(SessionState::GameSetup { game, player }),
+        GameStatus::Running | GameStatus::Paused => Ok(SessionState::GameRunning { game, player }),
+        GameStatus::Completed => Ok(SessionState::GameCompleted {
+            game,
+            player: Some(player),
+        }),
+    }
+}
