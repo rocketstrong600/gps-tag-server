@@ -1,0 +1,1706 @@
+//! Disk storage, TOML loader/writer, safe HTTP asset/font serving, `.zip` import/export,
+//! and starter pack seeding for self-contained Card Packs (`docs/CARD_PACKS.md`).
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    io::{Cursor, Read, Write},
+    path::{Path, PathBuf},
+};
+
+use axum::{
+    extract::{Multipart, Path as AxumPath, Query, State},
+    http::{header, HeaderValue, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use axum_extra::extract::CookieJar;
+use serde::Deserialize;
+use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
+
+use crate::{
+    card_packs::{
+        is_valid_pack_id, validate_pack, CameraFacing, CaptureMode, CardActionSpec, CardDef,
+        CardEconomy, CardEffectSpec, CardKind, CardTemplateDef, CardVarSpec, CardsFile,
+        CheckpointDef, CheckpointMode, EvidenceShareMode, LoadedPack, PackManifest, PackMeta,
+        PackSummary, PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec,
+        TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, VerifyCheckSpec,
+        VerifySpec, PACK_SCHEMA_VERSION,
+    },
+    server::{cookies, state::AppState},
+};
+
+pub const MAX_ASSET_BYTES: usize = 8 * 1024 * 1024; // 8 MiB per image/font
+pub const MAX_ZIP_BYTES: usize = 25 * 1024 * 1024; // 25 MiB compressed upload
+pub const MAX_ZIP_UNCOMPRESSED_BYTES: u64 = 50 * 1024 * 1024; // 50 MiB total extracted
+pub const MAX_ZIP_ENTRIES: usize = 256;
+
+/// Allowed asset extensions and their HTTP `Content-Type`.
+pub fn asset_content_type(rel_path: &str) -> Option<&'static str> {
+    let ext = Path::new(rel_path)
+        .extension()
+        .and_then(|e| e.to_str())?
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "svg" => Some("image/svg+xml"),
+        "woff2" => Some("font/woff2"),
+        "woff" => Some("font/woff"),
+        "ttf" => Some("font/ttf"),
+        "otf" => Some("font/otf"),
+        _ => None,
+    }
+}
+
+/// Sanitize a pack-relative asset path (e.g. `"assets/front_challenge.svg"` or `"front_challenge.svg"`
+/// when coming from `/api/packs/{id}/assets/{*rel}`). Returns normalized `"assets/..."` string.
+pub fn sanitize_asset_rel_path(raw: &str, expect_assets_prefix: bool) -> Result<String, String> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    if trimmed.is_empty() || trimmed.contains('\\') || trimmed.contains('\0') || trimmed.starts_with('/') {
+        return Err(format!("Invalid asset path '{raw}'"));
+    }
+    let normalized = if expect_assets_prefix {
+        trimmed
+            .strip_prefix("assets/")
+            .ok_or_else(|| format!("Asset path '{raw}' must live under assets/"))?
+    } else {
+        trimmed.strip_prefix("assets/").unwrap_or(trimmed)
+    };
+    if normalized.is_empty() {
+        return Err("Empty asset filename".to_string());
+    }
+
+    let mut clean_parts = Vec::new();
+    for seg in normalized.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.starts_with('.')
+            || !seg
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            return Err(format!("Unsafe asset path segment '{seg}' in '{raw}'"));
+        }
+        clean_parts.push(seg);
+    }
+    let rel = format!("assets/{}", clean_parts.join("/"));
+    if asset_content_type(&rel).is_none() {
+        return Err(format!(
+            "Unsupported asset file type '{rel}' (allowed: png, jpg, webp, svg, woff2, woff, ttf, otf)"
+        ));
+    }
+    Ok(rel)
+}
+
+fn ensure_valid_pack_id(pack_id: &str) -> Result<(), String> {
+    if !is_valid_pack_id(pack_id) {
+        return Err(format!(
+            "Invalid pack id '{pack_id}' (use lowercase [a-z0-9_-], max 64 chars)"
+        ));
+    }
+    Ok(())
+}
+
+/// Collect all valid relative asset paths (`assets/...`) inside `pack_dir`.
+fn collect_pack_assets(pack_dir: &Path) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let assets_root = pack_dir.join("assets");
+    if !assets_root.is_dir() {
+        return out;
+    }
+    let Ok(root_canon) = fs::canonicalize(&assets_root) else {
+        return out;
+    };
+    collect_assets_recursive(&root_canon, &root_canon, &mut out);
+    out
+}
+
+fn collect_assets_recursive(root_canon: &Path, dir: &Path, out: &mut BTreeSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            collect_assets_recursive(root_canon, &path, out);
+        } else if meta.is_file() {
+            if let Ok(rel) = path.strip_prefix(root_canon) {
+                if let Some(rel_str) = rel.to_str() {
+                    let candidate = format!("assets/{}", rel_str.replace('\\', "/"));
+                    if let Ok(clean) = sanitize_asset_rel_path(&candidate, true) {
+                        out.insert(clean);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Load and validate a single pack from any directory on disk.
+pub fn load_pack_from_dir(pack_dir: &Path, expected_id: Option<&str>) -> Result<LoadedPack, String> {
+    let manifest_path = pack_dir.join("pack.toml");
+    let manifest_raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("Could not read {}: {e}", manifest_path.display()))?;
+    let manifest: PackManifest = toml::from_str(&manifest_raw)
+        .map_err(|e| format!("Invalid pack.toml in {}: {e}", pack_dir.display()))?;
+
+    if let Some(exp) = expected_id {
+        if manifest.pack.id != exp {
+            return Err(format!(
+                "Pack directory '{}' does not match pack.toml id '{}'",
+                exp, manifest.pack.id
+            ));
+        }
+    }
+
+    let mut cards = Vec::new();
+    let mut parse_errors = Vec::new();
+
+    // Load top-level `cards.toml` if present
+    let root_cards_path = pack_dir.join("cards.toml");
+    if root_cards_path.is_file() {
+        match fs::read_to_string(&root_cards_path)
+            .map_err(|e| format!("Read cards.toml failed: {e}"))
+            .and_then(|raw| {
+                toml::from_str::<CardsFile>(&raw)
+                    .map_err(|e| format!("Invalid cards.toml: {e}"))
+            }) {
+            Ok(file) => cards.extend(file.cards),
+            Err(err) => parse_errors.push(err),
+        }
+    }
+
+    // Load split `cards/*.toml` files in deterministic alphabetical order
+    let cards_subdir = pack_dir.join("cards");
+    if cards_subdir.is_dir() {
+        let mut toml_files: Vec<PathBuf> = fs::read_dir(&cards_subdir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("toml"))
+            .collect();
+        toml_files.sort();
+        for file_path in toml_files {
+            let fname = file_path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("cards/*.toml");
+            match fs::read_to_string(&file_path)
+                .map_err(|e| format!("Read cards/{fname} failed: {e}"))
+                .and_then(|raw| {
+                    toml::from_str::<CardsFile>(&raw)
+                        .map_err(|e| format!("Invalid cards/{fname}: {e}"))
+                }) {
+                Ok(file) => cards.extend(file.cards),
+                Err(err) => parse_errors.push(err),
+            }
+        }
+    }
+
+    let assets_set = collect_pack_assets(pack_dir);
+    let mut validation = validate_pack(&manifest, &cards, &assets_set);
+    validation.errors.splice(0..0, parse_errors);
+
+    Ok(LoadedPack {
+        manifest,
+        cards,
+        assets: assets_set.into_iter().collect(),
+        validation,
+    })
+}
+
+/// Load a pack by `pack_id` from `packs_dir`.
+pub fn load_pack(packs_dir: &str, pack_id: &str) -> Result<LoadedPack, String> {
+    ensure_valid_pack_id(pack_id)?;
+    let dir = Path::new(packs_dir).join(pack_id);
+    if !dir.is_dir() {
+        return Err(format!("Pack '{pack_id}' not found"));
+    }
+    load_pack_from_dir(&dir, Some(pack_id))
+}
+
+/// List all packs found under `packs_dir` sorted by pack name.
+pub fn list_packs(packs_dir: &str) -> Vec<PackSummary> {
+    let Ok(entries) = fs::read_dir(packs_dir) else {
+        return Vec::new();
+    };
+    let mut summaries = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_valid_pack_id(name) {
+            continue;
+        }
+        if let Ok(pack) = load_pack_from_dir(&path, Some(name)) {
+            summaries.push(pack.summary());
+        }
+    }
+    summaries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    summaries
+}
+
+/// Write `pack.toml` cleanly back to disk.
+pub fn save_pack_manifest(packs_dir: &str, manifest: &PackManifest) -> Result<LoadedPack, String> {
+    ensure_valid_pack_id(&manifest.pack.id)?;
+    let dir = Path::new(packs_dir).join(&manifest.pack.id);
+    fs::create_dir_all(dir.join("assets"))
+        .map_err(|e| format!("Could not create pack directory: {e}"))?;
+
+    let toml_text = toml::to_string_pretty(manifest)
+        .map_err(|e| format!("Failed to serialize pack.toml: {e}"))?;
+    fs::write(dir.join("pack.toml"), toml_text)
+        .map_err(|e| format!("Failed to write pack.toml: {e}"))?;
+
+    load_pack(packs_dir, &manifest.pack.id)
+}
+
+/// Write all cards for a pack cleanly into `cards.toml` (clearing any old split `cards/*.toml`
+/// so Card Studio saves never produce duplicate card definitions).
+pub fn save_pack_cards(
+    packs_dir: &str,
+    pack_id: &str,
+    cards: &[CardDef],
+) -> Result<LoadedPack, String> {
+    ensure_valid_pack_id(pack_id)?;
+    let dir = Path::new(packs_dir).join(pack_id);
+    if !dir.join("pack.toml").is_file() {
+        return Err(format!("Pack '{pack_id}' not found"));
+    }
+
+    let file = CardsFile {
+        cards: cards.to_vec(),
+    };
+    let toml_text = toml::to_string_pretty(&file)
+        .map_err(|e| format!("Failed to serialize cards.toml: {e}"))?;
+    fs::write(dir.join("cards.toml"), toml_text)
+        .map_err(|e| format!("Failed to write cards.toml: {e}"))?;
+
+    // Remove legacy split files if Card Studio consolidated them into `cards.toml`.
+    let split_dir = dir.join("cards");
+    if split_dir.is_dir() {
+        let _ = fs::remove_dir_all(split_dir);
+    }
+
+    load_pack(packs_dir, pack_id)
+}
+
+/// Create a new empty pack with default starter SVG artwork and base templates.
+pub fn create_pack(
+    packs_dir: &str,
+    pack_id: &str,
+    name: &str,
+    author: &str,
+    description: &str,
+) -> Result<LoadedPack, String> {
+    ensure_valid_pack_id(pack_id)?;
+    let dir = Path::new(packs_dir).join(pack_id);
+    if dir.exists() {
+        return Err(format!("Pack '{pack_id}' already exists"));
+    }
+    fs::create_dir_all(dir.join("assets"))
+        .map_err(|e| format!("Could not create pack directory: {e}"))?;
+
+    write_default_svg_assets(&dir)?;
+    let manifest = PackManifest {
+        schema_version: PACK_SCHEMA_VERSION,
+        pack: PackMeta {
+            id: pack_id.to_string(),
+            name: if name.trim().is_empty() {
+                pack_id.to_string()
+            } else {
+                name.trim().to_string()
+            },
+            version: "1.0.0".to_string(),
+            author: author.trim().to_string(),
+            description: description.trim().to_string(),
+            enabled_by_default: true,
+        },
+        fonts: BTreeMap::new(),
+        channels: crate::card_packs::default_curse_channels(),
+        templates: default_starter_templates(),
+    };
+    save_pack_manifest(packs_dir, &manifest)?;
+    save_pack_cards(packs_dir, pack_id, &[])
+}
+
+/// Duplicate an existing pack under `new_pack_id` and `new_name`.
+pub fn duplicate_pack(
+    packs_dir: &str,
+    src_pack_id: &str,
+    new_pack_id: &str,
+    new_name: &str,
+) -> Result<LoadedPack, String> {
+    ensure_valid_pack_id(src_pack_id)?;
+    ensure_valid_pack_id(new_pack_id)?;
+    let src_dir = Path::new(packs_dir).join(src_pack_id);
+    let dst_dir = Path::new(packs_dir).join(new_pack_id);
+    if !src_dir.is_dir() {
+        return Err(format!("Source pack '{src_pack_id}' not found"));
+    }
+    if dst_dir.exists() {
+        return Err(format!("Target pack '{new_pack_id}' already exists"));
+    }
+
+    let mut loaded = load_pack(packs_dir, src_pack_id)?;
+    fs::create_dir_all(dst_dir.join("assets"))
+        .map_err(|e| format!("Could not create target pack dir: {e}"))?;
+
+    for asset in &loaded.assets {
+        let src_file = src_dir.join(asset);
+        let dst_file = dst_dir.join(asset);
+        if let Some(parent) = dst_file.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("Create asset subdir failed: {e}"))?;
+        }
+        fs::copy(&src_file, &dst_file)
+            .map_err(|e| format!("Copy asset '{asset}' failed: {e}"))?;
+    }
+
+    loaded.manifest.pack.id = new_pack_id.to_string();
+    loaded.manifest.pack.name = if new_name.trim().is_empty() {
+        format!("{} (Copy)", loaded.manifest.pack.name)
+    } else {
+        new_name.trim().to_string()
+    };
+
+    save_pack_manifest(packs_dir, &loaded.manifest)?;
+    save_pack_cards(packs_dir, new_pack_id, &loaded.cards)
+}
+
+/// Delete a pack directory from `packs_dir`.
+pub fn delete_pack(packs_dir: &str, pack_id: &str) -> Result<(), String> {
+    ensure_valid_pack_id(pack_id)?;
+    let dir = Path::new(packs_dir).join(pack_id);
+    if !dir.is_dir() {
+        return Err(format!("Pack '{pack_id}' not found"));
+    }
+    fs::remove_dir_all(&dir).map_err(|e| format!("Could not delete pack '{pack_id}': {e}"))
+}
+
+/// Save an uploaded image/font asset into `<packs_dir>/<pack_id>/assets/...`.
+pub fn save_pack_asset(
+    packs_dir: &str,
+    pack_id: &str,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    ensure_valid_pack_id(pack_id)?;
+    if bytes.is_empty() || bytes.len() > MAX_ASSET_BYTES {
+        return Err(format!(
+            "Asset size must be between 1 byte and {} MiB",
+            MAX_ASSET_BYTES / (1024 * 1024)
+        ));
+    }
+    let clean_rel = sanitize_asset_rel_path(rel_path, false)?;
+    let pack_dir = Path::new(packs_dir).join(pack_id);
+    if !pack_dir.join("pack.toml").is_file() {
+        return Err(format!("Pack '{pack_id}' not found"));
+    }
+    let dst = pack_dir.join(&clean_rel);
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Create asset dir failed: {e}"))?;
+    }
+    fs::write(&dst, bytes).map_err(|e| format!("Write asset failed: {e}"))?;
+    Ok(clean_rel)
+}
+
+/// Delete an asset file from `<packs_dir>/<pack_id>/assets/...`.
+pub fn delete_pack_asset(packs_dir: &str, pack_id: &str, rel_path: &str) -> Result<(), String> {
+    let path = resolve_asset_disk_path(packs_dir, pack_id, rel_path)?;
+    fs::remove_file(&path).map_err(|e| format!("Delete asset failed: {e}"))
+}
+
+/// Resolve and canonically contain an asset path inside `<packs_dir>/<pack_id>/assets/`.
+pub fn resolve_asset_disk_path(
+    packs_dir: &str,
+    pack_id: &str,
+    rel_path: &str,
+) -> Result<PathBuf, String> {
+    ensure_valid_pack_id(pack_id)?;
+    let clean_rel = sanitize_asset_rel_path(rel_path, false)?;
+    let assets_dir = Path::new(packs_dir).join(pack_id).join("assets");
+    let assets_canon =
+        fs::canonicalize(&assets_dir).map_err(|_| format!("Pack '{pack_id}' assets not found"))?;
+    let sub_rel = clean_rel.strip_prefix("assets/").unwrap_or(&clean_rel);
+    let file_canon = fs::canonicalize(assets_canon.join(sub_rel))
+        .map_err(|_| format!("Asset '{clean_rel}' not found"))?;
+    if !file_canon.starts_with(&assets_canon) {
+        return Err("Asset path escapes pack assets directory".to_string());
+    }
+    Ok(file_canon)
+}
+
+/// Export a pack directory as a `.zip` archive in memory.
+pub fn export_pack_zip(packs_dir: &str, pack_id: &str) -> Result<Vec<u8>, String> {
+    let loaded = load_pack(packs_dir, pack_id)?;
+    let pack_dir = Path::new(packs_dir).join(pack_id);
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zip = ZipWriter::new(&mut buf);
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+        let add_file = |zip: &mut ZipWriter<&mut Cursor<Vec<u8>>>,
+                        disk: &Path,
+                        entry_name: &str|
+         -> Result<(), String> {
+            let bytes =
+                fs::read(disk).map_err(|e| format!("Read '{}' failed: {e}", disk.display()))?;
+            zip.start_file(entry_name, opts)
+                .map_err(|e| format!("Zip start_file '{entry_name}' failed: {e}"))?;
+            zip.write_all(&bytes)
+                .map_err(|e| format!("Zip write '{entry_name}' failed: {e}"))?;
+            Ok(())
+        };
+
+        add_file(
+            &mut zip,
+            &pack_dir.join("pack.toml"),
+            &format!("{pack_id}/pack.toml"),
+        )?;
+
+        let root_cards = pack_dir.join("cards.toml");
+        if root_cards.is_file() {
+            add_file(&mut zip, &root_cards, &format!("{pack_id}/cards.toml"))?;
+        }
+        let split_dir = pack_dir.join("cards");
+        if split_dir.is_dir() {
+            let mut files: Vec<PathBuf> = fs::read_dir(&split_dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("toml"))
+                .collect();
+            files.sort();
+            for f in files {
+                if let Some(fname) = f.file_name().and_then(|n| n.to_str()) {
+                    add_file(&mut zip, &f, &format!("{pack_id}/cards/{fname}"))?;
+                }
+            }
+        }
+
+        for asset in &loaded.assets {
+            let disk = resolve_asset_disk_path(packs_dir, pack_id, asset)?;
+            add_file(&mut zip, &disk, &format!("{pack_id}/{asset}"))?;
+        }
+
+        zip.finish()
+            .map_err(|e| format!("Failed to finalize zip archive: {e}"))?;
+    }
+
+    Ok(buf.into_inner())
+}
+
+/// Safely validate and import a `.zip` pack archive into `packs_dir`.
+pub fn import_pack_zip(
+    packs_dir: &str,
+    zip_bytes: &[u8],
+    overwrite: bool,
+) -> Result<LoadedPack, String> {
+    if zip_bytes.is_empty() || zip_bytes.len() > MAX_ZIP_BYTES {
+        return Err(format!(
+            "Zip archive must be between 1 byte and {} MiB",
+            MAX_ZIP_BYTES / (1024 * 1024)
+        ));
+    }
+
+    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
+        .map_err(|e| format!("Invalid zip archive: {e}"))?;
+    if archive.len() == 0 || archive.len() > MAX_ZIP_ENTRIES {
+        return Err(format!(
+            "Zip archive entry count ({}) must be between 1 and {MAX_ZIP_ENTRIES}",
+            archive.len()
+        ));
+    }
+
+    // Collect non-directory file entry paths and detect an optional single top-level wrapper folder.
+    let mut raw_paths = Vec::new();
+    for i in 0..archive.len() {
+        let file = archive
+            .by_index(i)
+            .map_err(|e| format!("Read zip entry #{i} failed: {e}"))?;
+        let name = file.name().to_string();
+        if name.contains('\\') || name.contains('\0') || name.starts_with('/') {
+            return Err(format!("Unsafe zip path '{name}'"));
+        }
+        if name.split('/').any(|seg| seg == "..") {
+            return Err(format!("Path traversal rejected in zip entry '{name}'"));
+        }
+        if file.is_symlink() {
+            return Err(format!("Symlinks are not allowed in pack zip ('{name}')"));
+        }
+        if !file.is_dir() {
+            raw_paths.push((i, name));
+        }
+    }
+
+    let strip_prefix: Option<String> = {
+        let first_segments: BTreeSet<&str> = raw_paths
+            .iter()
+            .filter_map(|(_, n)| n.split('/').next())
+            .collect();
+        let all_nested = raw_paths.iter().all(|(_, n)| n.contains('/'));
+        if all_nested && first_segments.len() == 1 {
+            Some(format!("{}/", first_segments.into_iter().next().unwrap()))
+        } else {
+            None
+        }
+    };
+
+    fs::create_dir_all(packs_dir).map_err(|e| format!("Create packs_dir failed: {e}"))?;
+    let staging = Path::new(packs_dir).join(format!(".import-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&staging).map_err(|e| format!("Create staging dir failed: {e}"))?;
+
+    let result = (|| -> Result<LoadedPack, String> {
+        let mut total_bytes: u64 = 0;
+
+        for (idx, full_name) in raw_paths {
+            let rel = match &strip_prefix {
+                Some(p) => full_name.strip_prefix(p).unwrap_or(&full_name),
+                None => full_name.as_str(),
+            };
+            // Skip macOS metadata clutter if zipped from Finder
+            if rel.starts_with("__MACOSX/") || rel.ends_with("/.DS_Store") || rel == ".DS_Store" {
+                continue;
+            }
+
+            // Allow only pack.toml, cards.toml, cards/<name>.toml, or sanitized assets/**
+            let clean_rel = if rel == "pack.toml" || rel == "cards.toml" {
+                rel.to_string()
+            } else if let Some(sub) = rel.strip_prefix("cards/") {
+                if sub.is_empty()
+                    || sub.contains('/')
+                    || sub.starts_with('.')
+                    || !sub.ends_with(".toml")
+                    || !sub
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+                {
+                    return Err(format!("Unsupported cards file '{rel}' in zip"));
+                }
+                format!("cards/{sub}")
+            } else if rel.starts_with("assets/") {
+                sanitize_asset_rel_path(rel, true)?
+            } else {
+                return Err(format!(
+                    "Unexpected file '{rel}' in pack zip (only pack.toml, cards.toml, cards/*.toml, and assets/* are allowed)"
+                ));
+            };
+
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| format!("Open zip entry '{rel}' failed: {e}"))?;
+
+            let mut data = Vec::new();
+            let max_entry = if clean_rel.starts_with("assets/") {
+                MAX_ASSET_BYTES as u64
+            } else {
+                2 * 1024 * 1024
+            };
+            entry
+                .by_ref()
+                .take(max_entry + 1)
+                .read_to_end(&mut data)
+                .map_err(|e| format!("Decompress '{rel}' failed: {e}"))?;
+            if data.len() as u64 > max_entry {
+                return Err(format!("Entry '{rel}' exceeds maximum allowed file size"));
+            }
+            total_bytes = total_bytes
+                .checked_add(data.len() as u64)
+                .ok_or_else(|| "Zip uncompressed size overflow".to_string())?;
+            if total_bytes > MAX_ZIP_UNCOMPRESSED_BYTES {
+                return Err(format!(
+                    "Zip uncompressed size exceeds {} MiB limit",
+                    MAX_ZIP_UNCOMPRESSED_BYTES / (1024 * 1024)
+                ));
+            }
+
+            let dst = staging.join(&clean_rel);
+            if let Some(parent) = dst.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Create staging subdir: {e}"))?;
+            }
+            fs::write(&dst, &data).map_err(|e| format!("Write '{clean_rel}' failed: {e}"))?;
+        }
+
+        let loaded = load_pack_from_dir(&staging, None)?;
+        if !loaded.validation.is_valid() {
+            return Err(format!(
+                "Pack validation failed:\n- {}",
+                loaded.validation.errors.join("\n- ")
+            ));
+        }
+
+        let pack_id = loaded.manifest.pack.id.clone();
+        ensure_valid_pack_id(&pack_id)?;
+        let final_dir = Path::new(packs_dir).join(&pack_id);
+        if final_dir.exists() {
+            if !overwrite {
+                return Err(format!(
+                    "Pack '{pack_id}' already exists (enable overwrite to replace it)"
+                ));
+            }
+            fs::remove_dir_all(&final_dir)
+                .map_err(|e| format!("Could not replace existing pack '{pack_id}': {e}"))?;
+        }
+        fs::rename(&staging, &final_dir)
+            .map_err(|e| format!("Could not finalize imported pack '{pack_id}': {e}"))?;
+
+        load_pack(packs_dir, &pack_id)
+    })();
+
+    if result.is_err() {
+        let _ = fs::remove_dir_all(&staging);
+    }
+    result
+}
+
+/// Ensure `packs_dir` exists and seed `packs/starter-pack/` if `packs_dir` has no packs yet.
+pub fn ensure_starter_pack(packs_dir: &str) {
+    let dir = Path::new(packs_dir);
+    if let Err(e) = fs::create_dir_all(dir) {
+        eprintln!("Could not create packs_dir '{}': {e}", dir.display());
+        return;
+    }
+    if !list_packs(packs_dir).is_empty() {
+        return;
+    }
+    if let Err(e) = seed_starter_pack(packs_dir) {
+        eprintln!("Could not seed starter pack: {e}");
+    }
+}
+
+fn seed_starter_pack(packs_dir: &str) -> Result<LoadedPack, String> {
+    let pack_id = "starter-pack";
+    let dir = Path::new(packs_dir).join(pack_id);
+    fs::create_dir_all(dir.join("assets"))
+        .map_err(|e| format!("Create starter-pack dir failed: {e}"))?;
+
+    write_default_svg_assets(&dir)?;
+
+    let manifest = PackManifest {
+        schema_version: PACK_SCHEMA_VERSION,
+        pack: PackMeta {
+            id: pack_id.to_string(),
+            name: "GPS Tag Starter Pack".to_string(),
+            version: "1.0.0".to_string(),
+            author: "GPS Tag".to_string(),
+            description: "Built-in starter pack with example challenges, curses, power-ups, and clean tactical card templates.".to_string(),
+            enabled_by_default: true,
+        },
+        fonts: BTreeMap::new(),
+        channels: crate::card_packs::default_curse_channels(),
+        templates: default_starter_templates(),
+    };
+    save_pack_manifest(packs_dir, &manifest)?;
+
+    let cards = default_starter_cards();
+    save_pack_cards(packs_dir, pack_id, &cards)
+}
+
+fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
+    let mut map = BTreeMap::new();
+    for (key, front, back, cat_color, badge_color) in [
+        (
+            "challenge_default",
+            "assets/front_challenge.svg",
+            "assets/back_challenge.svg",
+            "#38bdf8",
+            "#34d399",
+        ),
+        (
+            "curse_default",
+            "assets/front_curse.svg",
+            "assets/back_curse.svg",
+            "#fda4af",
+            "#fb7185",
+        ),
+        (
+            "powerup_default",
+            "assets/front_powerup.svg",
+            "assets/back_powerup.svg",
+            "#fcd34d",
+            "#22d3ee",
+        ),
+    ] {
+        let mut regions = BTreeMap::new();
+        regions.insert(
+            "category".to_string(),
+            TextRegionDef {
+                x: 10.0,
+                y: 5.5,
+                w: 80.0,
+                h: 6.0,
+                font: "sans".to_string(),
+                size_cqh: 2.5,
+                min_size_cqh: 1.8,
+                weight: 700,
+                italic: false,
+                align: TextAlign::Center,
+                valign: TextVAlign::Middle,
+                transform: TextTransform::Uppercase,
+                line_height: 1.1,
+                letter_spacing: "0.1em".to_string(),
+                color: cat_color.to_string(),
+                shadow: None,
+                overflow: TextOverflowMode::Ellipsis,
+            },
+        );
+        regions.insert(
+            "title".to_string(),
+            TextRegionDef {
+                x: 9.0,
+                y: 13.0,
+                w: 82.0,
+                h: 13.0,
+                font: "sans".to_string(),
+                size_cqh: 4.6,
+                min_size_cqh: 2.8,
+                weight: 800,
+                italic: false,
+                align: TextAlign::Center,
+                valign: TextVAlign::Middle,
+                transform: TextTransform::None,
+                line_height: 1.15,
+                letter_spacing: "normal".to_string(),
+                color: "#f8fafc".to_string(),
+                shadow: Some("0 1px 3px rgba(0,0,0,0.7)".to_string()),
+                overflow: TextOverflowMode::Shrink,
+            },
+        );
+        regions.insert(
+            "body".to_string(),
+            TextRegionDef {
+                x: 10.0,
+                y: 30.0,
+                w: 80.0,
+                h: 47.0,
+                font: "sans".to_string(),
+                size_cqh: 3.1,
+                min_size_cqh: 2.0,
+                weight: 400,
+                italic: false,
+                align: TextAlign::Left,
+                valign: TextVAlign::Top,
+                transform: TextTransform::None,
+                line_height: 1.4,
+                letter_spacing: "normal".to_string(),
+                color: "#e2e8f0".to_string(),
+                shadow: None,
+                overflow: TextOverflowMode::Shrink,
+            },
+        );
+        regions.insert(
+            "badge".to_string(),
+            TextRegionDef {
+                x: 58.0,
+                y: 83.0,
+                w: 32.0,
+                h: 9.0,
+                font: "mono".to_string(),
+                size_cqh: 3.8,
+                min_size_cqh: 2.4,
+                weight: 700,
+                italic: false,
+                align: TextAlign::Right,
+                valign: TextVAlign::Middle,
+                transform: TextTransform::None,
+                line_height: 1.0,
+                letter_spacing: "normal".to_string(),
+                color: badge_color.to_string(),
+                shadow: None,
+                overflow: TextOverflowMode::Ellipsis,
+            },
+        );
+
+        map.insert(
+            key.to_string(),
+            CardTemplateDef {
+                front_image: front.to_string(),
+                back_image: back.to_string(),
+                aspect_ratio: "5:7".to_string(),
+                regions,
+            },
+        );
+    }
+    map
+}
+
+fn default_starter_cards() -> Vec<CardDef> {
+    let mut vars = BTreeMap::new();
+    vars.insert(
+        "item".to_string(),
+        CardVarSpec {
+            pick: Some(vec![
+                "red postbox".to_string(),
+                "yellow umbrella".to_string(),
+                "street-art bird".to_string(),
+                "wooden bench plaque".to_string(),
+            ]),
+            pattern: None,
+        },
+    );
+
+    vec![
+        CardDef {
+            id: "tourist-statue-selfie".to_string(),
+            kind: CardKind::Challenge,
+            category: "Tourist".to_string(),
+            channel: None,
+            template: "challenge_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Strike a Pose".to_string(),
+            body: "Find a public statue and mimic its pose with at least two teammates in frame.".to_string(),
+            badge: Some("$50".to_string()),
+            rarity: 25,
+            can_backfire: true,
+            copies: 1,
+            tags: vec!["outdoor".to_string(), "travel".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: Some(CardEconomy {
+                reward_cash: 50,
+                reward_time_secs: 0,
+                cost_cash: None,
+            }),
+            vars: BTreeMap::new(),
+            verify: Some(VerifySpec {
+                capture: CaptureMode::Photo,
+                camera_facing: CameraFacing::Any,
+                audio: None,
+                min_secs: None,
+                max_secs: None,
+                require_gps: false,
+                gps_rule: None,
+                reviewer: ReviewerMode::AiWithGmFallback,
+                ai_rubric: Some("Outdoor public statue pose challenge.".to_string()),
+                checks: vec![
+                    VerifyCheckSpec {
+                        id: "two-people".to_string(),
+                        question: "Are at least two real people clearly visible in the photo?".to_string(),
+                        required: true,
+                        approve_threshold: None,
+                        reject_threshold: None,
+                    },
+                    VerifyCheckSpec {
+                        id: "public-statue".to_string(),
+                        question: "Is an outdoor public statue clearly visible in frame?".to_string(),
+                        required: true,
+                        approve_threshold: None,
+                        reject_threshold: None,
+                    },
+                    VerifyCheckSpec {
+                        id: "mimic-pose".to_string(),
+                        question: "Are the people visibly attempting to mimic the statue's pose?".to_string(),
+                        required: true,
+                        approve_threshold: Some(0.75),
+                        reject_threshold: None,
+                    },
+                ],
+                min_checks_pass: None,
+                choice: None,
+                anti_spoof: true,
+                approve_threshold: Some(0.85),
+                reject_threshold: Some(0.85),
+                allow_appeal: true,
+                share_evidence_with: EvidenceShareMode::None,
+                gm_notes: Some("Be lenient on exact pose as long as it's clearly a real public statue.".to_string()),
+            }),
+            checkpoints: Vec::new(),
+            targeting: None,
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: Vec::new(),
+            on_play: Vec::new(),
+            on_violation: Vec::new(),
+            on_complete: Vec::new(),
+            on_expire: Vec::new(),
+        },
+        CardDef {
+            id: "treasure-city-triangle".to_string(),
+            kind: CardKind::Challenge,
+            category: "Treasure Hunt".to_string(),
+            channel: None,
+            template: "challenge_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "City Triangle".to_string(),
+            body: "Photograph your team at a public clock, a library entrance, and a pedestrian footbridge in any order.".to_string(),
+            badge: Some("$120".to_string()),
+            rarity: 55,
+            can_backfire: true,
+            copies: 1,
+            tags: vec!["multi".to_string(), "travel".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: Some(CardEconomy {
+                reward_cash: 120,
+                reward_time_secs: 0,
+                cost_cash: None,
+            }),
+            vars: BTreeMap::new(),
+            verify: None,
+            checkpoints: vec![
+                CheckpointDef {
+                    id: "public-clock".to_string(),
+                    label: "Public Clock".to_string(),
+                    reward_cash: None,
+                    verify: VerifySpec {
+                        capture: CaptureMode::Photo,
+                        camera_facing: CameraFacing::Any,
+                        audio: None,
+                        min_secs: None,
+                        max_secs: None,
+                        require_gps: false,
+                        gps_rule: None,
+                        reviewer: ReviewerMode::AiWithGmFallback,
+                        ai_rubric: Some("Approve if a teammate is visible next to a public outdoor clock showing roughly {{current_time}}.".to_string()),
+                        checks: Vec::new(),
+                        min_checks_pass: None,
+                        choice: None,
+                        anti_spoof: true,
+                        approve_threshold: None,
+                        reject_threshold: None,
+                        allow_appeal: true,
+                        share_evidence_with: EvidenceShareMode::None,
+                        gm_notes: None,
+                    },
+                },
+                CheckpointDef {
+                    id: "footbridge".to_string(),
+                    label: "Cross a Footbridge".to_string(),
+                    reward_cash: None,
+                    verify: VerifySpec {
+                        capture: CaptureMode::Video,
+                        camera_facing: CameraFacing::Any,
+                        audio: Some(true),
+                        min_secs: Some(3),
+                        max_secs: Some(10),
+                        require_gps: false,
+                        gps_rule: None,
+                        reviewer: ReviewerMode::AiWithGmFallback,
+                        ai_rubric: Some("Approve if a teammate is visibly walking across a pedestrian footbridge.".to_string()),
+                        checks: Vec::new(),
+                        min_checks_pass: None,
+                        choice: None,
+                        anti_spoof: true,
+                        approve_threshold: None,
+                        reject_threshold: None,
+                        allow_appeal: true,
+                        share_evidence_with: EvidenceShareMode::None,
+                        gm_notes: None,
+                    },
+                },
+            ],
+            targeting: None,
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: Vec::new(),
+            on_play: Vec::new(),
+            on_violation: Vec::new(),
+            on_complete: Vec::new(),
+            on_expire: Vec::new(),
+        },
+        CardDef {
+            id: "treasure-hunt-item".to_string(),
+            kind: CardKind::Challenge,
+            category: "Treasure Hunt".to_string(),
+            channel: None,
+            template: "challenge_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Scavenger Find".to_string(),
+            body: "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!".to_string(),
+            badge: Some("Curse!".to_string()),
+            rarity: 60,
+            can_backfire: true,
+            copies: 2,
+            tags: vec!["scavenger".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: None,
+            vars,
+            verify: Some(VerifySpec {
+                capture: CaptureMode::Photo,
+                camera_facing: CameraFacing::Any,
+                audio: None,
+                min_secs: None,
+                max_secs: None,
+                require_gps: false,
+                gps_rule: None,
+                reviewer: ReviewerMode::AiWithGmFallback,
+                ai_rubric: Some("Approve if the live photo shows a real {{item}} outdoors with a teammate visible.".to_string()),
+                checks: Vec::new(),
+                min_checks_pass: None,
+                choice: None,
+                anti_spoof: true,
+                approve_threshold: None,
+                reject_threshold: None,
+                allow_appeal: true,
+                share_evidence_with: EvidenceShareMode::None,
+                gm_notes: None,
+            }),
+            checkpoints: Vec::new(),
+            targeting: None,
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: Vec::new(),
+            on_play: Vec::new(),
+            on_violation: Vec::new(),
+            on_complete: vec![
+                CardActionSpec::AddCash {
+                    target: None,
+                    delta: 40,
+                    reason: Some("Scavenger Find reward".to_string()),
+                },
+                CardActionSpec::GrantCurseCard {
+                    risk_free: true,
+                    rarity_min: Some(20),
+                    rarity_max: Some(80),
+                },
+            ],
+            on_expire: Vec::new(),
+        },
+        CardDef {
+            id: "social-stranger-compliment".to_string(),
+            kind: CardKind::Challenge,
+            category: "Do I Know You?".to_string(),
+            channel: None,
+            template: "challenge_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Convince a Stranger".to_string(),
+            body: "Get a stranger to write a creative compliment about your team on paper and snap a photo.".to_string(),
+            badge: Some("$70".to_string()),
+            rarity: 40,
+            can_backfire: true,
+            copies: 1,
+            tags: vec!["social".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: Some(CardEconomy {
+                reward_cash: 70,
+                reward_time_secs: 0,
+                cost_cash: None,
+            }),
+            vars: BTreeMap::new(),
+            verify: Some(VerifySpec {
+                capture: CaptureMode::Photo,
+                camera_facing: CameraFacing::Environment,
+                audio: None,
+                min_secs: None,
+                max_secs: None,
+                require_gps: false,
+                gps_rule: None,
+                reviewer: ReviewerMode::GmOnly,
+                ai_rubric: None,
+                checks: Vec::new(),
+                min_checks_pass: None,
+                choice: None,
+                anti_spoof: true,
+                approve_threshold: None,
+                reject_threshold: None,
+                allow_appeal: false,
+                share_evidence_with: EvidenceShareMode::None,
+                gm_notes: Some("GM-only check: make sure the compliment looks genuinely handwritten by a stranger.".to_string()),
+            }),
+            checkpoints: Vec::new(),
+            targeting: None,
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: Vec::new(),
+            on_play: Vec::new(),
+            on_violation: Vec::new(),
+            on_complete: Vec::new(),
+            on_expire: Vec::new(),
+        },
+        CardDef {
+            id: "curse-fragile-box".to_string(),
+            kind: CardKind::Curse,
+            category: "Curse".to_string(),
+            channel: Some("box_movement".to_string()),
+            template: "curse_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Fragile Box".to_string(),
+            body: "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time.".to_string(),
+            badge: Some("R75".to_string()),
+            rarity: 75,
+            can_backfire: false,
+            copies: 2,
+            tags: vec!["hardware".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: None,
+            vars: BTreeMap::new(),
+            verify: None,
+            checkpoints: Vec::new(),
+            targeting: Some(TargetingSpec {
+                target: TargetKind::Hunted,
+                duration_secs: Some(300),
+            }),
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: vec![CardEffectSpec::BoxFragile {
+                warmup_secs: 15,
+                duration_secs: 300,
+                max_accel_mg: 1200,
+                max_gyro_dps: 0,
+            }],
+            on_play: vec![CardActionSpec::PlaceCall {
+                target: TargetKind::Hunted,
+                clip: "alert_tone.wav".to_string(),
+                fallback_sms: Some("CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!".to_string()),
+            }],
+            on_violation: vec![CardActionSpec::AddTimeSecs {
+                target: Some(TargetKind::Hunted),
+                delta: -120,
+                reason: Some("Fragile Box shock violation".to_string()),
+            }],
+            on_complete: Vec::new(),
+            on_expire: Vec::new(),
+        },
+        CardDef {
+            id: "powerup-scrying".to_string(),
+            kind: CardKind::Powerup,
+            category: "Hunter Power-Up".to_string(),
+            channel: Some("task_prompt".to_string()),
+            template: "powerup_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Scrying".to_string(),
+            body: "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you.".to_string(),
+            badge: Some("$65".to_string()),
+            rarity: 55,
+            can_backfire: true,
+            copies: 2,
+            tags: vec!["intel".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: Some(CardEconomy {
+                reward_cash: 0,
+                reward_time_secs: 0,
+                cost_cash: Some(65),
+            }),
+            vars: BTreeMap::new(),
+            verify: Some(VerifySpec {
+                capture: CaptureMode::Photo,
+                camera_facing: CameraFacing::Environment,
+                audio: None,
+                min_secs: None,
+                max_secs: None,
+                require_gps: false,
+                gps_rule: None,
+                reviewer: ReviewerMode::AiWithGmFallback,
+                ai_rubric: Some("Approve if the live photo clearly shows the surrounding area where the photographer is standing.".to_string()),
+                checks: Vec::new(),
+                min_checks_pass: None,
+                choice: None,
+                anti_spoof: true,
+                approve_threshold: None,
+                reject_threshold: None,
+                allow_appeal: true,
+                share_evidence_with: EvidenceShareMode::Caster,
+                gm_notes: None,
+            }),
+            checkpoints: Vec::new(),
+            targeting: Some(TargetingSpec {
+                target: TargetKind::Hunted,
+                duration_secs: Some(180),
+            }),
+            play_inputs: Vec::new(),
+            usage: None,
+            effects: Vec::new(),
+            on_play: vec![CardActionSpec::PlaceCall {
+                target: TargetKind::Hunted,
+                clip: "alert_tone.wav".to_string(),
+                fallback_sms: Some("SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!".to_string()),
+            }],
+            on_violation: Vec::new(),
+            on_complete: Vec::new(),
+            on_expire: vec![CardActionSpec::AddTimeSecs {
+                target: Some(TargetKind::Hunted),
+                delta: -120,
+                reason: Some("Failed to answer Scrying prompt in time".to_string()),
+            }],
+        },
+        CardDef {
+            id: "powerup-projection".to_string(),
+            kind: CardKind::Powerup,
+            category: "Hunted Power-Up".to_string(),
+            channel: None,
+            template: "powerup_default".to_string(),
+            front_image: None,
+            back_image: None,
+            title: "Projection".to_string(),
+            body: "Project a false box signature in a chosen direction and distance for 10 minutes.".to_string(),
+            badge: Some("$80".to_string()),
+            rarity: 65,
+            can_backfire: true,
+            copies: 1,
+            tags: vec!["stealth".to_string()],
+            checkpoint_mode: CheckpointMode::AnyOrder,
+            economy: Some(CardEconomy {
+                reward_cash: 0,
+                reward_time_secs: 0,
+                cost_cash: Some(80),
+            }),
+            vars: BTreeMap::new(),
+            verify: None,
+            checkpoints: Vec::new(),
+            targeting: Some(TargetingSpec {
+                target: TargetKind::SelfTeam,
+                duration_secs: Some(600),
+            }),
+            play_inputs: vec![
+                PlayInputSpec {
+                    key: "bearing_deg".to_string(),
+                    label: "Direction".to_string(),
+                    input_type: PlayInputType::Direction,
+                    min: Some(0.0),
+                    max: Some(359.0),
+                },
+                PlayInputSpec {
+                    key: "distance_m".to_string(),
+                    label: "Offset Distance (m)".to_string(),
+                    input_type: PlayInputType::Distance,
+                    min: Some(100.0),
+                    max: Some(1000.0),
+                },
+            ],
+            usage: None,
+            effects: vec![CardEffectSpec::BoxProjection {
+                duration_secs: 600,
+                bearing_deg: "{{bearing_deg}}".to_string(),
+                distance_m: "{{distance_m}}".to_string(),
+            }],
+            on_play: Vec::new(),
+            on_violation: Vec::new(),
+            on_complete: Vec::new(),
+            on_expire: Vec::new(),
+        },
+    ]
+}
+
+fn write_default_svg_assets(pack_dir: &Path) -> Result<(), String> {
+    let assets = [
+        ("assets/front_challenge.svg", svg_front("#0f172a", "#0284c7", "#38bdf8")),
+        ("assets/back_challenge.svg", svg_back("#0c1929", "#0284c7", "CHALLENGE")),
+        ("assets/front_curse.svg", svg_front("#1c0d14", "#be123c", "#fb7185")),
+        ("assets/back_curse.svg", svg_back("#1a0910", "#e11d48", "CURSE")),
+        ("assets/front_powerup.svg", svg_front("#17132a", "#d97706", "#fbbf24")),
+        ("assets/back_powerup.svg", svg_back("#131024", "#f59e0b", "POWER-UP")),
+    ];
+    for (rel, content) in assets {
+        fs::write(pack_dir.join(rel), content)
+            .map_err(|e| format!("Write starter asset '{rel}' failed: {e}"))?;
+    }
+    Ok(())
+}
+
+fn svg_front(bg: &str, border: &str, accent: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="{bg}"/>
+      <stop offset="100%" stop-color="#020617"/>
+    </linearGradient>
+  </defs>
+  <rect width="500" height="700" rx="28" fill="url(#bg)"/>
+  <rect x="14" y="14" width="472" height="672" rx="20" fill="none" stroke="{border}" stroke-width="4" stroke-opacity="0.75"/>
+  <rect x="28" y="28" width="444" height="644" rx="14" fill="none" stroke="{accent}" stroke-width="1.5" stroke-opacity="0.3"/>
+  <line x1="50" y1="192" x2="450" y2="192" stroke="{accent}" stroke-width="2" stroke-opacity="0.35"/>
+  <rect x="38" y="206" width="424" height="350" rx="14" fill="#020617" fill-opacity="0.45" stroke="{border}" stroke-width="1" stroke-opacity="0.25"/>
+</svg>
+"##
+    )
+}
+
+fn svg_back(bg: &str, accent: &str, label: &str) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
+  <rect width="500" height="700" rx="28" fill="{bg}"/>
+  <rect x="18" y="18" width="464" height="664" rx="20" fill="none" stroke="{accent}" stroke-width="4" stroke-opacity="0.8"/>
+  <rect x="36" y="36" width="428" height="628" rx="14" fill="none" stroke="{accent}" stroke-width="1.5" stroke-dasharray="10 8" stroke-opacity="0.45"/>
+  <circle cx="250" cy="315" r="92" fill="none" stroke="{accent}" stroke-width="3" stroke-opacity="0.5"/>
+  <circle cx="250" cy="315" r="64" fill="none" stroke="{accent}" stroke-width="1.5" stroke-opacity="0.35"/>
+  <text x="250" y="326" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="28" font-weight="800" letter-spacing="4">GPS TAG</text>
+  <text x="250" y="458" text-anchor="middle" fill="{accent}" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="6">{label}</text>
+</svg>
+"##
+    )
+}
+
+async fn is_valid_admin_cookie(state: &AppState, jar: &CookieJar) -> bool {
+    let Some(token) = jar.get(cookies::ADMIN_COOKIE).map(|c| c.value()) else {
+        return false;
+    };
+    sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(
+            SELECT 1 FROM auth_sessions
+            WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?
+        )",
+    )
+    .bind(token)
+    .bind(cookies::SESSION_MAX_AGE_SECS)
+    .fetch_one(&state.pool)
+    .await
+    .unwrap_or(false)
+}
+
+/// `GET /api/packs/{pack_id}/assets/{*rel_path}` — serve pack artwork/fonts safely.
+pub async fn asset_handler(
+    State(state): State<AppState>,
+    AxumPath((pack_id, rel_path)): AxumPath<(String, String)>,
+) -> Response {
+    let Ok(clean_rel) = sanitize_asset_rel_path(&rel_path, false) else {
+        return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
+    };
+    let Some(content_type) = asset_content_type(&clean_rel) else {
+        return (StatusCode::BAD_REQUEST, "Unsupported asset type").into_response();
+    };
+    let path = match resolve_asset_disk_path(&state.server_config.packs_dir, &pack_id, &clean_rel) {
+        Ok(p) => p,
+        Err(err) => return (StatusCode::NOT_FOUND, err).into_response(),
+    };
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => return (StatusCode::NOT_FOUND, "Asset not found").into_response(),
+    };
+
+    let mut resp = (StatusCode::OK, bytes).into_response();
+    let headers = resp.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("public, max-age=3600"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    if content_type == "image/svg+xml" {
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"),
+        );
+    }
+    resp
+}
+
+/// `GET /api/packs/{pack_id}/export` — Admin-only `.zip` export of a card pack.
+pub async fn export_zip_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    AxumPath(pack_id): AxumPath<String>,
+) -> Response {
+    if !is_valid_admin_cookie(&state, &jar).await {
+        return (StatusCode::UNAUTHORIZED, "Admin authorization required").into_response();
+    }
+    match export_pack_zip(&state.server_config.packs_dir, &pack_id) {
+        Ok(bytes) => {
+            let mut resp = (StatusCode::OK, bytes).into_response();
+            let headers = resp.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/zip"),
+            );
+            if let Ok(cd) =
+                HeaderValue::from_str(&format!("attachment; filename=\"{pack_id}.zip\""))
+            {
+                headers.insert(header::CONTENT_DISPOSITION, cd);
+            }
+            resp
+        }
+        Err(err) => (StatusCode::NOT_FOUND, err).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct ImportQuery {
+    #[serde(default)]
+    pub overwrite: bool,
+}
+
+/// `POST /api/packs/import` — Admin-only multipart `.zip` upload and atomic validated import.
+pub async fn import_zip_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    Query(query): Query<ImportQuery>,
+    mut multipart: Multipart,
+) -> Response {
+    if !is_valid_admin_cookie(&state, &jar).await {
+        return (StatusCode::UNAUTHORIZED, "Admin authorization required").into_response();
+    }
+
+    let mut zip_bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") || zip_bytes.is_none() {
+            match field.bytes().await {
+                Ok(b) if b.len() <= MAX_ZIP_BYTES => {
+                    zip_bytes = Some(b.to_vec());
+                    break;
+                }
+                Ok(_) => {
+                    return (StatusCode::PAYLOAD_TOO_LARGE, "Pack zip exceeds 25 MiB limit")
+                        .into_response();
+                }
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("Upload read failed: {e}"))
+                        .into_response();
+                }
+            }
+        }
+    }
+
+    let Some(bytes) = zip_bytes else {
+        return (StatusCode::BAD_REQUEST, "Missing zip file field").into_response();
+    };
+
+    match import_pack_zip(&state.server_config.packs_dir, &bytes, query.overwrite) {
+        Ok(pack) => (StatusCode::OK, Json(pack)).into_response(),
+        Err(err) => (StatusCode::BAD_REQUEST, err).into_response(),
+    }
+}
+
+#[derive(Deserialize, Default)]
+pub struct UploadAssetQuery {
+    #[serde(default)]
+    pub subdir: Option<String>,
+}
+
+/// `POST /api/packs/{pack_id}/assets` — Admin-only multipart image/font asset upload.
+/// Saves the uploaded file under `<packs_dir>/<pack_id>/assets/[subdir/]<filename>` and
+/// returns the refreshed `LoadedPack` JSON.
+pub async fn upload_asset_handler(
+    State(state): State<AppState>,
+    jar: CookieJar,
+    AxumPath(pack_id): AxumPath<String>,
+    Query(query): Query<UploadAssetQuery>,
+    mut multipart: Multipart,
+) -> Response {
+    if !is_valid_admin_cookie(&state, &jar).await {
+        return (StatusCode::UNAUTHORIZED, "Admin authorization required").into_response();
+    }
+
+    let subdir = query
+        .subdir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let mut uploaded: Option<(String, Vec<u8>)> = None;
+    while let Ok(Some(field)) = multipart.next_field().await {
+        if field.name() == Some("file") || uploaded.is_none() {
+            let fname = field
+                .file_name()
+                .map(str::to_string)
+                .unwrap_or_default();
+            match field.bytes().await {
+                Ok(b) if b.len() <= MAX_ASSET_BYTES => {
+                    uploaded = Some((fname, b.to_vec()));
+                    break;
+                }
+                Ok(_) => {
+                    return (
+                        StatusCode::PAYLOAD_TOO_LARGE,
+                        "Asset exceeds 8 MiB limit",
+                    )
+                        .into_response();
+                }
+                Err(e) => {
+                    return (StatusCode::BAD_REQUEST, format!("Upload read failed: {e}"))
+                        .into_response();
+                }
+            }
+        }
+    }
+
+    let Some((raw_name, bytes)) = uploaded else {
+        return (StatusCode::BAD_REQUEST, "Missing asset file field").into_response();
+    };
+    // Strip any client-side directory prefix and replace spaces with underscores for ergonomic uploads.
+    let base_name = raw_name
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .replace(' ', "_");
+    if base_name.is_empty() {
+        return (StatusCode::BAD_REQUEST, "Uploaded file has no filename").into_response();
+    }
+    let rel = match subdir {
+        Some(sub) => format!("assets/{sub}/{base_name}"),
+        None => format!("assets/{base_name}"),
+    };
+
+    if let Err(err) = save_pack_asset(&state.server_config.packs_dir, &pack_id, &rel, &bytes) {
+        return (StatusCode::BAD_REQUEST, err).into_response();
+    }
+    match load_pack(&state.server_config.packs_dir, &pack_id) {
+        Ok(pack) => (StatusCode::OK, Json(pack)).into_response(),
+        Err(err) => (StatusCode::INTERNAL_SERVER_ERROR, err).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_packs_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "gps-tag-packs-test-{label}-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn starter_pack_seeds_validates_and_roundtrips_zip() {
+        let dir = temp_packs_dir("starter");
+        let dir_str = dir.to_str().unwrap();
+
+        ensure_starter_pack(dir_str);
+        let list = list_packs(dir_str);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "starter-pack");
+        assert_eq!(list[0].error_count, 0);
+        assert_eq!(list[0].card_count, 7);
+
+        let loaded = load_pack(dir_str, "starter-pack").unwrap();
+        assert!(loaded.validation.is_valid(), "{:?}", loaded.validation.errors);
+        assert_eq!(loaded.manifest.effective_channels().len(), 3);
+
+        // Export to .zip and import into a second clean directory
+        let zip_bytes = export_pack_zip(dir_str, "starter-pack").unwrap();
+        let dir2 = temp_packs_dir("import");
+        let dir2_str = dir2.to_str().unwrap();
+        let imported = import_pack_zip(dir2_str, &zip_bytes, false).unwrap();
+        assert_eq!(imported.manifest.pack.id, "starter-pack");
+        assert_eq!(imported.cards.len(), 7);
+        assert!(imported.validation.is_valid());
+
+        // Second import without overwrite must fail cleanly
+        assert!(import_pack_zip(dir2_str, &zip_bytes, false).is_err());
+        // With overwrite = true must succeed
+        assert!(import_pack_zip(dir2_str, &zip_bytes, true).is_ok());
+
+        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(dir2);
+    }
+
+    #[test]
+    fn validator_catches_broken_refs_and_sanitization_blocks_traversal() {
+        assert!(sanitize_asset_rel_path("../secret.png", false).is_err());
+        assert!(sanitize_asset_rel_path("assets/../../etc/passwd", true).is_err());
+        assert!(sanitize_asset_rel_path("assets/bad.exe", true).is_err());
+        assert_eq!(
+            sanitize_asset_rel_path("fonts/Cinzel.woff2", false).unwrap(),
+            "assets/fonts/Cinzel.woff2"
+        );
+
+        let mut manifest = PackManifest {
+            schema_version: PACK_SCHEMA_VERSION,
+            pack: PackMeta {
+                id: "broken-pack".to_string(),
+                name: "Broken".to_string(),
+                version: "1.0.0".to_string(),
+                author: String::new(),
+                description: String::new(),
+                enabled_by_default: false,
+            },
+            fonts: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            templates: default_starter_templates(),
+        };
+        manifest.templates.get_mut("challenge_default").unwrap().front_image =
+            "assets/does_not_exist.png".to_string();
+
+        let mut cards = default_starter_cards();
+        // Break one card's AI rubric/checks + rarity
+        cards[0].rarity = 0;
+        cards[0].verify.as_mut().unwrap().ai_rubric = None;
+        cards[0].verify.as_mut().unwrap().checks.clear();
+
+        let report = validate_pack(&manifest, &cards, &BTreeSet::new());
+        assert!(!report.is_valid());
+        assert!(report.errors.iter().any(|e| e.contains("missing front_image")));
+        assert!(report.errors.iter().any(|e| e.contains("rarity 0")));
+        assert!(report.errors.iter().any(|e| e.contains("requires a non-empty ai_rubric")));
+
+        // Verify choice-based verification TOML round-trips cleanly
+        let choice_toml = r#"
+[[cards]]
+id = "transit-tier"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_default"
+title = "Public Transit Tier"
+body = "Snap a live photo with a tram ($40), train ($60), or ferry ($100)."
+rarity = 45
+
+[cards.verify]
+capture = "photo"
+reviewer = "ai_with_gm_fallback"
+
+[cards.verify.choice]
+prompt = "Which type of real public transport is clearly visible with a teammate?"
+confidence_threshold = 0.80
+
+[[cards.verify.choice.options]]
+id = "ferry"
+label = "Ferry ($100)"
+criteria = "A real ferry or passenger boat is clearly visible with a teammate."
+on_choose = [{ type = "add_cash", delta = 100 }]
+
+[[cards.verify.choice.options]]
+id = "tram"
+label = "Tram ($40)"
+criteria = "A real streetcar or tram is clearly visible with a teammate."
+on_choose = [{ type = "add_cash", delta = 40 }]
+
+[[cards.verify.choice.options]]
+id = "none"
+label = "Reject"
+criteria = "No real public transport or no teammate is visible."
+reject = true
+"#;
+        let parsed: CardsFile = toml::from_str(choice_toml).unwrap();
+        let choice_card = &parsed.cards[0];
+        let choice = choice_card.verify.as_ref().unwrap().choice.as_ref().unwrap();
+        assert_eq!(choice.options.len(), 3);
+        assert!(choice.options[2].reject);
+
+        let valid_manifest = PackManifest {
+            schema_version: PACK_SCHEMA_VERSION,
+            pack: PackMeta {
+                id: "choice-pack".to_string(),
+                name: "Choice Pack".to_string(),
+                version: "1.0.0".to_string(),
+                author: String::new(),
+                description: String::new(),
+                enabled_by_default: true,
+            },
+            fonts: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            templates: default_starter_templates(),
+        };
+        let mut assets = BTreeSet::new();
+        for tpl in valid_manifest.templates.values() {
+            assets.insert(tpl.front_image.clone());
+            assets.insert(tpl.back_image.clone());
+        }
+        let choice_report = validate_pack(&valid_manifest, &parsed.cards, &assets);
+        assert!(choice_report.is_valid(), "{:?}", choice_report.errors);
+    }
+}

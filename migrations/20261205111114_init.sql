@@ -13,7 +13,6 @@ CREATE TABLE game_sessions (
     tag_immunity_secs INTEGER NOT NULL DEFAULT 0 CHECK (tag_immunity_secs >= 0),
     photo_tag_freeze_secs INTEGER DEFAULT NULL
         CHECK (photo_tag_freeze_secs IS NULL OR photo_tag_freeze_secs > 0),
-    points_per_minute INTEGER NOT NULL DEFAULT 60 CHECK (points_per_minute >= 0),
     starting_cash INTEGER NOT NULL DEFAULT 0 CHECK (starting_cash >= 0),
     created_at INTEGER NOT NULL DEFAULT (unixepoch())  
 );
@@ -115,7 +114,7 @@ CREATE TABLE team_ledger (
     id INTEGER PRIMARY KEY,
     game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
     team_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-    currency TEXT NOT NULL CHECK (currency IN ('cash', 'points')),
+    currency TEXT NOT NULL CHECK (currency IN ('cash', 'time_secs')),
     delta INTEGER NOT NULL,
     reason TEXT NOT NULL,
     source_type TEXT NOT NULL
@@ -149,3 +148,73 @@ CREATE TABLE timed_effects (
 
 CREATE INDEX idx_timed_effects_game_status ON timed_effects(game_id, status);
 CREATE INDEX idx_timed_effects_target ON timed_effects(game_id, target_team_id, status);
+
+-- Per-game Card Pack selection & Setup-phase Curse Channel overrides
+CREATE TABLE game_enabled_packs (
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    pack_id TEXT NOT NULL,
+    PRIMARY KEY (game_id, pack_id)
+);
+
+CREATE TABLE game_channel_overrides (
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    channel_key TEXT NOT NULL,
+    applies_to TEXT NOT NULL CHECK (applies_to IN ('hunted', 'all', 'none')),
+    max_active INTEGER NOT NULL CHECK (max_active >= 0),
+    cooldown_secs INTEGER NOT NULL CHECK (cooldown_secs >= 0),
+    merge_into TEXT DEFAULT NULL CHECK (merge_into IS NULL OR merge_into != channel_key),
+    PRIMARY KEY (game_id, channel_key)
+);
+
+-- Immutable start-of-game Card Pack snapshots (populated atomically on Setup -> Running)
+CREATE TABLE game_curse_channels (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    channel_key TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    icon TEXT,
+    color TEXT NOT NULL,
+    applies_to TEXT NOT NULL CHECK (applies_to IN ('hunted', 'all', 'none')),
+    max_active INTEGER NOT NULL CHECK (max_active >= 0),
+    cooldown_secs INTEGER NOT NULL CHECK (cooldown_secs >= 0),
+    UNIQUE (game_id, channel_key)
+);
+
+CREATE TABLE game_card_templates (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    pack_id TEXT NOT NULL,
+    template_key TEXT NOT NULL,
+    layout_json TEXT NOT NULL,
+    fonts_json TEXT NOT NULL DEFAULT '{}',
+    UNIQUE (game_id, pack_id, template_key)
+);
+
+CREATE TABLE game_cards (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    pack_id TEXT NOT NULL,
+    card_key TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('challenge', 'curse', 'powerup')),
+    category TEXT NOT NULL,
+    channel_key TEXT,
+    rarity INTEGER NOT NULL CHECK (rarity BETWEEN 1 AND 100),
+    can_backfire BOOLEAN NOT NULL DEFAULT 1,
+    copies INTEGER NOT NULL DEFAULT 1 CHECK (copies >= 1),
+    template_key TEXT NOT NULL,
+    definition_json TEXT NOT NULL,
+    UNIQUE (game_id, pack_id, card_key)
+);
+
+CREATE INDEX idx_game_cards_game_kind ON game_cards(game_id, kind);
+
+CREATE TABLE game_pack_assets (
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    pack_id TEXT NOT NULL,
+    rel_path TEXT NOT NULL,
+    content_type TEXT NOT NULL,
+    sha256 TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (game_id, pack_id, rel_path)
+);

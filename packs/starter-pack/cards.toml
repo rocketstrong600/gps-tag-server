@@ -1,0 +1,283 @@
+[[cards]]
+id = "tourist-statue-selfie"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_default"
+title = "Strike a Pose"
+body = "Find a public statue and mimic its pose with at least two teammates in frame."
+badge = "$50"
+rarity = 25
+can_backfire = true
+copies = 1
+tags = [
+    "outdoor",
+    "travel",
+]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if the live photo clearly shows at least two real people mimicking the pose of an outdoor public statue."
+anti_spoof = true
+approve_threshold = 0.85
+reject_threshold = 0.85
+allow_appeal = true
+share_evidence_with = "none"
+gm_notes = "Be lenient on exact pose as long as it's clearly a real public statue."
+
+[[cards]]
+id = "treasure-city-triangle"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_default"
+title = "City Triangle"
+body = "Photograph your team at a public clock, a library entrance, and a pedestrian footbridge in any order."
+badge = "$120"
+rarity = 55
+can_backfire = true
+copies = 1
+tags = [
+    "multi",
+    "travel",
+]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 120
+reward_time_secs = 0
+
+[[cards.checkpoints]]
+id = "public-clock"
+label = "Public Clock"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if a teammate is visible next to a public outdoor clock showing roughly {{current_time}}."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints]]
+id = "footbridge"
+label = "Cross a Footbridge"
+
+[cards.checkpoints.verify]
+capture = "video"
+camera_facing = "any"
+audio = true
+min_secs = 3
+max_secs = 10
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if a teammate is visibly walking across a pedestrian footbridge."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards]]
+id = "treasure-hunt-item"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_default"
+title = "Scavenger Find"
+body = "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!"
+badge = "Curse!"
+rarity = 60
+can_backfire = true
+copies = 2
+tags = ["scavenger"]
+checkpoint_mode = "any_order"
+
+[cards.vars.item]
+pick = [
+    "red postbox",
+    "yellow umbrella",
+    "street-art bird",
+    "wooden bench plaque",
+]
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if the live photo shows a real {{item}} outdoors with a teammate visible."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.on_complete]]
+type = "add_cash"
+delta = 40
+reason = "Scavenger Find reward"
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+rarity_min = 20
+rarity_max = 80
+
+[[cards]]
+id = "social-stranger-compliment"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_default"
+title = "Convince a Stranger"
+body = "Get a stranger to write a creative compliment about your team on paper and snap a photo."
+badge = "$70"
+rarity = 40
+can_backfire = true
+copies = 1
+tags = ["social"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 70
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "environment"
+require_gps = false
+reviewer = "gm_only"
+anti_spoof = true
+allow_appeal = false
+share_evidence_with = "none"
+gm_notes = "GM-only check: make sure the compliment looks genuinely handwritten by a stranger."
+
+[[cards]]
+id = "curse-fragile-box"
+kind = "curse"
+category = "Curse"
+channel = "box_movement"
+template = "curse_default"
+title = "Fragile Box"
+body = "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time."
+badge = "R75"
+rarity = 75
+can_backfire = false
+copies = 2
+tags = ["hardware"]
+checkpoint_mode = "any_order"
+
+[cards.targeting]
+target = "hunted"
+duration_secs = 300
+
+[[cards.effects]]
+type = "box_fragile"
+warmup_secs = 15
+duration_secs = 300
+max_accel_mg = 1200
+max_gyro_dps = 0
+
+[[cards.on_play]]
+type = "place_call"
+target = "hunted"
+clip = "alert_tone.wav"
+fallback_sms = "CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!"
+
+[[cards.on_violation]]
+type = "add_time_secs"
+target = "hunted"
+delta = -120
+reason = "Fragile Box shock violation"
+
+[[cards]]
+id = "powerup-scrying"
+kind = "powerup"
+category = "Hunter Power-Up"
+channel = "task_prompt"
+template = "powerup_default"
+title = "Scrying"
+body = "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you."
+badge = "$65"
+rarity = 55
+can_backfire = true
+copies = 2
+tags = ["intel"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 65
+
+[cards.verify]
+capture = "photo"
+camera_facing = "environment"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if the live photo clearly shows the surrounding area where the photographer is standing."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "caster"
+
+[cards.targeting]
+target = "hunted"
+duration_secs = 180
+
+[[cards.on_play]]
+type = "place_call"
+target = "hunted"
+clip = "alert_tone.wav"
+fallback_sms = "SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!"
+
+[[cards.on_expire]]
+type = "add_time_secs"
+target = "hunted"
+delta = -120
+reason = "Failed to answer Scrying prompt in time"
+
+[[cards]]
+id = "powerup-projection"
+kind = "powerup"
+category = "Hunted Power-Up"
+template = "powerup_default"
+title = "Projection"
+body = "Project a false box signature in a chosen direction and distance for 10 minutes."
+badge = "$80"
+rarity = 65
+can_backfire = true
+copies = 1
+tags = ["stealth"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 80
+
+[cards.targeting]
+target = "self"
+duration_secs = 600
+
+[[cards.play_inputs]]
+key = "bearing_deg"
+label = "Direction"
+type = "direction"
+min = 0.0
+max = 359.0
+
+[[cards.play_inputs]]
+key = "distance_m"
+label = "Offset Distance (m)"
+type = "distance"
+min = 100.0
+max = 1000.0
+
+[[cards.effects]]
+type = "box_projection"
+duration_secs = 600
+bearing_deg = "{{bearing_deg}}"
+distance_m = "{{distance_m}}"

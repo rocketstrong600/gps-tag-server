@@ -124,7 +124,7 @@ pub fn ScoreboardUI(
                     <p class="eyebrow">"Hold & Economy Ledger"</p>
                     <h3 class="mt-0.5 section-title">"Scoreboard"</h3>
                 </div>
-                <span class="meta-text">"Points · Hold Time"</span>
+                <span class="meta-text">"Time Held"</span>
             </div>
 
             {move || match set_hunted.value().get() {
@@ -146,7 +146,6 @@ pub fn ScoreboardUI(
                         Ok(sb) => {
                             let status = sb.status;
                             let snapshot_now = sb.server_now;
-                            let ppm = sb.points_per_minute;
                             let can_handoff = allow_admin_handoff
                                 && matches!(status, GameStatus::Running | GameStatus::Paused);
                             let team_options: Vec<(i64, String)> = sb
@@ -171,7 +170,7 @@ pub fn ScoreboardUI(
                                                     t.team_id,
                                                     t.banked_secs,
                                                     t.holding_since,
-                                                    t.bonus_points,
+                                                    t.bonus_secs,
                                                 )
                                             })
                                             .collect();
@@ -185,21 +184,20 @@ pub fn ScoreboardUI(
                                         // Only notifies when two teams actually swap rank.
                                         let sorted_ids = Memo::new(move |_| {
                                             let now = now_secs.get().max(snapshot_now);
-                                            let mut ranked: Vec<(i64, i64, i64)> = timing
+                                            let mut ranked: Vec<(i64, i64)> = timing
                                                 .iter()
                                                 .map(|&(tid, banked, since, bonus)| {
-                                                    let total_secs = banked
-                                                        + since.map_or(0, |s| (now - s).max(0));
-                                                    let total_pts = (total_secs * ppm) / 60 + bonus;
-                                                    (tid, total_pts, total_secs)
+                                                    let total_secs = (banked
+                                                        + since.map_or(0, |s| (now - s).max(0))
+                                                        + bonus)
+                                                        .max(0);
+                                                    (tid, total_secs)
                                                 })
                                                 .collect();
                                             ranked.sort_by(|a, b| {
-                                                b.1.cmp(&a.1)
-                                                    .then_with(|| b.2.cmp(&a.2))
-                                                    .then_with(|| a.0.cmp(&b.0))
+                                                b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0))
                                             });
-                                            ranked.into_iter().map(|(tid, ..)| tid).collect::<Vec<_>>()
+                                            ranked.into_iter().map(|(tid, _)| tid).collect::<Vec<_>>()
                                         });
 
                                         view! {
@@ -218,13 +216,13 @@ pub fn ScoreboardUI(
                                                             let is_hunted = team.is_hunted;
                                                             let banked = team.banked_secs;
                                                             let holding_since = team.holding_since;
-                                                            let bonus_points = team.bonus_points;
+                                                            let bonus_secs = team.bonus_secs;
                                                             let cash = team.cash;
                                                             let active_curses = team.active_curse_count;
-                                                            let final_pts = (banked * ppm) / 60 + bonus_points;
+                                                            let final_secs = (banked + bonus_secs).max(0);
                                                             let is_winner = status == GameStatus::Completed
                                                                 && sorted_ids.get_untracked().first() == Some(&tid)
-                                                                && (final_pts > 0 || banked > 0);
+                                                                && final_secs > 0;
 
                                                             let row_class = if is_hunted && status != GameStatus::Completed {
                                                                 "list-item border-amber-500/50 bg-amber-500/10"
@@ -241,10 +239,10 @@ pub fn ScoreboardUI(
                                                             } else {
                                                                 format!("{} holds", team.hold_count)
                                                             };
-                                                            let bonus_text = if bonus_points > 0 {
-                                                                format!(" · +{bonus_points} bonus pts")
-                                                            } else if bonus_points < 0 {
-                                                                format!(" · {bonus_points} pts")
+                                                            let bonus_text = if bonus_secs > 0 {
+                                                                format!(" · +{} bonus", format_duration(bonus_secs))
+                                                            } else if bonus_secs < 0 {
+                                                                format!(" · -{} penalty", format_duration(bonus_secs.abs()))
                                                             } else {
                                                                 String::new()
                                                             };
@@ -316,26 +314,14 @@ pub fn ScoreboardUI(
                                                                     </div>
 
                                                                     <div class="flex items-center gap-3 shrink-0">
-                                                                        <div class="text-right">
-                                                                            <div class="timer text-xl">
-                                                                                {move || {
-                                                                                    let now = now_secs.get().max(snapshot_now);
-                                                                                    let live_extra = holding_since
-                                                                                        .map_or(0, |s| (now - s).max(0));
-                                                                                    let total_secs = banked + live_extra;
-                                                                                    let total_pts = (total_secs * ppm) / 60 + bonus_points;
-                                                                                    format!("{total_pts} pts")
-                                                                                }}
-                                                                            </div>
-                                                                            <div class="font-mono text-xs tabular-nums text-slate-400">
-                                                                                {move || {
-                                                                                    let now = now_secs.get().max(snapshot_now);
-                                                                                    let live_extra = holding_since
-                                                                                        .map_or(0, |s| (now - s).max(0));
-                                                                                    format_duration(banked + live_extra)
-                                                                                }}
-                                                                            </div>
-                                                                        </div>
+                                                                        <span class="timer text-xl">
+                                                                            {move || {
+                                                                                let now = now_secs.get().max(snapshot_now);
+                                                                                let live_extra = holding_since
+                                                                                    .map_or(0, |s| (now - s).max(0));
+                                                                                format_duration((banked + live_extra + bonus_secs).max(0))
+                                                                            }}
+                                                                        </span>
 
                                                                         {(can_handoff && !is_hunted).then(|| {
                                                                             view! {
@@ -372,7 +358,7 @@ pub fn ScoreboardUI(
                                         }
                                         view! {
                                             <div class="divider pt-4 space-y-3">
-                                                <p class="field-label">"GM Economy / Points Adjustment"</p>
+                                                <p class="field-label">"GM Cash / Time Adjustment"</p>
                                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-12">
                                                     <select
                                                         class="input sm:col-span-3"
@@ -392,18 +378,18 @@ pub fn ScoreboardUI(
                                                         on:change=move |ev| adj_currency.set(event_target_value(&ev))
                                                     >
                                                         <option value="cash">"Cash ($)"</option>
-                                                        <option value="points">"Points"</option>
+                                                        <option value="time_secs">"Time (sec)"</option>
                                                     </select>
                                                     <input
                                                         type="number"
-                                                        placeholder="+50 or -100"
+                                                        placeholder="+50 or -120"
                                                         class="input font-mono sm:col-span-2"
                                                         prop:value=move || adj_delta.get()
                                                         on:input=move |ev| adj_delta.set(event_target_value(&ev))
                                                     />
                                                     <input
                                                         type="text"
-                                                        placeholder="Reason (e.g. Challenge bonus / penalty)"
+                                                        placeholder="Reason (e.g. Challenge reward / curse penalty)"
                                                         class="input sm:col-span-3"
                                                         prop:value=move || adj_reason.get()
                                                         on:input=move |ev| adj_reason.set(event_target_value(&ev))
@@ -419,8 +405,8 @@ pub fn ScoreboardUI(
                                                             let Ok(delta) = adj_delta.get_untracked().trim().parse::<i64>() else {
                                                                 return;
                                                             };
-                                                            let currency = if adj_currency.get_untracked() == "points" {
-                                                                LedgerCurrency::Points
+                                                            let currency = if adj_currency.get_untracked() == "time_secs" {
+                                                                LedgerCurrency::TimeSecs
                                                             } else {
                                                                 LedgerCurrency::Cash
                                                             };

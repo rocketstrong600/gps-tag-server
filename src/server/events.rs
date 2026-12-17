@@ -1,20 +1,33 @@
-use std::{convert::Infallible, time::Duration};
+use std::{
+    collections::VecDeque,
+    convert::Infallible,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    time::Duration,
+};
 
 use axum::{
     extract::State,
-    response::sse::{Event, KeepAlive, Sse},
+    http::{header, HeaderValue},
+    response::{
+        sse::{Event, KeepAlive, Sse},
+        IntoResponse, Response,
+    },
 };
 use axum_extra::extract::CookieJar;
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, mpsc};
-use tokio_stream::{wrappers::ReceiverStream, Stream};
+use tokio_stream::wrappers::ReceiverStream;
 
 use crate::{
-    models::ServerEvent,
+    models::{DevBusEventRecord, ServerEvent},
     server::{cookies, state::AppState},
 };
 
 const BUS_CAPACITY: usize = 256;
+const RECENT_EVENTS_CAP: usize = 20;
 
 /// Server-side routing target for an event. Never serialized to clients.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,9 +54,17 @@ pub struct BusMessage {
     pub event: ServerEvent,
 }
 
+#[derive(Debug)]
+struct BusTelemetry {
+    emitted_total: AtomicU64,
+    lagged_total: AtomicU64,
+    recent: Mutex<VecDeque<DevBusEventRecord>>,
+}
+
 #[derive(Clone, Debug)]
 pub struct EventBus {
     tx: broadcast::Sender<BusMessage>,
+    telemetry: Arc<BusTelemetry>,
 }
 
 impl Default for EventBus {
@@ -52,10 +73,44 @@ impl Default for EventBus {
     }
 }
 
+fn audience_summary(aud: &EventAudience) -> String {
+    match aud {
+        EventAudience::All => "All".to_string(),
+        EventAudience::Admins => "Admins".to_string(),
+        EventAudience::AdminsAndSpectators => "Admins+Spectators".to_string(),
+        EventAudience::Game(gid) => format!("Game({gid})"),
+        EventAudience::Team { game_id, team_id } => format!("Team({game_id}:{team_id})"),
+        EventAudience::ExceptTeam {
+            game_id,
+            excluded_team_id,
+        } => format!("ExceptTeam({game_id}:!{excluded_team_id})"),
+        EventAudience::Player(pid) => format!("Player({pid})"),
+    }
+}
+
+fn event_summary(ev: &ServerEvent) -> String {
+    match ev {
+        ServerEvent::GameChanged { game_id } => format!("game_changed({game_id:?})"),
+        ServerEvent::RosterChanged { game_id } => format!("roster_changed({game_id})"),
+        ServerEvent::ScoresChanged { game_id } => format!("scores_changed({game_id})"),
+        ServerEvent::EffectsChanged { game_id } => format!("effects_changed({game_id})"),
+        ServerEvent::BoxUpdated { box_id } => format!("box_updated({box_id})"),
+        ServerEvent::DevPing { seq, .. } => format!("dev_ping(#{seq})"),
+        ServerEvent::Resync => "resync".to_string(),
+    }
+}
+
 impl EventBus {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(BUS_CAPACITY);
-        Self { tx }
+        Self {
+            tx,
+            telemetry: Arc::new(BusTelemetry {
+                emitted_total: AtomicU64::new(0),
+                lagged_total: AtomicU64::new(0),
+                recent: Mutex::new(VecDeque::with_capacity(RECENT_EVENTS_CAP)),
+            }),
+        }
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<BusMessage> {
@@ -63,8 +118,42 @@ impl EventBus {
     }
 
     pub fn emit(&self, audience: EventAudience, event: ServerEvent) {
+        let seq = self.telemetry.emitted_total.fetch_add(1, Ordering::Relaxed) + 1;
+        let unix_secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if let Ok(mut buf) = self.telemetry.recent.lock() {
+            if buf.len() >= RECENT_EVENTS_CAP {
+                buf.pop_back();
+            }
+            buf.push_front(DevBusEventRecord {
+                seq,
+                unix_secs,
+                audience: audience_summary(&audience),
+                event_type: event_summary(&event),
+            });
+        }
         // `Err` only means zero active subscribers, which is normal.
         let _ = self.tx.send(BusMessage { audience, event });
+    }
+
+    pub fn record_lagged(&self, skipped: u64) {
+        self.telemetry
+            .lagged_total
+            .fetch_add(skipped.max(1), Ordering::Relaxed);
+    }
+
+    pub fn dev_stats(&self) -> (usize, u64, u64, Vec<DevBusEventRecord>) {
+        let subs = self.tx.receiver_count();
+        let emitted = self.telemetry.emitted_total.load(Ordering::Relaxed);
+        let lagged = self.telemetry.lagged_total.load(Ordering::Relaxed);
+        let recent = self
+            .telemetry
+            .recent
+            .lock()
+            .map(|b| b.iter().cloned().collect())
+            .unwrap_or_default();
+        (subs, emitted, lagged, recent)
     }
 
     pub fn emit_all(&self, event: ServerEvent) {
@@ -209,10 +298,7 @@ async fn matches_audience(
 }
 
 /// Axum handler for `GET /api/events`.
-pub async fn sse_handler(
-    State(state): State<AppState>,
-    jar: CookieJar,
-) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Response {
     let admin_token = jar.get(cookies::ADMIN_COOKIE).map(|c| c.value().to_string());
     let player_token = jar
         .get(cookies::PLAYER_COOKIE)
@@ -222,8 +308,17 @@ pub async fn sse_handler(
         .map(|c| c.value().to_string());
 
     let mut rx = state.events.subscribe();
+    let bus_metrics = state.events.clone();
     let pool = state.pool.clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(32);
+
+    // Flush an immediate handshake comment + 1 s retry interval so HTTP headers and
+    // `EventSource.onopen` fire right away instead of waiting for the first keep-alive.
+    let _ = tx.try_send(Ok(
+        Event::default()
+            .retry(Duration::from_secs(1))
+            .comment("connected"),
+    ));
 
     tokio::spawn(async move {
         loop {
@@ -245,7 +340,10 @@ pub async fn sse_handler(
                             }
                             msg.event
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => ServerEvent::Resync,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            bus_metrics.record_lagged(skipped);
+                            ServerEvent::Resync
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
 
@@ -259,9 +357,18 @@ pub async fn sse_handler(
         }
     });
 
-    Sse::new(ReceiverStream::new(stream_rx)).keep_alive(
+    let sse = Sse::new(ReceiverStream::new(stream_rx)).keep_alive(
         KeepAlive::new()
-            .interval(Duration::from_secs(15))
+            .interval(Duration::from_secs(10))
             .text("keep-alive"),
-    )
+    );
+
+    let mut resp = sse.into_response();
+    let headers = resp.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
+    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    resp
 }

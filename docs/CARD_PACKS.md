@@ -181,21 +181,36 @@ copies   = 1                         # number of copies shuffled into the deck
 tags     = ["outdoor", "travel"]
 
 [cards.economy]
-reward_cash   = 50                   # shorthand cash reward on verified completion
-reward_points = 0
-# cost_cash   = 40                   # fixed cost to buy/play (powerups; curses may instead be bought via the Curse Shop)
+reward_cash      = 50                # shorthand cash reward on verified completion
+reward_time_secs = 0                 # optional bonus score seconds
+# cost_cash      = 40                # fixed cost to buy/play (powerups; curses may instead be bought via the Curse Shop)
 
 [cards.verify]
 capture           = "photo"          # none | photo | video | audio | gps | text
 camera_facing     = "any"            # environment | user | any
 require_gps       = false            # attach player's live browser GPS to submission
 reviewer          = "ai_with_gm_fallback"  # ai_with_gm_fallback | gm_only | auto_gps | honor
-ai_rubric         = "Approve if the live photo clearly shows at least two real people mimicking the pose of an outdoor public statue. Reject if indoors, dark/unrecognizable, or missing the statue."
-anti_spoof        = true             # instruct Decision Model to reject photos of screens/prints
+ai_rubric         = "Outdoor public statue pose challenge."  # standalone rubric OR shared context for [[cards.verify.checks]]
+anti_spoof        = true             # adds an automatic live-camera anti-spoof check
 approve_threshold = 0.85             # optional override of Config.toml default
 reject_threshold  = 0.85             # optional override of Config.toml default
 allow_appeal      = true             # player may escalate an AI rejection to Gamemaster
 gm_notes          = "Be lenient on exact pose as long as it's clearly a real public statue."
+
+# Optional breakdown into atomic Yes/No questions evaluated on the same photo/video.
+# Gives much cleaner confidence calibration + per-question breakdown in the GM review queue.
+[[cards.verify.checks]]
+id       = "two-people"
+question = "Are at least two real people clearly visible in the photo?"
+
+[[cards.verify.checks]]
+id       = "public-statue"
+question = "Is an outdoor public statue clearly visible in frame?"
+
+[[cards.verify.checks]]
+id                = "mimic-pose"
+question          = "Are the people visibly mimicking the statue's pose?"
+approve_threshold = 0.75             # optional per-question leniency override
 ```
 
 ### Example: Hardware-Backed Curse Card (`Fragile Box`)
@@ -208,7 +223,7 @@ category     = "Curse"
 channel      = "box_movement"        # key from [channels.*] (shown to players by its friendly name: "Box Movement")
 template     = "curse_red"
 title        = "Fragile Box"
-body         = "For 5 minutes, any sharp bump to The Box costs the Hunted team 120 points."
+body         = "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time."
 badge        = "R75"
 rarity       = 75                    # high numeric rarity (1..=100) — favored by higher Curse Shop spend
 can_backfire = false                 # box-hardware curse; never applied as a self-curse backfire to a Hunter buyer
@@ -231,7 +246,7 @@ clip         = "fragile_box.wav"
 fallback_sms = "CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!"
 
 [[cards.on_violation]]
-type   = "add_points"
+type   = "add_time_secs"
 target = "hunted"
 delta  = -120
 reason = "Fragile Box shock violation"
@@ -357,7 +372,7 @@ rarity_min    = 20                   # optional rarity bounds for the granted cu
 rarity_max    = 80
 
 # Other supported [[cards.on_complete]] actions:
-#   { type = "add_points", delta = 50 }
+#   { type = "add_time_secs", delta = 60 }
 #   { type = "draw_cards", deck = "challenge", count = 2 }
 ```
 
@@ -396,12 +411,12 @@ share_evidence_with = "caster"       # none | caster | all_hunters
 type         = "place_call"
 target       = "hunted"
 clip         = "scrying_alert.wav"
-fallback_sms = "SCRYING: Submit a live surroundings photo in the app within 3 minutes or lose 100 points!"
+fallback_sms = "SCRYING: Submit a live surroundings photo in the app within 3 minutes or lose 2 minutes of hold time!"
 
 [[cards.on_expire]]                  # fires only if deadline expires without an Approved submission
-type   = "add_points"
+type   = "add_time_secs"
 target = "hunted"
-delta  = -100
+delta  = -120
 reason = "Failed to answer Scrying prompt in time"
 ```
 
@@ -522,7 +537,10 @@ flowchart TD
 | `require_gps` | `bool` (default `false`) | Requires attaching a fresh `navigator.geolocation` fix with the submission. |
 | `gps_rule` | Optional table (`{ lat, lon, radius_m }` or `{ kind = "within_box_m", radius_m }`) | Used when `reviewer = "auto_gps"` (and shown to GM on map). |
 | `reviewer` | `"ai_with_gm_fallback"` \| `"gm_only"` \| `"auto_gps"` \| `"honor"` | Chooses Decision Model vs. **GM-only** (skips AI entirely and routes straight to the Gamemaster review queue) vs. deterministic GPS vs. honor auto-approve. |
-| `ai_rubric` | `string` | Exact grading rubric sent to the Gemini Decision Model alongside the uploaded media (supports `{{var}}` and `{{current_time}}` interpolation; unused when `reviewer = "gm_only"`). |
+| `ai_rubric` | `string?` | Standalone grading rubric, or shared context/preamble sent alongside `[[cards.verify.checks]]` (supports `{{var}}` and `{{current_time}}`; unused when `reviewer = "gm_only"`). |
+| `checks` | `Vec<{ id, question, required?, approve_threshold?, reject_threshold? }>` | Optional list of discrete Yes/No questions evaluated by the Decision Model against the **same** uploaded media/context. Auto-approves only when all required checks pass (or at least `min_checks_pass`), auto-rejects if any required check fails confidently, and escalates to GM with a per-question confidence breakdown if any check is uncertain. |
+| `min_checks_pass` | `u16?` | Optional quorum when using non-required (`required = false`) checks (e.g. pass at least 2 of 3 questions). |
+| `choice` | `Option<{ prompt, options, confidence_threshold? }>` | Optional multi-option Decision Model classifier (e.g. Bronze/Silver/Gold tiers or Tram `$40` / Train `$60` / Ferry `$100` / Reject). Each option defines `{ id, label, criteria, reject?, on_choose? }` — auto-executes the chosen branch's `on_choose` actions when confident, or presents clickable option buttons in the GM review queue when uncertain or `gm_only`. Can be combined with `checks` (e.g. baseline checks + tier choice). |
 | `anti_spoof` | `bool` (default `true` for photo/video) | Appends anti-spoof instructions (reject photos of phone/laptop screens, printed photos, or obscured frames). |
 | `approve_threshold` | `f32?` (`0.0..=1.0`) | Confidence threshold for automatic approval (defaults to `Config.toml`'s `ai_approve_threshold`, e.g. `0.85`). |
 | `reject_threshold` | `f32?` (`0.0..=1.0`) | Confidence threshold for automatic rejection (defaults to `Config.toml`'s `ai_reject_threshold`, e.g. `0.85`). |
@@ -597,7 +615,7 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
   - Different channels are completely independent — Hunters can still pull off high-impact cross-channel combos against the Hunted (e.g. a **Box Movement** curse + a **Photo & Task** curse at the same time).
   - Within the same channel on a protected target, once `max_active` is reached, that channel is occupied until the curse finishes and then enters its **per-channel cooldown** (`cooldown_secs`, tracked as a pause-aware `timed_effects` entry so game pauses freeze cooldowns too).
   - When The Box changes hands on a tag, active `box_movement` curses (and their channel cooldown) reset cleanly for the new Hunted team.
-  - **Per-Game Tuning:** On Game Setup (before snapshotting), the Gamemaster can override each channel's `applies_to` (`"hunted"` / `"all"` / `"none"`), `max_active`, and `cooldown_secs` to suit the group size (e.g. shorter cooldowns or `"none"` for a small 2–3 team game, stricter protection for a large game).
+  - **Per-Game Tuning & Cross-Pack Merging:** On Game Setup (before snapshotting), the Gamemaster can override each channel's `applies_to` (`"hunted"` / `"all"` / `"none"`), `max_active`, and `cooldown_secs` to suit the group size, and optionally set **`merge_into`** to combine two differently named channels from separate packs into one canonical channel at snapshot time (rewriting matching cards' `channel` cleanly with cycle detection).
 
 - **Clear Player UI Requirements:**
   - **On Curse Cards in Hand:** Always display the card's user-friendly channel chip (`color` + `icon` + `name`, e.g., `Box Movement`) so players immediately see which cards share a channel vs. combo together.
@@ -616,7 +634,7 @@ Most cards (all standard challenges, cash/point rewards, curses like *Fragile Bo
 
 For truly bespoke mechanics that cannot be expressed cleanly in TOML:
 - **Hardware / Sensor Curses:** Custom sensor logic runs on The Box inside `crates/box-logic` (`box_logic.wasm`) using our existing `wasmi 2.0.6` + `postcard` ABI ([BOX_WASM_ABI.md](BOX_WASM_ABI.md)).
-- **Future Server-Side Pack WASM:** Because cards trigger typed `Action` primitives (`add_cash`, `add_points`, `start_box_curse`, `apply_timed_effect`, `enqueue_sms`, `enqueue_call`, `draw_card`, `grant_curse_card`), a pack can later optionally include `custom_wasm = "pack_logic.wasm"` using the exact same `wasmi 2.0.6` + `postcard` `handle(CardEvent) -> Vec<ServerAction>` sandbox without changing the card pack format.
+- **Future Server-Side Pack WASM:** Because cards trigger typed `Action` primitives (`add_cash`, `add_time_secs`, `start_box_curse`, `apply_timed_effect`, `enqueue_sms`, `enqueue_call`, `draw_card`, `grant_curse_card`), a pack can later optionally include `custom_wasm = "pack_logic.wasm"` using the exact same `wasmi 2.0.6` + `postcard` `handle(CardEvent) -> Vec<ServerAction>` sandbox without changing the card pack format.
 
 ---
 

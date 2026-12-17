@@ -6,8 +6,9 @@ use leptos_router::{
 };
 
 use crate::ui::{
-    admin::{game::AdminGamePage, AdminHome},
+    admin::{game::AdminGamePage, packs::AdminPacksPage, AdminHome},
     claim::ClaimPage,
+    dev_bar::DevDiagnosticsBar,
     events::provide_live_events,
     player::HomePage,
     spectator::SpectatorPage,
@@ -48,9 +49,11 @@ pub fn App() -> impl IntoView {
                     <Route path=path!("/spectate") view=SpectatorPage ssr=SsrMode::Async />
                     <Route path=path!("/spectate/:code") view=SpectatorPage ssr=SsrMode::Async />
                     <Route path=path!("/admin") view=AdminHome ssr=SsrMode::Async />
+                    <Route path=path!("/admin/packs") view=AdminPacksPage ssr=SsrMode::Async />
                     <Route path=path!("/admin/game/:id") view=AdminGamePage ssr=SsrMode::Async />
                 </Routes>
             </main>
+            <DevDiagnosticsBar />
         </Router>
     }
 }

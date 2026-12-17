@@ -15,7 +15,10 @@ use crate::{
     },
     models::{AdminGameState, GameStatus},
     ui::{
-        admin::{teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard},
+        admin::{
+            game_packs::AdminGamePacksPanel, teams::AdminTeamAllocationUI, AdminHeader,
+            AdminLoginCard,
+        },
         events::use_live_events,
         game_log::GameLogUI,
         scoreboard::ScoreboardUI,
@@ -133,10 +136,11 @@ pub fn AdminGamePage() -> impl IntoView {
                                     .photo_tag_freeze_secs
                                     .map(|s| format!(" · {s}s photo-tag freeze"))
                                     .unwrap_or_default();
-                                let econ_str = format!(
-                                    " · {} pts/min · ${} start",
-                                    game.points_per_minute, game.starting_cash
-                                );
+                                let econ_str = if game.starting_cash > 0 {
+                                    format!(" · ${} start", game.starting_cash)
+                                } else {
+                                    String::new()
+                                };
 
                                 view! {
                                     <div class="space-y-6">
@@ -444,6 +448,8 @@ pub fn AdminGamePage() -> impl IntoView {
                                                 />
                                             }
                                         })}
+
+                                        <AdminGamePacksPanel game_id=id status=status />
 
                                         <AdminTeamAllocationUI
                                             game_id=id

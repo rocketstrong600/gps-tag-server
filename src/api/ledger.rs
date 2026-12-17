@@ -176,14 +176,14 @@ pub async fn get_scoreboard(
     .await?;
 
     let mut cash_by_team: HashMap<i64, i64> = HashMap::new();
-    let mut points_by_team: HashMap<i64, i64> = HashMap::new();
+    let mut bonus_secs_by_team: HashMap<i64, i64> = HashMap::new();
     for (tid, currency, sum) in ledger_totals {
         match currency {
             LedgerCurrency::Cash => {
                 cash_by_team.insert(tid, sum);
             }
-            LedgerCurrency::Points => {
-                points_by_team.insert(tid, sum);
+            LedgerCurrency::TimeSecs => {
+                bonus_secs_by_team.insert(tid, sum);
             }
         }
     }
@@ -199,7 +199,6 @@ pub async fn get_scoreboard(
     .await?;
     let curse_count_by_team: HashMap<i64, i64> = active_curses.into_iter().collect();
 
-    let ppm = game.points_per_minute;
     let mut team_scores: Vec<TeamScore> = teams
         .into_iter()
         .map(|team| {
@@ -217,7 +216,7 @@ pub async fn get_scoreboard(
                 }
             }
 
-            let bonus_points = *points_by_team.get(&team.id).unwrap_or(&0);
+            let bonus_secs = *bonus_secs_by_team.get(&team.id).unwrap_or(&0);
             let cash = if can_see_all_cash || viewer_team_id == Some(team.id) {
                 Some(*cash_by_team.get(&team.id).unwrap_or(&0))
             } else {
@@ -230,7 +229,7 @@ pub async fn get_scoreboard(
                 team_name: team.team_name,
                 banked_secs,
                 holding_since,
-                bonus_points,
+                bonus_secs,
                 cash,
                 active_curse_count,
                 is_hunted: game.hunted_team_id == Some(team.id),
@@ -239,15 +238,14 @@ pub async fn get_scoreboard(
         })
         .collect();
 
-    // Sort highest effective points first (tie-break by hold seconds, then team_id).
+    // Sort highest effective time score first (tie-break by team_id).
     team_scores.sort_by(|a, b| {
-        let a_secs = a.banked_secs + a.holding_since.map_or(0, |s| (now - s).max(0));
-        let b_secs = b.banked_secs + b.holding_since.map_or(0, |s| (now - s).max(0));
-        let a_pts = (a_secs * ppm) / 60 + a.bonus_points;
-        let b_pts = (b_secs * ppm) / 60 + b.bonus_points;
-        b_pts
-            .cmp(&a_pts)
-            .then_with(|| b_secs.cmp(&a_secs))
+        let a_total =
+            (a.banked_secs + a.holding_since.map_or(0, |s| (now - s).max(0)) + a.bonus_secs).max(0);
+        let b_total =
+            (b.banked_secs + b.holding_since.map_or(0, |s| (now - s).max(0)) + b.bonus_secs).max(0);
+        b_total
+            .cmp(&a_total)
             .then_with(|| a.team_id.cmp(&b.team_id))
     });
 
@@ -255,7 +253,6 @@ pub async fn get_scoreboard(
         game_id: game.id,
         status: game.status,
         hunted_team_id: game.hunted_team_id,
-        points_per_minute: ppm,
         server_now: now,
         teams: team_scores,
         history,

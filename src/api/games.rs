@@ -8,10 +8,14 @@ use crate::{
         auth::{get_active_player, is_admin, require_admin},
         boxes, db, effects_mgr, events,
         ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx, unix_now},
+        srv_cfg,
         teams::auto_assign_teams_tx,
     },
     models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
-    server::effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
+    server::{
+        effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
+        pack_snapshot::{seed_default_enabled_packs_tx, snapshot_game_packs_tx},
+    },
 };
 
 #[cfg(feature = "ssr")]
@@ -56,28 +60,28 @@ pub async fn create_game(
     max_teams_rule: Option<i64>,
     tag_immunity_secs: Option<i64>,
     photo_tag_freeze_secs: Option<i64>,
-    points_per_minute: Option<i64>,
     starting_cash: Option<i64>,
 ) -> Result<GameSession, ServerFnError> {
     require_admin().await?;
     let pool = db()?;
+    let cfg = srv_cfg()?;
     let spectator_code = generate_spectator_code();
     let claim_code = generate_claim_code();
     let immunity = tag_immunity_secs.unwrap_or(0).max(0);
     let photo_freeze = photo_tag_freeze_secs.filter(|&s| s > 0);
-    let ppm = points_per_minute.unwrap_or(60).max(0);
     let cash = starting_cash.unwrap_or(0).max(0);
 
+    let mut tx = pool.begin().await?;
     let game = sqlx::query_as::<_, GameSession>(
         "INSERT INTO game_sessions (
              game_name, team_alloc_rule, max_teams_rule,
              spectator_code, claim_code, tag_immunity_secs, photo_tag_freeze_secs,
-             points_per_minute, starting_cash
+             starting_cash
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                    hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                   points_per_minute, starting_cash",
+                   starting_cash",
     )
     .bind(&game_name)
     .bind(team_alloc_rule)
@@ -86,10 +90,13 @@ pub async fn create_game(
     .bind(&claim_code)
     .bind(immunity)
     .bind(photo_freeze)
-    .bind(ppm)
     .bind(cash)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
+
+    seed_default_enabled_packs_tx(&mut tx, game.id, &cfg.packs_dir).await?;
+    tx.commit().await?;
+
     events()?.emit_admins(ServerEvent::GameChanged {
         game_id: Some(game.id),
     });
@@ -104,7 +111,7 @@ pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
     let game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          WHERE id = ?
          LIMIT 1",
@@ -125,7 +132,7 @@ pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
     let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          ORDER BY created_at DESC",
     )
@@ -290,6 +297,7 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
     }
 
     let pool = db()?;
+    let cfg = srv_cfg()?;
     let now = unix_now();
     let mut tx = pool.begin().await?;
 
@@ -315,6 +323,12 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
             "Game could not be started (must be active and in setup)",
         ));
     }
+
+    // Freeze enabled packs, per-game curse channel overrides, templates, cards, and assets into SQLite.
+    snapshot_game_packs_tx(&mut tx, game.id, &cfg.packs_dir)
+        .await
+        .map_err(ServerFnError::new)?;
+
     open_hold_tx(
         &mut tx,
         game.id,
@@ -344,7 +358,7 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
     let updated = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          WHERE id = ?
          LIMIT 1",
@@ -390,7 +404,7 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
          WHERE id = ? AND status = 'running'
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                    hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                   points_per_minute, starting_cash",
+                   starting_cash",
     )
     .bind(game.id)
     .fetch_optional(&mut *tx)
@@ -463,7 +477,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     let updated = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          WHERE id = ?
          LIMIT 1",
@@ -507,7 +521,7 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
          WHERE id = ? AND status IN ('running', 'paused')
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                    hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                   points_per_minute, starting_cash",
+                   starting_cash",
     )
     .bind(game.id)
     .fetch_optional(&mut *tx)
@@ -535,7 +549,7 @@ pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
     let active_game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          WHERE is_active = 1
          LIMIT 1",

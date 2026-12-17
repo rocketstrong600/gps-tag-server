@@ -5,6 +5,7 @@ use gps_tag_server::server::{
     effects::EffectsManager,
     events::{self, EventBus},
     mqtt::BoxManager,
+    pack_snapshot, packs,
     state::AppState,
 };
 use std::time::Duration;
@@ -15,7 +16,10 @@ use sqlx::sqlite::{
 
 #[tokio::main]
 async fn main() {
-    use axum::{routing::get, Router};
+    use axum::{
+        routing::{get, post},
+        Router,
+    };
     use gps_tag_server::app::*;
     use leptos::logging::log;
     use leptos::prelude::*;
@@ -37,6 +41,7 @@ async fn main() {
         eprintln!("WARNING: Running in dev_mode = true (relaxed TLS/HTTPS/credentials) — set dev_mode = false for production");
     }
     audio::ensure_default_audio(&server_config.audio_dir);
+    packs::ensure_starter_pack(&server_config.packs_dir);
 
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
@@ -90,6 +95,17 @@ async fn main() {
         .route("/api/box/logic.sha256", get(box_ota::sha256_handler))
         .route("/api/box/audio", get(audio::manifest_handler))
         .route("/api/box/audio/{name}", get(audio::clip_handler))
+        .route(
+            "/api/packs/{pack_id}/assets",
+            post(packs::upload_asset_handler),
+        )
+        .route("/api/packs/{pack_id}/assets/{*rel_path}", get(packs::asset_handler))
+        .route(
+            "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
+            get(pack_snapshot::snapshot_asset_handler),
+        )
+        .route("/api/packs/{pack_id}/export", get(packs::export_zip_handler))
+        .route("/api/packs/import", post(packs::import_zip_handler))
         .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
         .with_state(app_state); // run our app with hyper
@@ -113,7 +129,7 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .foreign_keys(true); // SQLx already defaults to on; SQLite itself does not
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(4)
+        .max_connections(16)
         .connect_with(options)
         .await?;
     sqlx::migrate!().run(&pool).await?;

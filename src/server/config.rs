@@ -22,6 +22,8 @@ pub struct ServerConfig {
     pub box_base_url: Option<String>,
     /// Directory containing `.wav` voice-call sound pack clips served over `/api/box/audio/{name}`.
     pub audio_dir: String,
+    /// Directory containing self-contained card packs (`<packs_dir>/<pack_id>/{pack.toml, cards.toml, assets/}`).
+    pub packs_dir: String,
     /// Set `true` behind HTTPS so session cookies include `Secure` (forced `true` when `dev_mode = false`).
     pub secure_cookies: bool,
     /// Development-only fallback: print 6-digit confirmation codes to stderr (forced `false` when `dev_mode = false`).
@@ -41,6 +43,7 @@ impl Default for ServerConfig {
             public_base_url: "http://10.42.0.1:3000".to_string(),
             box_base_url: None,
             audio_dir: "audio".to_string(),
+            packs_dir: "packs".to_string(),
             secure_cookies: false,
             dev_log_conf_codes: true,
         }

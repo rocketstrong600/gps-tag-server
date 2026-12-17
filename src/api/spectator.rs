@@ -20,7 +20,7 @@ async fn find_game_by_spectator_code(code: &str) -> Result<Option<GameSession>, 
     let game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                points_per_minute, starting_cash
+                starting_cash
          FROM game_sessions
          WHERE spectator_code = ?
          LIMIT 1",

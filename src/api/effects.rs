@@ -230,11 +230,11 @@ pub async fn get_game_log(
                     format!("-${}", row.delta.abs())
                 }
             }
-            LedgerCurrency::Points => {
+            LedgerCurrency::TimeSecs => {
                 if row.delta >= 0 {
-                    format!("+{} pts", row.delta)
+                    format!("+{}", format_secs_short(row.delta))
                 } else {
-                    format!("-{} pts", row.delta.abs())
+                    format!("-{}", format_secs_short(row.delta.abs()))
                 }
             }
         };

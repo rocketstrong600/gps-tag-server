@@ -1,6 +1,9 @@
 pub mod boxes;
 pub mod comms;
+pub mod dev;
 pub mod game;
+pub mod game_packs;
+pub mod packs;
 pub mod teams;
 
 use leptos::prelude::*;
@@ -13,7 +16,7 @@ use crate::{
     },
     models::{AdminHomeState, GameSession},
     ui::{
-        admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel},
+        admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
         events::use_live_events,
         LiveIndicator,
     },
@@ -31,6 +34,9 @@ pub fn AdminHeader(logout: ServerAction<AdminLogout>) -> impl IntoView {
                 </span>
             </div>
             <div class="flex items-center gap-2 shrink-0">
+                <A href="/admin/packs" attr:class="btn-ghost">
+                    "Card Studio"
+                </A>
                 <LiveIndicator />
                 <ActionForm action=logout>
                     <button type="submit" class="btn-danger-ghost">
@@ -239,18 +245,7 @@ pub fn AdminHome() -> impl IntoView {
                                                     </label>
                                                 </div>
 
-                                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                                                    <label class="field-label">
-                                                        "Points / Minute Held"
-                                                        <input
-                                                            type="number"
-                                                            name="points_per_minute"
-                                                            min="0"
-                                                            value="60"
-                                                            class="input font-mono"
-                                                        />
-                                                    </label>
-
+                                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                                                     <label class="field-label">
                                                         "Starting Cash ($)"
                                                         <input
@@ -261,27 +256,25 @@ pub fn AdminHome() -> impl IntoView {
                                                             class="input font-mono"
                                                         />
                                                     </label>
-                                                </div>
 
-                                                <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                                                     <label class="field-label">
-                                                        "Post-Tag Immunity (sec, optional)"
+                                                        "Post-Tag Immunity (s)"
                                                         <input
                                                             type="number"
                                                             name="tag_immunity_secs"
                                                             min="0"
-                                                            placeholder="0 (disabled)"
+                                                            placeholder="0 (off)"
                                                             class="input font-mono"
                                                         />
                                                     </label>
 
                                                     <label class="field-label">
-                                                        "Photo-Tag Freeze (sec, optional)"
+                                                        "Photo-Tag Freeze (s)"
                                                         <input
                                                             type="number"
                                                             name="photo_tag_freeze_secs"
                                                             min="1"
-                                                            placeholder="Off (leave blank)"
+                                                            placeholder="Off"
                                                             class="input font-mono"
                                                         />
                                                     </label>
@@ -316,6 +309,7 @@ pub fn AdminHome() -> impl IntoView {
                                         <GameListUI games=games />
                                         <AdminBoxPanel />
                                         <AdminCommsPanel />
+                                        <AdminDevDiagnosticsPanel />
                                     </div>
                                 }
                                     .into_any()

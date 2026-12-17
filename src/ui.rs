@@ -1,10 +1,13 @@
 pub mod admin;
+pub mod card_view;
 pub mod claim;
+pub mod dev_bar;
 pub mod events;
 pub mod game_log;
 pub mod player;
 pub mod scoreboard;
 pub mod spectator;
+pub mod swipe_tabs;
 
 use leptos::prelude::*;
 

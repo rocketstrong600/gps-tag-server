@@ -1,9 +1,11 @@
 pub mod auth;
 pub mod boxes;
 pub mod comms;
+pub mod dev;
 pub mod effects;
 pub mod games;
 pub mod ledger;
+pub mod packs;
 pub mod spectator;
 pub mod teams;
 

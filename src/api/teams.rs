@@ -300,7 +300,15 @@ pub async fn admin_assign_player(
     let mut tx = pool.begin().await?;
     assign_player_tx(&mut tx, game_id, player_id, team_id).await?;
     tx.commit().await?;
-    events()?.emit_game(game_id, ServerEvent::RosterChanged { game_id });
+    let bus = events()?;
+    bus.emit_game(game_id, ServerEvent::RosterChanged { game_id });
+    // Also refresh the moved player's own HomePage (so role/team cards update live while Running/Paused).
+    bus.emit_player(
+        player_id,
+        ServerEvent::GameChanged {
+            game_id: Some(game_id),
+        },
+    );
 
     Ok(())
 }

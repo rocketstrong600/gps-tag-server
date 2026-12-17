@@ -1,4 +1,10 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+use crate::card_packs::{
+    CardDef, CardTemplateDef, ChannelScope, CurseChannelDef, PackFontDef, PackSummary,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::Type))]
@@ -33,7 +39,6 @@ pub struct GameSession {
     pub hunted_team_id: Option<i64>,
     pub tag_immunity_secs: i64,
     pub photo_tag_freeze_secs: Option<i64>,
-    pub points_per_minute: i64,
     pub starting_cash: i64,
 }
 
@@ -205,8 +210,8 @@ pub struct TeamScore {
     pub banked_secs: i64,
     /// Unix timestamp (`started_at`) if this team currently has an open hold span.
     pub holding_since: Option<i64>,
-    /// Net bonus/penalty points from `team_ledger` (`currency = 'points'`).
-    pub bonus_points: i64,
+    /// Net bonus/penalty seconds from `team_ledger` (`currency = 'time_secs'`).
+    pub bonus_secs: i64,
     /// Current team cash balance (`None` when hidden from opposing player teams).
     pub cash: Option<i64>,
     /// Count of currently active curses on this team (always visible, anonymised).
@@ -220,7 +225,6 @@ pub struct Scoreboard {
     pub game_id: i64,
     pub status: GameStatus,
     pub hunted_team_id: Option<i64>,
-    pub points_per_minute: i64,
     /// Server Unix epoch seconds when this snapshot was built (for client clock-skew adjustment).
     pub server_now: i64,
     pub teams: Vec<TeamScore>,
@@ -229,11 +233,11 @@ pub struct Scoreboard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
-#[serde(rename_all = "lowercase")]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
+#[serde(rename_all = "snake_case")]
 pub enum LedgerCurrency {
     Cash,
-    Points,
+    TimeSecs,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -359,6 +363,8 @@ pub enum ServerEvent {
     EffectsChanged { game_id: i64 },
     /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).
     BoxUpdated { box_id: String },
+    /// Development-only end-to-end latency ping (`dev_mode = true`).
+    DevPing { seq: u64, sent_at_ms: i64 },
     /// Receiver lagged behind the broadcast buffer — refetch current state.
     Resync,
 }
@@ -405,4 +411,84 @@ pub struct AudioClipInfo {
     pub name: String,
     pub sha256: String,
     pub size_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameChannelConfig {
+    pub channel_key: String,
+    pub name: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub color: String,
+    pub applies_to: ChannelScope,
+    pub max_active: u8,
+    pub cooldown_secs: u32,
+    pub merge_into: Option<String>,
+    pub source_packs: Vec<String>,
+    pub is_overridden: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GamePackSetupState {
+    pub game_id: i64,
+    pub status: GameStatus,
+    pub available_packs: Vec<PackSummary>,
+    pub enabled_pack_ids: Vec<String>,
+    pub channels: Vec<GameChannelConfig>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshottedCardItem {
+    pub id: i64,
+    pub pack_id: String,
+    pub card: CardDef,
+    pub template: CardTemplateDef,
+    pub fonts: BTreeMap<String, PackFontDef>,
+    pub channel: Option<CurseChannelDef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GamePackSnapshot {
+    pub game_id: i64,
+    pub pack_ids: Vec<String>,
+    pub challenge_count: i64,
+    pub curse_count: i64,
+    pub powerup_count: i64,
+    pub channels: Vec<GameChannelConfig>,
+    pub cards: Vec<SnapshottedCardItem>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DevCheckStatus {
+    Pass,
+    Warn,
+    Fail,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevInvariantCheck {
+    pub name: String,
+    pub status: DevCheckStatus,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevBusEventRecord {
+    pub seq: u64,
+    pub unix_secs: i64,
+    pub audience: String,
+    pub event_type: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DevDiagnosticsSnapshot {
+    pub server_now: i64,
+    pub sse_subscribers: usize,
+    pub sse_emitted_total: u64,
+    pub sse_lagged_total: u64,
+    pub db_pool_size: u32,
+    pub db_pool_idle: usize,
+    pub checks: Vec<DevInvariantCheck>,
+    pub recent_bus_events: Vec<DevBusEventRecord>,
 }

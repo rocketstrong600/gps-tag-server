@@ -25,3 +25,6 @@ game.db-shm
 game.db-wal
 uploads/
 audio/
+
+# Code review / audit scratch prompts & reports
+audit/

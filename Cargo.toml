@@ -9,15 +9,33 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 leptos = { version = "0.8.0", features = ["nightly"] }
 leptos_router = { version = "0.8.0", features = ["nightly"] }
-axum = { version = "0.8.0", optional = true, features = ["macros"] }
+axum = { version = "0.8.0", optional = true, features = ["macros", "multipart"] }
 console_error_panic_hook = { version = "0.1", optional = true }
 leptos_axum = { version = "0.8.0", optional = true }
 leptos_meta = { version = "0.8.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"], optional = true }
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = ["EventSource", "MessageEvent", "Window"], optional = true }
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "EventSource",
+    "File",
+    "FileList",
+    "FormData",
+    "Headers",
+    "HtmlDivElement",
+    "HtmlInputElement",
+    "MessageEvent",
+    "RequestInit",
+    "Response",
+    "ScrollBehavior",
+    "ScrollToOptions",
+    "VisibilityState",
+    "Window",
+], optional = true }
 
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
 rumqttd =  { version = "0.20.0", optional = true }
@@ -30,12 +48,14 @@ toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", optional = true }
 argon2 = { version = "0.6.0", optional = true }
 sha2 = { version = "0.10", optional = true }
+zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
 
 [features]
 hydrate = [
     "leptos/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
     "dep:js-sys",
     "dep:web-sys",
 ]
@@ -51,6 +71,7 @@ ssr = [
     "dep:uuid",
     "dep:argon2",
     "dep:sha2",
+    "dep:zip",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",
