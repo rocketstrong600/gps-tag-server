@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use super::controls::{sample_vars, EditorToolbar, FlipButton};
 use leptos::prelude::*;
 
 use crate::{
@@ -166,13 +167,11 @@ pub fn PackCardEditor(
     let cards_sig = RwSignal::new(pack.cards.clone());
     let selected_idx = RwSignal::new(initial_idx);
     let tags_draft = RwSignal::new(initial_tags);
-    let draft_gen = RwSignal::new(0u64);
-    let submitted_gen = RwSignal::new(0u64);
     let search_q = RwSignal::new(String::new());
     let show_back = RwSignal::new(false);
-    let saved_banner = RwSignal::new(Option::<(bool, String)>::None);
+    let json_draft = RwSignal::new(None::<String>);
     let adv_json_err = RwSignal::new(Option::<String>::None);
-    let adv_json_rev = RwSignal::new(0u64);
+    let editing_json = Signal::derive(move || json_draft.with(Option::is_some));
     let show_advanced = RwSignal::new(false);
 
     let save_cards = ServerAction::<StudioSavePackCards>::new();
@@ -192,33 +191,19 @@ pub fn PackCardEditor(
     });
 
     Effect::new(move |_| {
-        dirty.set(cards_sig.get() != initial_cards.get_value() || adv_json_err.get().is_some());
+        dirty.set(
+            editing_json.get()
+                || cards_sig.with(|cards| initial_cards.with_value(|saved| cards != saved)),
+        );
     });
 
     Effect::new(move |_| {
         if let Some(Ok(updated)) = save_cards.value().get() {
             initial_cards.set_value(updated.cards.clone());
             pack_rev.set(updated.revision.clone());
-            // Only overwrite the active draft if the user hasn't typed more edits while saving (R2).
-            let no_newer_edits = draft_gen.get_untracked() == submitted_gen.get_untracked();
-            if no_newer_edits {
-                cards_sig.set(updated.cards.clone());
-                dirty.set(false);
-            }
-            let err_n = updated.validation.errors.len();
-            if err_n == 0 {
-                saved_banner.set(Some((true, "Saved cards.toml cleanly.".to_string())));
-            } else {
-                saved_banner.set(Some((
-                    false,
-                    format!(
-                        "Saved cards.toml with {err_n} validation error(s) — fix them in the banner above before starting a game."
-                    ),
-                )));
-            }
-            if no_newer_edits {
-                on_saved.run(updated);
-            }
+            cards_sig.set(updated.cards.clone());
+            dirty.set(false);
+            on_saved.run(updated);
         }
     });
 
@@ -226,7 +211,6 @@ pub fn PackCardEditor(
         let Some(idx) = selected_idx.get_untracked() else {
             return;
         };
-        draft_gen.update(|g| *g += 1);
         cards_sig.update(|list| {
             if let Some(c) = list.get_mut(idx) {
                 f(c);
@@ -238,143 +222,121 @@ pub fn PackCardEditor(
     let pid_save = pack_id.clone();
     let pid_preview = pack_id;
 
+    let save = Callback::new(move |()| {
+        save_cards.dispatch(StudioSavePackCards {
+            pack_id: pid_save.clone(),
+            cards: cards_sig.get_untracked(),
+            expected_rev: Some(pack_rev.get_untracked()),
+        });
+    });
+
     view! {
-        <div class="space-y-5">
-            {move || match save_cards.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
-            {move || saved_banner.get().map(|(ok, m)| {
-                let cls = if ok { "alert-success" } else { "alert-warning" };
-                view! { <div class=cls>{m}</div> }
-            })}
-
-            <div class="flex flex-wrap items-center justify-between gap-2 card py-4">
-                <div class="flex flex-wrap items-center gap-2">
-                    <button
-                        type="button"
-                        class="btn-secondary py-1.5 text-xs"
-                        on:click=move |_| {
-                            if adv_json_err.get_untracked().is_some() {
-                                return;
-                            }
-                            let default_tpl = manifest
-                                .with_value(|m| m.templates.keys().next().cloned())
-                                .unwrap_or_else(|| "challenge_default".to_string());
-                            let mut next_idx = 0;
-                            draft_gen.update(|g| *g += 1);
-                            cards_sig.update(|list| {
-                                let new_id = next_unique_id("new-card", list.iter().map(|c| c.id.as_str()));
-                                next_idx = list.len();
-                                list.push(new_blank_card(new_id, default_tpl));
-                            });
-                            selected_idx.set(Some(next_idx));
-                        }
-                    >
-                        "+ New Card"
-                    </button>
-                    <button
-                        type="button"
-                        class="btn-ghost py-1.5 text-xs"
-                        on:click=move |_| {
-                            let Some(idx) = selected_idx.get_untracked() else {
-                                return;
-                            };
-                            let mut next_idx = idx;
-                            cards_sig.update(|list| {
-                                if let Some(mut cloned) = list.get(idx).cloned() {
-                                    let base_id = format!("{}-copy", cloned.id);
-                                    let mut candidate = base_id.clone();
-                                    let mut n = 2usize;
-                                    while list.iter().any(|c| c.id == candidate) {
-                                        candidate = format!("{base_id}-{n}");
-                                        n += 1;
-                                    }
-                                    cloned.id = candidate;
-                                    cloned.title = format!("{} (Copy)", cloned.title);
-                                    next_idx = list.len();
-                                    list.push(cloned);
-                                }
-                            });
-                            selected_idx.set(Some(next_idx));
-                        }
-                    >
-                        "Duplicate Selected"
-                    </button>
-                    <button
-                        type="button"
-                        class="btn-danger-ghost py-1.5 text-xs"
-                        on:click=move |_| {
-                            let Some(idx) = selected_idx.get_untracked() else {
-                                return;
-                            };
-                            cards_sig.update(|list| {
-                                if idx < list.len() {
-                                    list.remove(idx);
-                                }
-                            });
-                            let len = cards_sig.get_untracked().len();
-                            selected_idx.set(if len == 0 { None } else { Some(idx.min(len - 1)) });
-                        }
-                    >
-                        "Delete Selected"
-                    </button>
-                </div>
-
+        <fieldset disabled=save_pending class="min-w-0 space-y-5">
+            <EditorToolbar label="Save cards" dirty=dirty pending=save_pending result=save_cards.value()
+                blocked=editing_json save=save preview=true />
+            <Show when=move || editing_json.get()>
+                <p class="alert-warning">"Apply or revert the JSON draft before editing or saving cards."</p>
+            </Show>
+            <fieldset disabled=editing_json class="flex flex-wrap items-center gap-2">
                 <button
                     type="button"
-                    disabled=move || save_pending.get() || adv_json_err.get().is_some()
-                    title=move || {
-                        if adv_json_err.get().is_some() {
-                            "Fix the Advanced JSON syntax error before saving"
-                        } else {
-                            ""
-                        }
-                    }
-                    class="btn-primary w-auto"
+                    class="btn-secondary py-1.5 text-xs"
                     on:click=move |_| {
-                        if adv_json_err.get_untracked().is_some() {
-                            return;
-                        }
-                        saved_banner.set(None);
-                        submitted_gen.set(draft_gen.get_untracked());
-                        save_cards.dispatch(StudioSavePackCards {
-                            pack_id: pid_save.clone(),
-                            cards: cards_sig.get_untracked(),
-                            expected_rev: Some(pack_rev.get_untracked()),
+                        let default_tpl = manifest
+                            .with_value(|m| m.templates.keys().next().cloned())
+                            .unwrap_or_else(|| "challenge_default".to_string());
+                        let mut next_idx = 0;
+                        cards_sig.update(|list| {
+                            let new_id = next_unique_id("new-card", list.iter().map(|c| c.id.as_str()));
+                            next_idx = list.len();
+                            list.push(new_blank_card(new_id, default_tpl));
                         });
+                        selected_idx.set(Some(next_idx));
                     }
                 >
-                    {move || {
-                        if save_pending.get() {
-                            "Saving..."
-                        } else if adv_json_err.get().is_some() {
-                            "Fix JSON Error to Save"
-                        } else {
-                            "Save All Cards (cards.toml)"
-                        }
-                    }}
+                    "+ New card"
                 </button>
-            </div>
+                <button
+                    type="button"
+                    disabled=move || selected_idx.get().is_none()
+                    class="btn-ghost"
+                    on:click=move |_| {
+                        let Some(idx) = selected_idx.get_untracked() else {
+                            return;
+                        };
+                        let mut next_idx = idx;
+                        cards_sig.update(|list| {
+                            if let Some(mut cloned) = list.get(idx).cloned() {
+                                let base_id = format!("{}-copy", cloned.id);
+                                let mut candidate = base_id.clone();
+                                let mut n = 2usize;
+                                while list.iter().any(|c| c.id == candidate) {
+                                    candidate = format!("{base_id}-{n}");
+                                    n += 1;
+                                }
+                                cloned.id = candidate;
+                                cloned.title = format!("{} (Copy)", cloned.title);
+                                next_idx = list.len();
+                                list.push(cloned);
+                            }
+                        });
+                        selected_idx.set(Some(next_idx));
+                    }
+                >
+                    "Duplicate"
+                </button>
+                <button
+                    type="button"
+                    disabled=move || selected_idx.get().is_none()
+                    class="btn-danger-ghost"
+                    on:click=move |_| {
+                        let Some(idx) = selected_idx.get_untracked() else {
+                            return;
+                        };
+                        cards_sig.update(|list| {
+                            if idx < list.len() {
+                                list.remove(idx);
+                            }
+                        });
+                        let len = cards_sig.get_untracked().len();
+                        selected_idx.set(if len == 0 { None } else { Some(idx.min(len - 1)) });
+                    }
+                >
+                    "Remove card"
+                </button>
+            </fieldset>
 
             <div class="grid grid-cols-1 gap-6 lg:grid-cols-12 items-start">
                 // Left: Card list sidebar
-                <aside class="card space-y-3 lg:col-span-3">
-                    <input
-                        type="text"
-                        placeholder="Search cards..."
-                        class="input mt-0 py-1.5 text-xs"
-                        prop:value=move || search_q.get()
-                        on:input=move |ev| search_q.set(event_target_value(&ev))
-                    />
-                    <div class="scroll-list max-h-[650px]">
+                <label class="field-label lg:hidden">
+                    "Selected card"
+                    <select class="input" disabled=editing_json
+                        on:change=move |ev| selected_idx.set(event_target_value(&ev).parse().ok())>
+                        {move || cards_sig.with(|cards| cards.iter().enumerate().map(|(i,c)| {
+                            let title = if c.title.is_empty() { &c.id } else { &c.title };
+                            view! { <option value=i.to_string() selected=move || selected_idx.get() == Some(i)>{title.clone()}</option> }
+                        }).collect_view())}
+                    </select>
+                </label>
+                <aside class="card hidden space-y-3 lg:block lg:col-span-3 lg:sticky lg:top-24">
+                    <label class="field-label">
+                        "Search cards"
+                        <input
+                            type="text"
+                            placeholder="Title, ID or category"
+                            class="input"
+                            prop:value=move || search_q.get()
+                            on:input=move |ev| search_q.set(event_target_value(&ev))
+                        />
+                    </label>
+                    <div class="scroll-list max-h-[60vh]">
                         {move || {
                             let q = search_q.get().trim().to_ascii_lowercase();
                             let list = cards_sig.get();
                             if list.is_empty() {
                                 return view! { <p class="empty-state text-xs">"No cards yet."</p> }.into_any();
                             }
-                            list.into_iter()
+                            let filtered = list.into_iter()
                                 .enumerate()
                                 .filter(|(_, c)| {
                                     q.is_empty()
@@ -382,43 +344,42 @@ pub fn PackCardEditor(
                                         || c.id.to_ascii_lowercase().contains(&q)
                                         || c.category.to_ascii_lowercase().contains(&q)
                                 })
+                                .collect::<Vec<_>>();
+                            if filtered.is_empty() {
+                                return view! { <p class="empty-state">"No matching cards."</p> }.into_any();
+                            }
+                            filtered
+                                .into_iter()
                                 .map(|(idx, c)| {
                                     let kind_badge = match c.kind {
-                                        CardKind::Challenge => ("C", "badge-cyan"),
-                                        CardKind::Curse => ("X", "badge-rose"),
-                                        CardKind::Powerup => ("P", "badge-amber"),
+                                        CardKind::Challenge => ("Challenge", "badge-cyan"),
+                                        CardKind::Curse => ("Curse", "badge-rose"),
+                                        CardKind::Powerup => ("Power-up", "badge-amber"),
                                     };
                                     view! {
-                                        <div
+                                        <button type="button" disabled=editing_json
+                                            aria-pressed=move || (selected_idx.get() == Some(idx)).to_string()
                                             class=move || {
                                                 if selected_idx.get() == Some(idx) {
-                                                    "list-item-selected cursor-pointer py-2 px-3"
+                                                    "panel-row-selected cursor-pointer w-full text-left py-2 px-3"
                                                 } else {
-                                                    "list-item-interactive cursor-pointer py-2 px-3"
+                                                    "panel-row-interactive cursor-pointer w-full text-left py-2 px-3"
                                                 }
                                             }
                                             on:click=move |_| {
-                                                // Don't silently discard a broken Advanced JSON draft on card switch (B3).
-                                                if adv_json_err.get_untracked().is_some() {
-                                                    adv_json_err.set(Some(
-                                                        "Fix or click 'Revert JSON' in the Advanced JSON drawer before switching cards."
-                                                            .to_string(),
-                                                    ));
-                                                    return;
-                                                }
                                                 selected_idx.set(Some(idx));
                                             }
                                         >
-                                            <div class="min-w-0">
-                                                <div class="flex items-center gap-1.5">
+                                            <span class="min-w-0">
+                                                <span class="flex flex-wrap items-center gap-1.5">
                                                     <span class=kind_badge.1>{kind_badge.0}</span>
                                                     <span class="truncate text-xs font-semibold text-slate-100">
                                                         {c.title}
                                                     </span>
-                                                </div>
-                                                <p class="truncate meta-text">{format!("{} · R{}", c.id, c.rarity)}</p>
-                                            </div>
-                                        </div>
+                                                </span>
+                                                <span class="block truncate meta-text">{format!("{} · R{}", c.id, c.rarity)}</span>
+                                            </span>
+                                        </button>
                                     }
                                 })
                                 .collect_view()
@@ -433,7 +394,7 @@ pub fn PackCardEditor(
                         let Some(idx) = selected_idx.get() else {
                             return view! {
                                 <section class="card">
-                                    <p class="empty-state">"Select a card on the left or click '+ New Card'."</p>
+                                    <p class="empty-state">"Choose a card or create a new one."</p>
                                 </section>
                             }
                             .into_any();
@@ -465,659 +426,682 @@ pub fn PackCardEditor(
 
                         view! {
                             <div class="space-y-5">
-                                // 1. Identity, Artwork & Copy
-                                <section class="card space-y-4">
-                                    <p class="field-label">"Card Basics & Artwork"</p>
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                        <label class="field-label">
-                                            "Card ID"
-                                            <input
-                                                type="text"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.id.clone()
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    update_selected(Box::new(move |c| c.id = v));
-                                                }
-                                            />
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Kind"
-                                            <select
-                                                class="input py-1.5 text-xs"
-                                                prop:value=match card.kind {
-                                                    CardKind::Challenge => "challenge",
-                                                    CardKind::Curse => "curse",
-                                                    CardKind::Powerup => "powerup",
-                                                }
-                                                on:change=move |ev| {
-                                                    let k = match event_target_value(&ev).as_str() {
-                                                        "curse" => CardKind::Curse,
-                                                        "powerup" => CardKind::Powerup,
-                                                        _ => CardKind::Challenge,
-                                                    };
-                                                    update_selected(Box::new(move |c| c.kind = k));
-                                                }
-                                            >
-                                                <option value="challenge">"Challenge"</option>
-                                                <option value="curse">"Curse"</option>
-                                                <option value="powerup">"Power-Up"</option>
-                                            </select>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Category"
-                                            <input
-                                                type="text"
-                                                class="input py-1.5 text-xs"
-                                                prop:value=card.category.clone()
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    update_selected(Box::new(move |c| c.category = v));
-                                                }
-                                            />
-                                        </label>
-                                    </div>
-
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                        <label class="field-label">
-                                            "Template"
-                                            <select
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.template.clone()
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    update_selected(Box::new(move |c| c.template = v));
-                                                }
-                                            >
-                                                {template_keys
-                                                    .into_iter()
-                                                    .map(|tk| {
-                                                        let tk_lbl = tk.clone();
-                                                        view! { <option value=tk>{tk_lbl}</option> }
-                                                    })
-                                                    .collect_view()}
-                                            </select>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Curse Channel"
-                                            <select
-                                                class="input py-1.5 text-xs"
-                                                prop:value=card.channel.clone().unwrap_or_default()
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    let opt = (!v.is_empty()).then_some(v);
-                                                    update_selected(Box::new(move |c| c.channel = opt));
-                                                }
-                                            >
-                                                <option value="">"None"</option>
-                                                {channels_list
-                                                    .into_iter()
-                                                    .map(|(ck, cname)| {
-                                                        view! { <option value=ck.clone()>{format!("{cname} ({ck})")}</option> }
-                                                    })
-                                                    .collect_view()}
-                                            </select>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Badge Text"
-                                            <input
-                                                type="text"
-                                                placeholder="$50 / R75 / Curse!"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.badge.clone().unwrap_or_default()
-                                                on:input=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    let opt = (!v.trim().is_empty()).then_some(v);
-                                                    update_selected(Box::new(move |c| c.badge = opt));
-                                                }
-                                            />
-                                        </label>
-                                    </div>
-
-                                    <label class="field-label">
-                                        "Title"
-                                        <input
-                                            type="text"
-                                            class="input py-1.5 text-sm font-semibold"
-                                            prop:value=card.title.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                update_selected(Box::new(move |c| c.title = v));
-                                            }
-                                        />
-                                    </label>
-
-                                    <label class="field-label">
-                                        "Card Body (supports {{var}} & {{current_time}})"
-                                        <textarea
-                                            class="textarea min-h-20 text-xs"
-                                            prop:value=card.body.clone()
-                                            on:input=move |ev| {
-                                                let v = event_target_value(&ev);
-                                                update_selected(Box::new(move |c| c.body = v));
-                                            }
-                                        ></textarea>
-                                    </label>
-
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
-                                        <label class="field-label">
-                                            {format!("Rarity ({} / 100)", card.rarity)}
-                                            <input
-                                                type="range"
-                                                min="1"
-                                                max="100"
-                                                class="mt-2 w-full"
-                                                prop:value=card.rarity.to_string()
-                                                on:input=move |ev| {
-                                                    if let Ok(v) = event_target_value(&ev).parse::<u8>() {
-                                                        update_selected(Box::new(move |c| c.rarity = v));
+                                <fieldset class="min-w-0 space-y-5" disabled=editing_json>
+                                    // 1. Identity, Artwork & Copy
+                                    <section class="card space-y-4">
+                                        <p class="field-label">"Card details"</p>
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                            <label class="field-label">
+                                                "Card ID"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input font-mono"
+                                                    prop:value=card.id.clone()
+                                                    on:input=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        update_selected(Box::new(move |c| c.id = v));
                                                     }
-                                                }
-                                            />
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Deck Copies"
-                                            <input
-                                                type="number"
-                                                min="1"
-                                                max="50"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.copies.to_string()
-                                                on:input=move |ev| {
-                                                    if let Ok(v) = event_target_value(&ev).parse::<u16>() {
-                                                        update_selected(Box::new(move |c| c.copies = v.max(1)));
-                                                    }
-                                                }
-                                            />
-                                        </label>
-
-                                        <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
-                                            <input
-                                                type="checkbox"
-                                                prop:checked=card.can_backfire
-                                                on:change=move |ev| {
-                                                    let b = event_target_checked(&ev);
-                                                    update_selected(Box::new(move |c| c.can_backfire = b));
-                                                }
-                                            />
-                                            "Can Backfire (Curse Shop)"
-                                        </label>
-                                    </div>
-
-                                    // Optional per-card image overrides + tags
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                        <label class="field-label">
-                                            "Front Override (optional)"
-                                            <select
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.front_image.clone().unwrap_or_default()
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    let opt = (!v.is_empty()).then_some(v);
-                                                    update_selected(Box::new(move |c| c.front_image = opt));
-                                                }
-                                            >
-                                                <option value="">"Use template default"</option>
-                                                {imgs
-                                                    .iter()
-                                                    .map(|a| view! { <option value=a.clone()>{a.clone()}</option> })
-                                                    .collect_view()}
-                                            </select>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Back Override (optional)"
-                                            <select
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.back_image.clone().unwrap_or_default()
-                                                on:change=move |ev| {
-                                                    let v = event_target_value(&ev);
-                                                    let opt = (!v.is_empty()).then_some(v);
-                                                    update_selected(Box::new(move |c| c.back_image = opt));
-                                                }
-                                            >
-                                                <option value="">"Use template default"</option>
-                                                {imgs
-                                                    .iter()
-                                                    .map(|a| view! { <option value=a.clone()>{a.clone()}</option> })
-                                                    .collect_view()}
-                                            </select>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Tags (comma-separated)"
-                                            <input
-                                                type="text"
-                                                placeholder="outdoor, travel, timed"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=move || tags_draft.get()
-                                                on:input=move |ev| {
-                                                    // Keep raw text while typing so commas are never stripped mid-word (B2).
-                                                    tags_draft.set(event_target_value(&ev));
-                                                }
-                                                on:change=move |_| {
-                                                    let tags: Vec<String> = tags_draft
-                                                        .get_untracked()
-                                                        .split(',')
-                                                        .map(|s| s.trim().to_string())
-                                                        .filter(|s| !s.is_empty())
-                                                        .collect();
-                                                    tags_draft.set(tags.join(", "));
-                                                    update_selected(Box::new(move |c| c.tags = tags));
-                                                }
-                                            />
-                                        </label>
-                                    </div>
-                                </section>
-
-                                // 2. Economy shorthand
-                                <section class="card space-y-3">
-                                    <p class="field-label">"Economy Shorthand ([cards.economy])"</p>
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                                        <label class="field-label">
-                                            "Reward Cash ($)"
-                                            <input
-                                                type="number"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=econ.reward_cash.to_string()
-                                                on:input=move |ev| {
-                                                    let raw = event_target_value(&ev);
-                                                    // Clearing the field sets 0 instead of silently keeping the old value (B1).
-                                                    let parsed = if raw.trim().is_empty() {
-                                                        Some(0)
-                                                    } else {
-                                                        raw.trim().parse::<i64>().ok()
-                                                    };
-                                                    if let Some(v) = parsed {
-                                                        update_selected(Box::new(move |c| {
-                                                            let e = c.economy.get_or_insert_with(Default::default);
-                                                            e.reward_cash = v;
-                                                        }));
-                                                    }
-                                                }
-                                            />
-                                        </label>
-                                        <label class="field-label">
-                                            "Reward Time (sec)"
-                                            <input
-                                                type="number"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=econ.reward_time_secs.to_string()
-                                                on:input=move |ev| {
-                                                    let raw = event_target_value(&ev);
-                                                    let parsed = if raw.trim().is_empty() {
-                                                        Some(0)
-                                                    } else {
-                                                        raw.trim().parse::<i64>().ok()
-                                                    };
-                                                    if let Some(v) = parsed {
-                                                        update_selected(Box::new(move |c| {
-                                                            let e = c.economy.get_or_insert_with(Default::default);
-                                                            e.reward_time_secs = v;
-                                                        }));
-                                                    }
-                                                }
-                                            />
-                                        </label>
-                                        <label class="field-label">
-                                            "Fixed Cost Cash ($)"
-                                            <input
-                                                type="number"
-                                                placeholder="Optional"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=econ.cost_cash.map(|v| v.to_string()).unwrap_or_default()
-                                                on:input=move |ev| {
-                                                    let raw = event_target_value(&ev);
-                                                    let opt = raw.trim().parse::<i64>().ok();
-                                                    update_selected(Box::new(move |c| {
-                                                        let e = c.economy.get_or_insert_with(Default::default);
-                                                        e.cost_cash = opt;
-                                                    }));
-                                                }
-                                            />
-                                        </label>
-                                    </div>
-                                </section>
-
-                                // 3. Verification Builder (None / Single-Step / Multi-Checkpoint)
-                                <section class="card space-y-4">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p class="field-label">"Verification Pipeline"</p>
-                                        <div class="flex items-center gap-1.5">
-                                            {[("none", "None"), ("single", "Single Verify"), ("checkpoints", "Checkpoints")]
-                                                .into_iter()
-                                                .map(|(m, lbl)| {
-                                                    let active = verify_mode == m;
-                                                    view! {
-                                                        <button
-                                                            type="button"
-                                                            class=if active { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
-                                                            on:click=move |_| {
-                                                                update_selected(Box::new(move |c| match m {
-                                                                    "none" => {
-                                                                        c.verify = None;
-                                                                        c.checkpoints.clear();
-                                                                    }
-                                                                    "single" => {
-                                                                        // Preserve Step 1's verify config instead of wiping it (B4).
-                                                                        let preserved = c.verify.take().or_else(|| {
-                                                                            c.checkpoints.first().map(|cp| cp.verify.clone())
-                                                                        });
-                                                                        c.checkpoints.clear();
-                                                                        c.verify = Some(preserved.unwrap_or_else(default_verify));
-                                                                    }
-                                                                    "checkpoints" => {
-                                                                        // Carry existing single verify into Step 1 instead of wiping it (B4).
-                                                                        let preserved = c.verify.take();
-                                                                        if c.checkpoints.is_empty() {
-                                                                            c.checkpoints.push(CheckpointDef {
-                                                                                id: "step-1".to_string(),
-                                                                                label: "Checkpoint 1".to_string(),
-                                                                                reward_cash: None,
-                                                                                verify: preserved.unwrap_or_else(default_verify),
-                                                                            });
-                                                                        }
-                                                                    }
-                                                                    _ => {}
-                                                                }));
-                                                            }
-                                                        >
-                                                            {lbl}
-                                                        </button>
-                                                    }
-                                                })
-                                                .collect_view()}
-                                        </div>
-                                    </div>
-
-                                    {match verify_mode {
-                                        "single" => {
-                                            let v = card.verify.clone().unwrap_or_else(default_verify);
-                                            view! {
-                                                <SingleVerifyEditor
-                                                    verify=v
-                                                    update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
-                                                        update_selected(Box::new(move |c| {
-                                                            let ver = c.verify.get_or_insert_with(default_verify);
-                                                            f(ver);
-                                                        }));
-                                                    })
                                                 />
-                                            }
-                                            .into_any()
-                                        }
-                                        "checkpoints" => {
-                                            let cps = card.checkpoints.clone();
-                                            let mode = card.checkpoint_mode;
-                                            view! {
-                                                <div class="space-y-3">
-                                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                                        <label class="field-label flex items-center gap-2">
-                                                            <span>"Order:"</span>
-                                                            <select
-                                                                class="input mt-0 w-auto py-1 text-xs"
-                                                                prop:value=match mode {
-                                                                    CheckpointMode::AnyOrder => "any_order",
-                                                                    CheckpointMode::Sequential => "sequential",
-                                                                }
-                                                                on:change=move |ev| {
-                                                                    let cm = if event_target_value(&ev) == "sequential" {
-                                                                        CheckpointMode::Sequential
-                                                                    } else {
-                                                                        CheckpointMode::AnyOrder
-                                                                    };
-                                                                    update_selected(Box::new(move |c| c.checkpoint_mode = cm));
-                                                                }
-                                                            >
-                                                                <option value="any_order">"Any order"</option>
-                                                                <option value="sequential">"Sequential"</option>
-                                                            </select>
-                                                        </label>
-                                                        <button
-                                                            type="button"
-                                                            class="btn-secondary py-1 text-xs"
-                                                            on:click=move |_| {
-                                                                update_selected(Box::new(|c| {
-                                                                    let new_id = next_unique_id(
-                                                                        "step",
-                                                                        c.checkpoints.iter().map(|cp| cp.id.as_str()),
-                                                                    );
-                                                                    let num = c.checkpoints.len() + 1;
-                                                                    c.checkpoints.push(CheckpointDef {
-                                                                        id: new_id,
-                                                                        label: format!("Checkpoint {num}"),
-                                                                        reward_cash: None,
-                                                                        verify: default_verify(),
-                                                                    });
-                                                                }));
-                                                            }
-                                                        >
-                                                            "+ Add Checkpoint"
-                                                        </button>
-                                                    </div>
+                                            </label>
 
-                                                    {cps
+                                            <label class="field-label">
+                                                "Kind"
+                                                <select form="studio-save"
+                                                    class="input"
+                                                    prop:value=match card.kind {
+                                                        CardKind::Challenge => "challenge",
+                                                        CardKind::Curse => "curse",
+                                                        CardKind::Powerup => "powerup",
+                                                    }
+                                                    on:change=move |ev| {
+                                                        let k = match event_target_value(&ev).as_str() {
+                                                            "curse" => CardKind::Curse,
+                                                            "powerup" => CardKind::Powerup,
+                                                            _ => CardKind::Challenge,
+                                                        };
+                                                        update_selected(Box::new(move |c| c.kind = k));
+                                                    }
+                                                >
+                                                    <option value="challenge">"Challenge"</option>
+                                                    <option value="curse">"Curse"</option>
+                                                    <option value="powerup">"Power-Up"</option>
+                                                </select>
+                                            </label>
+
+                                            <label class="field-label">
+                                                "Category"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input"
+                                                    prop:value=card.category.clone()
+                                                    on:input=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        update_selected(Box::new(move |c| c.category = v));
+                                                    }
+                                                />
+                                            </label>
+                                        </div>
+
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                            <label class="field-label">
+                                                "Template"
+                                                <select form="studio-save"
+                                                    class="input font-mono"
+                                                    prop:value=card.template.clone()
+                                                    on:change=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        update_selected(Box::new(move |c| c.template = v));
+                                                    }
+                                                >
+                                                    {template_keys
                                                         .into_iter()
-                                                        .enumerate()
-                                                        .map(|(ci, cp)| {
-                                                            view! {
-                                                                <div class="card-subtle space-y-2.5">
-                                                                    <div class="flex items-center justify-between gap-2">
-                                                                        <span class="badge-muted font-mono">{format!("#{}", ci + 1)}</span>
-                                                                        <button
-                                                                            type="button"
-                                                                            class="btn-danger-ghost py-0.5 text-xs"
-                                                                            on:click=move |_| {
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if ci < c.checkpoints.len() {
-                                                                                        c.checkpoints.remove(ci);
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        >
-                                                                            "Remove"
-                                                                        </button>
-                                                                    </div>
-                                                                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                                                                        <input
-                                                                            type="text"
-                                                                            placeholder="checkpoint-id"
-                                                                            class="input mt-0 py-1.5 text-xs font-mono"
-                                                                            prop:value=cp.id
-                                                                            on:input=move |ev| {
-                                                                                let val = event_target_value(&ev);
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                        ch.id = val;
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        />
-                                                                        <input
-                                                                            type="text"
-                                                                            placeholder="Label"
-                                                                            class="input mt-0 py-1.5 text-xs"
-                                                                            prop:value=cp.label
-                                                                            on:input=move |ev| {
-                                                                                let val = event_target_value(&ev);
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                        ch.label = val;
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        />
-                                                                        <input
-                                                                            type="number"
-                                                                            placeholder="Step reward $ (opt)"
-                                                                            class="input mt-0 py-1.5 text-xs font-mono"
-                                                                            prop:value=cp.reward_cash.map(|v| v.to_string()).unwrap_or_default()
-                                                                            on:input=move |ev| {
-                                                                                let raw = event_target_value(&ev);
-                                                                                let opt = raw.trim().parse::<i64>().ok();
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                        ch.reward_cash = opt;
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        />
-                                                                    </div>
-                                                                    <div class="grid grid-cols-2 gap-2">
-                                                                        <select
-                                                                            class="input mt-0 py-1.5 text-xs"
-                                                                            prop:value=capture_to_str(cp.verify.capture)
-                                                                            on:change=move |ev| {
-                                                                                let cap = capture_from_str(&event_target_value(&ev));
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                        ch.verify.capture = cap;
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        >
-                                                                            <option value="photo">"Photo"</option>
-                                                                            <option value="video">"Video"</option>
-                                                                            <option value="audio">"Audio"</option>
-                                                                            <option value="gps">"GPS"</option>
-                                                                            <option value="text">"Text"</option>
-                                                                            <option value="none">"None"</option>
-                                                                        </select>
-                                                                        <select
-                                                                            class="input mt-0 py-1.5 text-xs"
-                                                                            prop:value=reviewer_to_str(cp.verify.reviewer)
-                                                                            on:change=move |ev| {
-                                                                                let rev = reviewer_from_str(&event_target_value(&ev));
-                                                                                update_selected(Box::new(move |c| {
-                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                        ch.verify.reviewer = rev;
-                                                                                    }
-                                                                                }));
-                                                                            }
-                                                                        >
-                                                                            <option value="ai_with_gm_fallback">"AI + GM Fallback"</option>
-                                                                            <option value="gm_only">"GM Only"</option>
-                                                                            <option value="auto_gps">"Auto GPS"</option>
-                                                                            <option value="honor">"Honor"</option>
-                                                                        </select>
-                                                                    </div>
-                                                                    {matches!(cp.verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
-                                                                        let audio_on = cp.verify.audio.unwrap_or(false);
-                                                                        let min_s = cp.verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
-                                                                        let max_s = cp.verify.max_secs.map(|v| v.to_string()).unwrap_or_default();
-                                                                        view! {
-                                                                            <div class="grid grid-cols-3 gap-2 items-center">
-                                                                                <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                                                                                    <input
-                                                                                        type="checkbox"
-                                                                                        prop:checked=audio_on
-                                                                                        on:change=move |ev| {
-                                                                                            let b = event_target_checked(&ev);
-                                                                                            update_selected(Box::new(move |c| {
-                                                                                                if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                    ch.verify.audio = Some(b);
-                                                                                                }
-                                                                                            }));
-                                                                                        }
-                                                                                    />
-                                                                                    "Audio"
-                                                                                </label>
-                                                                                <input
-                                                                                    type="number"
-                                                                                    min="1"
-                                                                                    placeholder="Min sec"
-                                                                                    class="input mt-0 py-1 text-xs font-mono"
-                                                                                    prop:value=min_s
-                                                                                    on:input=move |ev| {
-                                                                                        let opt = event_target_value(&ev).trim().parse::<u16>().ok();
-                                                                                        update_selected(Box::new(move |c| {
-                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                ch.verify.min_secs = opt;
-                                                                                            }
-                                                                                        }));
-                                                                                    }
-                                                                                />
-                                                                                <input
-                                                                                    type="number"
-                                                                                    min="1"
-                                                                                    placeholder="Max sec"
-                                                                                    class="input mt-0 py-1 text-xs font-mono"
-                                                                                    prop:value=max_s
-                                                                                    on:input=move |ev| {
-                                                                                        let opt = event_target_value(&ev).trim().parse::<u16>().ok();
-                                                                                        update_selected(Box::new(move |c| {
-                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                ch.verify.max_secs = opt;
-                                                                                            }
-                                                                                        }));
-                                                                                    }
-                                                                                />
-                                                                            </div>
-                                                                        }
-                                                                    })}
-                                                                    <textarea
-                                                                        placeholder="AI rubric (supports {{var}} & {{current_time}})"
-                                                                        class="textarea mt-0 min-h-14 py-1.5 text-xs"
-                                                                        prop:value=cp.verify.ai_rubric.unwrap_or_default()
-                                                                        on:input=move |ev| {
-                                                                            let val = event_target_value(&ev);
-                                                                            let opt = (!val.trim().is_empty()).then_some(val);
-                                                                            update_selected(Box::new(move |c| {
-                                                                                if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                    ch.verify.ai_rubric = opt;
-                                                                                }
-                                                                            }));
-                                                                        }
-                                                                    ></textarea>
-                                                                    <input
-                                                                        type="text"
-                                                                        placeholder="Private GM notes for this step (optional)"
-                                                                        class="input mt-0 py-1 text-xs"
-                                                                        prop:value=cp.verify.gm_notes.unwrap_or_default()
-                                                                        on:input=move |ev| {
-                                                                            let val = event_target_value(&ev);
-                                                                            let opt = (!val.trim().is_empty()).then_some(val);
-                                                                            update_selected(Box::new(move |c| {
-                                                                                if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                    ch.verify.gm_notes = opt;
-                                                                                }
-                                                                            }));
-                                                                        }
-                                                                    />
-                                                                </div>
-                                                            }
+                                                        .map(|tk| {
+                                                            let tk_lbl = tk.clone();
+                                                            view! { <option value=tk>{tk_lbl}</option> }
                                                         })
                                                         .collect_view()}
-                                                </div>
-                                            }
-                                            .into_any()
-                                        }
-                                        _ => view! {
-                                            <p class="meta-text">"No verification step (typical for instant curses & power-ups)."</p>
-                                        }
-                                        .into_any(),
-                                    }}
-                                </section>
+                                                </select>
+                                            </label>
 
+                                            <label class="field-label">
+                                                "Curse channel"
+                                                <select form="studio-save"
+                                                    class="input"
+                                                    prop:value=card.channel.clone().unwrap_or_default()
+                                                    on:change=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        let opt = (!v.is_empty()).then_some(v);
+                                                        update_selected(Box::new(move |c| c.channel = opt));
+                                                    }
+                                                >
+                                                    <option value="">"None"</option>
+                                                    {channels_list
+                                                        .into_iter()
+                                                        .map(|(ck, cname)| {
+                                                            view! { <option value=ck.clone()>{format!("{cname} ({ck})")}</option> }
+                                                        })
+                                                        .collect_view()}
+                                                </select>
+                                            </label>
+
+                                            <label class="field-label">
+                                                "Badge text"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    placeholder="$50 / R75 / Curse!"
+                                                    class="input font-mono"
+                                                    prop:value=card.badge.clone().unwrap_or_default()
+                                                    on:input=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        let opt = (!v.trim().is_empty()).then_some(v);
+                                                        update_selected(Box::new(move |c| c.badge = opt));
+                                                    }
+                                                />
+                                            </label>
+                                        </div>
+
+                                        <label class="field-label">
+                                            "Title"
+                                            <input form="studio-save"
+                                                type="text"
+                                                class="input font-semibold"
+                                                prop:value=card.title.clone()
+                                                on:input=move |ev| {
+                                                    let v = event_target_value(&ev);
+                                                    update_selected(Box::new(move |c| c.title = v));
+                                                }
+                                            />
+                                        </label>
+
+                                        <label class="field-label">
+                                            "Card text"
+                                            <textarea form="studio-save"
+                                                class="textarea min-h-20"
+                                                prop:value=card.body.clone()
+                                                on:input=move |ev| {
+                                                    let v = event_target_value(&ev);
+                                                    update_selected(Box::new(move |c| c.body = v));
+                                                }
+                                            ></textarea>
+                                        </label>
+
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
+                                            <label class="field-label">
+                                                {format!("Rarity ({} / 100)", card.rarity)}
+                                                <input form="studio-save"
+                                                    type="range"
+                                                    min="1"
+                                                    max="100"
+                                                    class="mt-2 w-full"
+                                                    prop:value=card.rarity.to_string()
+                                                    on:input=move |ev| {
+                                                        if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                            update_selected(Box::new(move |c| c.rarity = v));
+                                                        }
+                                                    }
+                                                />
+                                            </label>
+
+                                            <label class="field-label">
+                                                "Deck copies"
+                                                <input form="studio-save"
+                                                    type="number"
+                                                    min="1"
+                                                    max="65535" required
+                                                    class="input font-mono"
+                                                    prop:value=card.copies.to_string()
+                                                    on:input=move |ev| {
+                                                        if let Ok(v) = event_target_value(&ev).parse::<u16>() {
+                                                            update_selected(Box::new(move |c| c.copies = v.max(1)));
+                                                        }
+                                                    }
+                                                />
+                                            </label>
+
+                                            <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
+                                                <input form="studio-save"
+                                                    type="checkbox"
+                                                    prop:checked=card.can_backfire
+                                                    on:change=move |ev| {
+                                                        let b = event_target_checked(&ev);
+                                                        update_selected(Box::new(move |c| c.can_backfire = b));
+                                                    }
+                                                />
+                                                "Can Backfire (Curse Shop)"
+                                            </label>
+                                        </div>
+
+                                        // Optional per-card image overrides + tags
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                            <label class="field-label">
+                                                "Front artwork (optional)"
+                                                <select form="studio-save"
+                                                    class="input font-mono"
+                                                    prop:value=card.front_image.clone().unwrap_or_default()
+                                                    on:change=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        let opt = (!v.is_empty()).then_some(v);
+                                                        update_selected(Box::new(move |c| c.front_image = opt));
+                                                    }
+                                                >
+                                                    <option value="">"Use template default"</option>
+                                                    {imgs
+                                                        .iter()
+                                                        .map(|a| view! { <option value=a.clone()>{a.clone()}</option> })
+                                                        .collect_view()}
+                                                </select>
+                                            </label>
+
+                                            <label class="field-label">
+                                                "Back artwork (optional)"
+                                                <select form="studio-save"
+                                                    class="input font-mono"
+                                                    prop:value=card.back_image.clone().unwrap_or_default()
+                                                    on:change=move |ev| {
+                                                        let v = event_target_value(&ev);
+                                                        let opt = (!v.is_empty()).then_some(v);
+                                                        update_selected(Box::new(move |c| c.back_image = opt));
+                                                    }
+                                                >
+                                                    <option value="">"Use template default"</option>
+                                                    {imgs
+                                                        .iter()
+                                                        .map(|a| view! { <option value=a.clone()>{a.clone()}</option> })
+                                                        .collect_view()}
+                                                </select>
+                                            </label>
+
+                                            <label class="field-label">
+                                                "Tags (comma-separated)"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    placeholder="outdoor, travel, timed"
+                                                    class="input font-mono"
+                                                    prop:value=move || tags_draft.get()
+                                                    on:input=move |ev| {
+                                                        // Keep commas in the input while saving the parsed tags, even on Enter.
+                                                        let raw = event_target_value(&ev);
+                                                        let tags: Vec<String> = raw.split(',')
+                                                            .map(str::trim)
+                                                            .filter(|s| !s.is_empty())
+                                                            .map(str::to_owned)
+                                                            .collect();
+                                                        tags_draft.set(raw);
+                                                        update_selected(Box::new(move |c| c.tags = tags));
+                                                    }
+                                                />
+                                            </label>
+                                        </div>
+                                    </section>
+
+                                    // 2. Economy shorthand
+                                    <section class="card space-y-3">
+                                        <p class="field-label">"Rewards and cost"</p>
+                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                            <label class="field-label">
+                                                "Cash reward ($)"
+                                                <input form="studio-save"
+                                                    type="number"
+                                                    class="input font-mono"
+                                                    prop:value=econ.reward_cash.to_string()
+                                                    on:input=move |ev| {
+                                                        let raw = event_target_value(&ev);
+                                                        // Clearing the field sets 0 instead of silently keeping the old value (B1).
+                                                        let parsed = if raw.trim().is_empty() {
+                                                            Some(0)
+                                                        } else {
+                                                            raw.trim().parse::<i64>().ok()
+                                                        };
+                                                        if let Some(v) = parsed {
+                                                            update_selected(Box::new(move |c| {
+                                                                let e = c.economy.get_or_insert_with(Default::default);
+                                                                e.reward_cash = v;
+                                                            }));
+                                                        }
+                                                    }
+                                                />
+                                            </label>
+                                            <label class="field-label">
+                                                "Time reward (seconds)"
+                                                <input form="studio-save"
+                                                    type="number"
+                                                    class="input font-mono"
+                                                    prop:value=econ.reward_time_secs.to_string()
+                                                    on:input=move |ev| {
+                                                        let raw = event_target_value(&ev);
+                                                        let parsed = if raw.trim().is_empty() {
+                                                            Some(0)
+                                                        } else {
+                                                            raw.trim().parse::<i64>().ok()
+                                                        };
+                                                        if let Some(v) = parsed {
+                                                            update_selected(Box::new(move |c| {
+                                                                let e = c.economy.get_or_insert_with(Default::default);
+                                                                e.reward_time_secs = v;
+                                                            }));
+                                                        }
+                                                    }
+                                                />
+                                            </label>
+                                            <label class="field-label">
+                                                "Cost ($, optional)"
+                                                <input form="studio-save"
+                                                    type="number"
+                                                    placeholder="Optional"
+                                                    class="input font-mono"
+                                                    prop:value=econ.cost_cash.map(|v| v.to_string()).unwrap_or_default()
+                                                    on:input=move |ev| {
+                                                        let raw = event_target_value(&ev);
+                                                        let opt = raw.trim().parse::<i64>().ok();
+                                                        update_selected(Box::new(move |c| {
+                                                            let e = c.economy.get_or_insert_with(Default::default);
+                                                            e.cost_cash = opt;
+                                                        }));
+                                                    }
+                                                />
+                                            </label>
+                                        </div>
+                                    </section>
+
+                                    // 3. Verification Builder (None / Single-Step / Multi-Checkpoint)
+                                    <section class="card space-y-4">
+                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                            <p class="field-label">"Verification"</p>
+                                            <div class="flex flex-wrap items-center gap-1.5">
+                                                {[("none", "None"), ("single", "Single step"), ("checkpoints", "Checkpoints")]
+                                                    .into_iter()
+                                                    .map(|(m, lbl)| {
+                                                        let active = verify_mode == m;
+                                                        view! {
+                                                            <button
+                                                                type="button"
+                                                                aria-pressed=active.to_string()
+                                                                class=if active { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                                                on:click=move |_| {
+                                                                    update_selected(Box::new(move |c| match m {
+                                                                        "none" => {
+                                                                            c.verify = None;
+                                                                            c.checkpoints.clear();
+                                                                        }
+                                                                        "single" => {
+                                                                            // Preserve Step 1's verify config instead of wiping it (B4).
+                                                                            let preserved = c.verify.take().or_else(|| {
+                                                                                c.checkpoints.first().map(|cp| cp.verify.clone())
+                                                                            });
+                                                                            c.checkpoints.clear();
+                                                                            c.verify = Some(preserved.unwrap_or_else(default_verify));
+                                                                        }
+                                                                        "checkpoints" => {
+                                                                            // Carry existing single verify into Step 1 instead of wiping it (B4).
+                                                                            let preserved = c.verify.take();
+                                                                            if c.checkpoints.is_empty() {
+                                                                                c.checkpoints.push(CheckpointDef {
+                                                                                    id: "step-1".to_string(),
+                                                                                    label: "Checkpoint 1".to_string(),
+                                                                                    reward_cash: None,
+                                                                                    verify: preserved.unwrap_or_else(default_verify),
+                                                                                });
+                                                                            }
+                                                                        }
+                                                                        _ => {}
+                                                                    }));
+                                                                }
+                                                            >
+                                                                {lbl}
+                                                            </button>
+                                                        }
+                                                    })
+                                                    .collect_view()}
+                                            </div>
+                                        </div>
+
+                                        {match verify_mode {
+                                            "single" => {
+                                                let v = card.verify.clone().unwrap_or_else(default_verify);
+                                                view! {
+                                                    <SingleVerifyEditor
+                                                        verify=v
+                                                        update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
+                                                            update_selected(Box::new(move |c| {
+                                                                let ver = c.verify.get_or_insert_with(default_verify);
+                                                                f(ver);
+                                                            }));
+                                                        })
+                                                    />
+                                                }
+                                                .into_any()
+                                            }
+                                            "checkpoints" => {
+                                                let cps = card.checkpoints.clone();
+                                                let mode = card.checkpoint_mode;
+                                                view! {
+                                                    <div class="space-y-3">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <label class="field-label flex items-center gap-2">
+                                                                <span>"Order:"</span>
+                                                                <select form="studio-save"
+                                                                    class="input w-auto"
+                                                                    prop:value=match mode {
+                                                                        CheckpointMode::AnyOrder => "any_order",
+                                                                        CheckpointMode::Sequential => "sequential",
+                                                                    }
+                                                                    on:change=move |ev| {
+                                                                        let cm = if event_target_value(&ev) == "sequential" {
+                                                                            CheckpointMode::Sequential
+                                                                        } else {
+                                                                            CheckpointMode::AnyOrder
+                                                                        };
+                                                                        update_selected(Box::new(move |c| c.checkpoint_mode = cm));
+                                                                    }
+                                                                >
+                                                                    <option value="any_order">"Any order"</option>
+                                                                    <option value="sequential">"Sequential"</option>
+                                                                </select>
+                                                            </label>
+                                                            <button
+                                                                type="button"
+                                                                class="btn-secondary py-1 text-xs"
+                                                                on:click=move |_| {
+                                                                    update_selected(Box::new(|c| {
+                                                                        let new_id = next_unique_id(
+                                                                            "step",
+                                                                            c.checkpoints.iter().map(|cp| cp.id.as_str()),
+                                                                        );
+                                                                        let num = c.checkpoints.len() + 1;
+                                                                        c.checkpoints.push(CheckpointDef {
+                                                                            id: new_id,
+                                                                            label: format!("Checkpoint {num}"),
+                                                                            reward_cash: None,
+                                                                            verify: default_verify(),
+                                                                        });
+                                                                    }));
+                                                                }
+                                                            >
+                                                                "+ Add Checkpoint"
+                                                            </button>
+                                                        </div>
+
+                                                        {cps
+                                                            .into_iter()
+                                                            .enumerate()
+                                                            .map(|(ci, cp)| {
+                                                                view! {
+                                                                    <div class="card-subtle space-y-2.5">
+                                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                                            <span class="badge-muted font-mono">{format!("#{}", ci + 1)}</span>
+                                                                            <button
+                                                                                type="button"
+                                                                                class="btn-danger-ghost py-0.5 text-xs"
+                                                                                on:click=move |_| {
+                                                                                    update_selected(Box::new(move |c| {
+                                                                                        if ci < c.checkpoints.len() {
+                                                                                            c.checkpoints.remove(ci);
+                                                                                        }
+                                                                                    }));
+                                                                                }
+                                                                            >
+                                                                                "Remove"
+                                                                            </button>
+                                                                        </div>
+                                                                        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                                                            <label class="field-label">
+                                                                                "Checkpoint ID"
+                                                                                <input form="studio-save"
+                                                                                    type="text"
+                                                                                    placeholder="checkpoint-id"
+                                                                                    class="input font-mono"
+                                                                                    prop:value=cp.id
+                                                                                    on:input=move |ev| {
+                                                                                        let val = event_target_value(&ev);
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.id = val;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                />
+                                                                            </label>
+                                                                            <label class="field-label">
+                                                                                "Checkpoint name"
+                                                                                <input form="studio-save"
+                                                                                    type="text"
+                                                                                    class="input"
+                                                                                    prop:value=cp.label
+                                                                                    on:input=move |ev| {
+                                                                                        let val = event_target_value(&ev);
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.label = val;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                />
+                                                                            </label>
+                                                                            <label class="field-label">
+                                                                                "Reward ($, optional)"
+                                                                                <input form="studio-save"
+                                                                                    type="number"
+                                                                                    class="input font-mono"
+                                                                                    prop:value=cp.reward_cash.map(|v| v.to_string()).unwrap_or_default()
+                                                                                    on:input=move |ev| {
+                                                                                        let raw = event_target_value(&ev);
+                                                                                        let opt = raw.trim().parse::<i64>().ok();
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.reward_cash = opt;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                />
+                                                                            </label>
+                                                                        </div>
+                                                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                                            <label class="field-label">
+                                                                                "Capture"
+                                                                                <select form="studio-save"
+                                                                                    class="input"
+                                                                                    prop:value=capture_to_str(cp.verify.capture)
+                                                                                    on:change=move |ev| {
+                                                                                        let cap = capture_from_str(&event_target_value(&ev));
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.verify.capture = cap;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                >
+                                                                                    <option value="photo">"Photo"</option>
+                                                                                    <option value="video">"Video"</option>
+                                                                                    <option value="audio">"Audio"</option>
+                                                                                    <option value="gps">"GPS"</option>
+                                                                                    <option value="text">"Text"</option>
+                                                                                    <option value="none">"None"</option>
+                                                                                </select>
+                                                                            </label>
+                                                                            <label class="field-label">
+                                                                                "Reviewer"
+                                                                                <select form="studio-save"
+                                                                                    class="input"
+                                                                                    prop:value=reviewer_to_str(cp.verify.reviewer)
+                                                                                    on:change=move |ev| {
+                                                                                        let rev = reviewer_from_str(&event_target_value(&ev));
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.verify.reviewer = rev;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                >
+                                                                                    <option value="ai_with_gm_fallback">"AI + GM Fallback"</option>
+                                                                                    <option value="gm_only">"GM Only"</option>
+                                                                                    <option value="auto_gps">"Auto GPS"</option>
+                                                                                    <option value="honor">"Honor"</option>
+                                                                                </select>
+                                                                            </label>
+                                                                        </div>
+                                                                        {matches!(cp.verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
+                                                                            let audio_on = cp.verify.audio.unwrap_or(false);
+                                                                            let min_s = cp.verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
+                                                                            let max_s = cp.verify.max_secs.map(|v| v.to_string()).unwrap_or_default();
+                                                                            view! {
+                                                                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
+                                                                                    <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                                                                                        <input form="studio-save"
+                                                                                            type="checkbox"
+                                                                                            prop:checked=audio_on
+                                                                                            on:change=move |ev| {
+                                                                                                let b = event_target_checked(&ev);
+                                                                                                update_selected(Box::new(move |c| {
+                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                        ch.verify.audio = Some(b);
+                                                                                                    }
+                                                                                                }));
+                                                                                            }
+                                                                                        />
+                                                                                        "Audio"
+                                                                                    </label>
+                                                                                    <label class="field-label">
+                                                                                        "Minimum (seconds)"
+                                                                                        <input form="studio-save"
+                                                                                            type="number"
+                                                                                            min="1" max="65535"
+                                                                                            class="input font-mono"
+                                                                                            prop:value=min_s
+                                                                                            on:input=move |ev| {
+                                                                                                let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                                                                                update_selected(Box::new(move |c| {
+                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                        ch.verify.min_secs = opt;
+                                                                                                    }
+                                                                                                }));
+                                                                                            }
+                                                                                        />
+                                                                                    </label>
+                                                                                    <label class="field-label">
+                                                                                        "Maximum (seconds)"
+                                                                                        <input form="studio-save"
+                                                                                            type="number"
+                                                                                            min="1" max="65535"
+                                                                                            class="input font-mono"
+                                                                                            prop:value=max_s
+                                                                                            on:input=move |ev| {
+                                                                                                let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                                                                                update_selected(Box::new(move |c| {
+                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                        ch.verify.max_secs = opt;
+                                                                                                    }
+                                                                                                }));
+                                                                                            }
+                                                                                        />
+                                                                                    </label>
+                                                                                </div>
+                                                                            }
+                                                                        })}
+                                                                        <label class="field-label">
+                                                                            "AI rubric"
+                                                                            <textarea form="studio-save"
+                                                                                placeholder="AI rubric (supports {{var}} & {{current_time}})"
+                                                                                class="textarea min-h-14"
+                                                                                prop:value=cp.verify.ai_rubric.unwrap_or_default()
+                                                                                on:input=move |ev| {
+                                                                                    let val = event_target_value(&ev);
+                                                                                    let opt = (!val.trim().is_empty()).then_some(val);
+                                                                                    update_selected(Box::new(move |c| {
+                                                                                        if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                            ch.verify.ai_rubric = opt;
+                                                                                        }
+                                                                                    }));
+                                                                                }
+                                                                            ></textarea>
+                                                                        </label>
+                                                                        <label class="field-label">
+                                                                            "Private GM notes (optional)"
+                                                                            <input form="studio-save"
+                                                                                type="text"
+                                                                                class="input"
+                                                                                prop:value=cp.verify.gm_notes.unwrap_or_default()
+                                                                                on:input=move |ev| {
+                                                                                    let val = event_target_value(&ev);
+                                                                                    let opt = (!val.trim().is_empty()).then_some(val);
+                                                                                    update_selected(Box::new(move |c| {
+                                                                                        if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                            ch.verify.gm_notes = opt;
+                                                                                        }
+                                                                                    }));
+                                                                                }
+                                                                            />
+                                                                        </label>
+                                                                    </div>
+                                                                }
+                                                            })
+                                                            .collect_view()}
+                                                    </div>
+                                                }
+                                                .into_any()
+                                            }
+                                            _ => view! {
+                                                <p class="meta-text">"No verification step (typical for instant curses & power-ups)."</p>
+                                            }
+                                            .into_any(),
+                                        }}
+                                    </section>
+
+                                </fieldset>
                                 // 4. Quick Presets & Full JSON Drawer for Effects / Actions / Vars / Play Inputs
                                 <section class="card space-y-3">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p class="field-label">"Effects, Actions, Vars & Play Inputs"</p>
+                                        <p class="field-label">"Effects and advanced settings"</p>
                                         <button
                                             type="button"
                                             class="btn-ghost py-1 text-xs"
-                                            on:click=move |_| show_advanced.update(|v| *v = !*v)
+                                            disabled=editing_json
+                                        on:click=move |_| show_advanced.update(|v| *v = !*v)
                                         >
                                             {move || if show_advanced.get() { "Hide Raw JSON" } else { "Edit Full Card JSON" }}
                                         </button>
                                     </div>
 
-                                    <div class="flex flex-wrap gap-1.5">
+                                    <fieldset class="flex flex-wrap gap-1.5" disabled=editing_json>
                                         <button
                                             type="button"
                                             class="badge-emerald cursor-pointer"
@@ -1220,7 +1204,7 @@ pub fn PackCardEditor(
                                         >
                                             "+ Direction Input"
                                         </button>
-                                    </div>
+                                    </fieldset>
 
                                     <p class="meta-text">
                                         {format!(
@@ -1236,49 +1220,46 @@ pub fn PackCardEditor(
                                     </p>
 
                                     <Show when=move || show_advanced.get()>
-                                        {
-                                            let pretty = serde_json::to_string_pretty(&card_for_adv)
-                                                .unwrap_or_default();
-                                            view! {
-                                                <div class="space-y-2">
-                                                    {move || adv_json_err.get().map(|e| view! {
-                                                        <div class="alert-error flex flex-wrap items-center justify-between gap-2 text-xs">
-                                                            <span>{e}</span>
-                                                            <button
-                                                                type="button"
-                                                                class="btn-ghost py-0.5 text-xs shrink-0"
-                                                                on:click=move |_| {
-                                                                    adv_json_err.set(None);
-                                                                    adv_json_rev.update(|n| *n += 1);
-                                                                }
-                                                            >
-                                                                "Revert JSON"
-                                                            </button>
-                                                        </div>
-                                                    })}
-                                                    {move || {
-                                                        let _rev = adv_json_rev.get();
-                                                        let val = pretty.clone();
-                                                        view! {
-                                                            <textarea
-                                                                class="textarea min-h-56 font-mono text-[11px]"
-                                                                prop:value=val
-                                                                on:change=move |ev| {
-                                                                    let raw = event_target_value(&ev);
-                                                                    match serde_json::from_str::<CardDef>(&raw) {
-                                                                        Ok(parsed) => {
-                                                                            adv_json_err.set(None);
-                                                                            update_selected(Box::new(move |c| *c = parsed));
-                                                                        }
-                                                                        Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
-                                                                    }
-                                                                }
-                                                            ></textarea>
+                                        <div class="space-y-2">
+                                            <label class="field-label">
+                                                "Card JSON"
+                                                <textarea class="textarea min-h-56 font-mono"
+                                                    prop:value={
+                                                        let pretty = serde_json::to_string_pretty(&card_for_adv).unwrap_or_default();
+                                                        move || json_draft.get().unwrap_or_else(|| pretty.clone())
+                                                    }
+                                                    on:input=move |ev| {
+                                                        json_draft.set(Some(event_target_value(&ev)));
+                                                        adv_json_err.set(None);
+                                                    }
+                                                ></textarea>
+                                            </label>
+                                            {move || adv_json_err.get().map(|e| view! { <p class="alert-error" role="alert">{e}</p> })}
+                                            <div class="form-actions">
+                                                <button type="button" class="btn-ghost" disabled=move || !editing_json.get()
+                                                    on:click=move |_| {
+                                                        json_draft.set(None);
+                                                        adv_json_err.set(None);
+                                                    }>
+                                                    "Revert JSON"
+                                                </button>
+                                                <button type="button" class="btn-secondary" disabled=move || !editing_json.get()
+                                                    on:click=move |_| {
+                                                        let Some(raw) = json_draft.get_untracked() else { return };
+                                                        match serde_json::from_str::<CardDef>(&raw) {
+                                                            Ok(parsed) => {
+                                                                tags_draft.set(parsed.tags.join(", "));
+                                                                adv_json_err.set(None);
+                                                                json_draft.set(None);
+                                                                update_selected(Box::new(move |c| *c = parsed));
+                                                            }
+                                                            Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
                                                         }
-                                                    }}
-                                                </div>
-                                            }
-                                        }
+                                                    }>
+                                                    "Apply JSON"
+                                                </button>
+                                            </div>
+                                        </div>
                                     </Show>
                                 </section>
                             </div>
@@ -1288,16 +1269,10 @@ pub fn PackCardEditor(
                 </div>
 
                 // Right: Sticky live CardView preview
-                <aside class="card space-y-4 lg:col-span-3 lg:sticky lg:top-6">
-                    <div class="flex items-center justify-between gap-2">
-                        <p class="field-label">"Live Card Preview"</p>
-                        <button
-                            type="button"
-                            class="btn-ghost py-1 text-xs"
-                            on:click=move |_| show_back.update(|b| *b = !*b)
-                        >
-                            {move || if show_back.get() { "Front" } else { "Back" }}
-                        </button>
+                <aside id="studio-preview" class="studio-preview lg:col-span-3">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="section-title">"Preview"</h3>
+                        <FlipButton back=show_back />
                     </div>
 
                     {move || {
@@ -1318,14 +1293,7 @@ pub fn PackCardEditor(
                         };
                         let channels = m.effective_channels();
                         let ch = card.channel.as_ref().and_then(|ck| channels.get(ck)).cloned();
-                        let mut vars = BTreeMap::new();
-                        vars.insert("current_time".to_string(), "14:35".to_string());
-                        for (vk, vspec) in &card.vars {
-                            if let Some(first) = vspec.pick.as_ref().and_then(|v| v.first()) {
-                                vars.insert(vk.clone(), first.clone());
-                            }
-                        }
-
+                        let vars = sample_vars(&card);
                         view! {
                             <div class="mx-auto max-w-[260px]">
                                 <PackFontsStyle pack_id=pid_preview.clone() fonts=m.fonts.clone() />
@@ -1342,9 +1310,10 @@ pub fn PackCardEditor(
                         }
                         .into_any()
                     }}
+                    <a href="#studio-save" class="btn-ghost lg:hidden">"Back to editor"</a>
                 </aside>
             </div>
-        </div>
+        </fieldset>
     }
 }
 
@@ -1361,8 +1330,8 @@ fn SingleVerifyEditor(
             <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label class="field-label">
                     "Capture"
-                    <select
-                        class="input py-1.5 text-xs"
+                    <select form="studio-save"
+                        class="input"
                         prop:value=capture_to_str(verify.capture)
                         on:change=move |ev| {
                             let c = capture_from_str(&event_target_value(&ev));
@@ -1380,8 +1349,8 @@ fn SingleVerifyEditor(
 
                 <label class="field-label">
                     "Reviewer"
-                    <select
-                        class="input py-1.5 text-xs"
+                    <select form="studio-save"
+                        class="input"
                         prop:value=reviewer_to_str(verify.reviewer)
                         on:change=move |ev| {
                             let r = reviewer_from_str(&event_target_value(&ev));
@@ -1405,9 +1374,9 @@ fn SingleVerifyEditor(
                 </label>
 
                 <label class="field-label">
-                    "Share Evidence With"
-                    <select
-                        class="input py-1.5 text-xs"
+                    "Share evidence with"
+                    <select form="studio-save"
+                        class="input"
                         prop:value=match verify.share_evidence_with {
                             EvidenceShareMode::None => "none",
                             EvidenceShareMode::Caster => "caster",
@@ -1431,7 +1400,7 @@ fn SingleVerifyEditor(
 
             <div class="flex flex-wrap gap-4 text-xs text-slate-300">
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
+                    <input form="studio-save"
                         type="checkbox"
                         prop:checked=verify.anti_spoof
                         on:change=move |ev| {
@@ -1442,7 +1411,7 @@ fn SingleVerifyEditor(
                     "Anti-Spoof Check"
                 </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
+                    <input form="studio-save"
                         type="checkbox"
                         prop:checked=verify.allow_appeal
                         on:change=move |ev| {
@@ -1453,7 +1422,7 @@ fn SingleVerifyEditor(
                     "Allow Appeal to GM"
                 </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
+                    <input form="studio-save"
                         type="checkbox"
                         prop:checked=verify.require_gps
                         on:change=move |ev| {
@@ -1473,7 +1442,7 @@ fn SingleVerifyEditor(
                 view! {
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center card-subtle p-3">
                         <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                            <input
+                            <input form="studio-save"
                                 type="checkbox"
                                 prop:checked=audio_on
                                 on:change=move |ev| {
@@ -1484,12 +1453,12 @@ fn SingleVerifyEditor(
                             "Require Audio Track"
                         </label>
                         <label class="field-label">
-                            "Min Duration (sec)"
-                            <input
+                            "Minimum (seconds)"
+                            <input form="studio-save"
                                 type="number"
-                                min="1"
+                                min="1" max="65535"
                                 placeholder="e.g. 3"
-                                class="input py-1 text-xs font-mono"
+                                class="input font-mono"
                                 prop:value=min_s
                                 on:input=move |ev| {
                                     let opt = event_target_value(&ev).trim().parse::<u16>().ok();
@@ -1498,12 +1467,12 @@ fn SingleVerifyEditor(
                             />
                         </label>
                         <label class="field-label">
-                            "Max Duration (sec)"
-                            <input
+                            "Maximum (seconds)"
+                            <input form="studio-save"
                                 type="number"
-                                min="1"
+                                min="1" max="65535"
                                 placeholder="e.g. 15"
-                                class="input py-1 text-xs font-mono"
+                                class="input font-mono"
                                 prop:value=max_s
                                 on:input=move |ev| {
                                     let opt = event_target_value(&ev).trim().parse::<u16>().ok();
@@ -1525,10 +1494,11 @@ fn SingleVerifyEditor(
                 view! {
                     <div class="card-subtle p-3 space-y-2.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
-                            <p class="field-label">"GPS Geofence Rule ([verify.gps_rule])"</p>
-                            <div class="flex items-center gap-1.5">
+                            <p class="field-label">"GPS boundary"</p>
+                            <div class="flex flex-wrap items-center gap-1.5">
                                 <button
                                     type="button"
+                                    aria-pressed=is_point.to_string()
                                     class=if is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
@@ -1544,6 +1514,7 @@ fn SingleVerifyEditor(
                                 </button>
                                 <button
                                     type="button"
+                                    aria-pressed=(!is_point).to_string()
                                     class=if !is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
@@ -1563,10 +1534,10 @@ fn SingleVerifyEditor(
                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                     <label class="field-label">
                                         "Latitude"
-                                        <input
+                                        <input form="studio-save"
                                             type="number"
-                                            step="0.0001"
-                                            class="input py-1 text-xs font-mono"
+                                            required step="any" min="-90" max="90"
+                                            class="input font-mono"
                                             prop:value=lat.to_string()
                                             on:input=move |ev| {
                                                 if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
@@ -1581,10 +1552,10 @@ fn SingleVerifyEditor(
                                     </label>
                                     <label class="field-label">
                                         "Longitude"
-                                        <input
+                                        <input form="studio-save"
                                             type="number"
-                                            step="0.0001"
-                                            class="input py-1 text-xs font-mono"
+                                            required step="any" min="-180" max="180"
+                                            class="input font-mono"
                                             prop:value=lon.to_string()
                                             on:input=move |ev| {
                                                 if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
@@ -1599,11 +1570,10 @@ fn SingleVerifyEditor(
                                     </label>
                                     <label class="field-label">
                                         "Radius (m)"
-                                        <input
+                                        <input form="studio-save"
                                             type="number"
-                                            min="1"
-                                            step="5"
-                                            class="input py-1 text-xs font-mono"
+                                            required min="0.01" step="any"
+                                            class="input font-mono"
                                             prop:value=radius_m.to_string()
                                             on:input=move |ev| {
                                                 if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
@@ -1623,10 +1593,10 @@ fn SingleVerifyEditor(
                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <label class="field-label">
                                         "Relative Rule Kind"
-                                        <input
+                                        <input form="studio-save"
                                             type="text"
                                             placeholder="near_box"
-                                            class="input py-1 text-xs font-mono"
+                                            class="input font-mono"
                                             prop:value=kind
                                             on:input=move |ev| {
                                                 let val = event_target_value(&ev);
@@ -1640,11 +1610,10 @@ fn SingleVerifyEditor(
                                     </label>
                                     <label class="field-label">
                                         "Radius (m)"
-                                        <input
+                                        <input form="studio-save"
                                             type="number"
-                                            min="1"
-                                            step="5"
-                                            class="input py-1 text-xs font-mono"
+                                            required min="0.01" step="any"
+                                            class="input font-mono"
                                             prop:value=radius_m.to_string()
                                             on:input=move |ev| {
                                                 if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
@@ -1666,10 +1635,10 @@ fn SingleVerifyEditor(
             })}
 
             <label class="field-label">
-                "AI Rubric / Context Preamble"
-                <textarea
+                "AI rubric"
+                <textarea form="studio-save"
                     placeholder="Standalone rubric, or shared context for the discrete checks below..."
-                    class="textarea min-h-16 text-xs"
+                    class="textarea min-h-16"
                     prop:value=verify.ai_rubric.unwrap_or_default()
                     on:input=move |ev| {
                         let s = event_target_value(&ev);
@@ -1680,11 +1649,11 @@ fn SingleVerifyEditor(
             </label>
 
             <label class="field-label">
-                "Private GM Notes (hidden from players)"
-                <input
+                "Private GM notes (optional)"
+                <input form="studio-save"
                     type="text"
                     placeholder="Guidance for Gamemasters reviewing escalations or gm_only submissions"
-                    class="input py-1.5 text-xs"
+                    class="input"
                     prop:value=verify.gm_notes.unwrap_or_default()
                     on:input=move |ev| {
                         let s = event_target_value(&ev);
@@ -1696,8 +1665,8 @@ fn SingleVerifyEditor(
 
             // Atomic Yes/No AI Checks ([[cards.verify.checks]])
             <div class="divider pt-3 space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                    <p class="field-label">"Discrete AI Questions ([[verify.checks]])"</p>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="field-label">"AI questions"</p>
                     <button
                         type="button"
                         class="btn-ghost py-1 text-xs"
@@ -1727,23 +1696,26 @@ fn SingleVerifyEditor(
                     .map(|(qi, chk)| {
                         view! {
                             <div class="card-subtle p-3 space-y-2">
-                                <div class="flex items-center justify-between gap-2">
-                                    <input
-                                        type="text"
-                                        class="input mt-0 w-40 py-1 text-xs font-mono"
-                                        prop:value=chk.id
-                                        on:input=move |ev| {
-                                            let val = event_target_value(&ev);
-                                            update_selected.run(Box::new(move |v| {
-                                                if let Some(c) = v.checks.get_mut(qi) {
-                                                    c.id = val;
-                                                }
-                                            }));
-                                        }
-                                    />
+                                <div class="flex flex-wrap items-center justify-between gap-2">
+                                    <label class="field-label">
+                                        "Question ID"
+                                        <input form="studio-save"
+                                            type="text"
+                                            class="input font-mono"
+                                            prop:value=chk.id
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev);
+                                                update_selected.run(Box::new(move |v| {
+                                                    if let Some(c) = v.checks.get_mut(qi) {
+                                                        c.id = val;
+                                                    }
+                                                }));
+                                            }
+                                        />
+                                    </label>
                                     <div class="flex items-center gap-3 text-xs">
                                         <label class="inline-flex items-center gap-1 text-slate-300 cursor-pointer">
-                                            <input
+                                            <input form="studio-save"
                                                 type="checkbox"
                                                 prop:checked=chk.required
                                                 on:change=move |ev| {
@@ -1772,19 +1744,22 @@ fn SingleVerifyEditor(
                                         </button>
                                     </div>
                                 </div>
-                                <input
-                                    type="text"
-                                    class="input mt-0 py-1.5 text-xs"
-                                    prop:value=chk.question
-                                    on:input=move |ev| {
-                                        let val = event_target_value(&ev);
-                                        update_selected.run(Box::new(move |v| {
-                                            if let Some(c) = v.checks.get_mut(qi) {
-                                                c.question = val;
-                                            }
-                                        }));
-                                    }
-                                />
+                                <label class="field-label">
+                                    "Question"
+                                    <input form="studio-save"
+                                        type="text"
+                                        class="input"
+                                        prop:value=chk.question
+                                        on:input=move |ev| {
+                                            let val = event_target_value(&ev);
+                                            update_selected.run(Box::new(move |v| {
+                                                if let Some(c) = v.checks.get_mut(qi) {
+                                                    c.question = val;
+                                                }
+                                            }));
+                                        }
+                                    />
+                                </label>
                             </div>
                         }
                     })
@@ -1793,11 +1768,11 @@ fn SingleVerifyEditor(
 
             // Decision Choice Classifier ([cards.verify.choice])
             <div class="divider pt-3 space-y-2.5">
-                <div class="flex items-center justify-between gap-2">
-                    <p class="field-label">"Decision Choice Prompt ([verify.choice])"</p>
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <p class="field-label">"Choice rewards"</p>
                     {if choice.is_some() {
                         view! {
-                            <div class="flex items-center gap-1.5">
+                            <div class="flex flex-wrap items-center gap-1.5">
                                 <button
                                     type="button"
                                     class="btn-ghost py-1 text-xs"
@@ -1878,20 +1853,22 @@ fn SingleVerifyEditor(
                 {choice.map(|ch| {
                     view! {
                         <div class="space-y-2.5">
-                            <input
-                                type="text"
-                                placeholder="Classification prompt..."
-                                class="input mt-0 py-1.5 text-xs"
-                                prop:value=ch.prompt
-                                on:input=move |ev| {
-                                    let val = event_target_value(&ev);
-                                    update_selected.run(Box::new(move |v| {
-                                        if let Some(c) = v.choice.as_mut() {
-                                            c.prompt = val;
-                                        }
-                                    }));
-                                }
-                            />
+                            <label class="field-label">
+                                "Classification prompt"
+                                <input form="studio-save"
+                                    type="text"
+                                    class="input"
+                                    prop:value=ch.prompt
+                                    on:input=move |ev| {
+                                        let val = event_target_value(&ev);
+                                        update_selected.run(Box::new(move |v| {
+                                            if let Some(c) = v.choice.as_mut() {
+                                                c.prompt = val;
+                                            }
+                                        }));
+                                    }
+                                />
+                            </label>
 
                             {ch.options
                                 .into_iter()
@@ -1899,37 +1876,42 @@ fn SingleVerifyEditor(
                                 .map(|(oi, opt)| {
                                     view! {
                                         <div class="card-subtle p-3 space-y-2">
-                                            <div class="grid grid-cols-1 gap-2 sm:grid-cols-12 items-center">
-                                                <input
-                                                    type="text"
-                                                    placeholder="id"
-                                                    class="input mt-0 py-1 text-xs font-mono sm:col-span-3"
-                                                    prop:value=opt.id
-                                                    on:input=move |ev| {
-                                                        let val = event_target_value(&ev);
-                                                        update_selected.run(Box::new(move |v| {
-                                                            if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
-                                                                o.id = val;
-                                                            }
-                                                        }));
-                                                    }
-                                                />
-                                                <input
-                                                    type="text"
-                                                    placeholder="Label (e.g. Gold $90)"
-                                                    class="input mt-0 py-1 text-xs sm:col-span-5"
-                                                    prop:value=opt.label
-                                                    on:input=move |ev| {
-                                                        let val = event_target_value(&ev);
-                                                        update_selected.run(Box::new(move |v| {
-                                                            if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
-                                                                o.label = val;
-                                                            }
-                                                        }));
-                                                    }
-                                                />
-                                                <label class="inline-flex items-center gap-1 text-xs text-rose-300 cursor-pointer sm:col-span-2">
-                                                    <input
+                                            <div class="form-grid items-end">
+                                                <label class="field-label">
+                                                    "Option ID"
+                                                    <input form="studio-save"
+                                                        type="text"
+                                                        class="input font-mono"
+                                                        prop:value=opt.id
+                                                        on:input=move |ev| {
+                                                            let val = event_target_value(&ev);
+                                                            update_selected.run(Box::new(move |v| {
+                                                                if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
+                                                                    o.id = val;
+                                                                }
+                                                            }));
+                                                        }
+                                                    />
+                                                </label>
+                                                <label class="field-label">
+                                                    "Option name"
+                                                    <input form="studio-save"
+                                                        type="text"
+                                                        placeholder="Label (e.g. Gold $90)"
+                                                        class="input"
+                                                        prop:value=opt.label
+                                                        on:input=move |ev| {
+                                                            let val = event_target_value(&ev);
+                                                            update_selected.run(Box::new(move |v| {
+                                                                if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
+                                                                    o.label = val;
+                                                                }
+                                                            }));
+                                                        }
+                                                    />
+                                                </label>
+                                                <label class="inline-flex items-center gap-1 text-xs text-rose-300 cursor-pointer">
+                                                    <input form="studio-save"
                                                         type="checkbox"
                                                         prop:checked=opt.reject
                                                         on:change=move |ev| {
@@ -1945,7 +1927,7 @@ fn SingleVerifyEditor(
                                                 </label>
                                                 <button
                                                     type="button"
-                                                    class="btn-danger-ghost py-0.5 text-xs sm:col-span-2"
+                                                    class="btn-danger-ghost py-0.5 text-xs"
                                                     on:click=move |_| {
                                                         update_selected.run(Box::new(move |v| {
                                                             if let Some(c) = v.choice.as_mut() {
@@ -1956,23 +1938,25 @@ fn SingleVerifyEditor(
                                                         }));
                                                     }
                                                 >
-                                                    "Del"
+                                                    "Remove"
                                                 </button>
                                             </div>
-                                            <input
-                                                type="text"
-                                                placeholder="Criteria for the Decision Model..."
-                                                class="input mt-0 py-1.5 text-xs"
-                                                prop:value=opt.criteria
-                                                on:input=move |ev| {
-                                                    let val = event_target_value(&ev);
-                                                    update_selected.run(Box::new(move |v| {
-                                                        if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
-                                                            o.criteria = val;
-                                                        }
-                                                    }));
-                                                }
-                                            />
+                                            <label class="field-label">
+                                                "Decision criteria"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input"
+                                                    prop:value=opt.criteria
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        update_selected.run(Box::new(move |v| {
+                                                            if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
+                                                                o.criteria = val;
+                                                            }
+                                                        }));
+                                                    }
+                                                />
+                                            </label>
                                             {(!opt.reject).then(|| {
                                                 let cur_cash: i64 = opt.on_choose.iter().find_map(|a| match a {
                                                     CardActionSpec::AddCash { delta, .. } => Some(*delta),
@@ -1983,12 +1967,12 @@ fn SingleVerifyEditor(
                                                     _ => None,
                                                 }).unwrap_or(0);
                                                 view! {
-                                                    <div class="grid grid-cols-2 gap-2 pt-1">
+                                                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                                                         <label class="field-label">
-                                                            "Branch Cash ($)"
-                                                            <input
+                                                            "Cash reward ($)"
+                                                            <input form="studio-save"
                                                                 type="number"
-                                                                class="input py-1 text-xs font-mono"
+                                                                class="input font-mono"
                                                                 prop:value=cur_cash.to_string()
                                                                 on:input=move |ev| {
                                                                     let raw = event_target_value(&ev);
@@ -2015,10 +1999,10 @@ fn SingleVerifyEditor(
                                                             />
                                                         </label>
                                                         <label class="field-label">
-                                                            "Branch Time (sec)"
-                                                            <input
+                                                            "Time reward (seconds)"
+                                                            <input form="studio-save"
                                                                 type="number"
-                                                                class="input py-1 text-xs font-mono"
+                                                                class="input font-mono"
                                                                 prop:value=cur_time.to_string()
                                                                 on:input=move |ev| {
                                                                     let raw = event_target_value(&ev);

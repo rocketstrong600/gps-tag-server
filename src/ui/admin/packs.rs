@@ -1,6 +1,5 @@
 use card_studio::studio::CardStudioWorkspace;
 use leptos::prelude::*;
-use leptos_router::components::A;
 
 use crate::{
     api::{
@@ -20,11 +19,8 @@ pub fn AdminPacksPage() -> impl IntoView {
     let logout = ServerAction::<AdminLogout>::new();
     let live = use_live_events();
 
-    Effect::new(move |_| {
-        if login.version().get() + logout.version().get() > 0 {
-            live.reconnect();
-        }
-    });
+    live.watch_auth(login.value(), |success| *success);
+    live.watch_auth(logout.value(), |_| true);
 
     let auth_state = Resource::new(
         move || (login.version().get(), logout.version().get()),
@@ -32,7 +28,7 @@ pub fn AdminPacksPage() -> impl IntoView {
     );
 
     view! {
-        <div class="page-dashboard">
+        <div class="page-dashboard max-w-7xl">
             <Suspense fallback=|| view! { <p class="loading-text">"Loading Card Studio..."</p> }>
                 {move || {
                     auth_state.get().map(|res| match res {
@@ -44,13 +40,7 @@ pub fn AdminPacksPage() -> impl IntoView {
                         .into_any(),
                         Ok(AdminHomeState::Authorized { .. }) => view! {
                             <div class="space-y-6">
-                                <AdminHeader logout=logout />
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <A href="/admin" attr:class="btn-ghost">
-                                        "← Back to Games"
-                                    </A>
-                                    <span class="badge-cyan">"Card Studio"</span>
-                                </div>
+                                <AdminHeader logout=logout in_studio=true />
                                 <CardStudioWorkspace />
                             </div>
                         }

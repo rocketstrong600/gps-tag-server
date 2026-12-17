@@ -3,15 +3,17 @@ use leptos::prelude::*;
 use crate::models::{AudioClipInfo, CommsItem};
 
 #[cfg(feature = "ssr")]
-use crate::api::{auth::require_admin, boxes, comms, games::get_active_game, srv_cfg};
+use crate::api::{
+    auth::{parse_phone, require_admin},
+    boxes, comms,
+    games::get_active_game,
+    srv_cfg,
+};
 
 #[server]
 pub async fn admin_list_comms() -> Result<Vec<CommsItem>, ServerFnError> {
     require_admin().await?;
-    comms()?
-        .list_recent(25)
-        .await
-        .map_err(ServerFnError::new)
+    comms()?.list_recent(25).await.map_err(ServerFnError::new)
 }
 
 #[server]
@@ -24,14 +26,14 @@ pub async fn admin_list_audio_clips() -> Result<Vec<AudioClipInfo>, ServerFnErro
 #[server]
 pub async fn admin_send_sms(to_number: String, text: String) -> Result<i64, ServerFnError> {
     require_admin().await?;
-    let to = to_number.trim();
+    let to = parse_phone(&to_number)?;
     let body = text.trim();
-    if to.is_empty() || body.is_empty() {
-        return Err(ServerFnError::new("Phone number and SMS text are required"));
+    if body.is_empty() {
+        return Err(ServerFnError::new("Enter a message"));
     }
     let game_id = get_active_game().await?.map(|g| g.id);
     comms()?
-        .enqueue_sms(game_id, to, body)
+        .enqueue_sms(game_id, &to, body)
         .await
         .map_err(ServerFnError::new)
 }
@@ -43,10 +45,10 @@ pub async fn admin_place_call(
     fallback_sms: Option<String>,
 ) -> Result<i64, ServerFnError> {
     require_admin().await?;
-    let to = to_number.trim();
+    let to = parse_phone(&to_number)?;
     let clip = clip_name.trim();
-    if to.is_empty() || clip.is_empty() {
-        return Err(ServerFnError::new("Phone number and audio clip are required"));
+    if clip.is_empty() {
+        return Err(ServerFnError::new("Select an audio clip"));
     }
     let cfg = srv_cfg()?;
     // Verify the requested WAV clip exists before queueing.
@@ -55,7 +57,7 @@ pub async fn admin_place_call(
 
     let game_id = get_active_game().await?.map(|g| g.id);
     comms()?
-        .enqueue_call(game_id, to, clip, fallback_sms.as_deref())
+        .enqueue_call(game_id, &to, clip, fallback_sms.as_deref())
         .await
         .map_err(ServerFnError::new)
 }

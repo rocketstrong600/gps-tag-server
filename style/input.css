@@ -24,7 +24,7 @@
         @apply mx-auto max-w-5xl px-4 py-6 sm:py-8 space-y-6;
     }
     .page-header {
-        @apply flex items-center justify-between gap-3 border-b border-slate-800/80 pb-4;
+        @apply flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4;
     }
     .divider {
         @apply border-t border-slate-800/80;
@@ -56,7 +56,7 @@
      * Surfaces & Cards
      * ===================================================================== */
     .card {
-        @apply rounded-2xl border border-slate-800/80 bg-slate-900/70 p-6 shadow-xl shadow-black/30 backdrop-blur;
+        @apply rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-6 shadow-xl shadow-black/30 backdrop-blur;
     }
     .card-compact {
         @apply rounded-xl border border-slate-800/80 bg-slate-900/70 p-4 shadow-lg shadow-black/20 backdrop-blur;
@@ -91,8 +91,20 @@
     .field-label {
         @apply block text-xs font-medium uppercase tracking-wider text-slate-300;
     }
+    label.field-label {
+        @apply min-w-0 text-sm font-medium normal-case tracking-normal;
+    }
     .field-hint {
-        @apply mt-1 text-xs text-slate-400;
+        @apply mt-1 block text-xs font-normal normal-case tracking-normal text-slate-400;
+    }
+    .form-grid {
+        @apply grid grid-cols-1 gap-3 sm:grid-cols-2;
+    }
+    .form-actions {
+        @apply flex flex-wrap items-center justify-end gap-2;
+    }
+    .input, .input-code, .textarea {
+        @apply block min-w-0 font-normal normal-case tracking-normal;
     }
     .field-error {
         @apply mt-1 text-xs text-rose-400;
@@ -171,20 +183,21 @@
     .scroll-list {
         @apply max-h-80 space-y-2 overflow-y-auto pr-1;
     }
-    .list-item {
-        @apply flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3;
+    .panel-row, .panel-row-interactive, .panel-row-active, .panel-row-selected {
+        @apply flex min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-3 sm:px-4;
+        overflow-wrap: anywhere;
     }
-    .list-item-interactive {
-        @apply flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3
-               transition hover:border-cyan-500/50 hover:bg-slate-900;
+    .panel-row, .panel-row-interactive {
+        @apply border-slate-800 bg-slate-950/60;
     }
-    .list-item-active {
-        @apply flex items-center justify-between gap-3 rounded-xl border border-emerald-500/40 bg-emerald-500/5 px-4 py-3
-               transition hover:border-emerald-400/70 hover:bg-emerald-500/10;
+    .panel-row-interactive {
+        @apply transition hover:border-cyan-500/50 hover:bg-slate-900;
     }
-    .list-item-selected {
-        @apply flex items-center justify-between gap-3 rounded-xl border border-cyan-500/50 bg-cyan-500/10 px-4 py-3
-               transition hover:border-cyan-400/80;
+    .panel-row-active {
+        @apply border-emerald-500/40 bg-emerald-500/5 transition hover:border-emerald-400/70 hover:bg-emerald-500/10;
+    }
+    .panel-row-selected {
+        @apply border-cyan-500/50 bg-cyan-500/10 transition hover:border-cyan-400/80;
     }
     .empty-state {
         @apply rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500;
@@ -320,6 +333,27 @@
     /* =====================================================================
      * Game Card renderer (CardView proportional frame + 3D flip)
      * ===================================================================== */
+    .studio {
+        overflow-wrap: anywhere;
+    }
+    .studio-toolbar {
+        @apply sticky top-2 z-20 space-y-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 shadow-lg;
+    }
+    .studio-preview {
+        @apply min-w-0 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 lg:sticky lg:top-24;
+    }
+    .studio :is(input, textarea, select, button, a) {
+        scroll-margin-top: 8rem;
+    }
+    .studio :is(button, a, input[type="range"]) {
+        @apply min-h-9;
+    }
+    .studio :focus-visible {
+        @apply outline-2 outline-offset-2 outline-cyan-400;
+    }
+    .studio :is(input[type="checkbox"], input[type="range"]) {
+        @apply accent-cyan-400;
+    }
     .game-card-stage {
         perspective: 1100px;
         position: relative;
@@ -367,6 +401,11 @@
     .swipe-tabs-track::-webkit-scrollbar {
         display: none;
     }
+    /* Let the selected panel determine the height, even when the feed is long. */
+    .swipe-tabs-pane[inert] {
+        contain: size;
+        overflow: hidden;
+    }
     .swipe-tabs-pane {
         flex: 0 0 100%;
         width: 100%;
@@ -377,12 +416,16 @@
     }
 
     @media (pointer: coarse) {
+        .studio :is(button, a, input[type="range"]),
         .btn-primary,
         .btn-secondary,
         .btn-success,
         .btn-warning,
         .btn-danger,
         .btn-icon,
+        .btn-ghost,
+        .btn-danger-ghost,
+        .btn-danger-sm,
         .tab,
         .tab-active,
         .bottom-nav-item,

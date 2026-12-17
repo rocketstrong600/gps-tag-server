@@ -1,9 +1,9 @@
 use std::collections::BTreeMap;
 
+use super::controls::{sample_vars, ColorField, EditorToolbar, FlipButton, ManifestDraft};
 use leptos::prelude::*;
 
 use crate::{
-    api::StudioSavePackManifest,
     card_view::{CardView, PackFontsStyle},
     schema::{
         CardDef, CardKind, CardTemplateDef, CheckpointMode, LoadedPack, TextAlign,
@@ -89,16 +89,22 @@ pub fn PackTemplateEditor(
         .collect();
     let pack_cards = StoredValue::new(pack.cards.clone());
 
-    let first_tpl = pack.manifest.templates.keys().next().cloned().unwrap_or_default();
+    let first_tpl = pack
+        .manifest
+        .templates
+        .keys()
+        .next()
+        .cloned()
+        .unwrap_or_default();
     let first_region = pack
         .manifest
         .templates
         .get(&first_tpl)
         .and_then(|t| t.regions.keys().next().cloned());
 
-    let initial_manifest = StoredValue::new(pack.manifest.clone());
-    let pack_rev = RwSignal::new(pack.revision.clone());
-    let manifest_sig = RwSignal::new(pack.manifest.clone());
+    let draft = ManifestDraft::new(&pack, dirty, on_saved);
+    let save_pending = draft.action.pending();
+    let manifest_sig = draft.value;
     let selected_tpl = RwSignal::new(first_tpl);
     let selected_region = RwSignal::new(first_region);
     let show_back = RwSignal::new(false);
@@ -108,60 +114,23 @@ pub fn PackTemplateEditor(
     let new_tpl_key = RwSignal::new(String::new());
     let new_reg_key = RwSignal::new(String::new());
     let key_err = RwSignal::new(Option::<String>::None);
-    let saved_banner = RwSignal::new(Option::<(bool, String)>::None);
-
-    let save_manifest = ServerAction::<StudioSavePackManifest>::new();
-    let save_pending = save_manifest.pending();
-
-    Effect::new(move |_| {
-        dirty.set(manifest_sig.get() != initial_manifest.get_value());
-    });
-
-    Effect::new(move |_| {
-        if let Some(Ok(updated)) = save_manifest.value().get() {
-            initial_manifest.set_value(updated.manifest.clone());
-            pack_rev.set(updated.revision.clone());
-            manifest_sig.set(updated.manifest.clone());
-            dirty.set(false);
-            let err_n = updated.validation.errors.len();
-            if err_n == 0 {
-                saved_banner.set(Some((true, "Saved templates to pack.toml.".to_string())));
-            } else {
-                saved_banner.set(Some((
-                    false,
-                    format!(
-                        "Saved templates with {err_n} validation error(s) — check banner above."
-                    ),
-                )));
-            }
-            on_saved.run(updated);
-        }
-    });
-
     let img_assets_new = image_assets.clone();
     let img_assets_front = image_assets.clone();
     let img_assets_back = image_assets;
 
     view! {
-        <div class="space-y-5">
-            {move || match save_manifest.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
+        <fieldset class="min-w-0 space-y-5" disabled=save_pending>
+            <EditorToolbar label="Save templates" dirty=dirty pending=save_pending
+                result=draft.action.value() save=draft.save preview=true />
             {move || key_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
-            {move || saved_banner.get().map(|(ok, msg)| {
-                let cls = if ok { "alert-success" } else { "alert-warning" };
-                view! { <div class=cls>{msg}</div> }
-            })}
-
-            // Top bar: template selector + create + save
+            // Template selection and creation
             <section class="card space-y-4">
                 <div class="flex flex-wrap items-end justify-between gap-3">
                     <div class="flex flex-wrap items-end gap-3">
                         <label class="field-label">
                             "Template"
-                            <select
-                                class="input mt-1 w-56 py-2 text-xs font-mono"
+                            <select form="studio-save"
+                                class="input sm:w-56 font-mono"
                                 prop:value=move || selected_tpl.get()
                                 on:change=move |ev| {
                                     let next = event_target_value(&ev);
@@ -189,70 +158,73 @@ pub fn PackTemplateEditor(
                             </select>
                         </label>
 
-                        <div class="flex items-end gap-2">
+                        <form class="flex flex-wrap items-end gap-2"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                key_err.set(None);
+                                let key = new_tpl_key
+                                    .get_untracked()
+                                    .trim()
+                                    .to_ascii_lowercase()
+                                    .replace(' ', "_");
+                                if key.is_empty() {
+                                    key_err.set(Some("Enter a template key.".into()));
+                                    return;
+                                }
+                                if manifest_sig.get_untracked().templates.contains_key(&key) {
+                                    key_err.set(Some(format!(
+                                        "Template '{key}' already exists — choose a new key."
+                                    )));
+                                    return;
+                                }
+                                let default_img = img_assets_new
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| "assets/front_challenge.svg".to_string());
+                                let cloned_regions = manifest_sig
+                                    .get_untracked()
+                                    .templates
+                                    .get(&selected_tpl.get_untracked())
+                                    .map(|t| t.regions.clone())
+                                    .unwrap_or_default();
+                                manifest_sig.update(|m| {
+                                    m.templates.insert(
+                                        key.clone(),
+                                        CardTemplateDef {
+                                            front_image: default_img.clone(),
+                                            back_image: default_img,
+                                            aspect_ratio: "5:7".to_string(),
+                                            regions: cloned_regions,
+                                        },
+                                    );
+                                });
+                                let first_r = manifest_sig
+                                    .get_untracked()
+                                    .templates
+                                    .get(&key)
+                                    .and_then(|t| t.regions.keys().next().cloned());
+                                selected_tpl.set(key);
+                                selected_region.set(first_r);
+                                new_tpl_key.set(String::new());
+                            }
+                        >
                             <label class="field-label">
-                                "New Template Key"
-                                <input
+                                "New template key"
+                                <input required
                                     type="text"
                                     placeholder="e.g. challenge_gold"
-                                    class="input mt-1 w-44 py-2 text-xs font-mono"
+                                    class="input sm:w-44 font-mono"
                                     prop:value=move || new_tpl_key.get()
                                     on:input=move |ev| new_tpl_key.set(event_target_value(&ev))
                                 />
                             </label>
                             <button
-                                type="button"
+                                type="submit"
                                 class="btn-secondary py-2 text-xs"
-                                on:click=move |_| {
-                                    key_err.set(None);
-                                    let key = new_tpl_key
-                                        .get_untracked()
-                                        .trim()
-                                        .to_ascii_lowercase()
-                                        .replace(' ', "_");
-                                    if key.is_empty() {
-                                        return;
-                                    }
-                                    if manifest_sig.get_untracked().templates.contains_key(&key) {
-                                        key_err.set(Some(format!(
-                                            "Template '{key}' already exists — choose a new key."
-                                        )));
-                                        return;
-                                    }
-                                    let default_img = img_assets_new
-                                        .first()
-                                        .cloned()
-                                        .unwrap_or_else(|| "assets/front_challenge.svg".to_string());
-                                    let cloned_regions = manifest_sig
-                                        .get_untracked()
-                                        .templates
-                                        .get(&selected_tpl.get_untracked())
-                                        .map(|t| t.regions.clone())
-                                        .unwrap_or_default();
-                                    manifest_sig.update(|m| {
-                                        m.templates.insert(
-                                            key.clone(),
-                                            CardTemplateDef {
-                                                front_image: default_img.clone(),
-                                                back_image: default_img,
-                                                aspect_ratio: "5:7".to_string(),
-                                                regions: cloned_regions,
-                                            },
-                                        );
-                                    });
-                                    let first_r = manifest_sig
-                                        .get_untracked()
-                                        .templates
-                                        .get(&key)
-                                        .and_then(|t| t.regions.keys().next().cloned());
-                                    selected_tpl.set(key);
-                                    selected_region.set(first_r);
-                                    new_tpl_key.set(String::new());
-                                }
                             >
-                                "+ New"
+                                "Add template"
                             </button>
-                        </div>
+                        </form>
                     </div>
 
                     <div class="flex items-center gap-2">
@@ -275,21 +247,7 @@ pub fn PackTemplateEditor(
                                 selected_region.set(None);
                             }
                         >
-                            "Delete Template"
-                        </button>
-                        <button
-                            type="button"
-                            disabled=save_pending
-                            class="btn-primary w-auto"
-                            on:click=move |_| {
-                                saved_banner.set(None);
-                                save_manifest.dispatch(StudioSavePackManifest {
-                                    manifest: manifest_sig.get_untracked(),
-                                    expected_rev: Some(pack_rev.get_untracked()),
-                                });
-                            }
-                        >
-                            {move || if save_pending.get() { "Saving..." } else { "Save Templates" }}
+                            "Remove template"
                         </button>
                     </div>
                 </div>
@@ -300,12 +258,12 @@ pub fn PackTemplateEditor(
                 <div class="space-y-5 lg:col-span-7">
                     // Artwork & aspect ratio
                     <section class="card space-y-4">
-                        <p class="field-label">"Template Artwork & Frame"</p>
-                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <p class="field-label">"Artwork and frame"</p>
+                        <div class="form-grid xl:grid-cols-3">
                             <label class="field-label">
-                                "Front Image"
-                                <select
-                                    class="input py-2 text-xs font-mono"
+                                "Front artwork"
+                                <select form="studio-save"
+                                    class="input font-mono"
                                     prop:value=move || {
                                         let tk = selected_tpl.get();
                                         manifest_sig.get().templates.get(&tk).map(|t| t.front_image.clone()).unwrap_or_default()
@@ -328,9 +286,9 @@ pub fn PackTemplateEditor(
                             </label>
 
                             <label class="field-label">
-                                "Back Image"
-                                <select
-                                    class="input py-2 text-xs font-mono"
+                                "Back artwork"
+                                <select form="studio-save"
+                                    class="input font-mono"
                                     prop:value=move || {
                                         let tk = selected_tpl.get();
                                         manifest_sig.get().templates.get(&tk).map(|t| t.back_image.clone()).unwrap_or_default()
@@ -353,11 +311,11 @@ pub fn PackTemplateEditor(
                             </label>
 
                             <label class="field-label">
-                                "Aspect Ratio"
-                                <input
+                                "Aspect ratio"
+                                <input form="studio-save"
                                     type="text"
                                     placeholder="5:7"
-                                    class="input py-2 text-xs font-mono"
+                                    class="input font-mono"
                                     prop:value=move || {
                                         let tk = selected_tpl.get();
                                         manifest_sig.get().templates.get(&tk).map(|t| t.aspect_ratio.clone()).unwrap_or_else(|| "5:7".into())
@@ -379,18 +337,21 @@ pub fn PackTemplateEditor(
                     // Region selector & live inspector
                     <section class="card space-y-4">
                         <div class="flex flex-wrap items-center justify-between gap-2">
-                            <p class="field-label">"Text Regions (% Bounds & Font Hints)"</p>
-                            <div class="flex items-center gap-2">
-                                <input
-                                    type="text"
-                                    placeholder="category / title / body / badge / channel / rarity"
-                                    class="input mt-0 w-52 py-1 text-xs font-mono"
-                                    prop:value=move || new_reg_key.get()
-                                    on:input=move |ev| new_reg_key.set(event_target_value(&ev))
-                                />
+                            <p class="field-label">"Text regions"</p>
+                            <div class="flex flex-wrap items-end gap-2">
+                                <label class="field-label">
+                                    "Card field"
+                                    <select class="input" prop:value=new_reg_key on:change=move |ev| new_reg_key.set(event_target_value(&ev))>
+                                        <option value="">"Choose a field"</option>
+                                        {["category", "title", "body", "badge", "channel", "rarity"].into_iter().map(|key| {
+                                            view! { <option value=key>{key}</option> }
+                                        }).collect_view()}
+                                    </select>
+                                </label>
                                 <button
                                     type="button"
-                                    class="btn-secondary py-1 text-xs"
+                                    disabled=move || new_reg_key.get().is_empty() || selected_tpl.get().is_empty()
+                                    class="btn-secondary"
                                     on:click=move |_| {
                                         let rk = new_reg_key.get_untracked().trim().to_ascii_lowercase();
                                         let tk = selected_tpl.get_untracked();
@@ -406,7 +367,7 @@ pub fn PackTemplateEditor(
                                         new_reg_key.set(String::new());
                                     }
                                 >
-                                    "+ Region"
+                                    "Add region"
                                 </button>
                             </div>
                         </div>
@@ -422,7 +383,8 @@ pub fn PackTemplateEditor(
                                     .unwrap_or_default();
                                 keys.into_iter()
                                     .map(|rk| {
-                                        let rk_chk = rk.clone();
+                                        let rk_pressed = rk.clone();
+                                    let rk_chk = rk.clone();
                                         let rk_click = rk.clone();
                                         view! {
                                             <button
@@ -434,7 +396,8 @@ pub fn PackTemplateEditor(
                                                         "badge-muted cursor-pointer font-mono hover:text-slate-100"
                                                     }
                                                 }
-                                                on:click=move |_| selected_region.set(Some(rk_click.clone()))
+                                                aria-pressed=move || (selected_region.get().as_ref() == Some(&rk_pressed)).to_string()
+                                            on:click=move |_| selected_region.set(Some(rk_click.clone()))
                                             >
                                                 {rk}
                                             </button>
@@ -488,7 +451,7 @@ pub fn PackTemplateEditor(
                             let rk_del = rk.clone();
                             view! {
                                 <div class="card-subtle space-y-4">
-                                    <div class="flex items-center justify-between">
+                                    <div class="flex flex-wrap items-center justify-between gap-2">
                                         <code class="font-mono text-sm font-semibold text-cyan-300">{rk}</code>
                                         <button
                                             type="button"
@@ -503,15 +466,15 @@ pub fn PackTemplateEditor(
                                                 selected_region.set(None);
                                             }
                                         >
-                                            "Remove Region"
+                                            "Remove region"
                                         </button>
                                     </div>
 
                                     // Bounds: X, Y, W, H (%)
-                                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                    <div class="grid grid-cols-2 gap-3 xl:grid-cols-4">
                                         <label class="field-label">
-                                            {format!("X ({:.1}%)", reg.x)}
-                                            <input
+                                            {format!("Left ({:.1}%)", reg.x)}
+                                            <input form="studio-save"
                                                 type="range"
                                                 min="0"
                                                 max="95"
@@ -526,8 +489,8 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("Y ({:.1}%)", reg.y)}
-                                            <input
+                                            {format!("Top ({:.1}%)", reg.y)}
+                                            <input form="studio-save"
                                                 type="range"
                                                 min="0"
                                                 max="95"
@@ -542,8 +505,8 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("W ({:.1}%)", reg.w)}
-                                            <input
+                                            {format!("Width ({:.1}%)", reg.w)}
+                                            <input form="studio-save"
                                                 type="range"
                                                 min="5"
                                                 max="100"
@@ -558,8 +521,8 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("H ({:.1}%)", reg.h)}
-                                            <input
+                                            {format!("Height ({:.1}%)", reg.h)}
+                                            <input form="studio-save"
                                                 type="range"
                                                 min="4"
                                                 max="100"
@@ -576,11 +539,11 @@ pub fn PackTemplateEditor(
                                     </div>
 
                                     // Font hints
-                                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                    <div class="form-grid">
                                         <label class="field-label">
                                             "Font"
-                                            <select
-                                                class="input py-1.5 text-xs font-mono"
+                                            <select form="studio-save"
+                                                class="input font-mono"
                                                 prop:value=reg.font.clone()
                                                 on:change=move |ev| {
                                                     let v = event_target_value(&ev);
@@ -598,14 +561,12 @@ pub fn PackTemplateEditor(
                                         </label>
 
                                         <label class="field-label">
-                                            "Size (cqh)"
-                                            <input
+                                            "Size (% of card height)"
+                                            <input form="studio-save"
                                                 type="number"
-                                                step="0.1"
-                                                min="1.0"
-                                                max="14.0"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=format!("{:.1}", reg.size_cqh)
+                                                required step="any" min="0.01"
+                                                class="input font-mono"
+                                                prop:value=reg.size_cqh.to_string()
                                                 on:input=move |ev| {
                                                     if let Ok(v) = event_target_value(&ev).parse::<f32>() {
                                                         update_reg(Box::new(move |r| r.size_cqh = v));
@@ -615,14 +576,12 @@ pub fn PackTemplateEditor(
                                         </label>
 
                                         <label class="field-label">
-                                            "Min Size (cqh)"
-                                            <input
+                                            "Minimum size (%)"
+                                            <input form="studio-save"
                                                 type="number"
-                                                step="0.1"
-                                                min="1.0"
-                                                max="10.0"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=format!("{:.1}", reg.min_size_cqh)
+                                                required step="any" min="0.01"
+                                                class="input font-mono"
+                                                prop:value=reg.min_size_cqh.to_string()
                                                 on:input=move |ev| {
                                                     if let Ok(v) = event_target_value(&ev).parse::<f32>() {
                                                         update_reg(Box::new(move |r| r.min_size_cqh = v));
@@ -633,12 +592,10 @@ pub fn PackTemplateEditor(
 
                                         <label class="field-label">
                                             "Weight"
-                                            <input
+                                            <input form="studio-save"
                                                 type="number"
-                                                step="100"
-                                                min="100"
-                                                max="900"
-                                                class="input py-1.5 text-xs font-mono"
+                                                required step="1" min="1" max="1000"
+                                                class="input font-mono"
                                                 prop:value=reg.weight.to_string()
                                                 on:input=move |ev| {
                                                     if let Ok(v) = event_target_value(&ev).parse::<u16>() {
@@ -650,11 +607,11 @@ pub fn PackTemplateEditor(
                                     </div>
 
                                     // Alignment, transform, overflow, color
-                                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                                    <div class="form-grid">
                                         <label class="field-label">
                                             "Align"
-                                            <select
-                                                class="input py-1.5 text-xs"
+                                            <select form="studio-save"
+                                                class="input"
                                                 prop:value=match reg.align {
                                                     TextAlign::Left => "left",
                                                     TextAlign::Center => "center",
@@ -677,8 +634,8 @@ pub fn PackTemplateEditor(
 
                                         <label class="field-label">
                                             "Vertical"
-                                            <select
-                                                class="input py-1.5 text-xs"
+                                            <select form="studio-save"
+                                                class="input"
                                                 prop:value=match reg.valign {
                                                     TextVAlign::Top => "top",
                                                     TextVAlign::Middle => "middle",
@@ -701,8 +658,8 @@ pub fn PackTemplateEditor(
 
                                         <label class="field-label">
                                             "Transform"
-                                            <select
-                                                class="input py-1.5 text-xs"
+                                            <select form="studio-save"
+                                                class="input"
                                                 prop:value=match reg.transform {
                                                     TextTransform::None => "none",
                                                     TextTransform::Uppercase => "uppercase",
@@ -728,8 +685,8 @@ pub fn PackTemplateEditor(
 
                                         <label class="field-label">
                                             "Overflow"
-                                            <select
-                                                class="input py-1.5 text-xs"
+                                            <select form="studio-save"
+                                                class="input"
                                                 prop:value=match reg.overflow {
                                                     TextOverflowMode::Shrink => "shrink",
                                                     TextOverflowMode::Scroll => "scroll",
@@ -751,40 +708,19 @@ pub fn PackTemplateEditor(
                                         </label>
                                     </div>
 
-                                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                                    <div class="form-grid">
+                                        <ColorField
+                                            label="Text color"
+                                            color=Signal::stored(reg.color.clone())
+                                            change=Callback::new(move |color| update_reg(Box::new(move |r| r.color = color)))
+                                        />
                                         <label class="field-label">
-                                            "Color"
-                                            <div class="mt-1.5 flex items-center gap-2">
-                                                <input
-                                                    type="color"
-                                                    class="h-8 w-10 cursor-pointer rounded border border-slate-700 bg-slate-950 p-0.5"
-                                                    prop:value=reg.color.clone()
-                                                    on:input=move |ev| {
-                                                        let v = event_target_value(&ev);
-                                                        update_reg(Box::new(move |r| r.color = v));
-                                                    }
-                                                />
-                                                <input
-                                                    type="text"
-                                                    class="input mt-0 py-1.5 text-xs font-mono"
-                                                    prop:value=reg.color.clone()
-                                                    on:input=move |ev| {
-                                                        let v = event_target_value(&ev);
-                                                        update_reg(Box::new(move |r| r.color = v));
-                                                    }
-                                                />
-                                            </div>
-                                        </label>
-
-                                        <label class="field-label">
-                                            "Line Height"
-                                            <input
+                                            "Line height"
+                                            <input form="studio-save"
                                                 type="number"
-                                                step="0.05"
-                                                min="0.9"
-                                                max="2.5"
-                                                class="input py-1.5 text-xs font-mono"
-                                                prop:value=format!("{:.2}", reg.line_height)
+                                                required step="any" min="0.01"
+                                                class="input font-mono"
+                                                prop:value=reg.line_height.to_string()
                                                 on:input=move |ev| {
                                                     if let Ok(v) = event_target_value(&ev).parse::<f32>() {
                                                         update_reg(Box::new(move |r| r.line_height = v));
@@ -794,11 +730,11 @@ pub fn PackTemplateEditor(
                                         </label>
 
                                         <label class="field-label">
-                                            "Text Shadow (optional)"
-                                            <input
+                                            "Text shadow (optional)"
+                                            <input form="studio-save"
                                                 type="text"
                                                 placeholder="0 1px 3px rgba(0,0,0,0.8)"
-                                                class="input py-1.5 text-xs font-mono"
+                                                class="input font-mono"
                                                 prop:value=reg.shadow.clone().unwrap_or_default()
                                                 on:input=move |ev| {
                                                     let v = event_target_value(&ev);
@@ -816,32 +752,21 @@ pub fn PackTemplateEditor(
                 </div>
 
                 // Sticky live CardView preview (right)
-                <aside class="card space-y-4 lg:col-span-5 lg:sticky lg:top-6">
-                    <div class="flex items-center justify-between gap-2">
-                        <p class="field-label">"Live Template Preview"</p>
-                        <div class="flex items-center gap-1.5">
-                            <button
-                                type="button"
-                                class="btn-ghost py-1 text-xs"
-                                on:click=move |_| show_back.update(|b| *b = !*b)
-                            >
-                                {move || if show_back.get() { "Show Front" } else { "Show Back" }}
-                            </button>
-                            <button
-                                type="button"
-                                class="btn-ghost py-1 text-xs"
-                                on:click=move |_| ignore_card_overrides.update(|v| *v = !*v)
-                            >
-                                {move || if ignore_card_overrides.get() { "Template Art Only" } else { "Card Overrides" }}
-                            </button>
-                            <button
-                                type="button"
-                                class="btn-ghost py-1 text-xs"
-                                on:click=move |_| show_guides.update(|g| *g = !*g)
-                            >
-                                {move || if show_guides.get() { "Guides: ON" } else { "Guides: OFF" }}
-                            </button>
-                        </div>
+                <aside id="studio-preview" class="studio-preview lg:col-span-5">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="section-title">"Preview"</h3>
+                        <FlipButton back=show_back />
+                    </div>
+                    <div class="flex flex-wrap gap-3 text-sm">
+                        <label class="flex items-center gap-2">
+                            <input type="checkbox" prop:checked=show_guides on:change=move |ev| show_guides.set(event_target_checked(&ev)) />
+                            "Region guides"
+                        </label>
+                        <label class="flex items-center gap-2">
+                            <input type="checkbox" prop:checked=move || !ignore_card_overrides.get()
+                                on:change=move |ev| ignore_card_overrides.set(!event_target_checked(&ev)) />
+                            "Use card artwork"
+                        </label>
                     </div>
 
                     {move || {
@@ -861,13 +786,7 @@ pub fn PackTemplateEditor(
                             sample.front_image = None;
                             sample.back_image = None;
                         }
-                        let mut sample_vars = BTreeMap::new();
-                        sample_vars.insert("current_time".to_string(), "14:35".to_string());
-                        for (vk, vspec) in &sample.vars {
-                            if let Some(first) = vspec.pick.as_ref().and_then(|v| v.first()) {
-                                sample_vars.insert(vk.clone(), first.clone());
-                            }
-                        }
+                        let sample_vars = sample_vars(&sample);
                         let channels = m.effective_channels();
                         let ch = sample.channel.as_ref().and_then(|ck| channels.get(ck)).cloned();
                         let guides = show_guides.get();
@@ -890,8 +809,9 @@ pub fn PackTemplateEditor(
                         }
                         .into_any()
                     }}
+                    <a href="#studio-save" class="btn-ghost lg:hidden">"Back to editor"</a>
                 </aside>
             </div>
-        </div>
+        </fieldset>
     }
 }

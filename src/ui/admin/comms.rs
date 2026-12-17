@@ -5,7 +5,7 @@ use crate::{
         admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms,
     },
     models::{CommsChannel, CommsStatus},
-    ui::events::use_live_events,
+    ui::events::{use_live_events, Feed},
 };
 
 #[component]
@@ -16,17 +16,11 @@ pub fn AdminCommsPanel() -> impl IntoView {
     let retry = ServerAction::<AdminRetryComms>::new();
     let show_call = RwSignal::new(false);
 
-    let queue = Resource::new(
-        move || {
-            (
-                send_sms.version().get(),
-                place_call.version().get(),
-                retry.version().get(),
-                live.box_tick.get(),
-            )
-        },
-        |_| admin_list_comms(),
-    );
+    use crate::models::ServerEvent;
+    live.after_write(send_sms.value(), ServerEvent::CommsChanged);
+    live.after_write(place_call.value(), ServerEvent::CommsChanged);
+    live.after_write(retry.value(), ServerEvent::CommsChanged);
+    let queue = Resource::new(move || live.version(Feed::Comms), |_| admin_list_comms());
     let clips = Resource::new(|| (), |_| admin_list_audio_clips());
 
     view! {
@@ -60,18 +54,18 @@ pub fn AdminCommsPanel() -> impl IntoView {
                 if !show_call.get() {
                     view! {
                         <ActionForm action=send_sms attr:class="space-y-3">
-                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <div class="form-grid">
                                 <label class="field-label">
-                                    "To Number"
+                                    "Phone number"
                                     <input
                                         type="tel"
                                         name="to_number"
                                         required
-                                        placeholder="+614..."
+                                        placeholder="0412 345 678"
                                         class="input font-mono"
                                     />
                                 </label>
-                                <label class="field-label sm:col-span-2">
+                                <label class="field-label">
                                     "Message"
                                     <input
                                         type="text"
@@ -93,9 +87,11 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                 .into_any(),
                                 None => ().into_any(),
                             }}
-                            <button type="submit" disabled=send_sms.pending() class="btn-secondary">
-                                {move || if send_sms.pending().get() { "Queueing..." } else { "Queue SMS" }}
-                            </button>
+                            <div class="form-actions">
+                                <button type="submit" disabled=send_sms.pending() class="btn-secondary">
+                                    {move || if send_sms.pending().get() { "Queueing..." } else { "Queue SMS" }}
+                                </button>
+                            </div>
                         </ActionForm>
                     }
                     .into_any()
@@ -108,22 +104,26 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                     .and_then(|r| r.ok())
                                     .unwrap_or_default();
 
+                                let no_clips = available.is_empty();
                                 view! {
                                     <ActionForm action=place_call attr:class="space-y-3">
-                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                        <div class="form-grid">
                                             <label class="field-label">
-                                                "To Number"
+                                                "Phone number"
                                                 <input
                                                     type="tel"
                                                     name="to_number"
                                                     required
-                                                    placeholder="+614..."
+                                                    placeholder="0412 345 678"
                                                     class="input font-mono"
                                                 />
                                             </label>
                                             <label class="field-label">
-                                                "WAV Clip (from audio/)"
-                                                <select name="clip_name" class="input font-mono">
+                                                "Audio clip (WAV)"
+                                                <select name="clip_name" required disabled=no_clips class="input">
+                                                    {no_clips.then(|| view! {
+                                                        <option value="">"No audio clips available"</option>
+                                                    })}
                                                     {available
                                                         .into_iter()
                                                         .map(|c| {
@@ -160,9 +160,11 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                             .into_any(),
                                             None => ().into_any(),
                                         }}
-                                        <button type="submit" disabled=place_call.pending() class="btn-secondary">
-                                            {move || if place_call.pending().get() { "Queueing..." } else { "Queue Voice Call" }}
-                                        </button>
+                                        <div class="form-actions">
+                                            <button type="submit" disabled=move || no_clips || place_call.pending().get() class="btn-secondary">
+                                                {move || if place_call.pending().get() { "Queueing..." } else { "Queue Voice Call" }}
+                                            </button>
+                                        </div>
                                     </ActionForm>
                                 }
                             }}
@@ -197,10 +199,10 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                                 CommsStatus::Sent => ("badge-emerald", "Sent"),
                                                 CommsStatus::Failed => ("badge-rose", "Failed"),
                                             };
-                                            let can_retry = item.status == CommsStatus::Failed;
+                                            let can_retry = item.status == CommsStatus::Failed && !item.is_verification;
 
                                             view! {
-                                                <div class="list-item flex-wrap gap-2 py-2.5">
+                                                <div class="panel-row flex-wrap gap-2 py-2.5">
                                                     <div class="min-w-0 space-y-1">
                                                         <div class="flex flex-wrap items-center gap-1.5">
                                                             <span class=ch_badge.0>{ch_badge.1}</span>

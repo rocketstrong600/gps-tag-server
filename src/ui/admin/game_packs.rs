@@ -5,14 +5,14 @@ use leptos_router::components::A;
 
 use crate::{
     api::packs::{
-        admin_get_game_pack_snapshot, admin_get_game_packs_setup,
-        AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminToggleGamePack,
+        admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminResetGameChannelOverride,
+        AdminSaveGameChannelOverride, AdminToggleGamePack,
     },
     card_packs::ChannelScope,
-    models::{GameChannelConfig, GameStatus},
+    models::GameChannelConfig,
     ui::{
         card_view::{safe_css_color, CardView, PackFontsStyle},
-        events::use_live_events,
+        events::{use_live_events, Feed},
     },
 };
 
@@ -41,8 +41,8 @@ fn scope_from_value(val: &str) -> ChannelScope {
 }
 
 #[component]
-pub fn AdminGamePacksPanel(game_id: i64, status: GameStatus) -> impl IntoView {
-    if status == GameStatus::Setup {
+pub fn AdminGamePacksPanel(game_id: i64, setup: bool) -> impl IntoView {
+    if setup {
         view! { <AdminGamePacksSetup game_id=game_id /> }.into_any()
     } else {
         view! { <AdminGamePackSnapshotView game_id=game_id /> }.into_any()
@@ -56,27 +56,22 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     let save_channel = ServerAction::<AdminSaveGameChannelOverride>::new();
     let reset_channel = ServerAction::<AdminResetGameChannelOverride>::new();
 
+    use crate::models::ServerEvent;
+    live.after_write(toggle_pack.value(), ServerEvent::PacksChanged { game_id });
+    live.after_write(save_channel.value(), ServerEvent::PacksChanged { game_id });
+    live.after_write(reset_channel.value(), ServerEvent::PacksChanged { game_id });
     let setup = Resource::new(
-        move || {
-            (
-                game_id,
-                toggle_pack.version().get(),
-                save_channel.version().get(),
-                reset_channel.version().get(),
-                live.game_tick.get(),
-            )
-        },
-        |(gid, ..)| admin_get_game_packs_setup(gid),
+        move || live.version(Feed::Packs(game_id)),
+        move |_| admin_get_game_packs_setup(game_id),
     );
 
     view! {
         <section class="card space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <p class="eyebrow">"Card Packs & Curse Channels"</p>
-                    <h3 class="mt-0.5 section-title">"Game Pack Setup"</h3>
+                    <h2 class="section-title">"Card packs & channels"</h2>
                     <p class="section-subtitle">
-                        "Choose packs and tune Curse Channel limits before starting — everything snapshots into SQLite on launch."
+                        "Choose packs and set curse limits. These settings lock when the game starts."
                     </p>
                 </div>
                 <A href="/admin/packs" attr:class="btn-ghost">
@@ -183,9 +178,9 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                             let pid = pack.id.clone();
                                                             let has_errors = pack.error_count > 0;
                                                             let row_cls = if is_enabled {
-                                                                "list-item-active"
+                                                                "panel-row-active"
                                                             } else {
-                                                                "list-item"
+                                                                "panel-row"
                                                             };
 
                                                             view! {
@@ -356,7 +351,41 @@ fn ChannelOverrideRow(
     let target_name_lookup = other_channels.clone();
 
     view! {
-        <div class="card-subtle space-y-3">
+        <form
+            class="card-subtle space-y-3"
+            on:submit=move |ev| {
+                ev.prevent_default();
+                parse_err.set(None);
+                let raw_merge = merge_sig.get_untracked();
+                let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
+                let applies_to = scope_from_value(&scope_sig.get_untracked());
+                let (max_active, cooldown_secs) = if merge_into.is_some() {
+                    (1, 0)
+                } else {
+                    let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
+                        parse_err.set(Some("Max active must be a whole number (0–255).".to_string()));
+                        return;
+                    };
+                    if ma == 0 && applies_to != ChannelScope::None {
+                        parse_err.set(Some("Set Max active to at least 1 or switch Applies to off.".to_string()));
+                        return;
+                    }
+                    let Ok(cd) = cd_sig.get_untracked().trim().parse::<u32>() else {
+                        parse_err.set(Some("Enter a whole number of seconds, 0 or more.".to_string()));
+                        return;
+                    };
+                    (ma, cd)
+                };
+                save_channel.dispatch(AdminSaveGameChannelOverride {
+                    game_id,
+                    channel_key: key.clone(),
+                    applies_to,
+                    max_active,
+                    cooldown_secs,
+                    merge_into,
+                });
+            }
+        >
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex flex-wrap items-center gap-2">
                     <span
@@ -403,9 +432,9 @@ fn ChannelOverrideRow(
 
             {(!other_channels.is_empty()).then(|| view! {
                 <label class="field-label">
-                    "Merge Into Another Channel (Optional)"
+                    "Merge into another channel (optional)"
                     <select
-                        class="input py-2 text-xs"
+                        class="input"
                         prop:value=move || merge_sig.get()
                         on:change=move |ev| merge_sig.set(event_target_value(&ev))
                     >
@@ -434,9 +463,9 @@ fn ChannelOverrideRow(
             >
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                     <label class="field-label">
-                        "Applies To"
+                        "Applies to"
                         <select
-                            class="input py-2 text-xs"
+                            class="input"
                             prop:value=move || scope_sig.get()
                             on:change=move |ev| scope_sig.set(event_target_value(&ev))
                         >
@@ -447,23 +476,26 @@ fn ChannelOverrideRow(
                     </label>
 
                     <label class="field-label">
-                        "Max Active"
+                        "Max active"
                         <input
                             type="number"
                             min="0"
-                            max="10"
-                            class="input py-2 text-xs font-mono"
+                            max="255"
+                            required
+                            class="input font-mono"
                             prop:value=move || max_sig.get()
                             on:input=move |ev| max_sig.set(event_target_value(&ev))
                         />
                     </label>
 
                     <label class="field-label">
-                        "Cooldown (sec)"
+                        "Cooldown (seconds)"
                         <input
                             type="number"
                             min="0"
-                            class="input py-2 text-xs font-mono"
+                            max="4294967295"
+                            required
+                            class="input font-mono"
                             prop:value=move || cd_sig.get()
                             on:input=move |ev| cd_sig.set(event_target_value(&ev))
                         />
@@ -473,7 +505,7 @@ fn ChannelOverrideRow(
 
             {move || parse_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
 
-            <div class="flex items-center justify-end gap-2 pt-1">
+            <div class="form-actions pt-1">
                 {is_overridden.then(|| view! {
                     <button
                         type="button"
@@ -491,45 +523,14 @@ fn ChannelOverrideRow(
                     </button>
                 })}
                 <button
-                    type="button"
+                    type="submit"
                     disabled=save_channel.pending()
                     class="btn-secondary py-1.5 text-xs"
-                    on:click=move |_| {
-                        parse_err.set(None);
-                        let raw_merge = merge_sig.get_untracked();
-                        let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
-                        let applies_to = scope_from_value(&scope_sig.get_untracked());
-                        let (max_active, cooldown_secs) = if merge_into.is_some() {
-                            (1, 0)
-                        } else {
-                            let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
-                                parse_err.set(Some("Max Active must be a whole number (0–255).".to_string()));
-                                return;
-                            };
-                            if ma == 0 && applies_to != ChannelScope::None {
-                                parse_err.set(Some("Max Active must be >= 1 (or set Applies To = Off).".to_string()));
-                                return;
-                            }
-                            let Ok(cd) = cd_sig.get_untracked().trim().parse::<u32>() else {
-                                parse_err.set(Some("Cooldown (sec) must be a whole number >= 0.".to_string()));
-                                return;
-                            };
-                            (ma, cd)
-                        };
-                        save_channel.dispatch(AdminSaveGameChannelOverride {
-                            game_id,
-                            channel_key: key.clone(),
-                            applies_to,
-                            max_active,
-                            cooldown_secs,
-                            merge_into,
-                        });
-                    }
                 >
                     "Save Override"
                 </button>
             </div>
-        </div>
+        </form>
     }
 }
 
@@ -542,8 +543,7 @@ fn AdminGamePackSnapshotView(game_id: i64) -> impl IntoView {
         <section class="card space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <p class="eyebrow">"Immutable SQLite Snapshot"</p>
-                    <h3 class="mt-0.5 section-title">"Frozen Card Packs & Channels"</h3>
+                    <h2 class="section-title">"Card packs & channels"</h2>
                 </div>
                 <span class="badge-emerald">"Locked at Start"</span>
             </div>
@@ -579,7 +579,7 @@ fn AdminGamePackSnapshotView(game_id: i64) -> impl IntoView {
                                                         format!("{}: Off", ch.name)
                                                     } else {
                                                         format!(
-                                                            "{}: {} · max {} · {}s cd",
+                                                            "{}: {} · max {} · {}s cooldown",
                                                             ch.name,
                                                             scope_label(ch.applies_to),
                                                             ch.max_active,

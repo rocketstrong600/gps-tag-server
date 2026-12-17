@@ -7,21 +7,20 @@ use leptos_router::components::A;
 use crate::{
     api::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
-        effects::get_game_log,
         games::get_session_state,
-        ledger::ClaimBoxWithCode,
     },
-    models::{GameSession, GameStatus, Player, SessionState, TimedEffectKind, ViewerMode},
+    models::{GameSession, GameStatus, Player, SessionState},
     ui::{
-        events::use_live_events,
-        game_log::GameLogUI,
+        events::{use_live_events, Feed},
+        game_log::{effect_timer, EffectRules, GameLogUI},
+        live_game::{same_game_page, LiveGame, Viewer},
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             lobby::GameSetupUI,
         },
         scoreboard::{format_duration, ScoreboardUI},
         swipe_tabs::{SwipeTabPane, SwipeTabs, SwipeTabsNavPosition},
-        GameStatusBadge, LiveIndicator, PlayerHeader,
+        GameStatusBadge, PlayerHeader,
     },
 };
 
@@ -34,16 +33,12 @@ pub fn HomePage() -> impl IntoView {
     let confirm_phone = ServerAction::<ConfirmPlayerPhone>::new();
     let change_num = ServerAction::<ChangeNumber>::new();
     let live = use_live_events();
-    // Persist the player's selected running tab (default center = Status = 1) across SSE refreshes.
-    let active_tab = RwSignal::new(1usize);
+    let active_tab = RwSignal::new(0usize);
 
     // Re-open SSE with updated player_session cookie after auth transitions.
-    Effect::new(move |_| {
-        let auth_changes = login.version().get() + signup.version().get() + logout.version().get();
-        if auth_changes > 0 {
-            live.reconnect();
-        }
-    });
+    live.watch_auth(login.value(), |success| *success);
+    live.watch_auth(logout.value(), |_| true);
+    live.watch_auth(signup.value(), |_| true);
 
     let state = Resource::new(
         move || {
@@ -53,7 +48,7 @@ pub fn HomePage() -> impl IntoView {
                 logout.version().get(),
                 confirm_phone.version().get(),
                 change_num.version().get(),
-                live.game_tick.get(),
+                live.version(Feed::Session),
             )
         },
         |_| get_session_state(),
@@ -64,62 +59,83 @@ pub fn HomePage() -> impl IntoView {
             <Transition fallback=|| {
                 view! { <p class="loading-text">"Loading..."</p> }
             }>
-                {move || {
-                    state
-                        .get()
-                        .map(|res| match res {
-                            Ok(SessionState::NoActiveGame) => {
-                                view! { <NoActiveGameUI /> }.into_any()
-                            }
-                            Ok(SessionState::LoggedOut { game }) => {
-                                view! { <LoggedOutUI game=game login=login signup=signup /> }
-                                    .into_any()
-                            }
-                            Ok(SessionState::PhoneConfirm { game, player }) => {
-                                view! {
-                                    <PhoneConfirmUI
-                                        game=game
-                                        player=player
-                                        confirm_phone=confirm_phone
-                                        change_num=change_num
-                                        logout=logout
-                                    />
+                {
+                    // Register the resource read inside the transition during SSR.
+                    let state = Memo::new_with_compare(
+                        move |_| state.get(),
+                        |previous, current| match (previous, current) {
+                            (
+                                Some(Some(Ok(SessionState::GameRunning {
+                                    game: a,
+                                    player: left,
+                                }))),
+                                Some(Some(Ok(SessionState::GameRunning {
+                                    game: b,
+                                    player: right,
+                                }))),
+                            ) => left != right || !same_game_page(a, b),
+                            _ => previous != current,
+                        },
+                    );
+
+
+                    move || {
+                        state
+                            .get()
+                            .map(|res| match res {
+                                Ok(SessionState::NoActiveGame) => {
+                                    view! { <NoActiveGameUI /> }.into_any()
                                 }
-                                    .into_any()
-                            }
-                            Ok(SessionState::GameSetup { game, player }) => {
-                                view! {
-                                    <GameSetupUI
-                                        game=game
-                                        player=player
-                                        logout=logout
-                                    />
+                                Ok(SessionState::LoggedOut { game }) => {
+                                    view! { <LoggedOutUI game=game login=login signup=signup /> }
+                                        .into_any()
                                 }
-                                    .into_any()
-                            }
-                            Ok(SessionState::GameRunning { game, player }) => {
-                                view! {
-                                    <GameRunningUI
-                                        game=game
-                                        player=player
-                                        logout=logout
-                                        active_tab=active_tab
-                                    />
+                                Ok(SessionState::PhoneConfirm { game, player }) => {
+                                    view! {
+                                        <PhoneConfirmUI
+                                            game=game
+                                            player=player
+                                            confirm_phone=confirm_phone
+                                            change_num=change_num
+                                            logout=logout
+                                        />
+                                    }
+                                        .into_any()
                                 }
-                                    .into_any()
-                            }
-                            Ok(SessionState::GameCompleted { game, player }) => {
-                                view! {
-                                    <GameCompletedUI game=game player=player logout=logout />
+                                Ok(SessionState::GameSetup { game, player }) => {
+                                    view! {
+                                        <GameSetupUI
+                                            game=game
+                                            player=player
+                                            logout=logout
+                                        />
+                                    }
+                                        .into_any()
                                 }
-                                    .into_any()
-                            }
-                            Err(e) => {
-                                view! { <div class="alert-error">{format!("Error: {e}")}</div> }
-                                    .into_any()
-                            }
-                        })
-                }}
+                                Ok(SessionState::GameRunning { game, player }) => {
+                                    view! {
+                                        <GameRunningUI
+                                            game=game
+                                            player=player
+                                            logout=logout
+                                            active_tab=active_tab
+                                        />
+                                    }
+                                        .into_any()
+                                }
+                                Ok(SessionState::GameCompleted { game, player }) => {
+                                    view! {
+                                        <GameCompletedUI game=game player=player logout=logout />
+                                    }
+                                        .into_any()
+                                }
+                                Err(e) => {
+                                    view! { <div class="alert-error">{format!("Error: {e}")}</div> }
+                                        .into_any()
+                                }
+                            })
+                    }
+                }
             </Transition>
         </div>
     }
@@ -131,10 +147,7 @@ fn NoActiveGameUI() -> impl IntoView {
         <div class="pt-12">
             <section class="card space-y-5">
                 <div class="space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                        <p class="eyebrow">"GPS Tag"</p>
-                        <LiveIndicator />
-                    </div>
+                    <p class="eyebrow">"GPS Tag"</p>
                     <h1 class="page-title">"No Active Game"</h1>
                     <p class="section-subtitle">
                         "There isn't an active game right now. This page will update automatically once the Gamemaster opens a session."
@@ -158,219 +171,66 @@ fn GameRunningUI(
     logout: ServerAction<PlayerLogout>,
     active_tab: RwSignal<usize>,
 ) -> impl IntoView {
-    let claim_box = ServerAction::<ClaimBoxWithCode>::new();
-    let claim_pending = claim_box.pending();
-    let live = use_live_events();
-
-    let game_id = game.id;
+    let live = LiveGame::new(game.id, Viewer::Player);
     let is_paused = game.status == GameStatus::Paused;
     let my_team_id = player.team_id;
-    let unassigned = my_team_id.is_none();
-    let is_hunted = my_team_id.is_some() && my_team_id == game.hunted_team_id;
-
-    // Fetch active effects targeting this player's team directly on Status so players
-    // immediately see movement/box curses without swiping away (U1).
-    let status_effects = Resource::new(
-        move || (game_id, live.effects_tick.get(), live.game_tick.get()),
-        |(gid, ..)| get_game_log(gid, ViewerMode::Player, None, Some(10)),
-    );
-
-    let my_active_effects = Memo::new(move |_| {
-        let Some(tid) = my_team_id else {
-            return Vec::new();
-        };
-        match status_effects.get() {
-            Some(Ok(snap)) => snap
-                .active_effects
-                .into_iter()
-                .filter(|e| e.target_team_id == Some(tid))
-                .collect(),
-            _ => Vec::new(),
-        }
-    });
-
-    let role_card = if unassigned {
-        view! {
-            <div class="alert-info">
-                "You aren't assigned to a team yet. Contact the Gamemaster."
-            </div>
-        }
-        .into_any()
-    } else if is_hunted {
-        view! {
-            <section class="card-hunted space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                    <p class="eyebrow text-amber-400">"Your Role"</p>
-                    <span class="badge-amber">
-                        <span class="status-dot-amber animate-pulse"></span>
-                        "Hunted"
-                    </span>
-                </div>
-                <h2 class="section-title">"You hold The Box"</h2>
-                <p class="section-subtitle">
-                    {move || {
-                        let has_curse = my_active_effects
-                            .get()
-                            .iter()
-                            .any(|e| e.kind == TimedEffectKind::Curse);
-                        if has_curse {
-                            "Active curse on your team — follow the restriction below until it expires!"
-                        } else {
-                            "Stay hidden and keep moving — every second you hold the box counts toward your score."
-                        }
-                    }}
-                </p>
-            </section>
-        }
-        .into_any()
-    } else {
-        view! {
-            <section class="card-hunter space-y-4">
-                <div class="space-y-1">
-                    <div class="flex items-center justify-between gap-2">
-                        <p class="eyebrow">"Your Role"</p>
-                        <span class="badge-cyan">"Hunter"</span>
-                    </div>
-                    <h2 class="section-title">"Track down The Box"</h2>
-                    <p class="section-subtitle">
-                        "Tap your phone to The Box's NFC tag when you catch the Hunted team to claim it."
-                    </p>
-                </div>
-
-                {move || match claim_box.value().get() {
-                    Some(Ok(team)) => view! {
-                        <div class="alert-success">{format!("Box claimed for {team}!")}</div>
-                    }
-                    .into_any(),
-                    Some(Err(e)) => {
-                        view! { <div class="alert-error">{format!("{e}")}</div> }.into_any()
-                    }
-                    None => ().into_any(),
-                }}
-
-                <details class="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3">
-                    <summary class="cursor-pointer text-xs font-medium text-slate-300 select-none">
-                        "Enter claim code manually (NFC fallback)"
-                    </summary>
-                    <div class="mt-3 space-y-2">
-                        <ActionForm action=claim_box attr:class="flex items-center gap-2">
-                            <label class="sr-only" for="manual-claim-code">"Rolling NFC claim code"</label>
-                            <input
-                                id="manual-claim-code"
-                                type="text"
-                                name="code"
-                                required
-                                autocomplete="off"
-                                disabled=is_paused
-                                placeholder="Rolling NFC code"
-                                class="input mt-0 font-mono uppercase tracking-wider"
-                            />
-                            <button
-                                type="submit"
-                                disabled=move || is_paused || claim_pending.get()
-                                class="btn-primary w-auto shrink-0"
-                            >
-                                {move || {
-                                    if is_paused {
-                                        "Paused"
-                                    } else if claim_pending.get() {
-                                        "Claiming..."
-                                    } else {
-                                        "Claim"
-                                    }
-                                }}
-                            </button>
-                        </ActionForm>
-                    </div>
-                </details>
-            </section>
-        }
-        .into_any()
-    };
 
     let active_effects_banner = view! {
-        {move || {
-            let effs = my_active_effects.get();
-            (!effs.is_empty()).then(|| {
-                view! {
-                    <section class="card-curse space-y-2.5">
-                        <div class="flex items-center justify-between gap-2">
-                            <p class="eyebrow text-violet-300">"Active on Your Team"</p>
-                            <span class="badge-rose">{format!("{} active", effs.len())}</span>
-                        </div>
-                        <div class="space-y-2">
-                            {effs
-                                .into_iter()
-                                .map(|eff| {
-                                    let rem = format_duration(eff.remaining_secs);
-                                    view! {
-                                        <div class="flex items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-slate-950/70 px-3 py-2">
-                                            <div class="min-w-0">
-                                                <p class="font-semibold text-slate-100">{eff.label}</p>
-                                                {eff.channel_key.map(|ch| view! {
-                                                    <p class="meta-text">{format!("Channel: {ch}")}</p>
-                                                })}
+        <Transition fallback=|| ()>
+            {move || {
+                let Some(Ok(log)) = live.log.get() else { return None };
+                let snapshot_now = log.server_now;
+                let effs: Vec<_> = log.active_effects.into_iter()
+                    .filter(|eff| my_team_id.is_some() && eff.target_team_id == my_team_id)
+                    .collect();
+                (!effs.is_empty()).then(|| {
+                    view! {
+                        <section class="card-curse space-y-2.5">
+                            <div class="flex items-center justify-between gap-2">
+                                <p class="eyebrow text-violet-300">"Active on Your Team"</p>
+                                <span class="badge-rose">{format!("{} active", effs.len())}</span>
+                            </div>
+                            <div class="space-y-2">
+                                {effs
+                                    .into_iter()
+                                    .map(|eff| {
+                                        let rem = move || effect_timer(
+                                            eff.remaining_secs,
+                                            eff.started_at,
+                                            live.now.get().max(snapshot_now),
+                                        );
+                                        view! {
+                                            <div class="flex items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-slate-950/70 px-3 py-2">
+                                                <div class="min-w-0">
+                                                    <p class="font-semibold text-slate-100">{eff.label}</p>
+                                                    <EffectRules instructions=eff.instructions consequence=eff.consequence />
+                                                </div>
+                                                <span class="timer text-sm text-amber-300 shrink-0">{rem}</span>
                                             </div>
-                                            <span class="timer text-sm text-amber-300 shrink-0">{rem}</span>
-                                        </div>
-                                    }
-                                })
-                                .collect_view()}
-                        </div>
-                    </section>
-                }
-            })
-        }}
+                                        }
+                                    })
+                                    .collect_view()}
+                            </div>
+                        </section>
+                    }
+                })
+            }}
+        </Transition>
     };
-
-    let shop_pane = view! {
-        <section class="card space-y-3">
-            <div class="flex items-center justify-between gap-2">
-                <div>
-                    <p class="eyebrow">"Swipe Left · Economy"</p>
-                    <h2 class="mt-0.5 section-title">"Curse & Power-Up Shop"</h2>
-                </div>
-                <span class="badge-muted">"Coming in M5"</span>
-            </div>
-            <p class="section-subtitle">
-                "Spend team cash on intel power-ups or gamble in the Risky Curse Shop (higher spend shifts rarity up while raising self-curse backfire risk)."
-            </p>
-        </section>
-    }
-    .into_any();
 
     let status_pane = view! {
         <div class="space-y-5">
-            {role_card}
+            <PlayerStatus game=live team_id=my_team_id />
             {active_effects_banner}
-            <ScoreboardUI game_id=game_id my_team_id=my_team_id allow_admin_handoff=false />
+            <ScoreboardUI game=live my_team_id=my_team_id />
         </div>
     }
     .into_any();
 
-    let hand_and_feed_pane = view! {
-        <div class="space-y-5">
-            <section class="card space-y-3">
-                <div class="flex items-center justify-between gap-2">
-                    <div>
-                        <p class="eyebrow">"Swipe Right · Inventory"</p>
-                        <h2 class="mt-0.5 section-title">"Card Hand & Challenges"</h2>
-                    </div>
-                    <span class="badge-muted">"Coming in M4 / M5"</span>
-                </div>
-                <p class="section-subtitle">
-                    "Your challenge hand, active mandatory post-tag challenge lock, and held curses / power-ups will live here."
-                </p>
-            </section>
-            <GameLogUI game_id=game_id is_admin=false />
-        </div>
-    }
-    .into_any();
-
+    let feed = view! { <GameLogUI game=live /> }.into_any();
     let panes = vec![
-        SwipeTabPane::new("shop", "Shop", shop_pane),
         SwipeTabPane::new("status", "Status", status_pane),
-        SwipeTabPane::new("hand", "Hand & Feed", hand_and_feed_pane),
+        SwipeTabPane::new("feed", "Feed", feed),
     ];
 
     view! {
@@ -385,11 +245,85 @@ fn GameRunningUI(
 
             <SwipeTabs
                 panes=panes
-                initial_index=1
                 active_index=Some(active_tab)
                 nav_position=SwipeTabsNavPosition::BottomFixed
             />
         </div>
+    }
+}
+
+#[component]
+fn PlayerStatus(game: LiveGame, team_id: Option<i64>) -> impl IntoView {
+    view! {
+        <Transition fallback=|| view! { <p class="loading-text">"Checking the holder…"</p> }>
+            {move || game.scores.get().map(|result| {
+                let Ok(scores) = result else {
+                    return view! { <p class="alert-warning">"Could not confirm who holds The Box."</p> }.into_any();
+                };
+                let Some(me) = scores.teams.iter().find(|t| Some(t.team_id) == team_id) else {
+                    return view! { <p class="alert-info">"Ask the Gamemaster to assign you to a team."</p> }.into_any();
+                };
+                let hunted = me.is_hunted;
+                let paused = scores.status == GameStatus::Paused;
+                let holder = scores.teams.iter().find(|t| t.is_hunted).map(|t| t.team_name.clone());
+                let title = if hunted {
+                    "You hold The Box".to_string()
+                } else {
+                    holder.map(|name| format!("{name} holds The Box")).unwrap_or_else(|| "Track down The Box".into())
+                };
+                let my_score = me.clone();
+                let remaining = move || {
+                    let elapsed = if paused { 0 } else { (game.now.get() - scores.server_now).max(0) };
+                    (scores.immunity_remaining_secs - elapsed).max(0)
+                };
+                view! {
+                    <section class=if hunted { "card-hunted space-y-3" } else { "card-hunter space-y-3" }>
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <span class=if hunted { "badge-amber" } else { "badge-cyan" }>
+                                {if hunted { "Hunted" } else { "Hunter" }}
+                            </span>
+                            <span class="inline-flex items-center gap-1.5 text-sm font-mono text-slate-200">
+                                <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <circle cx="12" cy="12" r="9" />
+                                    <path d="M12 6v6l4 2" />
+                                </svg>
+                                <span class="sr-only">"Your time"</span>
+                                {move || format_duration(my_score.total_secs(game.now.get().max(scores.server_now)))}
+                                {me.cash.map(|cash| format!(" · ${cash}"))}
+                            </span>
+                        </div>
+                        <h2 class="section-title flex items-center gap-2">
+                            <svg aria-hidden="true" class="shrink-0" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                                <path d="M12 2 2.5 7v10L12 22l9.5-5V7L12 2Zm0 10L2.5 7m9.5 5 9.5-5M12 12v10M7.25 4.5l9.5 5" />
+                            </svg>
+                            <span class="min-w-0 wrap-anywhere">{title}</span>
+                        </h2>
+                        <p class=move || { if remaining() > 0 || paused { "font-semibold text-amber-300" } else { "font-semibold text-emerald-300" } }>
+                            <Show when=move || { remaining() > 0 }>
+                                <svg aria-hidden="true" class="inline-block mr-1" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                                    <path d="M12 2 3.5 5v6c0 5 4.5 9 8.5 11 4-2 8.5-6 8.5-11V5L12 2Z" />
+                                </svg>
+                            </Show>
+                            {move || match (remaining(), paused) {
+                                (0, true) => "Claims paused".into(),
+                                (0, false) => "Open to claims".into(),
+                                (n, true) => format!("Tag immunity paused · {}", format_duration(n)),
+                                (n, false) => format!("Tag immunity · {}", format_duration(n)),
+                            }}
+                        </p>
+                        {(!paused).then(|| view! {
+                            <p class="section-subtitle">
+                                {if hunted {
+                                    "When tagged, stay still until the claim succeeds. Hand over The Box and reset the pin."
+                                } else {
+                                    "Pull the ribbon, tap the NFC tag and press Confirm Claim. After confirmation, take The Box and put the pin back in."
+                                }}
+                            </p>
+                        })}
+                    </section>
+                }.into_any()
+            })}
+        </Transition>
     }
 }
 
@@ -399,7 +333,7 @@ fn GameCompletedUI(
     player: Option<Player>,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
-    let game_id = game.id;
+    let live = LiveGame::new(game.id, Viewer::Player);
     let my_team_id = player.as_ref().and_then(|p| p.team_id);
 
     view! {
@@ -428,8 +362,8 @@ fn GameCompletedUI(
                 </p>
             </section>
 
-            <ScoreboardUI game_id=game_id my_team_id=my_team_id allow_admin_handoff=false />
-            <GameLogUI game_id=game_id is_admin=false />
+            <ScoreboardUI game=live my_team_id=my_team_id />
+            <GameLogUI game=live />
         </div>
     }
 }

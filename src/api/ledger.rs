@@ -8,10 +8,11 @@ use std::collections::HashMap;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        auth::{get_active_player, is_admin, require_admin, require_confirmed_player},
-        boxes, db, events,
-        games::{generate_claim_code, get_active_game, get_game},
-        spectator::is_spectator_of_with_code,
+        auth::{active_player_on, require_admin},
+        boxes, db,
+        effects::game_view,
+        events,
+        games::{active_game_on, generate_claim_code},
     },
     models::{
         BoxHold, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType, ServerEvent, Team,
@@ -117,46 +118,14 @@ pub async fn get_scoreboard(
     viewer_mode: ViewerMode,
     spectator_code: Option<String>,
 ) -> Result<Scoreboard, ServerFnError> {
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-
-    // Explicitly authorize only the requested presentation role so shared-browser cookies
-    // (e.g. GM opening /spectate or a player with a stale spectator cookie) never bleed (S1).
-    let (viewer_is_admin, viewer_is_spectator, viewer_player) = match viewer_mode {
-        ViewerMode::Admin => {
-            if !is_admin().await? {
-                return Err(ServerFnError::new("Unauthorized"));
-            }
-            (true, false, None)
-        }
-        ViewerMode::Spectator => {
-            let ok = is_spectator_of_with_code(game_id, spectator_code.as_deref()).await?
-                || (game.status == GameStatus::Completed);
-            if !ok {
-                return Err(ServerFnError::new("Unauthorized"));
-            }
-            (false, true, None)
-        }
-        ViewerMode::Player => {
-            let p = get_active_player().await?;
-            if game.status != GameStatus::Completed {
-                let allowed = p
-                    .as_ref()
-                    .is_some_and(|pl| pl.number_confirmed && pl.game_id == game_id);
-                if !allowed {
-                    return Err(ServerFnError::new("Unauthorized"));
-                }
-            }
-            (false, false, p)
-        }
+    use crate::server::effects::EffectViewer;
+    let mut tx = db()?.begin().await?;
+    let (game, viewer) =
+        game_view(&mut tx, game_id, viewer_mode, spectator_code.as_deref()).await?;
+    let (can_see_all_cash, viewer_team_id) = match viewer {
+        EffectViewer::Player { team_id } => (false, team_id),
+        _ => (true, None),
     };
-
-    let viewer_team_id = viewer_player.as_ref().and_then(|p| p.team_id);
-    let can_see_all_cash =
-        viewer_is_admin || viewer_is_spectator || game.status == GameStatus::Completed;
-
-    let pool = db()?;
     let now = unix_now();
 
     let teams: Vec<Team> = sqlx::query_as(
@@ -166,7 +135,7 @@ pub async fn get_scoreboard(
          ORDER BY id ASC",
     )
     .bind(game_id)
-    .fetch_all(&pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let history: Vec<BoxHold> = sqlx::query_as(
@@ -176,7 +145,7 @@ pub async fn get_scoreboard(
          ORDER BY started_at DESC, id DESC",
     )
     .bind(game_id)
-    .fetch_all(&pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let ledger_totals: Vec<(i64, LedgerCurrency, i64)> = sqlx::query_as(
@@ -186,7 +155,7 @@ pub async fn get_scoreboard(
          GROUP BY team_id, currency",
     )
     .bind(game_id)
-    .fetch_all(&pool)
+    .fetch_all(&mut *tx)
     .await?;
 
     let mut cash_by_team: HashMap<i64, i64> = HashMap::new();
@@ -209,8 +178,19 @@ pub async fn get_scoreboard(
          GROUP BY target_team_id",
     )
     .bind(game_id)
-    .fetch_all(&pool)
+    .fetch_all(&mut *tx)
     .await?;
+    let immunity_remaining_secs = match game.status {
+        GameStatus::Paused if history.first().map(|h| h.team_id) != game.hunted_team_id => {
+            // A handoff during pause only opens its new capture span on resume.
+            game.tag_immunity_secs
+        }
+        GameStatus::Running | GameStatus::Paused => {
+            remaining_immunity_secs(&mut *tx, game.id, game.tag_immunity_secs, now).await?
+        }
+        _ => 0,
+    };
+    tx.commit().await?;
     let curse_count_by_team: HashMap<i64, i64> = active_curses.into_iter().collect();
 
     let mut team_scores: Vec<TeamScore> = teams
@@ -252,18 +232,10 @@ pub async fn get_scoreboard(
         })
         .collect();
 
-    // Sort highest effective time score first (tie-break by team_id).
-    team_scores.sort_by(|a, b| {
-        let a_total =
-            (a.banked_secs + a.holding_since.map_or(0, |s| (now - s).max(0)) + a.bonus_secs).max(0);
-        let b_total =
-            (b.banked_secs + b.holding_since.map_or(0, |s| (now - s).max(0)) + b.bonus_secs).max(0);
-        b_total
-            .cmp(&a_total)
-            .then_with(|| a.team_id.cmp(&b.team_id))
-    });
+    team_scores.sort_by_key(|team| (std::cmp::Reverse(team.total_secs(now)), team.team_id));
 
     Ok(Scoreboard {
+        immunity_remaining_secs,
         game_id: game.id,
         status: game.status,
         hunted_team_id: game.hunted_team_id,
@@ -320,11 +292,13 @@ pub async fn admin_adjust_team_ledger(
     }
     let clean_reason = reason.trim();
     if clean_reason.is_empty() {
-        return Err(ServerFnError::new("Enter a short reason for the adjustment"));
+        return Err(ServerFnError::new(
+            "Enter a short reason for the adjustment",
+        ));
     }
 
     let pool = db()?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     let valid_team: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
@@ -353,7 +327,6 @@ pub async fn admin_adjust_team_ledger(
 
     let bus = events()?;
     bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
-    bus.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
     Ok(())
 }
 
@@ -399,15 +372,15 @@ where
 #[server]
 pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, ServerFnError> {
     let normalized = code.trim().to_ascii_uppercase();
-    let Some(game) = get_active_game().await? else {
+    let mut tx = db()?.begin().await?;
+    let Some(game) = active_game_on(&mut *tx).await? else {
         return Ok(ClaimPageState::InvalidOrExpired);
     };
 
-    let pool = db()?;
     let active_code: String =
         sqlx::query_scalar("SELECT claim_code FROM game_sessions WHERE id = ? LIMIT 1")
             .bind(game.id)
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await?;
 
     if normalized.is_empty() || active_code != normalized {
@@ -421,7 +394,7 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
         });
     }
 
-    let Some(player) = get_active_player().await? else {
+    let Some(player) = active_player_on(&mut *tx).await? else {
         return Ok(ClaimPageState::NeedLogin {
             game_name: game.game_name,
         });
@@ -437,17 +410,19 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
 
     let team_name: String = sqlx::query_scalar("SELECT team_name FROM teams WHERE id = ? LIMIT 1")
         .bind(team_id)
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await?;
 
     if game.hunted_team_id == Some(team_id) {
         return Ok(ClaimPageState::AlreadyHunted { team_name });
     }
 
+    let server_now = unix_now();
     let remaining =
-        remaining_immunity_secs(&pool, game.id, game.tag_immunity_secs, unix_now()).await?;
+        remaining_immunity_secs(&mut *tx, game.id, game.tag_immunity_secs, server_now).await?;
     if remaining > 0 {
         return Ok(ClaimPageState::ImmunityActive {
+            server_now,
             remaining_secs: remaining,
         });
     }
@@ -465,15 +440,35 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
 pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> {
     let normalized = code.trim().to_ascii_uppercase();
     if normalized.is_empty() {
-        return Err(ServerFnError::new("Enter or tap the box NFC claim code"));
+        return Err(ServerFnError::new(
+            "Tap the NFC tag on The Box to open the claim link",
+        ));
     }
 
-    let caller = require_confirmed_player().await?;
-    let pool = db()?;
+    use crate::server::cookies;
+    let token = cookies::get_cookie(cookies::PLAYER_COOKIE)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Unauthorized"))?;
+    let (game_id, team_name, new_code) = claim_for_session(&db()?, &token, &normalized).await?;
+    let box_mgr = boxes()?;
+    box_mgr.sync_claim_nfc_all(&new_code);
+    box_mgr.play_sound_all("success");
+
+    events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
+    Ok(team_name)
+}
+
+#[cfg(feature = "ssr")]
+async fn claim_for_session(
+    pool: &sqlx::SqlitePool,
+    token: &str,
+    normalized: &str,
+) -> Result<(i64, String, String), ServerFnError> {
+    // Acquire write intent before reading. A simultaneous tap then sees the rolled code
+    // instead of failing while upgrading an obsolete SQLite WAL snapshot.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     let new_code = generate_claim_code();
-
-    let mut tx = pool.begin().await?;
 
     // Re-read authoritative active game + player membership inside the transaction.
     let active_row: Option<(i64, GameStatus, Option<i64>, i64)> = sqlx::query_as(
@@ -496,12 +491,15 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
 
     let team_row: Option<(i64, String)> = sqlx::query_as(
         "SELECT t.id, t.team_name
-         FROM players p
+         FROM auth_sessions s
+         JOIN players p ON p.id = s.player_id
          JOIN teams t ON t.id = p.team_id AND t.game_id = p.game_id
-         WHERE p.id = ? AND p.game_id = ? AND p.number_confirmed = 1
+         WHERE s.token = ? AND s.is_admin = 0 AND s.created_at > unixepoch() - ?
+           AND p.game_id = ? AND p.number_confirmed = 1
          LIMIT 1",
     )
-    .bind(caller.id)
+    .bind(token)
+    .bind(crate::server::cookies::SESSION_MAX_AGE_SECS)
     .bind(game_id)
     .fetch_optional(&mut *tx)
     .await?;
@@ -531,7 +529,7 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
     )
     .bind(&new_code)
     .bind(game_id)
-    .bind(&normalized)
+    .bind(normalized)
     .execute(&mut *tx)
     .await?
     .rows_affected();
@@ -553,17 +551,7 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
     .await?;
 
     tx.commit().await?;
-
-    let box_mgr = boxes()?;
-    box_mgr.sync_claim_nfc_all(&new_code);
-    box_mgr.play_sound_all("success");
-
-    let bus = events()?;
-    bus.emit_all(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
-    bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
-    Ok(team_name)
+    Ok((game_id, team_name, new_code))
 }
 
 /// Gamemaster override to transfer box ownership to a specific team (Running or Paused).
@@ -572,16 +560,17 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
     require_admin().await?;
 
     let pool = db()?;
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
 
     // Validate game status inside the write transaction so a concurrent pause/complete
     // can never be crossed (C2).
-    let row: Option<(GameStatus, bool)> =
-        sqlx::query_as("SELECT status, is_active FROM game_sessions WHERE id = ? LIMIT 1")
-            .bind(game_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some((status, is_active)) = row else {
+    let row: Option<(GameStatus, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT status, is_active, hunted_team_id FROM game_sessions WHERE id = ? LIMIT 1",
+    )
+    .bind(game_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((status, is_active, current_holder)) = row else {
         return Err(ServerFnError::new("Game not found"));
     };
 
@@ -589,6 +578,10 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
         return Err(ServerFnError::new(
             "Box ownership can only be changed while a game is running or paused",
         ));
+    }
+
+    if current_holder == Some(team_id) {
+        return Err(ServerFnError::new("That team already holds the box"));
     }
 
     let valid_team: bool =
@@ -623,6 +616,7 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
             .await?;
     }
 
+    crate::api::teams::ensure_holder_tx(&mut tx, game_id).await?;
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
         .bind(game_id)
@@ -635,16 +629,75 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
         boxes()?.sync_claim_nfc_all(&new_code);
     }
 
-    let bus = events()?;
-    if is_active {
-        bus.emit_all(ServerEvent::GameChanged {
-            game_id: Some(game_id),
-        });
-    } else {
-        bus.emit_admins(ServerEvent::GameChanged {
-            game_id: Some(game_id),
-        });
-    }
-    bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
+    events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
     Ok(())
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+    #[tokio::test]
+    async fn simultaneous_claims_roll_the_code_once_and_preserve_reader_snapshot() {
+        let path = std::env::temp_dir().join(format!("gps-claim-{}.db", uuid::Uuid::new_v4()));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(3)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(&path)
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue'), (3,1,'Green');
+             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (1,1,1,'Alex','1','hash',1,''), (2,1,2,'Sam','2','hash',1,''), (3,1,3,'Jo','3','hash',1,'');
+             INSERT INTO auth_sessions (token, player_id) VALUES ('blue',2), ('green',3);
+             UPDATE game_sessions SET hunted_team_id = 1;
+             INSERT INTO box_holds (game_id,team_id,start_reason) VALUES (1,1,'game_start');",
+        ).execute(&pool).await.unwrap();
+        let mut reader = pool.begin().await.unwrap();
+        let (before, _) = game_view(&mut reader, 1, ViewerMode::Spectator, Some("SPECTATE"))
+            .await
+            .unwrap();
+        assert_eq!(before.hunted_team_id, Some(1));
+        assert!(claim_for_session(&pool, "revoked", "CLAIM").await.is_err());
+        let (blue, green) = tokio::join!(
+            claim_for_session(&pool, "blue", "CLAIM"),
+            claim_for_session(&pool, "green", "CLAIM"),
+        );
+        let (winner, loser) = match (blue, green) {
+            (Ok(_), Err(e)) => (2, e),
+            (Err(e), Ok(_)) => (3, e),
+            outcomes => panic!("Expected one successful claim: {outcomes:?}"),
+        };
+        assert!(loser.to_string().contains("already used"), "{loser}");
+        let hold: i64 = sqlx::query_scalar("SELECT team_id FROM box_holds WHERE ended_at IS NULL")
+            .fetch_one(&mut *reader)
+            .await
+            .unwrap();
+        assert_eq!(hold, 1);
+        reader.commit().await.unwrap();
+        let holds: Vec<(i64, bool)> =
+            sqlx::query_as("SELECT team_id, ended_at IS NULL FROM box_holds ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(holds, vec![(1, false), (winner, true)]);
+        let current: (i64, String) =
+            sqlx::query_as("SELECT hunted_team_id, claim_code FROM game_sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(current.0, winner);
+        assert_ne!(current.1, "CLAIM");
+        pool.close().await;
+        std::fs::remove_file(path).unwrap();
+    }
 }

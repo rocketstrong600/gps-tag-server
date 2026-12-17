@@ -1,0 +1,167 @@
+//! One event can change several snapshots. Record the change atomically so a
+//! resource observing several of them still sees just one new source key.
+use crate::models::ServerEvent;
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Feed {
+    Session,
+    Spectator,
+    Claim,
+    GameList,
+    AdminGame(i64),
+    Phase(i64),
+    Play(i64),
+    Roster(i64),
+    Packs(i64),
+    Boxes,
+    Comms,
+}
+
+#[derive(Default)]
+pub(super) struct Changes {
+    sequence: u64,
+    resync: u64,
+    revisions: BTreeMap<Feed, u64>,
+}
+
+impl Changes {
+    pub fn version(&self, feed: Feed) -> u64 {
+        self.revisions
+            .get(&feed)
+            .copied()
+            .unwrap_or(0)
+            .max(self.resync)
+    }
+
+    pub fn apply(&mut self, event: &ServerEvent) -> &'static str {
+        use Feed::*;
+        self.sequence += 1;
+        let mut changed = |feeds: &[Feed]| {
+            for &feed in feeds {
+                self.revisions.insert(feed, self.sequence);
+            }
+        };
+        match *event {
+            ServerEvent::ActiveGameChanged { previous, current } => {
+                changed(&[GameList, Session, Spectator, Claim]);
+                for id in [previous, current].into_iter().flatten() {
+                    changed(&[AdminGame(id), Phase(id)]);
+                }
+                "active_game_changed"
+            }
+            ServerEvent::GameCreated { game_id } => {
+                changed(&[GameList, AdminGame(game_id)]);
+                "game_created"
+            }
+            ServerEvent::GameChanged { game_id: id } => {
+                changed(&[
+                    GameList,
+                    Session,
+                    Spectator,
+                    Claim,
+                    AdminGame(id),
+                    Phase(id),
+                ]);
+                "game_changed"
+            }
+            ServerEvent::PlayerChanged => {
+                changed(&[Session, Claim]);
+                "player_changed"
+            }
+            ServerEvent::ClaimCodeChanged { game_id: id } => {
+                changed(&[AdminGame(id), Claim]);
+                "claim_code_changed"
+            }
+            ServerEvent::SpectatorCodeChanged { game_id: id } => {
+                changed(&[AdminGame(id), Spectator]);
+                "spectator_code_changed"
+            }
+            ServerEvent::Handoff { game_id: id } => {
+                changed(&[AdminGame(id), Play(id), Claim]);
+                "handoff"
+            }
+            ServerEvent::PacksChanged { game_id } => {
+                changed(&[Packs(game_id)]);
+                "packs_changed"
+            }
+            ServerEvent::TeamsChanged { game_id } => {
+                changed(&[Roster(game_id), Play(game_id)]);
+                "teams_changed"
+            }
+            ServerEvent::RosterChanged { game_id } => {
+                changed(&[Roster(game_id)]);
+                "roster_changed"
+            }
+            ServerEvent::ScoresChanged { game_id } => {
+                changed(&[Play(game_id)]);
+                "scores_changed"
+            }
+            ServerEvent::EffectsChanged { game_id } => {
+                // Active curse counts and effect history belong to the same read cycle.
+                changed(&[Play(game_id)]);
+                "effects_changed"
+            }
+            ServerEvent::BoxUpdated { .. } => {
+                changed(&[Boxes]);
+                "box_updated"
+            }
+            ServerEvent::CommsChanged => {
+                changed(&[Comms]);
+                "comms_changed"
+            }
+            ServerEvent::DevPing { .. } => "dev_ping",
+            ServerEvent::Resync => {
+                self.resync = self.sequence;
+                self.revisions.clear();
+                "resync"
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Changes, Feed::*, ServerEvent::*};
+
+    #[test]
+    fn scoped_updates_leave_unrelated_resources_alone() {
+        let mut changes = Changes::default();
+        changes.apply(&ClaimCodeChanged { game_id: 7 });
+        assert_eq!(changes.version(Claim), changes.version(AdminGame(7)));
+        assert_eq!(changes.version(Play(7)), 0);
+        changes.apply(&Handoff { game_id: 7 });
+        assert_eq!(changes.version(Claim), changes.version(Play(7)));
+        assert_eq!(changes.version(Play(7)), 2);
+        changes.apply(&EffectsChanged { game_id: 7 });
+        assert_eq!(changes.version(Play(7)), 3);
+        assert_eq!(changes.version(Claim), 2);
+        for feed in [
+            Play(4),
+            AdminGame(4),
+            Phase(7),
+            Roster(7),
+            Packs(7),
+            Session,
+            Spectator,
+        ] {
+            assert_eq!(changes.version(feed), 0, "{feed:?}");
+        }
+    }
+
+    #[test]
+    fn telemetry_and_queue_updates_are_independent_until_resync() {
+        let mut changes = Changes::default();
+        changes.apply(&CommsChanged);
+        assert_eq!(changes.version(Boxes), 0);
+        changes.apply(&BoxUpdated {
+            box_id: "unit".into(),
+        });
+        assert_eq!(changes.version(Comms), 1);
+        assert_eq!(changes.version(Boxes), 2);
+        changes.apply(&Resync);
+        for feed in [Boxes, Comms, Play(7), Roster(1), Session, Claim] {
+            assert_eq!(changes.version(feed), 3);
+        }
+    }
+}

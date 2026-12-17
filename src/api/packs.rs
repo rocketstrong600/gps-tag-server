@@ -15,9 +15,7 @@ use crate::{
 
 /// Fetch available disk packs, enabled toggles, and merged Curse Channel configs for a game in Setup.
 #[server]
-pub async fn admin_get_game_packs_setup(
-    game_id: i64,
-) -> Result<GamePackSetupState, ServerFnError> {
+pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupState, ServerFnError> {
     require_admin().await?;
     let game = get_game(game_id)
         .await?
@@ -46,6 +44,26 @@ pub async fn admin_get_game_packs_setup(
     })
 }
 
+/// Serialize setup changes with game start so edits cannot land after the snapshot.
+#[cfg(feature = "ssr")]
+async fn begin_setup_edit(
+    pool: &sqlx::SqlitePool,
+    game_id: i64,
+) -> Result<sqlx::Transaction<'static, sqlx::Sqlite>, ServerFnError> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let status: GameStatus = sqlx::query_scalar("SELECT status FROM game_sessions WHERE id = ?")
+        .bind(game_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    if status != GameStatus::Setup {
+        return Err(ServerFnError::new(
+            "Packs and channel rules are frozen once a game has started",
+        ));
+    }
+    Ok(tx)
+}
+
 /// Enable or disable a card pack for a game still in `Setup`.
 #[server]
 pub async fn admin_toggle_game_pack(
@@ -57,39 +75,29 @@ pub async fn admin_toggle_game_pack(
     if !is_valid_pack_id(&pack_id) {
         return Err(ServerFnError::new("Invalid pack id"));
     }
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    if game.status != GameStatus::Setup {
-        return Err(ServerFnError::new(
-            "Enabled packs are frozen once a game has started",
-        ));
-    }
-
     let cfg = srv_cfg()?;
     if enabled {
         // Verify pack exists before enabling
         packs::load_pack(&cfg.packs_dir, &pack_id).map_err(ServerFnError::new)?;
     }
 
-    let pool = db()?;
+    let mut tx = begin_setup_edit(&db()?, game_id).await?;
     if enabled {
         sqlx::query("INSERT OR IGNORE INTO game_enabled_packs (game_id, pack_id) VALUES (?, ?)")
             .bind(game_id)
             .bind(&pack_id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
     } else {
         sqlx::query("DELETE FROM game_enabled_packs WHERE game_id = ? AND pack_id = ?")
             .bind(game_id)
             .bind(&pack_id)
-            .execute(&pool)
+            .execute(&mut *tx)
             .await?;
     }
+    tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
+    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -123,16 +131,7 @@ pub async fn admin_save_game_channel_override(
         ));
     }
 
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    if game.status != GameStatus::Setup {
-        return Err(ServerFnError::new(
-            "Channel rules are frozen once a game has started",
-        ));
-    }
-
-    let pool = db()?;
+    let mut tx = begin_setup_edit(&db()?, game_id).await?;
     // Reject merge cycles immediately when saving.
     if let Some(target) = &clean_merge {
         let existing: Vec<(String, String)> = sqlx::query_as(
@@ -141,7 +140,7 @@ pub async fn admin_save_game_channel_override(
              WHERE game_id = ? AND merge_into IS NOT NULL",
         )
         .bind(game_id)
-        .fetch_all(&pool)
+        .fetch_all(&mut *tx)
         .await?;
         let mut merge_map: std::collections::BTreeMap<String, String> =
             existing.into_iter().collect();
@@ -166,12 +165,11 @@ pub async fn admin_save_game_channel_override(
     .bind(max_active as i64)
     .bind(cooldown_secs as i64)
     .bind(&clean_merge)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
+    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -182,33 +180,21 @@ pub async fn admin_reset_game_channel_override(
     channel_key: String,
 ) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    if game.status != GameStatus::Setup {
-        return Err(ServerFnError::new(
-            "Channel rules are frozen once a game has started",
-        ));
-    }
-
-    let pool = db()?;
+    let mut tx = begin_setup_edit(&db()?, game_id).await?;
     sqlx::query("DELETE FROM game_channel_overrides WHERE game_id = ? AND channel_key = ?")
         .bind(game_id)
         .bind(&channel_key)
-        .execute(&pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
+    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
     Ok(())
 }
 
 /// Read the frozen SQLite snapshot (channels, templates, cards) for a started/completed game.
 #[server]
-pub async fn admin_get_game_pack_snapshot(
-    game_id: i64,
-) -> Result<GamePackSnapshot, ServerFnError> {
+pub async fn admin_get_game_pack_snapshot(game_id: i64) -> Result<GamePackSnapshot, ServerFnError> {
     require_admin().await?;
     let pool = db()?;
     pack_snapshot::load_game_pack_snapshot(&pool, game_id)

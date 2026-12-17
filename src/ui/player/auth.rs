@@ -46,13 +46,13 @@ pub fn LoggedOutUI(
                                 class=move || if !show_signup.get() { "tab-active" } else { "tab" }
                                 on:click=move |_| show_signup.set(false)
                             >
-                                "Log In"
+                                "Sign In"
                             </button>
                         </div>
 
                         {move || {
                             if show_signup.get() {
-                                view! { <PlayerCreationUI signup=signup /> }.into_any()
+                                view! { <PlayerCreationUI game_id=game.id signup=signup /> }.into_any()
                             } else {
                                 view! { <LoginUI login=login /> }.into_any()
                             }
@@ -74,25 +74,27 @@ pub fn LoggedOutUI(
 }
 
 #[component]
-pub fn PlayerCreationUI(signup: ServerAction<CreatePlayer>) -> impl IntoView {
+pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> impl IntoView {
     let pending = signup.pending();
 
     view! {
         <ActionForm action=signup attr:class="space-y-4">
+            <input type="hidden" name="game_id" value=game_id.to_string() />
             <label class="field-label">
-                "Player Name"
+                "Player name"
                 <input
                     type="text"
                     name="player_name"
                     required
                     autocomplete="nickname"
+                    maxlength="40"
                     placeholder="e.g. Alex"
                     class="input"
                 />
             </label>
 
             <label class="field-label">
-                "Phone Number"
+                "Phone number"
                 <input
                     type="tel"
                     name="phone_contact"
@@ -113,13 +115,14 @@ pub fn PlayerCreationUI(signup: ServerAction<CreatePlayer>) -> impl IntoView {
                     name="pin"
                     inputmode="numeric"
                     minlength="4"
+                    maxlength="32"
                     required
                     autocomplete="new-password"
                     placeholder="••••"
                     class="input"
                 />
                 <span class="field-hint">
-                    "Choose a PIN so you can log back in if needed."
+                    "Use 4–32 characters. You’ll need this PIN to sign in again."
                 </span>
             </label>
 
@@ -146,7 +149,7 @@ pub fn LoginUI(login: ServerAction<PlayerLogin>) -> impl IntoView {
     view! {
         <ActionForm action=login attr:class="space-y-4">
             <label class="field-label">
-                "Name or Phone Number"
+                "Player name or phone number"
                 <input
                     type="text"
                     name="identifier"
@@ -222,12 +225,14 @@ pub fn PhoneConfirmUI(
 
                 <ActionForm action=confirm_phone attr:class="space-y-4">
                     <label class="field-label">
-                        "Confirmation Code"
+                        "Verification code"
                         <input
                             type="text"
                             name="code"
                             inputmode="numeric"
                             autocomplete="one-time-code"
+                            pattern="[0-9]{6}"
+                            title="Enter the six digits from the SMS."
                             maxlength="6"
                             required
                             placeholder="000000"
@@ -285,7 +290,7 @@ pub fn PhoneConfirmUI(
                             view! {
                                 <ActionForm action=change_num attr:class="space-y-3">
                                     <label class="field-label">
-                                        "New Phone Number"
+                                        "New phone number"
                                         <input
                                             type="tel"
                                             name="phone_contact"

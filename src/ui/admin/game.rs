@@ -19,9 +19,11 @@ use crate::{
             game_packs::AdminGamePacksPanel, teams::AdminTeamAllocationUI, AdminHeader,
             AdminLoginCard,
         },
-        events::use_live_events,
+        events::{use_live_events, Feed},
         game_log::GameLogUI,
+        live_game::{LiveGame, Viewer},
         scoreboard::ScoreboardUI,
+        teams::{allocation_label, team_limit_label},
         GameStatusBadge,
     },
 };
@@ -45,11 +47,8 @@ pub fn AdminGamePage() -> impl IntoView {
     let confirming_end = RwSignal::new(false);
     let live = use_live_events();
 
-    Effect::new(move |_| {
-        if login.version().get() + logout.version().get() > 0 {
-            live.reconnect();
-        }
-    });
+    live.watch_auth(login.value(), |success| *success);
+    live.watch_auth(logout.value(), |_| true);
 
     Effect::new(move |_| {
         if matches!(complete_game.value().get(), Some(Ok(_))) {
@@ -64,20 +63,43 @@ pub fn AdminGamePage() -> impl IntoView {
         }
     });
 
+    use crate::models::ServerEvent;
+    for result in [
+        start_game.value(),
+        pause_game.value(),
+        resume_game.value(),
+        complete_game.value(),
+    ] {
+        Effect::new(move |_| {
+            if let Some(Ok(game)) = result.get() {
+                live.written(ServerEvent::GameChanged { game_id: game.id });
+            }
+        });
+    }
+    Effect::new(move |_| {
+        if matches!(set_active.value().get(), Some(Ok(()))) && !live.is_connected() {
+            live.resync();
+        }
+    });
+    Effect::new(move |_| {
+        if let Some(game_id) = game_id() {
+            live.after_write(
+                rotate_claim.value(),
+                ServerEvent::ClaimCodeChanged { game_id },
+            );
+            live.after_write(
+                rotate_spectator.value(),
+                ServerEvent::SpectatorCodeChanged { game_id },
+            );
+        }
+    });
     let state = Resource::new(
         move || {
             (
                 game_id(),
                 login.version().get(),
                 logout.version().get(),
-                set_active.version().get(),
-                start_game.version().get(),
-                pause_game.version().get(),
-                resume_game.version().get(),
-                complete_game.version().get(),
-                rotate_spectator.version().get(),
-                rotate_claim.version().get(),
-                live.game_tick.get(),
+                game_id().map(|id| live.version(Feed::AdminGame(id))),
             )
         },
         |(id, ..)| async move {
@@ -89,8 +111,8 @@ pub fn AdminGamePage() -> impl IntoView {
     );
 
     view! {
-        <div class="page-wide">
-            <Suspense fallback=|| {
+        <div class="page-dashboard">
+            <Transition fallback=|| {
                 view! { <p class="loading-text">"Loading..."</p> }
             }>
                 {move || {
@@ -160,10 +182,10 @@ pub fn AdminGamePage() -> impl IntoView {
                                                 </div>
                                                 <p class="meta-text">
                                                     {format!(
-                                                        "#{} · {:?} · max {} teams{}{}{}",
+                                                        "#{} · {} · {}{}{}{}",
                                                         id,
-                                                        game.team_alloc_rule,
-                                                        game.max_teams_rule.map_or("∞".into(), |n| n.to_string()),
+                                                        allocation_label(game.team_alloc_rule),
+                                                        team_limit_label(game.max_teams_rule),
                                                         econ_str,
                                                         immunity_str,
                                                         photo_str,
@@ -176,7 +198,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                             <div class="flex flex-wrap items-center gap-2">
                                                                 <span class="meta-text">"Spectator code:"</span>
                                                                 <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-cyan-300 border border-slate-700/80">
-                                                                    {move || if show_codes.get() { spectator_code.clone() } else { "••••••".to_string() }}
+                                                                    {move || if show_codes.get() { spectator_code.clone() } else { "••••••••".to_string() }}
                                                                 </code>
                                                                 <button
                                                                     type="button"
@@ -213,7 +235,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                             <div class="flex flex-wrap items-center gap-2">
                                                                 <span class="meta-text">"NFC claim code:"</span>
                                                                 <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-amber-300 border border-slate-700/80">
-                                                                    {move || if show_codes.get() { claim_code.clone() } else { "••••••••".to_string() }}
+                                                                    {move || if show_codes.get() { claim_code.clone() } else { "••••••••••".to_string() }}
                                                                 </code>
                                                                 <A
                                                                     href=claim_href
@@ -448,29 +470,6 @@ pub fn AdminGamePage() -> impl IntoView {
                                                 </div>
                                             </div>
                                         </section>
-
-                                        {(status != GameStatus::Setup).then(|| {
-                                            view! {
-                                                <ScoreboardUI
-                                                    game_id=id
-                                                    my_team_id=None
-                                                    allow_admin_handoff=true
-                                                />
-                                                <GameLogUI
-                                                    game_id=id
-                                                    is_admin=true
-                                                />
-                                            }
-                                        })}
-
-                                        <AdminGamePacksPanel game_id=id status=status />
-
-                                        <AdminTeamAllocationUI
-                                            game_id=id
-                                            status=status
-                                            alloc_rule=game.team_alloc_rule
-                                            max_teams=game.max_teams_rule
-                                        />
                                     </div>
                                 }
                                     .into_any()
@@ -481,7 +480,41 @@ pub fn AdminGamePage() -> impl IntoView {
                             }
                         })
                 }}
-            </Suspense>
+                <AdminGamePanels state=state />
+            </Transition>
         </div>
+    }
+}
+
+#[component]
+fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> impl IntoView {
+    // Rolling codes and box ownership change during play. Only replace the
+    // panels when their game, setup mode or team settings actually change.
+    let panels = Memo::new(move |_| {
+        state.with(|result| match result {
+            Some(Ok(AdminGameState::Authorized { game, .. })) => Some((
+                game.id,
+                game.status == GameStatus::Setup,
+                game.team_alloc_rule,
+                game.max_teams_rule,
+            )),
+            _ => None,
+        })
+    });
+
+    view! {
+        {move || panels.get().map(|(id, setup, rule, limit)| view! {
+            <div class="space-y-6">
+                {(!setup).then(|| {
+                    let game = LiveGame::new(id, Viewer::Admin);
+                    view! {
+                        <ScoreboardUI game=game my_team_id=None />
+                        <GameLogUI game=game />
+                    }
+                })}
+                <AdminGamePacksPanel game_id=id setup=setup />
+                <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
+            </div>
+        })}
     }
 }

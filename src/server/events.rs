@@ -90,7 +90,20 @@ fn audience_summary(aud: &EventAudience) -> String {
 
 fn event_summary(ev: &ServerEvent) -> String {
     match ev {
-        ServerEvent::GameChanged { game_id } => format!("game_changed({game_id:?})"),
+        ServerEvent::GameCreated { game_id } => format!("game_created({game_id})"),
+        ServerEvent::GameChanged { game_id } => format!("game_changed({game_id})"),
+        ServerEvent::ActiveGameChanged { previous, current } => {
+            format!("active_game_changed({previous:?}, {current:?})")
+        }
+        ServerEvent::Handoff { game_id } => format!("handoff({game_id})"),
+        ServerEvent::ClaimCodeChanged { game_id } => format!("claim_code_changed({game_id})"),
+        ServerEvent::SpectatorCodeChanged { game_id } => {
+            format!("spectator_code_changed({game_id})")
+        }
+        ServerEvent::PacksChanged { game_id } => format!("packs_changed({game_id})"),
+        ServerEvent::PlayerChanged => "player_changed".into(),
+        ServerEvent::TeamsChanged { game_id } => format!("teams_changed({game_id})"),
+        ServerEvent::CommsChanged => "comms_changed".into(),
         ServerEvent::RosterChanged { game_id } => format!("roster_changed({game_id})"),
         ServerEvent::ScoresChanged { game_id } => format!("scores_changed({game_id})"),
         ServerEvent::EffectsChanged { game_id } => format!("effects_changed({game_id})"),
@@ -277,11 +290,11 @@ async fn matches_audience(
                 .await
                 .is_some_and(|p| p.game_id == *game_id)
         }
-        EventAudience::Team { game_id, team_id } => session_player(pool, player_token)
-            .await
-            .is_some_and(|p| {
+        EventAudience::Team { game_id, team_id } => {
+            session_player(pool, player_token).await.is_some_and(|p| {
                 p.number_confirmed && p.game_id == *game_id && p.team_id == Some(*team_id)
-            }),
+            })
+        }
         EventAudience::ExceptTeam {
             game_id,
             excluded_team_id,
@@ -299,7 +312,9 @@ async fn matches_audience(
 
 /// Axum handler for `GET /api/events`.
 pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Response {
-    let admin_token = jar.get(cookies::ADMIN_COOKIE).map(|c| c.value().to_string());
+    let admin_token = jar
+        .get(cookies::ADMIN_COOKIE)
+        .map(|c| c.value().to_string());
     let player_token = jar
         .get(cookies::PLAYER_COOKIE)
         .map(|c| c.value().to_string());
@@ -314,12 +329,10 @@ pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Respo
 
     // Flush an immediate handshake `ping` event + 1 s retry interval so HTTP headers,
     // `EventSource.onopen`, and the client heartbeat watchdog all arm immediately.
-    let _ = tx.try_send(Ok(
-        Event::default()
-            .retry(Duration::from_secs(1))
-            .event("ping")
-            .data("1"),
-    ));
+    let _ = tx.try_send(Ok(Event::default()
+        .retry(Duration::from_secs(1))
+        .event("ping")
+        .data("1")));
 
     tokio::spawn(async move {
         let mut heartbeat = tokio::time::interval(Duration::from_secs(10));

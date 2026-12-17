@@ -7,7 +7,11 @@ use leptos_router::{
 use crate::{
     api::ledger::{get_claim_page_state, ClaimBoxWithCode},
     models::ClaimPageState,
-    ui::{events::use_live_events, GameStatusBadge},
+    ui::{
+        events::{use_live_events, Feed},
+        live_game::server_clock,
+        GameStatusBadge,
+    },
 };
 
 /// Mobile NFC landing page (`/claim/:code`).
@@ -22,21 +26,14 @@ pub fn ClaimPage() -> impl IntoView {
     let navigate = use_navigate();
     let recheck_tick = RwSignal::new(0u64);
 
-    Effect::new(move |_| {
-        if matches!(claim.value().get(), Some(Ok(_))) {
-            navigate("/", Default::default());
-        }
+    Effect::new(move |_| match claim.value().get() {
+        Some(Ok(_)) => navigate("/", Default::default()),
+        Some(Err(_)) => recheck_tick.update(|tick| *tick += 1),
+        None => {}
     });
 
     let state = Resource::new(
-        move || {
-            (
-                code(),
-                claim.version().get(),
-                live.game_tick.get(),
-                recheck_tick.get(),
-            )
-        },
+        move || (code(), live.version(Feed::Claim), recheck_tick.get()),
         |(c, ..)| get_claim_page_state(c),
     );
 
@@ -69,6 +66,7 @@ pub fn ClaimPage() -> impl IntoView {
                                     _ => ().into_any(),
                                 }}
 
+                                <p class="section-subtitle">"Keep The Box still. Once confirmed, take it from the previous team and put the pin back in."</p>
                                 <ActionForm action=claim attr:class="space-y-3">
                                     <input type="hidden" name="code" value=code />
                                     <button
@@ -128,15 +126,15 @@ pub fn ClaimPage() -> impl IntoView {
                                 <h1 class="section-title">"Your team already holds The Box"</h1>
                                 <p class="section-subtitle">
                                     <span class="font-semibold text-amber-300">{team_name}</span>
-                                    " is currently Hunted — keep moving!"
+                                    " is currently Hunted. Check Status for any active restrictions."
                                 </p>
                                 <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
                             </section>
                         }
                         .into_any(),
-                        Ok(ClaimPageState::ImmunityActive { remaining_secs }) => view! {
+                        Ok(ClaimPageState::ImmunityActive { remaining_secs, server_now }) => view! {
                             <ImmunityCountdownCard
-                                initial_secs=remaining_secs
+                                initial_secs=remaining_secs server_now=server_now
                                 on_expired=Callback::new(move |()| recheck_tick.update(|n| *n += 1))
                             />
                         }
@@ -157,7 +155,7 @@ pub fn ClaimPage() -> impl IntoView {
                         Ok(ClaimPageState::InvalidOrExpired) => view! {
                             <section class="card space-y-4">
                                 <div class="alert-error">
-                                    "This NFC claim link has expired or already been used. Tap The Box again to read the current rolling code."
+                                    "This NFC claim link has expired or already been used. Tap the NFC tag on The Box again for a new link."
                                 </div>
                                 <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
                             </section>
@@ -177,50 +175,20 @@ pub fn ClaimPage() -> impl IntoView {
 /// Live 1-second immunity countdown on `/claim/:code` that automatically rechecks claim
 /// eligibility once the immunity timer hits 0 (never auto-submitting the claim itself) (U2).
 #[component]
-fn ImmunityCountdownCard(initial_secs: i64, on_expired: Callback<()>) -> impl IntoView {
-    let remaining = RwSignal::new(initial_secs.max(0));
-
-    #[cfg(feature = "hydrate")]
-    {
-        use wasm_bindgen::{closure::Closure, JsCast};
-
-        struct TimerGuard {
-            handle: i32,
-            _cb: Closure<dyn FnMut()>,
+fn ImmunityCountdownCard(
+    initial_secs: i64,
+    server_now: i64,
+    on_expired: Callback<()>,
+) -> impl IntoView {
+    let clock = server_clock();
+    clock.sync(server_now);
+    let remaining =
+        Memo::new(move |_| (initial_secs - (clock.seconds.get() - server_now).max(0)).max(0));
+    Effect::new(move |_| {
+        if remaining.get() == 0 {
+            on_expired.run(());
         }
-        impl Drop for TimerGuard {
-            fn drop(&mut self) {
-                if let Some(window) = web_sys::window() {
-                    window.clear_interval_with_handle(self.handle);
-                }
-            }
-        }
-
-        let guard = StoredValue::new_local(Option::<TimerGuard>::None);
-        let fired = StoredValue::new_local(false);
-
-        if let Some(window) = web_sys::window() {
-            let cb = Closure::<dyn FnMut()>::new(move || {
-                let next = remaining.get_untracked().saturating_sub(1);
-                remaining.set(next);
-                if next == 0 && !fired.get_value() {
-                    fired.set_value(true);
-                    guard.set_value(None);
-                    on_expired.run(());
-                }
-            });
-            if let Ok(handle) = window.set_interval_with_callback_and_timeout_and_arguments_0(
-                cb.as_ref().unchecked_ref(),
-                1000,
-            ) {
-                guard.set_value(Some(TimerGuard { handle, _cb: cb }));
-            }
-        }
-
-        on_cleanup(move || {
-            guard.set_value(None);
-        });
-    }
+    });
 
     view! {
         <section class="card space-y-4">

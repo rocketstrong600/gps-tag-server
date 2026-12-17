@@ -5,7 +5,7 @@ use crate::models::{AdminGameState, AdminHomeState, GameSession, SessionState, T
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        auth::{get_active_player, is_admin, require_admin},
+        auth::{active_player_on, is_admin, require_admin},
         boxes, db, effects_mgr, events,
         ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx, unix_now},
         srv_cfg,
@@ -21,13 +21,12 @@ use crate::{
 #[cfg(feature = "ssr")]
 fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError> {
     let bus = events()?;
-    let ev = ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    };
+    let ev = ServerEvent::GameChanged { game_id };
     if is_active {
+        // Include logged-out browsers watching the active lobby.
         bus.emit_all(ev);
     } else {
-        bus.emit_admins(ev);
+        bus.emit_game(game_id, ev);
     }
     Ok(())
 }
@@ -97,17 +96,21 @@ pub async fn create_game(
     seed_default_enabled_packs_tx(&mut tx, game.id, &cfg.packs_dir).await?;
     tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::GameChanged {
-        game_id: Some(game.id),
-    });
+    events()?.emit_admins(ServerEvent::GameCreated { game_id: game.id });
     Ok(game)
 }
 
 /// Get Game by ID
 #[server]
 pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
-    let pool = db()?;
+    game_on(&db()?, id).await
+}
 
+#[cfg(feature = "ssr")]
+pub(crate) async fn game_on<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    id: i64,
+) -> Result<Option<GameSession>, ServerFnError> {
     let game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
@@ -117,7 +120,7 @@ pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
          LIMIT 1",
     )
     .bind(id)
-    .fetch_optional(&pool)
+    .fetch_optional(conn)
     .await?;
 
     Ok(game)
@@ -152,7 +155,7 @@ pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
         .bind(id)
         .execute(&pool)
         .await?;
-    events()?.emit_all(ServerEvent::GameChanged { game_id: Some(id) });
+    events()?.emit_all(ServerEvent::GameChanged { game_id: id });
     Ok(())
 }
 
@@ -168,21 +171,19 @@ pub async fn get_admin_home() -> Result<AdminHomeState, ServerFnError> {
 
 #[server]
 pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
-    if !is_admin().await? {
+    let mut tx = db()?.begin().await?;
+    if !crate::api::auth::is_admin_on(&mut *tx).await? {
         return Ok(AdminGameState::Unauthorized);
     }
-
-    let Some(game) = get_game(id).await? else {
+    let Some(game) = game_on(&mut *tx, id).await? else {
         return Ok(AdminGameState::NotFound);
     };
-
-    let pool = db()?;
-    let (spectator_code, claim_code): (String, String) = sqlx::query_as(
-        "SELECT spectator_code, claim_code FROM game_sessions WHERE id = ? LIMIT 1",
-    )
-    .bind(id)
-    .fetch_one(&pool)
-    .await?;
+    let (spectator_code, claim_code): (String, String) =
+        sqlx::query_as("SELECT spectator_code, claim_code FROM game_sessions WHERE id = ?")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    tx.commit().await?;
 
     Ok(AdminGameState::Authorized {
         game,
@@ -216,9 +217,7 @@ pub async fn admin_rotate_claim_code(game_id: i64) -> Result<String, ServerFnErr
     if is_active {
         boxes()?.sync_claim_nfc_all(&new_code);
     }
-    events()?.emit_admins(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
+    events()?.emit_game(game_id, ServerEvent::ClaimCodeChanged { game_id });
     Ok(new_code)
 }
 
@@ -241,9 +240,7 @@ pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerF
     }
 
     // Emit to All so revoked spectator sessions immediately refetch and lose access.
-    events()?.emit_all(ServerEvent::GameChanged {
-        game_id: Some(game_id),
-    });
+    events()?.emit_all(ServerEvent::SpectatorCodeChanged { game_id });
     Ok(new_code)
 }
 
@@ -251,9 +248,8 @@ pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerF
 pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> {
     require_admin().await?;
     let pool = db()?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
-
-    let mut tx = pool.begin().await?;
 
     // Validate destination exists BEFORE deactivating the current game (B2).
     if let Some(target_id) = game_id {
@@ -269,11 +265,10 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
 
     // If a different game is currently active and Running, pause it atomically so it
     // doesn't keep accruing time / deadlines invisibly in the background (B2).
-    let prev_active: Option<(i64, GameStatus)> = sqlx::query_as(
-        "SELECT id, status FROM game_sessions WHERE is_active = 1 LIMIT 1",
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
+    let prev_active: Option<(i64, GameStatus)> =
+        sqlx::query_as("SELECT id, status FROM game_sessions WHERE is_active = 1 LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?;
 
     let mut auto_paused_id: Option<i64> = None;
     if let Some((prev_id, prev_status)) = prev_active {
@@ -288,7 +283,8 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
         }
     }
 
-    sqlx::query("UPDATE game_sessions SET is_active = 0 WHERE is_active = 1")
+    sqlx::query("UPDATE game_sessions SET is_active = 0 WHERE is_active = 1 AND id IS NOT ?")
+        .bind(game_id)
         .execute(&mut *tx)
         .await?;
 
@@ -311,17 +307,20 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
     if switched {
         // Clear cached box recent events so the new game's spectator view never inherits old events (S2).
         boxes()?.clear_recent_events();
+        crate::api::comms()?.notify_changed();
     }
-    if let Some(prev_id) = auto_paused_id {
+    if auto_paused_id.is_some() {
         effects_mgr()?.notify();
-        let bus = events()?;
-        bus.emit_game(prev_id, ServerEvent::ScoresChanged { game_id: prev_id });
-        bus.emit_game(prev_id, ServerEvent::EffectsChanged { game_id: prev_id });
     }
     if let Some(code) = activated_claim_code {
         boxes()?.sync_claim_nfc_all(&code);
     }
-    events()?.emit_all(ServerEvent::GameChanged { game_id });
+    if switched {
+        events()?.emit_all(ServerEvent::ActiveGameChanged {
+            previous: prev_active.map(|(id, _)| id),
+            current: game_id,
+        });
+    }
     Ok(())
 }
 
@@ -330,23 +329,19 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
 #[server]
 pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError> {
     require_admin().await?;
-    let game = get_game(game_id)
+    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    let game = game_on(&mut *tx, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
     if !game.is_active {
-        return Err(ServerFnError::new(
-            "Activate this game before starting it",
-        ));
+        return Err(ServerFnError::new("Activate this game before starting it"));
     }
     if game.status != GameStatus::Setup {
         return Err(ServerFnError::new("Game has already started"));
     }
 
-    let pool = db()?;
     let cfg = srv_cfg()?;
-    let now = unix_now();
-    let mut tx = pool.begin().await?;
 
     let did_auto_assign = game.team_alloc_rule == TeamAllocRule::Auto;
     if did_auto_assign {
@@ -355,6 +350,11 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
 
     let initial_hunted = pick_random_team_tx(&mut tx, game.id).await?;
     let fresh_claim_code = generate_claim_code();
+    // Freeze enabled packs, per-game curse channel overrides, templates, cards, and assets into SQLite.
+    snapshot_game_packs_tx(&mut tx, game.id, &cfg.packs_dir)
+        .await
+        .map_err(ServerFnError::new)?;
+
     let started_rows = sqlx::query(
         "UPDATE game_sessions
          SET status = 'running', claim_code = ?
@@ -371,11 +371,8 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
         ));
     }
 
-    // Freeze enabled packs, per-game curse channel overrides, templates, cards, and assets into SQLite.
-    snapshot_game_packs_tx(&mut tx, game.id, &cfg.packs_dir)
-        .await
-        .map_err(ServerFnError::new)?;
-
+    // Pack loading time must not count towards the first hold.
+    let now = unix_now();
     open_hold_tx(
         &mut tx,
         game.id,
@@ -418,13 +415,6 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
 
     boxes()?.sync_claim_nfc_all(&fresh_claim_code);
     emit_game_changed(updated.id, updated.is_active)?;
-    let bus = events()?;
-    if did_auto_assign {
-        bus.emit_game(updated.id, ServerEvent::RosterChanged { game_id: updated.id });
-    }
-    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
-    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
-
     Ok(updated)
 }
 
@@ -442,8 +432,8 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
     }
 
     let pool = db()?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
-    let mut tx = pool.begin().await?;
 
     let updated = sqlx::query_as::<_, GameSession>(
         "UPDATE game_sessions
@@ -465,9 +455,6 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
 
     effects_mgr()?.notify();
     emit_game_changed(updated.id, updated.is_active)?;
-    let bus = events()?;
-    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
-    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
     Ok(updated)
 }
 
@@ -488,8 +475,8 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     }
 
     let pool = db()?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
-    let mut tx = pool.begin().await?;
 
     let resumed = sqlx::query(
         "UPDATE game_sessions SET status = 'running' WHERE id = ? AND status = 'paused' AND is_active = 1",
@@ -539,6 +526,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
         HoldEndReason::AdminOverride,
     )
     .await?;
+    crate::api::teams::ensure_holder_tx(&mut tx, game.id).await?;
     resume_game_effects_tx(&mut tx, game.id, now).await?;
 
     let updated = sqlx::query_as::<_, GameSession>(
@@ -557,9 +545,6 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
 
     effects_mgr()?.notify();
     emit_game_changed(updated.id, updated.is_active)?;
-    let bus = events()?;
-    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
-    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
     Ok(updated)
 }
 
@@ -579,8 +564,8 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
     }
 
     let pool = db()?;
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
-    let mut tx = pool.begin().await?;
 
     let updated = sqlx::query_as::<_, GameSession>(
         "UPDATE game_sessions
@@ -597,22 +582,32 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
 
     close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::Completed).await?;
     cancel_game_effects_tx(&mut tx, game.id, now).await?;
+    sqlx::query(
+        "UPDATE comms_queue SET status = 'failed', last_error = 'Game completed'
+         WHERE game_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
+    )
+    .bind(game.id)
+    .execute(&mut *tx)
+    .await?;
 
     tx.commit().await?;
+    crate::api::comms()?.notify_changed();
 
     effects_mgr()?.notify();
     emit_game_changed(updated.id, updated.is_active)?;
-    let bus = events()?;
-    bus.emit_game(updated.id, ServerEvent::ScoresChanged { game_id: updated.id });
-    bus.emit_game(updated.id, ServerEvent::EffectsChanged { game_id: updated.id });
     Ok(updated)
 }
 
 /// Gets the currently activated game
 #[server]
 pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
-    let pool = db()?;
+    active_game_on(&db()?).await
+}
 
+#[cfg(feature = "ssr")]
+pub(crate) async fn active_game_on<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+) -> Result<Option<GameSession>, ServerFnError> {
     let active_game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
                 hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
@@ -621,7 +616,7 @@ pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
          WHERE is_active = 1
          LIMIT 1",
     )
-    .fetch_optional(&pool)
+    .fetch_optional(conn)
     .await?;
 
     Ok(active_game)
@@ -637,11 +632,13 @@ pub async fn get_active_game_id() -> Result<i64, ServerFnError> {
 
 #[server]
 pub async fn get_session_state() -> Result<SessionState, ServerFnError> {
-    let Some(game) = get_active_game().await? else {
+    let mut tx = db()?.begin().await?;
+    let Some(game) = active_game_on(&mut *tx).await? else {
         return Ok(SessionState::NoActiveGame);
     };
 
-    let player = get_active_player().await?;
+    let player = active_player_on(&mut *tx).await?;
+    tx.commit().await?;
 
     if game.status == GameStatus::Completed {
         return Ok(SessionState::GameCompleted { game, player });

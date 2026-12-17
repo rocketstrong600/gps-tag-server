@@ -9,7 +9,7 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::events::use_live_events,
+    ui::events::{use_live_events, Feed},
 };
 
 fn short_sha(sha: &str) -> &str {
@@ -61,7 +61,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
     let prefetch_audio = ServerAction::<AdminPrefetchBoxAudio>::new();
     let ota = ServerAction::<AdminUpdateBoxWasm>::new();
 
-    let boxes = Resource::new(move || live.box_tick.get(), |_| admin_list_boxes());
+    let boxes = Resource::new(move || live.version(Feed::Boxes), |_| admin_list_boxes());
     let server_wasm = Resource::new(move || ota.version().get(), |_| admin_box_wasm_info());
 
     view! {

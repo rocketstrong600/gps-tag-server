@@ -1,7 +1,8 @@
+use super::controls::{EditorToolbar, ManifestDraft};
 use leptos::prelude::*;
 
 use crate::{
-    api::{StudioDeletePackAsset, StudioSavePackManifest},
+    api::StudioDeletePackAsset,
     card_view::resolve_asset_url,
     schema::{LoadedPack, PackFontDef},
 };
@@ -21,12 +22,12 @@ pub fn PackAssetsAndFontsEditor(
     dirty: RwSignal<bool>,
 ) -> impl IntoView {
     let pack_id = pack.manifest.pack.id.clone();
-    let initial_manifest = StoredValue::new(pack.manifest.clone());
-    let pack_rev = RwSignal::new(pack.revision.clone());
-    let manifest_sig = RwSignal::new(pack.manifest.clone());
+    let draft = ManifestDraft::new(&pack, dirty, on_saved);
+    let save_pending = draft.action.pending();
+    let manifest_sig = draft.value;
     let assets_sig = RwSignal::new(pack.assets.clone());
 
-    let save_manifest = ServerAction::<StudioSavePackManifest>::new();
+    let confirm_delete = RwSignal::new(None::<String>);
     let delete_asset = ServerAction::<StudioDeletePackAsset>::new();
 
     let upload_busy = RwSignal::new(false);
@@ -40,22 +41,6 @@ pub fn PackAssetsAndFontsEditor(
     let new_font_style = RwSignal::new("normal".to_string());
 
     Effect::new(move |_| {
-        dirty.set(manifest_sig.get() != initial_manifest.get_value());
-    });
-
-    Effect::new(move |_| {
-        if let Some(Ok(updated)) = save_manifest.value().get() {
-            initial_manifest.set_value(updated.manifest.clone());
-            pack_rev.set(updated.revision.clone());
-            manifest_sig.set(updated.manifest.clone());
-            assets_sig.set(updated.assets.clone());
-            dirty.set(false);
-            upload_ok.set(Some("Saved [fonts] to pack.toml.".to_string()));
-            on_saved.run(updated);
-        }
-    });
-
-    Effect::new(move |_| {
         if let Some(Ok(updated)) = delete_asset.value().get() {
             // Merge assets list only so unsaved [fonts] manifest edits aren't overwritten (B9).
             assets_sig.set(updated.assets.clone());
@@ -66,11 +51,11 @@ pub fn PackAssetsAndFontsEditor(
         }
     });
 
+    let references = pack.asset_references();
     let pid_img = pack_id.clone();
     let pid_font = pack_id.clone();
 
-    let trigger_upload =
-        move |ev: leptos::ev::Event, subdir: Option<&'static str>, pid: String| {
+    let trigger_upload = move |ev: leptos::ev::Event, subdir: Option<&'static str>, pid: String| {
         #[cfg(feature = "hydrate")]
         {
             use wasm_bindgen::JsCast;
@@ -96,13 +81,11 @@ pub fn PackAssetsAndFontsEditor(
             upload_ok.set(None);
 
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::studio::upload::upload_file_to_pack_endpoint(&url, file)
-                    .await
-                {
+                match crate::studio::upload::upload_file_to_pack_endpoint(&url, file).await {
                     Ok(updated) => {
                         // Merge only the assets list so unsaved [fonts] edits aren't discarded (B9).
                         assets_sig.set(updated.assets.clone());
-                        upload_ok.set(Some(format!("Uploaded '{fname}' cleanly.")));
+                        upload_ok.set(Some(format!("Uploaded ‘{fname}’.")));
                         if !dirty.get_untracked() {
                             on_saved.run(updated);
                         }
@@ -119,13 +102,11 @@ pub fn PackAssetsAndFontsEditor(
     };
 
     view! {
-        <div class="space-y-6">
+        <fieldset class="min-w-0 space-y-5" disabled=save_pending>
+            <EditorToolbar label="Save fonts" dirty=dirty pending=save_pending
+                result=draft.action.value() save=draft.save />
             {move || upload_err.get().map(|e| view! { <div class="alert-error">{e}</div> })}
             {move || upload_ok.get().map(|m| view! { <div class="alert-success">{m}</div> })}
-            {move || match save_manifest.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
             {move || match delete_asset.value().get() {
                 Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
                 _ => ().into_any(),
@@ -134,34 +115,33 @@ pub fn PackAssetsAndFontsEditor(
             // 1. Upload Card Artwork & Fonts
             <section class="card space-y-4">
                 <div>
-                    <p class="eyebrow">"packs/<id>/assets/"</p>
                     <h3 class="mt-0.5 section-title">"Upload Artwork & Fonts"</h3>
                     <p class="section-subtitle">
-                        "Shared front/back card artwork (.png, .jpg, .webp, .svg) and pack-bundled webfonts (.woff2, .woff, .ttf, .otf)."
+                        "Uploads and deletions take effect immediately. To delete artwork, remove it from cards and templates first."
                     </p>
                 </div>
 
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <label class="upload-zone">
+                    <label class="upload-zone focus-within:ring-2 focus-within:ring-cyan-400">
                         <span class="font-semibold text-slate-200">"Upload Card Artwork"</span>
                         <span class="meta-text">"PNG / JPG / WebP / SVG · max 8 MiB"</span>
                         <input
                             type="file"
                             accept=".png,.jpg,.jpeg,.webp,.svg,image/*"
                             disabled=upload_busy
-                            class="hidden"
+                            class="sr-only"
                             on:change=move |ev| trigger_upload(ev, None, pid_img.clone())
                         />
                     </label>
 
-                    <label class="upload-zone">
+                    <label class="upload-zone focus-within:ring-2 focus-within:ring-cyan-400">
                         <span class="font-semibold text-slate-200">"Upload Custom Font"</span>
-                        <span class="meta-text">"WOFF2 / WOFF / TTF / OTF → assets/fonts/"</span>
+                        <span class="meta-text">"WOFF2 / WOFF / TTF / OTF"</span>
                         <input
                             type="file"
                             accept=".woff2,.woff,.ttf,.otf"
                             disabled=upload_busy
-                            class="hidden"
+                            class="sr-only"
                             on:change=move |ev| trigger_upload(ev, Some("fonts"), pid_font.clone())
                         />
                     </label>
@@ -196,8 +176,11 @@ pub fn PackAssetsAndFontsEditor(
                                     .into_iter()
                                     .map(|rel| {
                                         let url = resolve_asset_url(&pid, &rel, None);
+                                        let uses = references.get(&rel).copied().unwrap_or_default();
                                         let pid_del = pid.clone();
                                         let rel_del = rel.clone();
+                                        let rel_for_confirmation = rel.clone();
+                                        let confirming = Signal::derive(move || confirm_delete.with(|v| v.as_ref() == Some(&rel_for_confirmation)));
                                         view! {
                                             <div class="card-subtle p-2.5 space-y-2">
                                                 <div class="aspect-[5/7] w-full overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
@@ -207,22 +190,37 @@ pub fn PackAssetsAndFontsEditor(
                                                         class="h-full w-full object-cover"
                                                     />
                                                 </div>
-                                                <p class="truncate font-mono text-[11px] text-slate-300" title=rel.clone()>
+                                                <p class="font-mono text-xs text-slate-300" title=rel.clone()>
                                                     {rel.clone()}
                                                 </p>
+                                                {(uses > 0).then(|| view! {
+                                                    <p class="field-hint">
+                                                        {format!("Used on {uses} card or template {}", if uses == 1 { "face" } else { "faces" })}
+                                                    </p>
+                                                })}
                                                 <button
                                                     type="button"
-                                                    disabled=delete_asset.pending()
-                                                    class="btn-danger-ghost w-full py-1 text-xs"
+                                                    disabled=move || { uses > 0 || delete_asset.pending().get() }
+                                                    class="btn-danger-ghost w-full disabled:opacity-50"
                                                     on:click=move |_| {
+                                                        if !confirming.get_untracked() {
+                                                            confirm_delete.set(Some(rel_del.clone()));
+                                                            return;
+                                                        }
+                                                        confirm_delete.set(None);
                                                         delete_asset.dispatch(StudioDeletePackAsset {
                                                             pack_id: pid_del.clone(),
                                                             rel_path: rel_del.clone(),
                                                         });
                                                     }
                                                 >
-                                                    "Delete"
+                                                    {move || if confirming.get() { "Delete file now" } else { "Delete file" }}
                                                 </button>
+                                                <Show when=move || confirming.get()>
+                                                    <button type="button" class="btn-ghost w-full" on:click=move |_| confirm_delete.set(None)>
+                                                        "Cancel"
+                                                    </button>
+                                                </Show>
                                             </div>
                                         }
                                     })
@@ -238,25 +236,11 @@ pub fn PackAssetsAndFontsEditor(
             <section class="card space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                        <p class="eyebrow">"pack.toml · [fonts]"</p>
                         <h3 class="mt-0.5 section-title">"Pack Webfonts"</h3>
                         <p class="section-subtitle">
-                            "Register uploaded font files under keys (e.g. display, body) so templates can reference them."
+                            "Register a file under a key such as display or body, then save fonts to use it in templates."
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        disabled=save_manifest.pending()
-                        class="btn-primary w-auto"
-                        on:click=move |_| {
-                            save_manifest.dispatch(StudioSavePackManifest {
-                                manifest: manifest_sig.get_untracked(),
-                                expected_rev: Some(pack_rev.get_untracked()),
-                            });
-                        }
-                    >
-                        {move || if save_manifest.pending().get() { "Saving..." } else { "Save [fonts]" }}
-                    </button>
                 </div>
 
                 {move || {
@@ -280,7 +264,7 @@ pub fn PackAssetsAndFontsEditor(
                                     .map(|(fk, fdef)| {
                                         let fk_del = fk.clone();
                                         view! {
-                                            <div class="list-item">
+                                            <div class="panel-row">
                                                 <div class="min-w-0">
                                                     <div class="flex items-center gap-2">
                                                         <code class="font-mono text-sm font-semibold text-cyan-300">{fk}</code>
@@ -309,23 +293,60 @@ pub fn PackAssetsAndFontsEditor(
                     }
                 }}
 
-                <div class="divider pt-4 space-y-3">
+                <form class="divider pt-4 space-y-3"
+                    on:submit=move |ev| {
+                        ev.prevent_default();
+                        upload_err.set(None);
+                        let k = new_font_key.get_untracked().trim().to_ascii_lowercase();
+                        let f = new_font_file.get_untracked().trim().to_string();
+                        if k.is_empty() || f.is_empty() {
+                            upload_err.set(Some("Enter a font key and choose a file.".into()));
+                            return;
+                        }
+                        if crate::schema::is_builtin_font(&k) {
+                            upload_err.set(Some(format!(
+                                "'{k}' is a built-in font key — pick a custom key like 'display' or 'body'."
+                            )));
+                            return;
+                        }
+                        if manifest_sig.get_untracked().fonts.contains_key(&k) {
+                            upload_err.set(Some(format!(
+                                "Font key '{k}' is already registered — remove it first if you want to replace it."
+                            )));
+                            return;
+                        }
+                        let w = new_font_weight.get_untracked().trim().to_string();
+                        let st = new_font_style.get_untracked();
+                        manifest_sig.update(|m| {
+                            m.fonts.insert(
+                                k,
+                                PackFontDef {
+                                    file: f,
+                                    weight: if w.is_empty() { "400".into() } else { w },
+                                    style: st,
+                                },
+                            );
+                        });
+                        new_font_key.set(String::new());
+                        new_font_file.set(String::new());
+                    }
+                >
                     <p class="field-label">"Register Uploaded Font File"</p>
-                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-12 items-end">
-                        <label class="field-label sm:col-span-3">
-                            "Font Key"
-                            <input
+                    <div class="form-grid items-end lg:grid-cols-4">
+                        <label class="field-label">
+                            "Font key"
+                            <input required
                                 type="text"
                                 placeholder="e.g. display"
-                                class="input py-2 text-xs font-mono"
+                                class="input font-mono"
                                 prop:value=move || new_font_key.get()
                                 on:input=move |ev| new_font_key.set(event_target_value(&ev))
                             />
                         </label>
-                        <label class="field-label sm:col-span-4">
-                            "Font Asset"
-                            <select
-                                class="input py-2 text-xs font-mono"
+                        <label class="field-label">
+                            "Font file"
+                            <select required
+                                class="input font-mono"
                                 prop:value=move || new_font_file.get()
                                 on:change=move |ev| new_font_file.set(event_target_value(&ev))
                             >
@@ -343,19 +364,19 @@ pub fn PackAssetsAndFontsEditor(
                                 }}
                             </select>
                         </label>
-                        <label class="field-label sm:col-span-2">
+                        <label class="field-label">
                             "Weight"
                             <input
                                 type="text"
-                                class="input py-2 text-xs font-mono"
+                                class="input font-mono"
                                 prop:value=move || new_font_weight.get()
                                 on:input=move |ev| new_font_weight.set(event_target_value(&ev))
                             />
                         </label>
-                        <label class="field-label sm:col-span-1">
+                        <label class="field-label">
                             "Style"
                             <select
-                                class="input py-2 text-xs"
+                                class="input"
                                 prop:value=move || new_font_style.get()
                                 on:change=move |ev| new_font_style.set(event_target_value(&ev))
                             >
@@ -364,48 +385,14 @@ pub fn PackAssetsAndFontsEditor(
                             </select>
                         </label>
                         <button
-                            type="button"
-                            class="btn-secondary py-2 text-xs sm:col-span-2"
-                            on:click=move |_| {
-                                upload_err.set(None);
-                                let k = new_font_key.get_untracked().trim().to_ascii_lowercase();
-                                let f = new_font_file.get_untracked().trim().to_string();
-                                if k.is_empty() || f.is_empty() {
-                                    return;
-                                }
-                                if crate::schema::is_builtin_font(&k) {
-                                    upload_err.set(Some(format!(
-                                        "'{k}' is a built-in font key — pick a custom key like 'display' or 'body'."
-                                    )));
-                                    return;
-                                }
-                                if manifest_sig.get_untracked().fonts.contains_key(&k) {
-                                    upload_err.set(Some(format!(
-                                        "Font key '{k}' is already registered — remove it first if you want to replace it."
-                                    )));
-                                    return;
-                                }
-                                let w = new_font_weight.get_untracked().trim().to_string();
-                                let st = new_font_style.get_untracked();
-                                manifest_sig.update(|m| {
-                                    m.fonts.insert(
-                                        k,
-                                        PackFontDef {
-                                            file: f,
-                                            weight: if w.is_empty() { "400".into() } else { w },
-                                            style: st,
-                                        },
-                                    );
-                                });
-                                new_font_key.set(String::new());
-                                new_font_file.set(String::new());
-                            }
+                            type="submit"
+                            class="btn-secondary sm:col-span-2 lg:col-span-4 justify-self-end"
                         >
-                            "+ Register"
+                            "Register font"
                         </button>
                     </div>
-                </div>
+                </form>
             </section>
-        </div>
+        </fieldset>
     }
 }

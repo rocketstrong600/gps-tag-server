@@ -32,12 +32,7 @@ pub struct CommsQueue {
 }
 
 impl CommsQueue {
-    pub fn start(
-        pool: SqlitePool,
-        cfg: ServerConfig,
-        boxes: BoxManager,
-        events: EventBus,
-    ) -> Self {
+    pub fn start(pool: SqlitePool, cfg: ServerConfig, boxes: BoxManager, events: EventBus) -> Self {
         let notify = Arc::new(Notify::new());
         let queue = Self {
             pool: pool.clone(),
@@ -49,56 +44,10 @@ impl CommsQueue {
         queue
     }
 
-    /// Enqueue a player phone verification SMS, superseding any earlier pending verification SMS
-    /// for the same player and attaching an expiry timestamp so stale codes are never sent (R7).
-    pub async fn enqueue_verification_sms(
-        &self,
-        game_id: i64,
-        player_id: i64,
-        to_number: &str,
-        text: &str,
-        expires_at: i64,
-    ) -> Result<i64, sqlx::Error> {
-        sqlx::query(
-            "UPDATE comms_queue
-             SET status = 'failed', last_error = 'Superseded by newer verification code'
-             WHERE player_id = ? AND purpose = 'verify' AND status = 'pending'",
-        )
-        .bind(player_id)
-        .execute(&self.pool)
-        .await?;
-
-        let id: i64 = sqlx::query_scalar(
-            "INSERT INTO comms_queue
-                 (game_id, player_id, purpose, expires_at, channel, to_number, body, max_attempts)
-             VALUES (?, ?, 'verify', ?, 'sms', ?, ?, 3)
-             RETURNING id",
-        )
-        .bind(game_id)
-        .bind(player_id)
-        .bind(expires_at)
-        .bind(to_number.trim())
-        .bind(text)
-        .fetch_one(&self.pool)
-        .await?;
-
+    /// Wake the worker only after the transaction that queued work has committed.
+    pub(crate) fn notify_changed(&self) {
         self.notify.notify_one();
-        self.events.emit_admins(ServerEvent::BoxUpdated {
-            box_id: "comms".to_string(),
-        });
-        Ok(id)
-    }
-
-    /// Cancel any pending verification SMS for a player (e.g. after confirmation or kick) (R7).
-    pub async fn cancel_player_verification_sms(&self, player_id: i64) {
-        let _ = sqlx::query(
-            "UPDATE comms_queue
-             SET status = 'failed', last_error = 'Verification no longer needed'
-             WHERE player_id = ? AND purpose = 'verify' AND status = 'pending'",
-        )
-        .bind(player_id)
-        .execute(&self.pool)
-        .await;
+        self.events.emit_admins(ServerEvent::CommsChanged);
     }
 
     pub async fn enqueue_sms(
@@ -118,10 +67,7 @@ impl CommsQueue {
         .fetch_one(&self.pool)
         .await?;
 
-        self.notify.notify_one();
-        self.events.emit_admins(ServerEvent::BoxUpdated {
-            box_id: "comms".to_string(),
-        });
+        self.notify_changed();
         Ok(id)
     }
 
@@ -147,10 +93,7 @@ impl CommsQueue {
         .fetch_one(&self.pool)
         .await?;
 
-        self.notify.notify_one();
-        self.events.emit_admins(ServerEvent::BoxUpdated {
-            box_id: "comms".to_string(),
-        });
+        self.notify_changed();
         Ok(id)
     }
 
@@ -158,7 +101,7 @@ impl CommsQueue {
         let rows = sqlx::query(
             "UPDATE comms_queue
              SET status = 'pending', attempts = 0, next_attempt_at = unixepoch(), last_error = NULL
-             WHERE id = ? AND status = 'failed'",
+             WHERE id = ? AND status = 'failed' AND purpose IS NOT 'verify'",
         )
         .bind(id)
         .execute(&self.pool)
@@ -167,16 +110,16 @@ impl CommsQueue {
 
         if rows > 0 {
             self.notify.notify_one();
-            self.events.emit_admins(ServerEvent::BoxUpdated {
-                box_id: "comms".to_string(),
-            });
+            self.events.emit_admins(ServerEvent::CommsChanged);
         }
         Ok(rows > 0)
     }
 
     pub async fn list_recent(&self, limit: i64) -> Result<Vec<CommsItem>, sqlx::Error> {
         sqlx::query_as::<_, CommsItem>(
-            "SELECT id, game_id, channel, to_number, body, fallback_sms, status,
+            "SELECT id, game_id, channel, to_number, purpose IS 'verify' AS is_verification,
+                    CASE WHEN purpose = 'verify' THEN 'Phone verification' ELSE body END AS body,
+                    fallback_sms, status,
                     attempts, max_attempts, created_at, sent_at, last_error
              FROM comms_queue
              ORDER BY id DESC
@@ -188,6 +131,42 @@ impl CommsQueue {
     }
 }
 
+/// The queue stores a reference to the current verification, never a second copy of the code.
+pub(crate) async fn queue_verification_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    player_id: i64,
+) -> Result<(), sqlx::Error> {
+    cancel_verification_tx(tx, player_id).await?;
+    sqlx::query_scalar::<_, i64>(
+        "INSERT INTO comms_queue
+             (game_id, player_id, purpose, expires_at, channel, to_number, body, max_attempts)
+         SELECT game_id, id, 'verify', code_expires_at, 'sms', phone_number, 'Phone verification', 3
+         FROM players WHERE id = ? AND number_confirmed = 0
+           AND game_id IN (SELECT id FROM game_sessions WHERE is_active = 1 AND status != 'completed')
+         RETURNING id",
+    )
+    .bind(player_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+pub(crate) async fn cancel_verification_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    player_id: i64,
+) -> Result<(), sqlx::Error> {
+    // An in-flight command cannot be recalled, but its late failure must never requeue it.
+    sqlx::query(
+        "UPDATE comms_queue
+         SET status = 'failed', last_error = 'Verification no longer needed'
+         WHERE player_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
+    )
+    .bind(player_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 async fn run_worker(
     pool: SqlitePool,
     cfg: ServerConfig,
@@ -196,11 +175,15 @@ async fn run_worker(
     notify: Arc<Notify>,
 ) {
     // Recover any items interrupted mid-flight by a server restart.
-    let _ = sqlx::query(
+    while let Err(e) = sqlx::query(
         "UPDATE comms_queue SET status = 'pending', next_attempt_at = unixepoch() WHERE status = 'sending'",
     )
     .execute(&pool)
-    .await;
+    .await
+    {
+        eprintln!("CommsQueue recovery error: {e}");
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
 
     loop {
         match process_next(&pool, &cfg, &boxes, &events).await {
@@ -216,21 +199,41 @@ async fn run_worker(
     }
 }
 
+/// Resolve the current code in the same statement that takes ownership of the job.
+/// The phone and expiry identify the version issued under the resend cooldown.
+/// Inactive games retain pending verification jobs until reactivation or expiry.
+async fn claim_next(pool: &SqlitePool) -> Result<Option<CommsItem>, sqlx::Error> {
+    sqlx::query_as::<_, CommsItem>(
+        "UPDATE comms_queue
+         SET status = 'sending'
+         WHERE id = (
+             SELECT q.id FROM comms_queue q
+             WHERE q.status = 'pending' AND q.next_attempt_at <= unixepoch()
+               AND (q.expires_at IS NULL OR q.expires_at > unixepoch())
+               AND (q.purpose IS NOT 'verify' OR EXISTS (
+                   SELECT 1 FROM players p
+                   JOIN game_sessions g ON g.id = p.game_id AND g.is_active = 1 AND g.status != 'completed'
+                   WHERE p.id = q.player_id AND p.game_id = q.game_id AND p.number_confirmed = 0
+                     AND p.phone_number = q.to_number AND p.code_expires_at = q.expires_at
+               ))
+             ORDER BY q.id ASC LIMIT 1
+         )
+         RETURNING id, game_id, channel, to_number, purpose IS 'verify' AS is_verification,
+                   CASE WHEN purpose = 'verify' THEN
+                       'GPS Tag verification code: ' || (SELECT confirmation_code FROM players WHERE id = comms_queue.player_id)
+                   ELSE body END AS body, fallback_sms, status,
+                   attempts, max_attempts, created_at, sent_at, last_error",
+    )
+    .fetch_optional(pool)
+    .await
+}
+
 async fn process_next(
     pool: &SqlitePool,
     cfg: &ServerConfig,
     boxes: &BoxManager,
     events: &EventBus,
 ) -> Result<bool, sqlx::Error> {
-    let Some(box_id) = boxes
-        .list_boxes()
-        .into_iter()
-        .find(|b| b.online)
-        .map(|b| b.box_id)
-    else {
-        return Ok(false);
-    };
-
     // Mark any expired pending messages as failed before claiming work (R7).
     let expired_rows = sqlx::query(
         "UPDATE comms_queue
@@ -241,37 +244,24 @@ async fn process_next(
     .await?
     .rows_affected();
     if expired_rows > 0 {
-        events.emit_admins(ServerEvent::BoxUpdated {
-            box_id: "comms".to_string(),
-        });
+        events.emit_admins(ServerEvent::CommsChanged);
     }
 
-    // Atomically claim the oldest due pending item in a single UPDATE ... RETURNING.
-    let item: Option<CommsItem> = sqlx::query_as::<_, CommsItem>(
-        "UPDATE comms_queue
-         SET status = 'sending'
-         WHERE id = (
-             SELECT id
-             FROM comms_queue
-             WHERE status = 'pending'
-               AND next_attempt_at <= unixepoch()
-               AND (expires_at IS NULL OR expires_at > unixepoch())
-             ORDER BY id ASC
-             LIMIT 1
-         )
-         RETURNING id, game_id, channel, to_number, body, fallback_sms, status,
-                   attempts, max_attempts, created_at, sent_at, last_error",
-    )
-    .fetch_optional(pool)
-    .await?;
+    let Some(box_id) = boxes
+        .list_boxes()
+        .into_iter()
+        .find(|b| b.online)
+        .map(|b| b.box_id)
+    else {
+        return Ok(false);
+    };
 
+    let item = claim_next(pool).await?;
     let Some(item) = item else {
         return Ok(false);
     };
 
-    events.emit_admins(ServerEvent::BoxUpdated {
-        box_id: "comms".to_string(),
-    });
+    events.emit_admins(ServerEvent::CommsChanged);
 
     let outcome = match item.channel {
         CommsChannel::Sms => {
@@ -286,27 +276,25 @@ async fn process_next(
                 )
                 .await
         }
-        CommsChannel::Call => match audio::resolve_clip(
-            &cfg.audio_dir,
-            cfg.effective_box_base_url(),
-            &item.body,
-        ) {
-            Ok((clip_url, clip_sha256)) => {
-                boxes
-                    .send_command(
-                        &box_id,
-                        BoxCommand::PlaceCall {
-                            to: item.to_number.clone(),
-                            clip_url,
-                            clip_sha256,
-                            ring_timeout_secs: DEFAULT_RING_TIMEOUT_SECS,
-                        },
-                        CALL_TIMEOUT,
-                    )
-                    .await
+        CommsChannel::Call => {
+            match audio::resolve_clip(&cfg.audio_dir, cfg.effective_box_base_url(), &item.body) {
+                Ok((clip_url, clip_sha256)) => {
+                    boxes
+                        .send_command(
+                            &box_id,
+                            BoxCommand::PlaceCall {
+                                to: item.to_number.clone(),
+                                clip_url,
+                                clip_sha256,
+                                ring_timeout_secs: DEFAULT_RING_TIMEOUT_SECS,
+                            },
+                            CALL_TIMEOUT,
+                        )
+                        .await
+                }
+                Err(e) => Err(e),
             }
-            Err(e) => Err(e),
-        },
+        }
     };
 
     match outcome {
@@ -314,7 +302,7 @@ async fn process_next(
             sqlx::query(
                 "UPDATE comms_queue
                  SET status = 'sent', attempts = attempts + 1, sent_at = unixepoch(), last_error = NULL
-                 WHERE id = ?",
+                 WHERE id = ? AND status = 'sending'",
             )
             .bind(item.id)
             .execute(pool)
@@ -331,9 +319,7 @@ async fn process_next(
         }
     }
 
-    events.emit_admins(ServerEvent::BoxUpdated {
-        box_id: "comms".to_string(),
-    });
+    events.emit_admins(ServerEvent::CommsChanged);
     Ok(true)
 }
 
@@ -349,7 +335,7 @@ async fn mark_attempt_failed(
         sqlx::query(
             "UPDATE comms_queue
              SET status = 'pending', attempts = ?, next_attempt_at = ?, last_error = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'sending'",
         )
         .bind(next_attempts)
         .bind(next_at)
@@ -363,7 +349,7 @@ async fn mark_attempt_failed(
         sqlx::query(
             "UPDATE comms_queue
              SET status = 'failed', attempts = ?, last_error = ?
-             WHERE id = ?",
+             WHERE id = ? AND status = 'sending'",
         )
         .bind(next_attempts)
         .bind(err_msg)
@@ -394,4 +380,125 @@ fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn verification_fixture() -> CommsQueue {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
+                     VALUES (1, 'Game', 1, 'A', 'X')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO players (id, game_id, player_name, phone_number, pin, confirmation_code, code_expires_at)
+                     VALUES (1, 1, 'Alex', '0412345678', 'hash', '000001', unixepoch()+900)")
+            .execute(&pool).await.unwrap();
+        let queue = CommsQueue {
+            pool: pool.clone(),
+            notify: Arc::new(Notify::new()),
+            events: EventBus::new(),
+        };
+        let mut tx = pool.begin().await.unwrap();
+        queue_verification_tx(&mut tx, 1).await.unwrap();
+        tx.commit().await.unwrap();
+        queue
+    }
+
+    #[tokio::test]
+    async fn inactive_verification_waits_without_blocking_manual_messages() {
+        let queue = verification_fixture().await;
+        let pool = &queue.pool;
+        sqlx::query("UPDATE game_sessions SET is_active = 0")
+            .execute(pool)
+            .await
+            .unwrap();
+        let sms_id = queue
+            .enqueue_sms(None, "0412345678", "Manual")
+            .await
+            .unwrap();
+        assert_eq!(claim_next(pool).await.unwrap().unwrap().id, sms_id);
+        assert!(claim_next(pool).await.unwrap().is_none());
+
+        sqlx::query("UPDATE game_sessions SET is_active = 1")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(claim_next(pool).await.unwrap().unwrap().is_verification);
+    }
+
+    #[tokio::test]
+    async fn completed_games_cannot_dispatch_or_queue_verification() {
+        let queue = verification_fixture().await;
+        let pool = &queue.pool;
+        sqlx::query("UPDATE game_sessions SET status = 'completed'")
+            .execute(pool)
+            .await
+            .unwrap();
+        assert!(claim_next(pool).await.unwrap().is_none());
+        let mut tx = pool.begin().await.unwrap();
+        assert!(queue_verification_tx(&mut tx, 1).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn replaced_or_confirmed_codes_cannot_be_requeued_by_late_failures() {
+        let queue = verification_fixture().await;
+        let pool = queue.pool.clone();
+        let first = claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(first.body, "GPS Tag verification code: 000001");
+        assert_eq!(
+            queue.list_recent(1).await.unwrap()[0].body,
+            "Phone verification"
+        );
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE players SET confirmation_code = '000002', phone_number = '0400000000', code_expires_at = code_expires_at + 31")
+            .execute(&mut *tx).await.unwrap();
+        queue_verification_tx(&mut tx, 1).await.unwrap();
+        tx.commit().await.unwrap();
+        mark_attempt_failed(&pool, &first, "timeout").await.unwrap();
+        assert!(!queue.retry_item(first.id).await.unwrap());
+        let second = claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(second.to_number, "0400000000");
+        assert_eq!(second.body, "GPS Tag verification code: 000002");
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("UPDATE players SET number_confirmed = 1")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        cancel_verification_tx(&mut tx, 1).await.unwrap();
+        tx.commit().await.unwrap();
+        mark_attempt_failed(&pool, &second, "timeout")
+            .await
+            .unwrap();
+        assert!(claim_next(&pool).await.unwrap().is_none());
+        assert!(queue
+            .list_recent(2)
+            .await
+            .unwrap()
+            .iter()
+            .all(|i| i.status == crate::models::CommsStatus::Failed));
+
+        let id = queue
+            .enqueue_sms(None, "0412345678", "Normal SMS")
+            .await
+            .unwrap();
+        let ordinary = claim_next(&pool).await.unwrap().unwrap();
+        assert_eq!(ordinary.body, "Normal SMS");
+        assert!(!ordinary.is_verification);
+        sqlx::query("UPDATE comms_queue SET status = 'failed' WHERE id = ?")
+            .bind(id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(queue.retry_item(id).await.unwrap());
+    }
 }

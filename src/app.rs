@@ -12,6 +12,7 @@ use crate::ui::{
     events::provide_live_events,
     player::HomePage,
     spectator::SpectatorPage,
+    ConnectionWarning,
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -43,6 +44,7 @@ pub fn App() -> impl IntoView {
 
         <Router>
             <main>
+                <ConnectionWarning />
                 <Routes fallback=|| "Page not found.".into_view()>
                     <Route path=StaticSegment("") view=HomePage ssr=SsrMode::Async />
                     <Route path=path!("/claim/:code") view=ClaimPage ssr=SsrMode::Async />

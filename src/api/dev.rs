@@ -4,9 +4,9 @@ use crate::models::DevDiagnosticsSnapshot;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::require_admin, boxes, db, events, ledger::unix_now, srv_cfg},
+    api::{auth::require_admin, events, ledger::unix_now, srv_cfg},
     models::{DevCheckStatus, DevInvariantCheck, ServerEvent},
-    server::{audio, box_ota, packs},
+    server::{audio, box_ota, packs, state::AppState},
 };
 
 /// Returns `true` ONLY when the server is running with `dev_mode = true` in `Config.toml`.
@@ -38,16 +38,20 @@ pub async fn admin_dev_sse_ping(seq: u64, client_sent_ms: i64) -> Result<(), Ser
 /// Returns `Ok(None)` when `dev_mode = false`.
 #[server]
 pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot>, ServerFnError> {
+    // An SSR render can release its owner while the diagnostics queries are in flight.
+    // Resolve the request's services once, before crossing any await points.
+    let state = use_context::<AppState>()
+        .ok_or_else(|| ServerFnError::new("AppState missing from context"))?;
     require_admin().await?;
-    let cfg = srv_cfg()?;
+    let cfg = state.server_config;
     if !cfg.dev_mode {
         return Ok(None);
     }
 
-    let pool = db()?;
+    let pool = state.pool;
     let now = unix_now();
     let (sse_subscribers, sse_emitted_total, sse_lagged_total, recent_bus_events) =
-        events()?.dev_stats();
+        state.events.dev_stats();
     let db_pool_size = pool.size();
     let db_pool_idle = pool.num_idle();
 
@@ -187,7 +191,7 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
     });
 
     // 6. Hardware Box, WASM OTA & Audio Packs
-    let box_snaps = boxes()?.list_boxes();
+    let box_snaps = state.boxes.list_boxes();
     let online_boxes = box_snaps.iter().filter(|b| b.online).count();
     let wasm_ok = box_ota::load_box_wasm(&cfg.box_wasm_path).is_ok();
     let clip_count = audio::list_clips(&cfg.audio_dir).len();

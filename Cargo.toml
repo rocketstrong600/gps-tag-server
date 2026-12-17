@@ -31,6 +31,7 @@ web-sys = { version = "0.3", features = [
     "MediaQueryList",
     "MessageEvent",
     "RequestInit",
+    "ResizeObserver",
     "Response",
     "ScrollBehavior",
     "ScrollToOptions",
@@ -102,8 +103,8 @@ site-root = "target/site"
 # Defaults to pkg
 site-pkg-dir = "pkg"
 
-# [Optional] The source CSS file. If it ends with .sass or .scss then it will be compiled by dart-sass into CSS. The CSS is optimized by Lightning CSS before being written to <site-root>/<site-pkg>/gps-tag-server.css
-style-file = "style/output.css"
+# cargo-leptos compiles the Tailwind input above. The standalone Card Studio
+# consumes the same styles via the npm-generated style/output.css.
 # Assets source dir. All files found here will be copied and synchronized to site-root.
 # The assets-dir cannot have a sub directory with the same name/path as site-pkg-dir.
 #

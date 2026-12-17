@@ -686,7 +686,12 @@ pub fn save_pack_asset(
 
 /// Delete an asset file from `<packs_dir>/<pack_id>/assets/...`.
 pub fn delete_pack_asset(packs_dir: &str, pack_id: &str, rel_path: &str) -> Result<(), String> {
-    let path = resolve_asset_disk_path(packs_dir, pack_id, rel_path)?;
+    let rel = sanitize_asset_rel_path(rel_path, false)?;
+    let path = resolve_asset_disk_path(packs_dir, pack_id, &rel)?;
+    let pack = load_pack(packs_dir, pack_id)?;
+    if pack.asset_references().contains_key(&rel) {
+        return Err(format!("'{rel}' is in use. Remove its references and save the pack first."));
+    }
     fs::remove_file(&path).map_err(|e| format!("Delete asset failed: {e}"))
 }
 
@@ -1909,6 +1914,25 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn referenced_artwork_cannot_be_deleted_until_replaced() {
+        let dir = temp_packs_dir("asset-reference");
+        let root = dir.to_str().unwrap();
+        ensure_starter_pack(root);
+        let id = "starter-pack";
+        let rel = save_pack_asset(root, id, "custom.svg", b"<svg/>").unwrap();
+        let mut pack = load_pack(root, id).unwrap();
+        pack.cards[0].front_image = Some(rel.clone());
+        save_pack_cards(root, id, &pack.cards).unwrap();
+        assert!(delete_pack_asset(root, id, "custom.svg").unwrap_err().contains("in use"));
+        assert!(dir.join(id).join(&rel).is_file());
+        pack.cards[0].front_image = None;
+        save_pack_cards(root, id, &pack.cards).unwrap();
+        delete_pack_asset(root, id, &rel).unwrap();
+        assert!(!dir.join(id).join(&rel).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

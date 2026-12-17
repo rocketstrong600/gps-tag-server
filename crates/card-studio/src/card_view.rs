@@ -17,11 +17,7 @@ use crate::schema::{
 /// Build the HTTP URL for a pack-relative asset path (e.g. `"assets/front_challenge.svg"`).
 /// When `asset_base_url` is provided (e.g. for a snapshotted game), prefixes that base instead
 /// of `/api/packs/{pack_id}/assets`.
-pub fn resolve_asset_url(
-    pack_id: &str,
-    asset_rel: &str,
-    asset_base_url: Option<&str>,
-) -> String {
+pub fn resolve_asset_url(pack_id: &str, asset_rel: &str, asset_base_url: Option<&str>) -> String {
     let sub = asset_rel
         .trim()
         .trim_start_matches("./")
@@ -295,13 +291,17 @@ pub fn CardView(
     #[prop(optional)] resolved_vars: BTreeMap<String, String>,
     #[prop(default = None)] asset_base_url: Option<String>,
     /// Optional controlled flip state (`true` = show card back).
-    #[prop(default = None)] show_back: Option<Signal<bool>>,
+    #[prop(default = None)]
+    show_back: Option<Signal<bool>>,
     /// When `true`, clicking/tapping the card toggles front/back locally.
-    #[prop(optional)] interactive_flip: bool,
+    #[prop(optional)]
+    interactive_flip: bool,
     /// Card Studio overlay: show dashed `%` region bounding boxes & labels.
-    #[prop(optional)] show_region_guides: bool,
+    #[prop(optional)]
+    show_region_guides: bool,
     /// Card Studio overlay: highlight one region key.
-    #[prop(default = None)] selected_region: Option<Signal<Option<String>>>,
+    #[prop(default = None)]
+    selected_region: Option<Signal<Option<String>>>,
 ) -> impl IntoView {
     let local_flipped = RwSignal::new(false);
     let is_flipped = move || {
@@ -314,10 +314,7 @@ pub fn CardView(
     let aspect_w_over_h = aspect_w / aspect_h;
     let stage_style = format!("aspect-ratio: {aspect_w} / {aspect_h};");
 
-    let front_asset = card
-        .front_image
-        .as_deref()
-        .unwrap_or(&template.front_image);
+    let front_asset = card.front_image.as_deref().unwrap_or(&template.front_image);
     let back_asset = card.back_image.as_deref().unwrap_or(&template.back_image);
     let front_url = resolve_asset_url(&pack_id, front_asset, asset_base_url.as_deref());
     let back_url = resolve_asset_url(&pack_id, back_asset, asset_base_url.as_deref());
@@ -339,23 +336,21 @@ pub fn CardView(
         })
         .collect();
 
-    let stage_class = if interactive_flip {
-        "game-card-stage cursor-pointer select-none"
-    } else {
-        "game-card-stage select-none"
-    };
+    let can_flip = interactive_flip && show_back.is_none();
+    let flip_label = format!("Flip {}", card.title);
 
     view! {
-        <div
-            class=stage_class
-            style=stage_style
-            title=if interactive_flip { "Click to flip card" } else { "" }
-            on:click=move |_| {
-                if interactive_flip && show_back.is_none() {
-                    local_flipped.update(|f| *f = !*f);
-                }
-            }
-        >
+        <div class="game-card-stage select-none" style=stage_style>
+            {can_flip.then(|| view! {
+                <button
+                    type="button"
+                    class="absolute inset-0 z-10 cursor-pointer rounded-xl focus-visible:ring-2 focus-visible:ring-cyan-400"
+                    aria-label=flip_label
+                    aria-pressed=move || local_flipped.get().to_string()
+                    title="Flip card"
+                    on:click=move |_| local_flipped.update(|f| *f = !*f)
+                ></button>
+            })}
             <div class=move || {
                 if is_flipped() {
                     "game-card-flip is-flipped"
@@ -364,7 +359,7 @@ pub fn CardView(
                 }
             }>
                 // Front face
-                <div class="game-card-face bg-slate-950">
+                <div class="game-card-face bg-slate-950" aria-hidden=move || is_flipped().to_string()>
                     <img
                         src=front_url
                         alt=card.title.clone()
@@ -432,7 +427,7 @@ pub fn CardView(
                 </div>
 
                 // Back face
-                <div class="game-card-face game-card-back bg-slate-950">
+                <div class="game-card-face game-card-back bg-slate-950" aria-hidden=move || (!is_flipped()).to_string()>
                     <img
                         src=back_url
                         alt="Card back"

@@ -36,13 +36,10 @@ pub mod standalone {
         view! {
             <Stylesheet id="leptos" href="/pkg/card-studio.css" />
             <Title text="GPS Tag · Card Studio" />
-            <main class="page-dashboard">
+            <main class="page-dashboard max-w-7xl">
                 <header class="page-header">
-                    <div>
-                        <p class="eyebrow">"Standalone Authoring Server"</p>
-                        <h1 class="page-title">"GPS Tag · Card Studio"</h1>
-                    </div>
-                    <span class="badge-emerald">"Independent Mode"</span>
+                    <h1 class="page-title">"Card Studio"</h1>
+                    <span class="meta-text">"Standalone · open editing"</span>
                 </header>
                 <CardStudioWorkspace />
             </main>

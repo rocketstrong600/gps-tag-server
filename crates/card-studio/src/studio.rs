@@ -1,17 +1,17 @@
 pub mod assets_editor;
 pub mod card_editor;
 pub mod channels_editor;
+mod controls;
 pub mod template_editor;
 pub mod upload;
 
-use std::collections::BTreeMap;
+use controls::{sample_vars, FlipButton};
 
 use leptos::prelude::*;
 
 use crate::{
     api::{
-        studio_get_pack, studio_list_packs, StudioCreatePack, StudioDeletePack,
-        StudioDuplicatePack,
+        studio_get_pack, studio_list_packs, StudioCreatePack, StudioDeletePack, StudioDuplicatePack,
     },
     card_view::{CardView, PackFontsStyle},
     schema::{CardKind, LoadedPack},
@@ -30,6 +30,12 @@ enum StudioTab {
     Assets,
 }
 
+#[derive(Clone)]
+enum Destination {
+    Tab(StudioTab),
+    Pack(String),
+}
+
 #[component]
 pub fn CardStudioWorkspace() -> impl IntoView {
     let selected_pack_id = RwSignal::new(Option::<String>::None);
@@ -37,6 +43,8 @@ pub fn CardStudioWorkspace() -> impl IntoView {
     let refresh_tick = RwSignal::new(0u64);
 
     // Pack create / duplicate / delete / zip import UI states
+    let studio_dirty = RwSignal::new(false);
+    let show_pack_browser = RwSignal::new(false);
     let show_create = RwSignal::new(false);
     let new_id = RwSignal::new(String::new());
     let new_name = RwSignal::new(String::new());
@@ -57,8 +65,16 @@ pub fn CardStudioWorkspace() -> impl IntoView {
     let duplicate_pack = ServerAction::<StudioDuplicatePack>::new();
     let delete_pack = ServerAction::<StudioDeletePack>::new();
 
+    let managing_pack = move || {
+        import_busy.get()
+            || create_pack.pending().get()
+            || duplicate_pack.pending().get()
+            || delete_pack.pending().get()
+    };
+
     Effect::new(move |_| {
         if let Some(Ok(created)) = create_pack.value().get() {
+            show_pack_browser.set(false);
             selected_pack_id.set(Some(created.manifest.pack.id));
             show_create.set(false);
             new_id.set(String::new());
@@ -71,6 +87,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
 
     Effect::new(move |_| {
         if let Some(Ok(duped)) = duplicate_pack.value().get() {
+            show_pack_browser.set(false);
             selected_pack_id.set(Some(duped.manifest.pack.id));
             dup_target.set(None);
             dup_new_id.set(String::new());
@@ -89,11 +106,8 @@ pub fn CardStudioWorkspace() -> impl IntoView {
         }
     });
 
-    let studio_dirty = RwSignal::new(false);
-    let show_pack_browser = RwSignal::new(true);
     let selected_card_id = RwSignal::new(Option::<String>::None);
-    let pending_tab = RwSignal::new(Option::<StudioTab>::None);
-    let pending_pack = RwSignal::new(Option::<String>::None);
+    let pending = RwSignal::new(None::<Destination>);
 
     // Browser leave protection while unsaved edits exist (R3).
     #[cfg(feature = "hydrate")]
@@ -151,17 +165,6 @@ pub fn CardStudioWorkspace() -> impl IntoView {
         },
     );
 
-    let on_pack_saved = Callback::new(move |updated: LoadedPack| {
-        let cur = selected_pack_id.get_untracked();
-        if cur.is_none() || cur.as_deref() == Some(updated.manifest.pack.id.as_str()) {
-            selected_pack_id.set(Some(updated.manifest.pack.id));
-            studio_dirty.set(false);
-            pending_tab.set(None);
-            pending_pack.set(None);
-        }
-        refresh_tick.update(|n| *n += 1);
-    });
-
     let trigger_zip_import = move |ev: leptos::ev::Event| {
         #[cfg(feature = "hydrate")]
         {
@@ -184,6 +187,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                 return;
             }
             let overwrite = import_overwrite.get_untracked();
+            import_overwrite.set(false);
             let url = if overwrite {
                 "/api/packs/import?overwrite=true"
             } else {
@@ -194,17 +198,14 @@ pub fn CardStudioWorkspace() -> impl IntoView {
             import_ok.set(None);
 
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::studio::upload::upload_file_to_pack_endpoint(url, file).await
-                {
+                match crate::studio::upload::upload_file_to_pack_endpoint(url, file).await {
                     Ok(imported) => {
                         let pid = imported.manifest.pack.id.clone();
                         let pname = imported.manifest.pack.name.clone();
-                        // Reset overwrite flag after each import so it doesn't silently apply next time (R3).
-                        import_overwrite.set(false);
                         studio_dirty.set(false);
                         selected_pack_id.set(Some(pid));
                         refresh_tick.update(|n| *n += 1);
-                        import_ok.set(Some(format!("Imported pack '{pname}' cleanly.")));
+                        import_ok.set(Some(format!("Imported ‘{pname}’.")));
                     }
                     Err(e) => import_err.set(Some(e)),
                 }
@@ -218,40 +219,64 @@ pub fn CardStudioWorkspace() -> impl IntoView {
     };
 
     view! {
-        <div class="space-y-6">
+        <fieldset class="studio min-w-0 space-y-5" disabled=managing_pack>
             // 1. Pack Browser & Create / Import bar
             <section class="card space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                        <p class="eyebrow">"packs_dir"</p>
-                        <h2 class="mt-0.5 section-title">"Installed Card Packs"</h2>
+                        <p class="eyebrow">"Card pack"</p>
+                        <h2 class="section-title">
+                            <Transition fallback=|| "Loading packs…">
+                                {move || {
+                                    let Some(id) = selected_pack_id.get() else { return "Choose a pack".to_string() };
+                                    packs_list.with(|list| {
+                                        list.as_ref().and_then(|r| r.as_ref().ok())
+                                            .and_then(|items| items.iter().find(|pack| pack.id == id))
+                                            .map(|pack| pack.name.clone())
+                                            .unwrap_or(id)
+                                    })
+                                }}
+                            </Transition>
+                        </h2>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                         <button
                             type="button"
                             class="btn-ghost py-1.5 text-xs"
-                            on:click=move |_| show_pack_browser.update(|v| *v = !*v)
+                            aria-expanded=move || show_pack_browser.get().to_string()
+                            on:click=move |_| {
+                                import_overwrite.set(false);
+                                show_pack_browser.update(|v| *v = !*v);
+                                show_create.set(false);
+                                dup_target.set(None);
+                                confirm_delete_id.set(None);
+                            }
                         >
-                            {move || if show_pack_browser.get() { "Collapse List" } else { "Show Packs" }}
+                            {move || if show_pack_browser.get() { "Close packs" } else { "Manage packs" }}
                         </button>
+                    </div>
+                </div>
+                <Show when=move || show_pack_browser.get() || selected_pack_id.get().is_none()>
+                    <div class="flex flex-wrap items-center gap-3">
                         <button
                             type="button"
                             class="btn-primary w-auto py-1.5 text-xs"
                             on:click=move |_| {
                                 show_pack_browser.set(true);
+                                dup_target.set(None);
                                 show_create.update(|v| *v = !*v);
                             }
                         >
                             {move || if show_create.get() { "Close" } else { "+ New Pack" }}
                         </button>
 
-                        <label class="btn-secondary py-1.5 text-xs cursor-pointer">
-                            {move || if import_busy.get() { "Importing..." } else { "Import .zip" }}
+                        <label class="btn-secondary focus-within:ring-2 focus-within:ring-cyan-400">
+                            {move || if import_busy.get() { "Importing..." } else { "Import ZIP" }}
                             <input
                                 type="file"
                                 accept=".zip,application/zip"
                                 disabled=import_busy
-                                class="hidden"
+                                class="sr-only"
                                 on:change=trigger_zip_import
                             />
                         </label>
@@ -262,10 +287,10 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                 prop:checked=move || import_overwrite.get()
                                 on:change=move |ev| import_overwrite.set(event_target_checked(&ev))
                             />
-                            "Overwrite on import"
+                            "Replace an existing pack on import"
                         </label>
                     </div>
-                </div>
+                </Show>
 
                 {move || import_err.get().map(|e| view! { <div class="alert-error whitespace-pre-wrap text-xs">{e}</div> })}
                 {move || import_ok.get().map(|m| view! { <div class="alert-success text-xs">{m}</div> })}
@@ -284,106 +309,125 @@ pub fn CardStudioWorkspace() -> impl IntoView {
 
                 // Collapsible Create New Pack form
                 <Show when=move || show_create.get()>
-                    <div class="card-subtle space-y-3">
-                        <p class="field-label">"Create New Card Pack"</p>
-                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                    <form class="card-subtle space-y-3"
+                        on:submit=move |ev| {
+                            ev.prevent_default();
+                            if studio_dirty.get_untracked() {
+                                import_err.set(Some(
+                                    "Save or discard your unsaved edits before creating a new pack."
+                                        .to_string(),
+                                ));
+                                return;
+                            }
+                            import_err.set(None);
+                            create_pack.dispatch(StudioCreatePack {
+                                pack_id: new_id.get_untracked(),
+                                name: new_name.get_untracked(),
+                                author: new_author.get_untracked(),
+                                description: new_desc.get_untracked(),
+                            });
+                        }
+                    >
+                        <p class="field-label">"Create a pack"</p>
+                        <div class="form-grid">
                             <label class="field-label">
                                 "Pack ID"
-                                <input
+                                <input required maxlength="64" pattern="[a-z0-9_\\-]+" title="Use lowercase letters, numbers, underscores or hyphens."
                                     type="text"
                                     placeholder="melbourne-cbd"
-                                    class="input py-1.5 text-xs font-mono"
+                                    class="input font-mono"
                                     prop:value=move || new_id.get()
                                     on:input=move |ev| new_id.set(event_target_value(&ev))
                                 />
                             </label>
                             <label class="field-label">
-                                "Display Name"
+                                "Display name"
                                 <input
                                     type="text"
                                     placeholder="Melbourne CBD Pack"
-                                    class="input py-1.5 text-xs"
+                                    class="input"
                                     prop:value=move || new_name.get()
                                     on:input=move |ev| new_name.set(event_target_value(&ev))
                                 />
                             </label>
                             <label class="field-label">
-                                "Author"
+                                "Author (optional)"
                                 <input
                                     type="text"
-                                    placeholder="Ethan"
-                                    class="input py-1.5 text-xs"
+                                    placeholder="e.g. Alex"
+                                    class="input"
                                     prop:value=move || new_author.get()
                                     on:input=move |ev| new_author.set(event_target_value(&ev))
                                 />
                             </label>
                             <label class="field-label">
-                                "Description"
+                                "Description (optional)"
                                 <input
                                     type="text"
                                     placeholder="Custom challenges & curses"
-                                    class="input py-1.5 text-xs"
+                                    class="input"
                                     prop:value=move || new_desc.get()
                                     on:input=move |ev| new_desc.set(event_target_value(&ev))
                                 />
                             </label>
                         </div>
-                        <div class="flex justify-end">
+                        <div class="form-actions">
                             <button
-                                type="button"
+                                type="submit"
                                 disabled=create_pack.pending()
                                 class="btn-primary w-auto py-1.5 text-xs"
-                                on:click=move |_| {
-                                    if studio_dirty.get_untracked() {
-                                        import_err.set(Some(
-                                            "Save or discard your unsaved edits before creating a new pack."
-                                                .to_string(),
-                                        ));
-                                        return;
-                                    }
-                                    import_err.set(None);
-                                    create_pack.dispatch(StudioCreatePack {
-                                        pack_id: new_id.get_untracked(),
-                                        name: new_name.get_untracked(),
-                                        author: new_author.get_untracked(),
-                                        description: new_desc.get_untracked(),
-                                    });
-                                }
                             >
                                 {move || if create_pack.pending().get() { "Creating..." } else { "Create Pack" }}
                             </button>
                         </div>
-                    </div>
+                    </form>
                 </Show>
 
-                // Collapsible Duplicate Pack bar
+                // Collapsible Duplicate pack bar
                 {move || dup_target.get().map(|src_id| {
                     let src_for_btn = src_id.clone();
                     view! {
-                        <div class="card-subtle space-y-3">
-                            <p class="field-label">{format!("Duplicate Pack '{src_id}'")}</p>
-                            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-end">
+                        <form class="card-subtle space-y-3"
+                            on:submit=move |ev| {
+                                ev.prevent_default();
+                                if studio_dirty.get_untracked() {
+                                    import_err.set(Some(
+                                        "Save or discard your unsaved edits before duplicating a pack."
+                                            .to_string(),
+                                    ));
+                                    return;
+                                }
+                                import_err.set(None);
+                                duplicate_pack.dispatch(StudioDuplicatePack {
+                                    src_pack_id: src_for_btn.clone(),
+                                    new_pack_id: dup_new_id.get_untracked(),
+                                    new_name: dup_new_name.get_untracked(),
+                                });
+                            }
+                        >
+                            <p class="field-label">{format!("Duplicate pack '{src_id}'")}</p>
+                            <div class="form-grid">
                                 <label class="field-label">
-                                    "New Pack ID"
-                                    <input
+                                    "Pack ID"
+                                    <input required maxlength="64" pattern="[a-z0-9_\\-]+" title="Use lowercase letters, numbers, underscores or hyphens."
                                         type="text"
                                         placeholder="my-pack-copy"
-                                        class="input py-1.5 text-xs font-mono"
+                                        class="input font-mono"
                                         prop:value=move || dup_new_id.get()
                                         on:input=move |ev| dup_new_id.set(event_target_value(&ev))
                                     />
                                 </label>
                                 <label class="field-label">
-                                    "New Display Name"
+                                    "Display name"
                                     <input
                                         type="text"
                                         placeholder="My Custom Pack"
-                                        class="input py-1.5 text-xs"
+                                        class="input"
                                         prop:value=move || dup_new_name.get()
                                         on:input=move |ev| dup_new_name.set(event_target_value(&ev))
                                     />
                                 </label>
-                                <div class="flex items-center gap-2 justify-end">
+                                <div class="form-actions sm:col-span-2">
                                     <button
                                         type="button"
                                         class="btn-ghost py-1.5 text-xs"
@@ -392,34 +436,19 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                         "Cancel"
                                     </button>
                                     <button
-                                        type="button"
+                                        type="submit"
                                         disabled=duplicate_pack.pending()
                                         class="btn-secondary py-1.5 text-xs"
-                                        on:click=move |_| {
-                                            if studio_dirty.get_untracked() {
-                                                import_err.set(Some(
-                                                    "Save or discard your unsaved edits before duplicating a pack."
-                                                        .to_string(),
-                                                ));
-                                                return;
-                                            }
-                                            import_err.set(None);
-                                            duplicate_pack.dispatch(StudioDuplicatePack {
-                                                src_pack_id: src_for_btn.clone(),
-                                                new_pack_id: dup_new_id.get_untracked(),
-                                                new_name: dup_new_name.get_untracked(),
-                                            });
-                                        }
                                     >
                                         "Duplicate"
                                     </button>
                                 </div>
                             </div>
-                        </div>
+                        </form>
                     }
                 })}
 
-                <Show when=move || show_pack_browser.get()>
+                <Show when=move || show_pack_browser.get() || selected_pack_id.get().is_none()>
                 <Transition fallback=|| view! { <p class="loading-text">"Scanning packs..."</p> }>
                     {move || {
                         packs_list.get().map(|res| match res {
@@ -446,55 +475,65 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                     <div
                                                         class=move || {
                                                             if selected_pack_id.get().as_deref() == Some(pid.as_str()) {
-                                                                "list-item-selected min-w-0 cursor-pointer flex-col items-stretch gap-2"
+                                                                "panel-row-selected flex-col items-stretch gap-2"
                                                             } else {
-                                                                "list-item-interactive min-w-0 cursor-pointer flex-col items-stretch gap-2"
-                                                            }
-                                                        }
-                                                        on:click=move |_| {
-                                                            if selected_pack_id.get_untracked().as_deref()
-                                                                == Some(pid_click.as_str())
-                                                            {
-                                                                return;
-                                                            }
-                                                            if studio_dirty.get_untracked() {
-                                                                pending_pack.set(Some(pid_click.clone()));
-                                                            } else {
-                                                                selected_pack_id.set(Some(pid_click.clone()));
+                                                                "panel-row-interactive flex-col items-stretch gap-2"
                                                             }
                                                         }
                                                     >
-                                                        <div class="flex items-center justify-between gap-2">
-                                                            <span class="truncate font-semibold text-slate-100">{p.name}</span>
-                                                            <span class="badge-muted font-mono">{format!("v{}", p.version)}</span>
-                                                        </div>
-                                                        <p class="truncate text-xs text-slate-400">{p.description}</p>
-                                                        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                                                            <span class="meta-text">
-                                                                {format!(
-                                                                    "{} cards ({}C / {}X / {}P)",
-                                                                    p.card_count, p.challenge_count, p.curse_count, p.powerup_count
-                                                                )}
+                                                        <button type="button" class="min-w-0 space-y-2 cursor-pointer text-left"
+                                                            aria-pressed={
+                                                                let id = pid_click.clone();
+                                                                move || (selected_pack_id.get().as_ref() == Some(&id)).to_string()
+                                                            }
+                                                            on:click=move |_| {
+                                                                show_pack_browser.set(false);
+                                                                show_create.set(false);
+                                                                dup_target.set(None);
+                                                                if selected_pack_id.get_untracked().as_deref()
+                                                                    == Some(pid_click.as_str())
+                                                                {
+                                                                    return;
+                                                                }
+                                                                if studio_dirty.get_untracked() {
+                                                                    pending.set(Some(Destination::Pack(pid_click.clone())));
+                                                                } else {
+                                                                    selected_pack_id.set(Some(pid_click.clone()));
+                                                                }
+                                                            }
+                                                        >
+                                                            <span class="flex items-center justify-between gap-2">
+                                                                <span class="truncate font-semibold text-slate-100">{p.name}</span>
+                                                                <span class="badge-muted font-mono">{format!("v{}", p.version)}</span>
                                                             </span>
-                                                            {if p.error_count == 0 {
-                                                                view! { <span class="badge-emerald">"Valid"</span> }.into_any()
-                                                            } else {
-                                                                view! { <span class="badge-rose">{format!("{} err", p.error_count)}</span> }.into_any()
-                                                            }}
-                                                        </div>
+                                                            <span class="block text-xs text-slate-400">{p.description}</span>
+                                                            <span class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                                                                <span class="meta-text">
+                                                                    {format!(
+                                                                        "{} cards · {} challenges · {} curses · {} power-ups",
+                                                                        p.card_count, p.challenge_count, p.curse_count, p.powerup_count
+                                                                    )}
+                                                                </span>
+                                                                {if p.error_count == 0 {
+                                                                    view! { <span class="badge-emerald">"Valid"</span> }.into_any()
+                                                                } else {
+                                                                    view! { <span class="badge-rose">{format!("{} errors", p.error_count)}</span> }.into_any()
+                                                                }}
+                                                            </span>
+                                                        </button>
                                                         <div
                                                             class="flex flex-wrap items-center gap-1.5 border-t border-slate-800/70 pt-2"
-                                                            on:click=move |ev| ev.stop_propagation()
                                                         >
-                                                            <a href=export_href class="btn-ghost py-0.5 text-[11px]">
-                                                                "Export .zip"
+                                                            <a href=export_href class="btn-ghost">
+                                                                "Export saved ZIP"
                                                             </a>
                                                             <button
                                                                 type="button"
-                                                                class="btn-ghost py-0.5 text-[11px]"
+                                                                class="btn-ghost"
                                                                 on:click=move |_| {
                                                                     dup_new_id.set(format!("{}-copy", pid_dup));
                                                                     dup_new_name.set(format!("{} (Copy)", pname_dup));
+                                                                    show_create.set(false);
                                                                     dup_target.set(Some(pid_dup.clone()));
                                                                 }
                                                             >
@@ -506,7 +545,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                     view! {
                                                                         <button
                                                                             type="button"
-                                                                            class="btn-danger-sm py-0.5 text-[11px]"
+                                                                            class="btn-danger-sm"
                                                                             on:click=move |_| {
                                                                                 if studio_dirty.get_untracked() {
                                                                                     import_err.set(Some(
@@ -524,6 +563,9 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                         >
                                                                             "Confirm Delete"
                                                                         </button>
+                                                                        <button type="button" class="btn-ghost" on:click=move |_| confirm_delete_id.set(None)>
+                                                                            "Cancel"
+                                                                        </button>
                                                                     }
                                                                     .into_any()
                                                                 } else {
@@ -531,7 +573,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                     view! {
                                                                         <button
                                                                             type="button"
-                                                                            class="btn-danger-ghost py-0.5 text-[11px] ml-auto"
+                                                                            class="btn-danger-ghost ml-auto"
                                                                             on:click=move |_| confirm_delete_id.set(Some(pd.clone()))
                                                                         >
                                                                             "Delete"
@@ -564,32 +606,39 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                 {move || {
                     active_pack.get().flatten().map(|res| match res {
                         Ok(pack) => {
-                            let validation = pack.validation.clone();
-                            let pack_for_tabs = StoredValue::new(pack);
+                            // Refresh summaries and diagnostics without replacing the open editor.
+                            let pack_for_tabs = RwSignal::new(pack);
+                            let on_pack_saved = Callback::new(move |updated: LoadedPack| {
+                                pack_for_tabs.set(updated);
+                                pending.set(None);
+                                packs_list.refetch();
+                            });
 
                             view! {
                                 <div class="space-y-5">
-                                    // Diagnostics banner (always visible across tabs)
-                                    {(!validation.errors.is_empty()).then(|| view! {
-                                        <div class="alert-error space-y-1">
-                                            <p class="font-semibold">"Pack Validation Errors:"</p>
-                                            {validation.errors.into_iter().map(|e| view! { <p class="text-xs">{format!("• {e}")}</p> }).collect_view()}
-                                        </div>
-                                    })}
-                                    {(!validation.warnings.is_empty()).then(|| view! {
-                                        <div class="alert-warning space-y-1">
-                                            <p class="font-semibold">"Pack Warnings:"</p>
-                                            {validation.warnings.into_iter().map(|w| view! { <p class="text-xs">{format!("• {w}")}</p> }).collect_view()}
-                                        </div>
+                                    {move || pack_for_tabs.with(|pack| {
+                                        let validation = &pack.validation;
+                                        view! {
+                                            {(!validation.errors.is_empty()).then(|| view! {
+                                                <div role="alert" class="alert-error space-y-1">
+                                                    <p class="font-semibold">"Pack errors"</p>
+                                                    {validation.errors.iter().map(|e| view! { <p>{e.clone()}</p> }).collect_view()}
+                                                </div>
+                                            })}
+                                            {(!validation.warnings.is_empty()).then(|| view! {
+                                                <div class="alert-warning space-y-1">
+                                                    <p class="font-semibold">"Pack warnings"</p>
+                                                    {validation.warnings.iter().map(|w| view! { <p>{w.clone()}</p> }).collect_view()}
+                                                </div>
+                                            })}
+                                        }
                                     })}
 
                                     // Unsaved changes guard banner
                                     {move || {
-                                        let p_tab = pending_tab.get();
-                                        let p_pack = pending_pack.get();
-                                        (p_tab.is_some() || p_pack.is_some()).then(|| {
+                                        pending.get().map(|_| {
                                             view! {
-                                                <div class="alert-warning flex flex-wrap items-center justify-between gap-2">
+                                                <div role="alert" class="alert-warning flex flex-wrap items-center justify-between gap-2">
                                                     <span class="text-xs">
                                                         "You have unsaved changes in this tab. Save first, or discard them to switch."
                                                     </span>
@@ -598,8 +647,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                             type="button"
                                                             class="btn-ghost py-1 text-xs"
                                                             on:click=move |_| {
-                                                                pending_tab.set(None);
-                                                                pending_pack.set(None);
+                                                                pending.set(None);
                                                             }
                                                         >
                                                             "Stay Here"
@@ -609,14 +657,12 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                             class="btn-danger-ghost py-1 text-xs"
                                                             on:click=move |_| {
                                                                 studio_dirty.set(false);
-                                                                if let Some(t) = pending_tab.get_untracked() {
-                                                                    active_tab.set(t);
+                                                                match pending.get_untracked() {
+                                                                    Some(Destination::Tab(tab)) => active_tab.set(tab),
+                                                                    Some(Destination::Pack(pid)) => selected_pack_id.set(Some(pid)),
+                                                                    None => {}
                                                                 }
-                                                                if let Some(pid) = pending_pack.get_untracked() {
-                                                                    selected_pack_id.set(Some(pid));
-                                                                }
-                                                                pending_tab.set(None);
-                                                                pending_pack.set(None);
+                                                                pending.set(None);
                                                             }
                                                         >
                                                             "Discard & Switch"
@@ -627,25 +673,26 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                         })
                                     }}
 
-                                    // 5-Tab Navigation Bar (intrinsic-width flex scroller so mobile never overflows sideways, U1)
-                                    <div class="flex items-center gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/80 p-1">
+                                    // Wrap onto a second row on small screens.
+                                    <div class="flex flex-wrap items-center gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1">
                                         {[
                                             (StudioTab::Gallery, "Gallery"),
                                             (StudioTab::Cards, "Cards"),
                                             (StudioTab::Templates, "Templates"),
-                                            (StudioTab::Channels, "Channels & Meta"),
-                                            (StudioTab::Assets, "Assets & Fonts"),
+                                            (StudioTab::Channels, "Channels & settings"),
+                                            (StudioTab::Assets, "Assets & fonts"),
                                         ]
                                         .into_iter()
                                         .map(|(tab, label)| {
                                             view! {
                                                 <button
                                                     type="button"
-                                                    class=move || {
+                                                    aria-pressed=move || (active_tab.get() == tab).to_string()
+                                                        class=move || {
                                                         if active_tab.get() == tab {
-                                                            "tab-active flex-1 whitespace-nowrap shrink-0"
+                                                            "tab-active grow whitespace-nowrap"
                                                         } else {
-                                                            "tab flex-1 whitespace-nowrap shrink-0"
+                                                            "tab grow whitespace-nowrap"
                                                         }
                                                     }
                                                     on:click=move |_| {
@@ -653,7 +700,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                             return;
                                                         }
                                                         if studio_dirty.get_untracked() {
-                                                            pending_tab.set(Some(tab));
+                                                            pending.set(Some(Destination::Tab(tab)));
                                                         } else {
                                                             active_tab.set(tab);
                                                         }
@@ -671,10 +718,9 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                     </div>
 
                                     {move || {
-                                        let p = pack_for_tabs.get_value();
+                                        let p = pack_for_tabs.get_untracked();
                                         match active_tab.get() {
                                             StudioTab::Gallery => {
-                                                studio_dirty.set(false);
                                                 view! { <PackGalleryTab pack=p /> }.into_any()
                                             }
                                             StudioTab::Cards => view! {
@@ -711,7 +757,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                     })
                 }}
             </Transition>
-        </div>
+        </fieldset>
     }
 }
 
@@ -732,16 +778,16 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
         <section class="card space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                    <p class="eyebrow">"Proportional CardView Preview"</p>
-                    <h3 class="mt-0.5 section-title">"Live Card Gallery"</h3>
+                    <h3 class="section-title">"Card gallery"</h3>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-3 text-xs">
-                    <label class="flex items-center gap-2 text-slate-300">
-                        <span class="meta-text">
+                <div class="flex flex-wrap items-end gap-3 text-sm">
+                    <label class="field-label">
+                        <span>
                             {move || format!("Width: {}px", card_width_px.get())}
                         </span>
                         <input
+                            class="block w-full"
                             type="range"
                             min="140"
                             max="360"
@@ -755,32 +801,26 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                         />
                     </label>
 
-                    <select
-                        class="input mt-0 w-auto py-1 text-xs"
-                        prop:value=move || kind_filter.get()
-                        on:change=move |ev| kind_filter.set(event_target_value(&ev))
-                    >
-                        <option value="all">"All kinds"</option>
-                        <option value="challenge">"Challenges"</option>
-                        <option value="curse">"Curses"</option>
-                        <option value="powerup">"Power-Ups"</option>
-                    </select>
+                    <label class="field-label">
+                        "Card type"
+                        <select
+                            class="input"
+                            prop:value=move || kind_filter.get()
+                            on:change=move |ev| kind_filter.set(event_target_value(&ev))
+                        >
+                            <option value="all">"All types"</option>
+                            <option value="challenge">"Challenges"</option>
+                            <option value="curse">"Curses"</option>
+                            <option value="powerup">"Power-Ups"</option>
+                        </select>
+                    </label>
 
-                    <button
-                        type="button"
-                        class=move || if flip_all.get() { "btn-secondary py-1 text-xs" } else { "btn-ghost" }
-                        on:click=move |_| flip_all.update(|f| *f = !*f)
-                    >
-                        {move || if flip_all.get() { "Showing Backs" } else { "Flip All" }}
-                    </button>
-
-                    <button
-                        type="button"
-                        class=move || if show_guides.get() { "btn-secondary py-1 text-xs" } else { "btn-ghost" }
-                        on:click=move |_| show_guides.update(|g| *g = !*g)
-                    >
-                        {move || if show_guides.get() { "Guides: ON" } else { "Region Guides" }}
-                    </button>
+                    <FlipButton back=flip_all />
+                    <label class="flex items-center gap-2 text-sm">
+                        <input type="checkbox" prop:checked=show_guides
+                            on:change=move |ev| show_guides.set(event_target_checked(&ev)) />
+                        "Region guides"
+                    </label>
                 </div>
             </div>
 
@@ -790,7 +830,7 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                 view! { <p class="empty-state">"No cards in this pack yet — switch to the Cards tab to create one."</p> }.into_any()
             } else {
                 view! {
-                    <div class="flex flex-wrap gap-5">
+                    <div class="flex flex-wrap justify-center gap-5 sm:justify-start">
                         {move || {
                             let kf = kind_filter.get();
                             let guides = show_guides.get();
@@ -805,29 +845,20 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                                     _ => true,
                                 })
                                 .map(|c| {
-                                    // Per-card sample variable map (U4) + diagnostic tile for missing templates!
-                                    let mut vars = BTreeMap::new();
-                                    vars.insert("current_time".to_string(), "14:35".to_string());
-                                    for (vk, vspec) in &c.vars {
-                                        if let Some(first) = vspec.pick.as_ref().and_then(|v| v.first()) {
-                                            vars.insert(vk.clone(), first.clone());
-                                        }
-                                    }
+                                    let vars = sample_vars(c);
                                     let w_style = width_style.clone();
-                                    let meta_line = format!(
-                                        "{} · R{} · ×{}",
-                                        c.id, c.rarity, c.copies
-                                    );
+                                    let meta_line = format!("Rarity {} · ×{}", c.rarity, c.copies);
+                                    let name = c.title.clone();
                                     let Some(tpl) = templates.get(&c.template).cloned() else {
                                         let missing_tpl = c.template.clone();
                                         let title = c.title.clone();
                                         return view! {
-                                            <div class="space-y-2" style=w_style>
+                                            <div class="min-w-0 max-w-full space-y-2" style=w_style>
                                                 <div class="alert-error flex aspect-[5/7] flex-col items-center justify-center text-center text-xs p-3 space-y-1">
                                                     <p class="font-semibold">{title}</p>
                                                     <p>{format!("Missing template '{missing_tpl}'")}</p>
                                                 </div>
-                                                <p class="truncate text-center meta-text">{meta_line}</p>
+                                                <p class="text-center meta-text">{meta_line}</p>
                                             </div>
                                         }
                                         .into_any();
@@ -842,7 +873,7 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                                     let fnts = fonts.clone();
 
                                     view! {
-                                        <div class="space-y-2" style=w_style>
+                                        <div class="min-w-0 max-w-full space-y-2" style=w_style>
                                             {if back_sig {
                                                 let back_signal = Signal::derive(|| true);
                                                 view! {
@@ -873,7 +904,10 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                                                 }
                                                 .into_any()
                                             }}
-                                            <p class="truncate text-center meta-text">{meta_line}</p>
+                                            <div class="text-center">
+                                                <p class="text-sm font-medium">{name}</p>
+                                                <p class="meta-text">{meta_line}</p>
+                                            </div>
                                         </div>
                                     }
                                     .into_any()

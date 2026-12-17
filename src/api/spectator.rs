@@ -4,8 +4,8 @@ use crate::models::{LobbyRoster, SpectatorBoxInfo, SpectatorState};
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::is_admin, boxes, db},
-    models::{GameSession, PublicPlayer, Team},
+    api::{auth::is_admin_on, boxes, db, teams::public_roster},
+    models::GameSession,
     server::cookies::{self, SPECTATOR_COOKIE},
 };
 
@@ -33,7 +33,8 @@ async fn find_game_by_spectator_code(code: &str) -> Result<Option<GameSession>, 
 
 /// Returns `true` if either `explicit_code` or the `spectator_session` cookie matches `game_id`.
 #[cfg(feature = "ssr")]
-pub(crate) async fn is_spectator_of_with_code(
+pub(crate) async fn is_spectator_of_with_code<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     game_id: i64,
     explicit_code: Option<&str>,
 ) -> Result<bool, ServerFnError> {
@@ -48,57 +49,51 @@ pub(crate) async fn is_spectator_of_with_code(
     if code.is_empty() {
         return Ok(false);
     }
-    let pool = db()?;
     let ok: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM game_sessions WHERE id = ? AND spectator_code = ?)",
     )
     .bind(game_id)
     .bind(&code)
-    .fetch_one(&pool)
+    .fetch_one(conn)
     .await?;
     Ok(ok)
 }
 
 #[cfg(feature = "ssr")]
-async fn load_spectator_roster(game_id: i64) -> Result<LobbyRoster, ServerFnError> {
-    let pool = db()?;
-    let teams: Vec<Team> = sqlx::query_as(
-        "SELECT id, game_id, team_name
-         FROM teams
-         WHERE game_id = ?
-         ORDER BY id ASC",
-    )
-    .bind(game_id)
-    .fetch_all(&pool)
-    .await?;
-
-    let players: Vec<PublicPlayer> = sqlx::query_as(
-        "SELECT id, team_id, player_name
-         FROM players
-         WHERE game_id = ? AND number_confirmed = 1
-         ORDER BY player_name COLLATE NOCASE ASC",
-    )
-    .bind(game_id)
-    .fetch_all(&pool)
-    .await?;
-
-    Ok(LobbyRoster { teams, players })
+async fn require_spectator_or_admin(
+    pool: &sqlx::SqlitePool,
+    game_id: i64,
+    code: Option<&str>,
+) -> Result<(), ServerFnError> {
+    if is_spectator_of_with_code(pool, game_id, code).await? || is_admin_on(pool).await? {
+        Ok(())
+    } else {
+        Err(ServerFnError::new("Unauthorized"))
+    }
 }
 
 #[cfg(feature = "ssr")]
-fn load_spectator_boxes(
-    allow_live_telemetry: bool,
+fn project_spectator_boxes(
+    snaps: Vec<box_proto::BoxSnapshot>,
+    live_since: i64,
+    now: i64,
     mask_curse_details: bool,
-) -> Result<Vec<SpectatorBoxInfo>, ServerFnError> {
-    if !allow_live_telemetry {
-        return Ok(Vec::new());
-    }
-    let snaps = boxes()?.list_boxes();
-    Ok(snaps
+) -> Vec<SpectatorBoxInfo> {
+    // Timestamps have second precision. Exclude the boundary second itself because
+    // a packet from just before the switch can carry the same timestamp.
+    let in_window = |time: i64| time > live_since && time <= now;
+    snaps
         .into_iter()
         .map(|s| {
-            let (fix, ribbon_pulled, active_curse_ids) = match s.telemetry {
-                Some(t) => (t.fix, t.ribbon_pulled, t.active_curse_ids),
+            let telemetry = s.telemetry.filter(|t| in_window(t.ts_unix));
+            let (fix, ribbon_pulled, active_curse_ids) = match telemetry {
+                Some(t) => {
+                    // A fresh packet can still contain a previous game's last known position.
+                    let fix = t
+                        .fix
+                        .filter(|f| f.utc_ms.is_some_and(|ms| in_window((ms / 1_000) as i64)));
+                    (fix, t.ribbon_pulled, t.active_curse_ids)
+                }
                 None => (None, false, Vec::new()),
             };
             // Strict allowlist for public spectator events: never expose SMS or raw NDEF contents,
@@ -106,6 +101,7 @@ fn load_spectator_boxes(
             let recent_events = s
                 .recent_events
                 .into_iter()
+                .filter(|ev| in_window(ev.occurred_at_unix))
                 .filter_map(|mut ev| match &mut ev.event {
                     box_proto::BoxEvent::CurseViolation {
                         accel_mg,
@@ -142,7 +138,7 @@ fn load_spectator_boxes(
                 recent_events,
             }
         })
-        .collect())
+        .collect()
 }
 
 /// Resolve spectator session from an optional URL code or existing `spectator_session` cookie.
@@ -184,10 +180,9 @@ pub async fn get_spectator_roster(
     game_id: i64,
     code: Option<String>,
 ) -> Result<LobbyRoster, ServerFnError> {
-    if !is_spectator_of_with_code(game_id, code.as_deref()).await? && !is_admin().await? {
-        return Err(ServerFnError::new("Unauthorized"));
-    }
-    load_spectator_roster(game_id).await
+    let pool = db()?;
+    require_spectator_or_admin(&pool, game_id, code.as_deref()).await?;
+    public_roster(&pool, game_id).await
 }
 
 /// Fetch sanitized live box telemetry & events for a spectated active game (driven by `box_tick`).
@@ -197,36 +192,26 @@ pub async fn get_spectator_boxes(
     game_id: i64,
     code: Option<String>,
 ) -> Result<Vec<SpectatorBoxInfo>, ServerFnError> {
-    if !is_spectator_of_with_code(game_id, code.as_deref()).await? && !is_admin().await? {
-        return Err(ServerFnError::new("Unauthorized"));
-    }
     let pool = db()?;
-    let row: Option<(bool, crate::models::GameStatus)> = sqlx::query_as(
-        "SELECT is_active, status FROM game_sessions WHERE id = ? LIMIT 1",
+    let manager = boxes()?;
+    require_spectator_or_admin(&pool, game_id, code.as_deref()).await?;
+    // Capture before the final database check. An old game cannot authorize a
+    // cache read performed after a different game became active.
+    let snaps = manager.list_boxes();
+    let window: Option<(i64, i64, bool)> = sqlx::query_as(
+        "SELECT spectator_live_since, unixepoch(), EXISTS(
+             SELECT 1 FROM timed_effects WHERE game_id = g.id AND kind = 'curse' AND status = 'active'
+         )
+         FROM game_sessions g WHERE id = ? AND is_active = 1
+           AND status IN ('running', 'paused') AND spectator_live_since IS NOT NULL",
     )
     .bind(game_id)
     .fetch_optional(&pool)
     .await?;
-
-    let allow_live = matches!(
-        row,
-        Some((true, crate::models::GameStatus::Running | crate::models::GameStatus::Paused))
-    );
-    if !allow_live {
+    let Some((since, now, mask)) = window else {
         return Ok(Vec::new());
-    }
-
-    let has_active_curse: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-             SELECT 1 FROM timed_effects
-             WHERE game_id = ? AND kind = 'curse' AND status = 'active'
-         )",
-    )
-    .bind(game_id)
-    .fetch_one(&pool)
-    .await?;
-
-    load_spectator_boxes(true, has_active_curse)
+    };
+    Ok(project_spectator_boxes(snaps, since, now, mask))
 }
 
 /// Validate a spectator code entered in the `/spectate` form and set the spectator cookie.
@@ -249,4 +234,115 @@ pub async fn spectator_join(code: String) -> Result<String, ServerFnError> {
 #[server]
 pub async fn spectator_leave() -> Result<(), ServerFnError> {
     cookies::clear_cookie(SPECTATOR_COOKIE)
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+    use box_proto::{BoxEvent, BoxEventEnvelope, BoxGnssFix, BoxSnapshot, BoxTelemetry};
+
+    #[test]
+    fn spectator_window_filters_delayed_events_and_republished_fixes() {
+        let snapshot = BoxSnapshot {
+            box_id: "box".into(),
+            online: true,
+            last_seen_unix: 110,
+            status: None,
+            telemetry: Some(BoxTelemetry {
+                ts_unix: 109,
+                fix: Some(BoxGnssFix {
+                    latitude: 1.0,
+                    longitude: 2.0,
+                    accuracy_m: None,
+                    altitude_m: None,
+                    speed_mps: None,
+                    heading_deg: None,
+                    satellites_used: None,
+                    utc_ms: Some(99000),
+                }),
+                ..Default::default()
+            }),
+            recent_events: [98, 100, 103, 111]
+                .into_iter()
+                .map(|ts| BoxEventEnvelope {
+                    occurred_at_unix: ts,
+                    event_id: ts.to_string(),
+                    event: BoxEvent::NfcWritten {
+                        summary: "private".into(),
+                    },
+                })
+                .collect(),
+        };
+        let mut current = snapshot.clone();
+        current
+            .telemetry
+            .as_mut()
+            .unwrap()
+            .fix
+            .as_mut()
+            .unwrap()
+            .utc_ms = Some(108000);
+        let mut undated = snapshot.clone();
+        undated
+            .telemetry
+            .as_mut()
+            .unwrap()
+            .fix
+            .as_mut()
+            .unwrap()
+            .utc_ms = None;
+        let result = project_spectator_boxes(vec![snapshot, current, undated], 100, 110, false);
+        assert!(result[0].fix.is_none());
+        assert!(result[1].fix.is_some());
+        assert!(result[2].fix.is_none());
+        let events = &result[0].recent_events;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].occurred_at_unix, 103);
+        assert_eq!(
+            events[0].event,
+            BoxEvent::NfcWritten {
+                summary: String::new()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn pause_preserves_the_window_but_reactivation_opens_a_new_one() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 1, 'SPEC', 'CLAIM');
+             UPDATE game_sessions SET status = 'running';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let since = || {
+            sqlx::query_scalar::<_, i64>("SELECT spectator_live_since FROM game_sessions")
+                .fetch_one(&pool)
+        };
+        assert!(since().await.unwrap() > 1);
+        sqlx::raw_sql(
+            "UPDATE game_sessions SET spectator_live_since = 1;
+                       UPDATE game_sessions SET status = 'paused';
+                       UPDATE game_sessions SET status = 'running';",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(since().await.unwrap(), 1);
+        sqlx::raw_sql(
+            "UPDATE game_sessions SET status = 'paused', is_active = 0;
+                       UPDATE game_sessions SET is_active = 1;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(since().await.unwrap() > 1);
+    }
 }

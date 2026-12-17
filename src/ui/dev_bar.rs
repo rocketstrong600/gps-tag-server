@@ -3,7 +3,10 @@
 
 use leptos::prelude::*;
 
-use crate::{api::dev::get_dev_mode, ui::events::use_live_events};
+use crate::{
+    api::dev::get_dev_mode,
+    ui::events::{use_live_events, ConnectionState},
+};
 
 #[component]
 pub fn DevDiagnosticsBar() -> impl IntoView {
@@ -37,7 +40,7 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
 
                                     <div class="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11px] text-slate-300">
                                         <span class="text-slate-500">"Status:"</span>
-                                        <span>{move || if live.connected.get() { "Connected" } else { "Disconnected" }}</span>
+                                        <span>{move || format!("{:?}", live.connection.get())}</span>
 
                                         <span class="text-slate-500">"Connect:"</span>
                                         <span>
@@ -88,7 +91,7 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
                                 on:click=move |_| expanded.update(|v| *v = !*v)
                             >
                                 <span class=move || {
-                                    if live.connected.get() {
+                                    if live.connection.get() == ConnectionState::Connected {
                                         "status-dot-emerald animate-pulse"
                                     } else {
                                         "status-dot-amber"

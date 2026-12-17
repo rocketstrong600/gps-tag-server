@@ -745,6 +745,29 @@ pub struct PackSummary {
 }
 
 impl LoadedPack {
+    /// Count saved references once for the asset browser and recheck them before deletion.
+    pub fn asset_references(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        let mut record = |path: &str| {
+            let path = path.trim().trim_start_matches("./");
+            let file = path.strip_prefix("assets/").unwrap_or(path);
+            *counts.entry(format!("assets/{file}")).or_default() += 1;
+        };
+        for template in self.manifest.templates.values() {
+            record(&template.front_image);
+            record(&template.back_image);
+        }
+        for card in &self.cards {
+            for path in card.front_image.iter().chain(card.back_image.iter()) {
+                record(path);
+            }
+        }
+        for font in self.manifest.fonts.values() {
+            record(&font.file);
+        }
+        counts
+    }
+
     pub fn summary(&self) -> PackSummary {
         let mut challenge_count = 0;
         let mut curse_count = 0;

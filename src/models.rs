@@ -27,7 +27,7 @@ pub enum GameStatus {
     Completed,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct GameSession {
     pub id: i64,
@@ -42,7 +42,7 @@ pub struct GameSession {
     pub starting_cash: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct Player {
     pub id: i64,
@@ -81,7 +81,7 @@ pub struct AdminGameRoster {
     pub players: Vec<Player>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SessionState {
     NoActiveGame, // No active Game log in to admin page to create one.
     LoggedOut {
@@ -138,6 +138,7 @@ pub enum ClaimPageState {
         team_name: String,
     },
     ImmunityActive {
+        server_now: i64,
         remaining_secs: i64,
     },
     ReadyToClaim {
@@ -158,14 +159,11 @@ pub struct SpectatorBoxInfo {
     pub recent_events: Vec<box_proto::BoxEventEnvelope>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpectatorState {
     NeedCode,
     InvalidCode,
-    Authorized {
-        game: GameSession,
-        code: String,
-    },
+    Authorized { game: GameSession, code: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,8 +218,18 @@ pub struct TeamScore {
     pub hold_count: i64,
 }
 
+impl TeamScore {
+    pub fn total_secs(&self, now: i64) -> i64 {
+        self.banked_secs
+            .saturating_add(self.holding_since.map_or(0, |s| (now - s).max(0)))
+            .saturating_add(self.bonus_secs)
+            .max(0)
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Scoreboard {
+    pub immunity_remaining_secs: i64,
     pub game_id: i64,
     pub status: GameStatus,
     pub hunted_team_id: Option<i64>,
@@ -302,6 +310,8 @@ pub struct TimedEffectView {
     pub kind: TimedEffectKind,
     pub effect_type: String,
     pub label: String,
+    pub instructions: Option<String>,
+    pub consequence: Option<String>,
     pub channel_key: Option<String>,
     pub target_team_id: Option<i64>,
     pub target_team_name: Option<String>,
@@ -353,18 +363,61 @@ pub struct GameLogSnapshot {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
-    /// Active game switched, game created/deleted, or game status changed.
-    GameChanged { game_id: Option<i64> },
+    /// A new game is available in the GM list.
+    GameCreated {
+        game_id: i64,
+    },
+    /// A game was deleted or changed phase.
+    GameChanged {
+        game_id: i64,
+    },
+    /// Discovery also needs to reach browsers with no session yet.
+    ActiveGameChanged {
+        previous: Option<i64>,
+        current: Option<i64>,
+    },
+    /// The holder and rolling claim code changed together.
+    Handoff {
+        game_id: i64,
+    },
+    /// Invalidation only. Never send an access code on the stream.
+    ClaimCodeChanged {
+        game_id: i64,
+    },
+    SpectatorCodeChanged {
+        game_id: i64,
+    },
+    PacksChanged {
+        game_id: i64,
+    },
+    /// A player needs to re-authorize or read a new assignment.
+    PlayerChanged,
+    /// A new team also changes the scoreboard and team selection lists.
+    TeamsChanged {
+        game_id: i64,
+    },
+    CommsChanged,
     /// Players or teams in a game changed (signup, confirm, team create/delete, assignment).
-    RosterChanged { game_id: i64 },
+    RosterChanged {
+        game_id: i64,
+    },
     /// Box ownership, hold ledger, or economy ledger changed.
-    ScoresChanged { game_id: i64 },
+    ScoresChanged {
+        game_id: i64,
+    },
     /// Timed effects (curses, power-ups, cooldowns) created, paused/resumed, expired, or ended.
-    EffectsChanged { game_id: i64 },
+    EffectsChanged {
+        game_id: i64,
+    },
     /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).
-    BoxUpdated { box_id: String },
+    BoxUpdated {
+        box_id: String,
+    },
     /// Development-only end-to-end latency ping (`dev_mode = true`).
-    DevPing { seq: u64, sent_at_ms: i64 },
+    DevPing {
+        seq: u64,
+        sent_at_ms: i64,
+    },
     /// Receiver lagged behind the broadcast buffer — refetch current state.
     Resync,
 }
@@ -392,6 +445,7 @@ pub enum CommsStatus {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct CommsItem {
+    pub is_verification: bool,
     pub id: i64,
     pub game_id: Option<i64>,
     pub channel: CommsChannel,

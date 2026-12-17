@@ -28,7 +28,6 @@ impl EffectsManager {
                     Ok(affected_games) => {
                         for game_id in affected_games {
                             events.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
-                            events.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
                         }
                     }
                     Err(e) => {
@@ -56,7 +55,9 @@ impl EffectsManager {
                         worker_notify.notified().await;
                     }
                     Err(e) => {
-                        eprintln!("EffectsManager next-deadline query failed: {e} (retrying in 2s)");
+                        eprintln!(
+                            "EffectsManager next-deadline query failed: {e} (retrying in 2s)"
+                        );
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
                             _ = worker_notify.notified() => {}
@@ -202,6 +203,8 @@ pub struct TimedEffectRow {
     pub kind: TimedEffectKind,
     pub effect_type: String,
     pub label: String,
+    pub instructions: Option<String>,
+    pub consequence: Option<String>,
     pub channel_key: Option<String>,
     pub target_team_id: Option<i64>,
     pub source_team_id: Option<i64>,
@@ -281,6 +284,16 @@ pub fn project_effect_view(
         } else {
             row.label.clone()
         },
+        instructions: if redact_identity {
+            None
+        } else {
+            row.instructions.clone()
+        },
+        consequence: if redact_identity {
+            None
+        } else {
+            row.consequence.clone()
+        },
         channel_key: row.channel_key.clone(),
         target_team_id: row.target_team_id,
         target_team_name,
@@ -317,6 +330,8 @@ mod tests {
             kind: TimedEffectKind::Curse,
             effect_type: "box_fragile".to_string(),
             label: "Fragile Box".to_string(),
+            instructions: Some("Walk only".into()),
+            consequence: Some("Lose 60 seconds".into()),
             channel_key: Some("box_movement".to_string()),
             target_team_id: Some(100),
             source_team_id: Some(200),
@@ -368,13 +383,20 @@ mod tests {
         assert_eq!(other_view.label, "Active Curse");
         assert_eq!(other_view.effect_type, "active_curse");
         assert_eq!(other_view.source_team_id, None);
+        assert_eq!(other_view.instructions, None);
+        assert_eq!(other_view.consequence, None);
+        assert_eq!(target_view.instructions, active.instructions);
+        assert_eq!(target_view.consequence, active.consequence);
         assert!(other_view.is_identity_redacted);
         assert!(other_view.is_caster_redacted);
 
         // Once expired, everyone sees both curse identity and caster
         let expired = sample_curse_row(TimedEffectStatus::Expired);
-        let expired_other =
-            project_effect_view(&expired, &names, EffectViewer::Player { team_id: Some(300) });
+        let expired_other = project_effect_view(
+            &expired,
+            &names,
+            EffectViewer::Player { team_id: Some(300) },
+        );
         assert_eq!(expired_other.label, "Fragile Box");
         assert_eq!(expired_other.source_team_id, Some(200));
         assert_eq!(expired_other.source_team_name.as_deref(), Some("Blue"));

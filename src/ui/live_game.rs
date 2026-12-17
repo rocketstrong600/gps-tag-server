@@ -1,0 +1,112 @@
+//! One pair of authorized reads per game view. Status, rankings and the feed
+//! share their snapshots and a single clock, including after a tab wakes up.
+use leptos::prelude::*;
+
+use crate::{
+    api::{effects::get_game_log, ledger::get_scoreboard},
+    models::{GameLogSnapshot, GameSession, Scoreboard, ViewerMode},
+    ui::events::{use_live_events, Feed},
+};
+
+/// The scoreboard owns the rolling holder. A background session check should
+/// only replace the page if its identity or phase actually changed.
+pub fn same_game_page(a: &GameSession, b: &GameSession) -> bool {
+    a.id == b.id && a.game_name == b.game_name && a.is_active == b.is_active && a.status == b.status
+}
+
+pub enum Viewer {
+    Admin,
+    Player,
+    Spectator(String),
+}
+
+#[derive(Clone, Copy)]
+pub struct LiveGame {
+    pub id: i64,
+    pub admin: bool,
+    pub scores: Resource<Result<Scoreboard, ServerFnError>>,
+    pub log: Resource<Result<GameLogSnapshot, ServerFnError>>,
+    pub now: RwSignal<i64>,
+}
+
+impl LiveGame {
+    pub fn new(id: i64, viewer: Viewer) -> Self {
+        let live = use_live_events();
+        let (mode, code) = match viewer {
+            Viewer::Admin => (ViewerMode::Admin, None),
+            Viewer::Player => (ViewerMode::Player, None),
+            Viewer::Spectator(code) => (ViewerMode::Spectator, Some(code)),
+        };
+        let admin = mode == ViewerMode::Admin;
+        // Player and spectator pages get a fresh view on a phase transition.
+        // The GM keeps the same editors mounted through pause, resume and end.
+        let source = move || {
+            (
+                live.version(Feed::Play(id)),
+                admin.then(|| live.version(Feed::Phase(id))),
+            )
+        };
+        let score_code = code.clone();
+        let scores = Resource::new(source, move |_| {
+            get_scoreboard(id, mode, score_code.clone())
+        });
+        let log = Resource::new(source, move |_| {
+            get_game_log(id, mode, code.clone(), Some(80))
+        });
+        let now = server_clock();
+        Effect::new(move |_| {
+            let sample = scores.with(|r| r.as_ref()?.as_ref().ok().map(|s| s.server_now));
+            let log_sample = log.with(|r| r.as_ref()?.as_ref().ok().map(|s| s.server_now));
+            if let Some(server_now) = sample.max(log_sample) {
+                now.sync(server_now);
+            }
+        });
+        Self {
+            id,
+            admin,
+            scores,
+            log,
+            now: now.seconds,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct ServerClock {
+    pub seconds: RwSignal<i64>,
+    #[cfg(feature = "hydrate")]
+    offset: StoredValue<i64>,
+}
+
+impl ServerClock {
+    pub fn sync(self, server_now: i64) {
+        #[cfg(feature = "hydrate")]
+        self.offset.set_value(server_now - local_seconds());
+        self.seconds.set(server_now);
+    }
+}
+
+#[cfg(feature = "hydrate")]
+fn local_seconds() -> i64 {
+    (js_sys::Date::now() / 1000.0) as i64
+}
+
+pub fn server_clock() -> ServerClock {
+    let seconds = RwSignal::new(0i64);
+    #[cfg(feature = "hydrate")]
+    let offset = StoredValue::new(0i64);
+    #[cfg(feature = "hydrate")]
+    if let Ok(timer) = set_interval_with_handle(
+        move || {
+            seconds.set(local_seconds() + offset.get_value());
+        },
+        std::time::Duration::from_secs(1),
+    ) {
+        on_cleanup(move || timer.clear());
+    }
+    ServerClock {
+        seconds,
+        #[cfg(feature = "hydrate")]
+        offset,
+    }
+}

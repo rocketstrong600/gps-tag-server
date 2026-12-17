@@ -6,7 +6,11 @@ use crate::{
         teams::{get_lobby_roster, CreateTeam, SelectTeam},
     },
     models::{GameSession, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
-    ui::{events::use_live_events, PlayerHeader},
+    ui::{
+        events::{use_live_events, Feed},
+        teams::{team_count_label, TeamMembers, TeamNameField},
+        PlayerHeader,
+    },
 };
 
 #[component]
@@ -24,14 +28,12 @@ pub fn GameSetupUI(
     let select_team = ServerAction::<SelectTeam>::new();
     let live = use_live_events();
 
+    use crate::models::ServerEvent;
+    let game_id = game.id;
+    live.after_write(create_team.value(), ServerEvent::RosterChanged { game_id });
+    live.after_write(select_team.value(), ServerEvent::RosterChanged { game_id });
     let roster = Resource::new(
-        move || {
-            (
-                create_team.version().get(),
-                select_team.version().get(),
-                live.roster_tick.get(),
-            )
-        },
+        move || live.version(Feed::Roster(game_id)),
         |_| get_lobby_roster(),
     );
 
@@ -40,22 +42,19 @@ pub fn GameSetupUI(
             <PlayerHeader game=game player=player logout=logout />
 
             <section class="card space-y-5">
-                <div class="flex items-start justify-between gap-3">
-                    <div>
-                        <p class="eyebrow">"Lobby"</p>
-                        <h2 class="mt-1 section-title">"Waiting for game to start"</h2>
-                        <p class="section-subtitle">
-                            {match alloc_rule {
-                                TeamAllocRule::User => "Pick an existing team or create a new one below.",
-                                TeamAllocRule::Admin => "The Gamemaster will assign teams before starting.",
-                                TeamAllocRule::Auto => "Teams will be randomly assigned when the game starts.",
-                            }}
-                        </p>
-                    </div>
-                    <span class="badge-emerald">"Verified"</span>
+                <div>
+                    <p class="eyebrow">"Lobby"</p>
+                    <h2 class="mt-1 section-title">"Waiting for game to start"</h2>
+                    <p class="section-subtitle">
+                        {match alloc_rule {
+                            TeamAllocRule::User => "Pick an existing team or create a new one below.",
+                            TeamAllocRule::Admin => "The Gamemaster will assign teams before starting.",
+                            TeamAllocRule::Auto => "Teams will be randomly assigned when the game starts.",
+                        }}
+                    </p>
                 </div>
 
-                <Suspense fallback=|| view! { <p class="loading-text">"Loading lobby..."</p> }>
+                <Transition fallback=|| view! { <p class="loading-text">"Loading lobby..."</p> }>
                     {move || {
                         roster.get().map(|res| match res {
                             Ok(roster) => {
@@ -65,10 +64,6 @@ pub fn GameSetupUI(
                                     .find(|p| p.id == current_player_id)
                                     .map(|p| p.team_id)
                                     .unwrap_or(initial_team_id);
-
-                                let team_count = roster.teams.len() as i64;
-                                let can_create_team = alloc_rule == TeamAllocRule::User
-                                    && max_teams.is_none_or(|max| team_count < max);
 
                                 let my_team_name = my_team_id.and_then(|tid| {
                                     roster
@@ -82,12 +77,9 @@ pub fn GameSetupUI(
                                     <div class="space-y-5">
                                         {match my_team_name {
                                             Some(name) => view! {
-                                                <div class="alert-info flex items-center justify-between gap-2">
-                                                    <span>
-                                                        "Your team: "
-                                                        <strong class="font-semibold text-cyan-100">{name}</strong>
-                                                    </span>
-                                                    <span class="badge-cyan">"Ready"</span>
+                                                <div class="alert-info">
+                                                    "Your team: "
+                                                    <strong class="font-semibold text-cyan-100">{name}</strong>
                                                 </div>
                                             }
                                                 .into_any(),
@@ -108,31 +100,6 @@ pub fn GameSetupUI(
                                             max_teams=max_teams
                                             select_team=select_team
                                         />
-
-                                        {if alloc_rule == TeamAllocRule::User {
-                                            view! {
-                                                <div class="divider pt-4">
-                                                    {if can_create_team {
-                                                        view! { <TeamCreationUI create_team=create_team /> }
-                                                            .into_any()
-                                                    } else {
-                                                        view! {
-                                                            <p class="meta-text text-center">
-                                                                {format!(
-                                                                    "Maximum teams reached ({}/{}).",
-                                                                    team_count,
-                                                                    max_teams.unwrap_or(team_count),
-                                                                )}
-                                                            </p>
-                                                        }
-                                                            .into_any()
-                                                    }}
-                                                </div>
-                                            }
-                                                .into_any()
-                                        } else {
-                                            ().into_any()
-                                        }}
                                     </div>
                                 }
                                     .into_any()
@@ -147,14 +114,29 @@ pub fn GameSetupUI(
                             }
                         })
                     }}
-                </Suspense>
+                    {(alloc_rule == TeamAllocRule::User).then(|| {
+                        let at_limit = Signal::derive(move || roster.with(|result| {
+                            match result {
+                                Some(Ok(r)) => max_teams.is_some_and(|max| r.teams.len() as i64 >= max),
+                                _ => false,
+                            }
+                        }));
+                        view! {
+                            <Show when=move || roster.with(|r| matches!(r, Some(Ok(_))))>
+                                <div class="divider pt-4">
+                                    <TeamCreationUI create_team=create_team at_limit=at_limit />
+                                </div>
+                            </Show>
+                        }
+                    })}
+                </Transition>
             </section>
         </div>
     }
 }
 
 #[component]
-pub fn TeamCreationUI(create_team: ServerAction<CreateTeam>) -> impl IntoView {
+fn TeamCreationUI(create_team: ServerAction<CreateTeam>, at_limit: Signal<bool>) -> impl IntoView {
     let pending = create_team.pending();
     let team_name = RwSignal::new(String::new());
 
@@ -166,23 +148,7 @@ pub fn TeamCreationUI(create_team: ServerAction<CreateTeam>) -> impl IntoView {
 
     view! {
         <ActionForm action=create_team attr:class="space-y-3">
-            <label class="field-label">
-                "Create a New Team"
-                <div class="mt-1.5 flex gap-2">
-                    <input
-                        type="text"
-                        name="team_name"
-                        required
-                        placeholder="e.g. Night Owls"
-                        class="input mt-0"
-                        prop:value=team_name
-                        on:input=move |ev| team_name.set(event_target_value(&ev))
-                    />
-                    <button type="submit" disabled=pending class="btn-primary w-auto shrink-0">
-                        {move || if pending.get() { "Creating..." } else { "Create" }}
-                    </button>
-                </div>
-            </label>
+            <TeamNameField name=team_name pending=pending at_limit=at_limit />
 
             {move || match create_team.value().get() {
                 Some(Err(e)) => {
@@ -218,10 +184,7 @@ pub fn TeamSelectionUI(
             <div class="flex items-center justify-between">
                 <p class="field-label">"Teams"</p>
                 <span class="meta-text">
-                    {match max_teams {
-                        Some(max) => format!("{team_count} / {max}"),
-                        None => format!("{team_count} teams"),
-                    }}
+                    {team_count_label(team_count, max_teams)}
                 </span>
             </div>
 
@@ -251,57 +214,15 @@ pub fn TeamSelectionUI(
                             .map(|team| {
                                 let tid = team.id;
                                 let is_mine = my_team_id == Some(tid);
-                                let members: Vec<PublicPlayer> = players
+                                let members = players
                                     .iter()
                                     .filter(|p| p.team_id == Some(tid))
-                                    .cloned()
+                                    .map(|p| (p.id, p.player_name.clone()))
                                     .collect();
-                                let member_count = members.len();
 
                                 view! {
-                                    <div class=if is_mine { "list-item-selected" } else { "list-item" }>
-                                        <div class="min-w-0 space-y-1.5">
-                                            <div class="flex items-center gap-2">
-                                                <span class="truncate font-semibold text-slate-100">
-                                                    {team.team_name}
-                                                </span>
-                                                <span class="badge-muted">
-                                                    {format!("{member_count}")}
-                                                </span>
-                                            </div>
-                                            <div class="flex flex-wrap gap-1.5">
-                                                {if members.is_empty() {
-                                                    view! {
-                                                        <span class="text-xs text-slate-500">
-                                                            "No players yet"
-                                                        </span>
-                                                    }
-                                                        .into_any()
-                                                } else {
-                                                    members
-                                                        .into_iter()
-                                                        .map(|m| {
-                                                            let is_me = m.id == current_player_id;
-                                                            view! {
-                                                                <span class=if is_me {
-                                                                    "badge-cyan"
-                                                                } else {
-                                                                    "badge-muted"
-                                                                }>
-                                                                    {if is_me {
-                                                                        format!("{} (you)", m.player_name)
-                                                                    } else {
-                                                                        m.player_name
-                                                                    }}
-                                                                </span>
-                                                            }
-                                                        })
-                                                        .collect_view()
-                                                        .into_any()
-                                                }}
-                                            </div>
-                                        </div>
-
+                                    <div class=if is_mine { "panel-row-selected" } else { "panel-row" }>
+                                        <TeamMembers name=team.team_name members=members viewer=current_player_id />
                                         {allow_select.then(|| {
                                             if is_mine {
                                                 view! {

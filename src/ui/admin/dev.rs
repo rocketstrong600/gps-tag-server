@@ -124,7 +124,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                         .map(|chk| {
                                             let (lbl, cls) = status_badge(chk.status);
                                             view! {
-                                                <div class="list-item py-2.5">
+                                                <div class="panel-row py-2.5">
                                                     <div class="min-w-0">
                                                         <p class="text-sm font-medium text-slate-100">{chk.name}</p>
                                                         <p class="meta-text">{chk.detail}</p>
