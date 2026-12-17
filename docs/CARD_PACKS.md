@@ -675,7 +675,7 @@ overpay = max(0, spend - min_curse_cost) / curse_spend_scale
      - `curse_rarity_floor = 20.0`, `curse_rarity_sigma = 22.0`
      - `curse_backfire_base = 0.08` (8% at minimum spend), `curse_backfire_max = 0.70` (asymptotic cap), `curse_backfire_rate = 1.0`
    - **What happens on a backfire:** The buyer still receives the drawn curse card in their hand (or casts it), **and** immediately gets hit by a self-curse drawn from the game's eligible backfire pool (`can_backfire = true` — excluding box-hardware-only curses like *Fragile Box* when the buyer is a Hunter so the penalty is always meaningful, e.g. *Lethargy*, *Paparazzi*, *Floor is Lava*, *Stranded*, or an inventory blocker).
-   - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in `Wide Game.md`) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop.
+   - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop.
    - **Shop UI Transparency:** As the player drags the spend slider in the Curse Shop, the UI displays live computed odds (e.g., expected rarity range + current **Backfire Risk %**) without spoiling which specific curse will be drawn.
 
 ### Curse Channels & Per-Channel Cooldowns (Anti-Swamping)

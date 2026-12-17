@@ -1,0 +1,382 @@
+# Wide Game
+
+# The Game
+
+The game is called GPS Tag. The team holding The Box is the **Hunted**. All the other teams are **Hunters**.
+
+The Hunted want to keep The Box for as long as possible. The Hunters have to work out where they are, catch up to them and claim The Box. Whoever claims it becomes the new Hunted.
+
+While you’re hunting, complete challenges around the city to earn cash. Use it to get clues about where The Box is or to slow down another team.
+
+The team with the most time at the end of the game wins. You can be on the other side of the city when the game ends and still win.
+
+*These are the planned rules. X means the value depends on the card or the game settings. The prices, times and rewards given as examples are for playtesting.*
+
+## Starting the game
+
+Sign up on the website with your name, phone number and PIN. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
+
+The Gamemaster picks the card packs, starting cash, hand limits, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
+
+One team with a verified player is randomly selected to start with The Box.
+
+## Time and cash
+
+Every second you hold The Box adds a second to your score. If you lose The Box and get it back later, you pick up where you left off. Cards can add or take away time. Your score can’t go below zero. If a penalty is bigger than your score, you drop to zero and the rest is forgotten. You don’t start your next hold in debt.
+
+Say you held The Box for 12 minutes in the morning and 8 minutes in the afternoon. You also lost 2 minutes for dropping The Box during *Fragile Box*. You finish with 18 minutes.
+
+Cash is shared by your team. Spend it on power-ups to help you find or evade the other teams, or try your luck buying a curse. Any cash you have left over is worth no extra time at the end.
+
+Everyone can see the scores. Other teams can’t see your cash balance until the game is over.
+
+# The Box
+
+The Box has GPS, a modem, motion sensors, a buzzer, an NFC tag and a pin attached to a ribbon. The website handles your cards, purchases, claims and score. The Box can also ring or text you when you need to do something.
+
+The Hunters don’t get a live map of The Box. That’s what the information gathering power-ups are for.
+
+## Tagging the Hunted
+
+1. Catch up to the Hunted and pull the ribbon out of The Box. The Box immediately goes into **Do Not Move** mode and sounds an alert if moved.
+2. Tap your phone on the NFC tag on The Box. Open the link and press **Confirm Claim**. You need to be signed in, verified and on a team.
+3. Once the claim goes through, the old team stops earning time and your team starts earning it. Hand over The Box and put the pin back in.
+
+Pulling the ribbon stops the Hunted moving off. The Hunted keep earning time until the claim goes through. If two teams try to claim at once, the first valid claim wins. The code changes at the start of the game and every time The Box changes hands, so an old link won’t work.
+
+The ribbon works even with no phone reception. Putting the pin back in releases the ribbon lock. If a *Don’t Move* curse is still running you have to wait that out as well.
+
+## Tag immunity
+
+The Hunted get X seconds of immunity when they first get The Box, including at the start of the game. During that time nobody can claim it off them.
+
+If the game is paused with 30 seconds of immunity left, they still have 30 seconds left when it resumes.
+
+## Photo tags (optional)
+
+Take a live photo through the website showing the Hunted holding The Box. Once the photo is verified, the Hunted get *Don’t Move* for X seconds.
+
+This gives you a chance to walk over and claim The Box without having to race them down the street. You still have to make a valid claim. Taking the photo doesn’t reserve The Box for your team.
+
+## Mandatory challenges
+
+When a Hunter claims The Box, the other Hunters have to pick a challenge from their hand and lock it in. Until their chosen challenge is verified complete, they can’t claim The Box, even if they’re standing right next to it.
+
+Say Red have The Box. Blue and Green both catch up to them at the same intersection. Blue get the claim in first.
+
+Green now have to pick a challenge. They’ve got *Take a photo of a postbox* and *Take a photo of a pelican*. Fortunately there’s a postbox across the road.
+
+If Green get their photo approved straight away, they still have to wait for Blue’s immunity to run out. If Blue’s immunity runs out first, Green still have to get their photo approved.
+
+It might be worth hanging onto an easy challenge even if you could do it now for the cash.
+
+# Challenges
+
+Your team has a hand of challenges and an inventory of curses and power-ups. Each challenge tells you what to do, what proof you need and what you get for doing it.
+
+You can hold up to X challenges and X curses. For the test game that’s 5 challenges and 3 curses. The Gamemaster sets each limit separately for the game and can also limit power-ups, which have no limit by default.
+
+Rewards and other cards can give you cards even when you’re at your limit, so you can end up holding more. You keep them, but you can’t draw or buy another card of that type until you’re back below the limit.
+
+A challenge might pay cash, give you bonus time, let you draw two more challenges or give you a curse without the risk of cursing yourself. A hard challenge can give you more than one reward.
+
+There can be several copies of a card in the deck. There are only as many challenges and curses as there are copies in the pack, so you can’t draw a card another team is holding. Once a challenge is completed or a curse is used, it goes on the discard pile. When the deck runs out, the discard pile is shuffled to make a new deck.
+
+Some details are picked when you draw the card. If you draw *Find a red postbox*, it stays a red postbox for you. Someone else drawing the same card might get a yellow umbrella.
+
+## Proving you did it
+
+Open the challenge on the website and take the photo or record the clip there. You can’t pick an old photo from your gallery or reuse one submission for another challenge.
+
+Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. Others just check that you’re within X metres of a landmark, or work on the honour system.
+
+A decision AI checks the evidence against the instructions on the card. For example, *Strike a Pose* pays $50 for a photo of at least two teammates copying a public statue.
+
+- Can you see a real public statue in the photo?
+- Can you see at least two teammates?
+- Are they copying the pose of the statue?
+
+All three have to pass for this card. A different card might only need two out of three. A photo of a statue on someone’s phone or a printout doesn’t count.
+
+If the AI is confident, it approves or rejects the submission. If it’s unsure or unavailable, the Gamemaster gets the evidence to check. If you’re rejected you can try again, or appeal to the Gamemaster if the card allows it. Some challenges go straight to the Gamemaster.
+
+The reward can also depend on what’s in the photo. A transport challenge could pay $40 for a tram, $60 for a train or $100 for a ferry.
+
+Only your team and the Gamemaster normally see your evidence. A card such as *Scrying* can send approved evidence to the team that played it or, if the card says so, to all Hunters.
+
+## Challenges with several parts
+
+Some challenges have a checklist. You might have to visit the places in order, or you might be able to do them in whichever order suits you.
+
+### City Triangle
+
+Take a photo of a teammate under the clocks at Flinders Street Station.\
+Take a photo of a teammate at the State Library.\
+Film a teammate walking across a pedestrian bridge over the river for 3 to 10 seconds.
+
+**Reward** — $120 once all three are approved, in any order.
+
+If the video gets rejected, you only need to redo the video. Some cards pay a smaller reward at each stop. If this is your mandatory challenge, you need all three approved before you can claim The Box.
+
+## Challenge ideas
+
+### Tourist
+
+Take a photo of a statue or a monument.\
+Take a photo of a pelican.\
+Take a photo of a public barbecue.\
+Take a photo of a stuffed koala.\
+Take a photo of a tourist information centre.\
+Take a photo of a public gym.\
+Take a photo of graffiti.\
+Take a video of the traffic light beeping sound.\
+Take a video of a busker.\
+Take a photo of your teammate wearing a ridiculous hat from a store.\
+Take a photo of a clock showing the current time.\
+Take a photo of a postbox.\
+Take a photo of a fire hydrant.\
+Take a photo of a bus stop.\
+Take a photo of a bike rack.\
+Take a photo of a playground.\
+Take a photo of a memorial.\
+Take a photo of a map.
+
+### Bridge Troll
+
+Take a photo of dihydrogen monoxide at a restaurant.
+
+### Get to work
+
+Film your teammate using a public gym.\
+Film your teammate standing on one leg next to a body of water.\
+Film your teammate landing a bottle flip.\
+Take a photo of a recognisable shadow puppet.\
+Film your teammate throwing a paper plane X steps.
+
+### Do I know you?
+
+Film your teammate playing a team sport with strangers (e.g. volleyball).\
+Take a selfie with a mall Santa.\
+Film your teammate winning a game of rock-paper-scissors with a stranger.\
+Film your teammate receiving a high-five from a random passerby.\
+Take a selfie with a stranger.\
+Take a selfie with at least 10 strangers in the background.\
+Take a photo of your teammate petting a stranger's dog.\
+Take a video of your teammate tipping a busker.
+
+### New Me
+
+Take a photo of your teammate trying on new clothes.
+
+### Treasure Hunt
+
+Take a photo of a menu with (insert specific menu item here) on it.\
+Take a photo of a shop that sells (insert specific non-food item here).\
+Take a photo of a book with (something) on the cover.\
+Take a photo of a number plate with (letter/number combination) on it.\
+Take a photo of (insert dog breeds here).\
+Take a photo of (insert sport here) merch.\
+Take a photo of a street address featuring (insert number here).
+
+### Scavenger Find
+
+Take a photo of a teammate with the item on your card. It could be a red postbox, a yellow umbrella, a bird in a piece of street art or a plaque on a wooden bench.
+
+**Reward** — $40 and a random curse with a rarity between 20 and 80. No chance of it backfiring.
+
+### Convince a Stranger
+
+Get a stranger to write a creative compliment about your team on a piece of paper. Take a photo of it.
+
+**Reward** — $70 if the Gamemaster approves it.
+
+# Curses
+
+## Buying a curse
+
+You decide how much cash to put into the Curse Shop, starting at the minimum price. You get a mystery curse. You don’t know which one until you’ve paid.
+
+Curses have a rarity from 1 to 100. The more you spend, the more likely you are to draw a rarer, usually nastier curse. You can still get a common one. The number of copies of each curse left in the deck also affects your chances.
+
+The catch is that the more you spend, the more likely it is to **backfire**. The shop shows you the likely rarity and the chance of a backfire before you buy.
+
+For example, with a $50 minimum you might have an 8% chance of a backfire at $50 and about a 47% chance at $150.
+
+If it backfires you keep the curse you bought and immediately get hit with another curse that can affect your team. You could be a Hunter, draw *Fragile Box* to use on the Hunted and get hit with *Lethargy* yourself.
+
+A risk-free curse from a challenge skips the backfire roll altogether.
+
+## Playing a curse
+
+Pick a curse from your inventory and a team it can be played on. The headings below tell you who can be cursed. Mixed curses can be played on either Hunters or the Hunted.
+
+The cursed team can see what they have to do, how long they have and what happens if they fail. They don’t get to see who did it. The team that played the curse and the Gamemaster know the full details.
+
+Everyone else can see that the team is cursed. When picking a target you can check which channels are busy without seeing the name of the curse. When it ends, whether it ran out, was broken or was cancelled, the game log reveals the curse and who played it.
+
+## Curse channels
+
+Imagine four teams all have *Don’t Move*. Without a limit they could take turns keeping the Hunted in the same spot all afternoon.
+
+Curses are grouped into channels such as **Box Movement**, **Photo & Task** and **Disruption**. Each channel has a limit on how many curses can affect the same team at once and a cooldown when a curse ends.
+
+Say Box Movement allows one curse at a time and has a 3 minute cooldown.
+
+- **Ready** — You can play *Fragile Box* on the Hunted.
+- **Active** — Someone has already played a movement curse. You can see how long is left. You could still play *Paparazzi* if Photo & Task is free.
+- **Cooling down** — The movement curse has finished. Everyone has to wait another 3 minutes before playing a movement curse on that team.
+
+By default only the Hunted get this protection. Several teams can curse the same Hunter at once. The Gamemaster can protect everyone, protect just the Hunted or turn the limit off for a channel. They can also combine channels from different card packs so the same limit covers both.
+
+When The Box changes hands, any Box Movement curse and its cooldown are cleared. The new Hunted don’t inherit the old team’s movement restrictions.
+
+## Hunted
+
+The Box gives you a warning countdown before a timed movement restriction kicks in. When the buzzer sounds the sensors start checking. If The Box loses reception it keeps checking, records when you broke the rule and stops when the timer runs out. It reports back when it reconnects.
+
+### Fragile Box
+
+**Effect** — Keep The Box below X acceleration for X time. A sharp bump can set it off.
+
+**Example** — You have 15 seconds to settle The Box, then 5 minutes to carry it carefully. A sharp bump costs your team 2 minutes of time.
+
+### Don’t Move
+
+**Effect** — Put The Box on the ground before the countdown finishes. Leave it there for X time. Once armed, The Box detects if it’s moved.
+
+### 40 Minute Mile
+
+**Effect** — Stay below X speed for X time. The Box averages your GPS speed over the last X seconds so one bad GPS reading is less likely to cost you time.
+
+### Stranded
+
+**Effect** — You can’t cross a road for X time. This one works on the honour system or can be checked by the Gamemaster.
+
+## Hunter
+
+### Lethargy
+
+**Effect** — You can’t use power-ups for X time.
+
+## Mixed
+
+For a timed task, get your proof approved before the countdown runs out or take the penalty on the card. A penalty can cost cash, time or both.
+
+### Not It
+
+**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it.
+
+### Paparazzi
+
+**Effect** — Take a photo of another Hunter within X time.
+
+### Floor is Lava
+
+**Effect** — Take a photo of your team standing off the ground within X time.
+
+### Blocked Hand Slot
+
+**Effect** — This card replaces a random challenge in the other team’s hand. It takes up that space until they pay to get rid of it.
+
+**Example** — Pay $50 to remove it.
+
+# Power-Ups
+
+Buy power-ups with your team’s cash. Some give you an answer straight away, some last for X time and some give you a limited number of uses. The headings below tell you who can use them.
+
+Power-ups never run out. Any number of teams can buy the same one.
+
+## Hunter
+
+When you need a direction or distance, the website uses your phone’s GPS. The answer goes to your team. The **signature** is the location The Box reports to Hunters. Usually that’s where it really is. *Decoy* and *Projection* can fool power-ups that use the signature.
+
+### Dowsing
+
+**Effect** — For X time you can see which direction The Box is in from where you’re standing. You get a bearing but no distance.
+
+### Echo
+
+**Effect** — The map is divided into X sectors. Find out which sector The Box is in.
+
+### Scrying
+
+**Effect** — The Hunted have to take a live photo of their surroundings. The card might ask for a nearby man-made object. Once approved, the photo is sent to your team. See if you can work out where it was taken.
+
+**Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to get a photo approved or lose 2 minutes of time.
+
+### Farsighted
+
+**Effect** — Find out whether The Box is within X metres of you. This is the larger of the two search areas.
+
+### Nearsighted
+
+**Effect** — Find out whether The Box is within a smaller radius of you. Handy when you think you’ve found the right block.
+
+### Thermometer
+
+**Effect** — Press once to get a starting reading. Move somewhere else and press again to find out if you’re hotter or colder. Hotter means you’re closer to the signature than you were on the last reading. The Hunted might have moved as well.
+
+**Example** — You get 5 presses, with 2 minutes between presses. Any unused presses expire 30 minutes after the first one.
+
+### Take-Out
+
+**Effect** — Find out the name of the nearest restaurant to The Box.
+
+## Hunted
+
+### Decoy
+
+**Effect** — Pick a direction and how far you want the false signature to travel. It heads off at walking speed for X time. You could send it down the street while you stay put.
+
+### Projection
+
+**Effect** — Pick a direction and distance. Your signature stays that far away from you in that direction as you move.
+
+**Example** — Pay $80 to project your signature anywhere from 100 metres to 1 kilometre away for 10 minutes. If you pick 300 metres east and walk north, the signature also walks north, 300 metres east of you.
+
+### Radar
+
+**Effect** — All Hunters get a message on the website and an SMS telling them to open the website and share their phone’s GPS location. They have X time to respond. You get a snapshot of where the Hunters are. Anyone who fails to report in time gets the penalty on the card.
+
+## Mixed
+
+### Change of Plans
+
+**Effect** — Swap hands with another team.
+
+# Running the Game
+
+## Pausing
+
+The Gamemaster can pause the game. Nobody earns time while it’s paused. Curses, power-ups, immunity, deadlines and cooldowns all stop counting down. You can still look at your cards, the map and the scores, but you can’t make a claim or play a card.
+
+When the game resumes the same team carries on holding The Box unless the Gamemaster has reassigned it.
+
+If The Box has no reception when the game is paused, it can’t hear the pause and keeps running its curse. When it reconnects, anything it recorded during the pause doesn’t count and the curse gets back the time it ran while paused. If the curse had already finished, The Box gives you the warning countdown again before it starts checking.
+
+## Deadlines and messages
+
+When a curse or power-up gives your team a deadline, the countdown doesn’t start until you’ve had a chance to see it. That’s as soon as the text gets through or someone on your team has the website open and it shows the prompt, whichever comes first. If you’re out of reception you won’t be penalised for a message you couldn’t get.
+
+Each team gets its own countdown. If the Hunted play *Radar* and one Hunter team’s text is delayed, that team’s time starts later.
+
+## The Gamemaster
+
+The Gamemaster can check evidence, settle disputes, reassign The Box, refund cash and correct a team’s time or cash balance. Corrections go in the game log with a reason.
+
+## Spectators
+
+Spectators can use a separate game code to follow the teams, scores, live GPS position of The Box and whether the pin is out. They can’t play cards or claim The Box. Keep the spectator link away from the Hunters as it gives away the location.
+
+## Finishing
+
+When the Gamemaster ends the game, scoring stops and any active effects end. You can see everyone’s final time and cash and go through the game log to find out who held The Box, when it changed hands and who kept cursing you.
+
+# Things to Work Out in the Test Game
+
+- When Blue take The Box off Red, should Red have to do a mandatory challenge as well as Green?
+- What happens if a team has no challenges left when they need to pick one? Do they draw one automatically?
+- What happens if every challenge is in someone’s hand and there’s nothing left to draw?- If The Box changes hands again while you’re still doing a mandatory challenge, do you keep it, replace it or have to do both?
+- How long should immunity and a photo tag last? Can you walk over and claim The Box before the freeze wears off?
+- How much starting cash do teams need? Which rewards, prices and cooldowns leave everyone wanting to do another challenge?
+- How sensitive should The Box be? Try carrying it normally, putting it down and walking with it in a backpack.
