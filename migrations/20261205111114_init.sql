@@ -14,8 +14,27 @@ CREATE TABLE game_sessions (
     photo_tag_freeze_secs INTEGER DEFAULT NULL
         CHECK (photo_tag_freeze_secs IS NULL OR photo_tag_freeze_secs > 0),
     starting_cash INTEGER NOT NULL DEFAULT 0 CHECK (starting_cash >= 0),
-    created_at INTEGER NOT NULL DEFAULT (unixepoch())  
+    -- Hand limits. Cards and rewards may push a hand past its limit; the team then
+    -- can't draw (or buy, for curses) that type until it is back below the limit.
+    challenge_hand_limit INTEGER NOT NULL DEFAULT 5 CHECK (challenge_hand_limit > 0),
+    curse_hand_limit INTEGER NOT NULL DEFAULT 3 CHECK (curse_hand_limit > 0),
+    -- NULL = no power-up limit.
+    powerup_hand_limit INTEGER CHECK (powerup_hand_limit IS NULL OR powerup_hand_limit > 0),
+    -- IANA zone for the game's clock ({{current_time}}). NULL = Config.toml `time_zone`.
+    time_zone TEXT,
+    -- Set when the game goes live, so a reactivated game doesn't show telemetry
+    -- from a game that ran in between.
+    spectator_live_since INTEGER,
+    created_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
+
+CREATE TRIGGER open_spectator_window
+AFTER UPDATE OF is_active, status ON game_sessions
+WHEN NEW.is_active = 1 AND NEW.status IN ('running', 'paused')
+ AND (OLD.is_active = 0 OR OLD.status = 'setup')
+BEGIN
+    UPDATE game_sessions SET spectator_live_since = unixepoch() WHERE id = NEW.id;
+END;
 
 
 CREATE UNIQUE INDEX idx_only_one_active_game
@@ -140,6 +159,9 @@ CREATE TABLE timed_effects (
     target_team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE,
     source_team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
     params_json TEXT NOT NULL DEFAULT '{}',
+    -- Optional; these follow curse identity visibility.
+    instructions TEXT,
+    consequence TEXT,
     duration_secs INTEGER NOT NULL CHECK (duration_secs > 0),
     remaining_secs INTEGER NOT NULL CHECK (remaining_secs >= 0),
     started_at INTEGER,
@@ -181,6 +203,8 @@ CREATE TABLE game_curse_channels (
     applies_to TEXT NOT NULL CHECK (applies_to IN ('hunted', 'all', 'none')),
     max_active INTEGER NOT NULL CHECK (max_active >= 0),
     cooldown_secs INTEGER NOT NULL CHECK (cooldown_secs >= 0),
+    -- End the channel's curses (and reset its cooldown) when The Box changes hands.
+    clears_on_handoff BOOLEAN NOT NULL DEFAULT 0,
     UNIQUE (game_id, channel_key)
 );
 
@@ -202,12 +226,14 @@ CREATE TABLE game_cards (
     kind TEXT NOT NULL CHECK (kind IN ('challenge', 'curse', 'powerup')),
     category TEXT NOT NULL,
     channel_key TEXT,
-    rarity INTEGER NOT NULL CHECK (rarity BETWEEN 1 AND 100),
+    -- Only curses have a rarity.
+    rarity INTEGER CHECK (rarity IS NULL OR rarity BETWEEN 1 AND 100),
     can_backfire BOOLEAN NOT NULL DEFAULT 1,
     copies INTEGER NOT NULL DEFAULT 1 CHECK (copies >= 1),
     template_key TEXT NOT NULL,
     definition_json TEXT NOT NULL,
-    UNIQUE (game_id, pack_id, card_key)
+    UNIQUE (game_id, pack_id, card_key),
+    CHECK (kind <> 'curse' OR rarity IS NOT NULL)
 );
 
 CREATE INDEX idx_game_cards_game_kind ON game_cards(game_id, kind);
