@@ -8,6 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID};
+
 pub const PACK_SCHEMA_VERSION: u32 = 1;
 
 /// Top-level `pack.toml` file.
@@ -310,6 +312,12 @@ pub struct CardDef {
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<String>,
+    /// Template text regions not drawn on this card's face, because the art
+    /// already has that text or symbol baked in. Use `"channel"` to hide the
+    /// floating curse-channel chip. The text is still used for alt text,
+    /// lists, screen readers and AI context.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hide_regions: Vec<String>,
     #[serde(default = "default_rarity")]
     pub rarity: u8,
     #[serde(default = "default_true")]
@@ -427,37 +435,43 @@ pub enum GpsRuleSpec {
     },
 }
 
-/// Discrete Yes/No verification question evaluated by the Decision Model against
-/// the same uploaded media/context. Breaking a compound rubric into atomic checks
-/// improves confidence calibration and produces a clear per-question breakdown in
-/// the Gamemaster review queue.
+/// One yes/no question the Decision Model answers about the evidence (a Decisions
+/// API `noul` question). Questions are answered independently and never see the
+/// card or each other, so each must be complete on its own. See `crate::decision`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VerifyCheckSpec {
-    /// Short stable key (`[a-z0-9_-]`, e.g. `"public-statue"`).
+    /// Short stable key (`[a-z0-9_-]`, e.g. `"public-statue"`); also the API question key.
     pub id: String,
-    /// Atomic Yes/No prompt (supports `{{var}}` and `{{current_time}}` interpolation).
+    /// The full yes/no question (supports `{{var}}` and `{{current_time}}`).
     pub question: String,
-    /// When `true` (default), this check must pass for automatic approval.
+    /// What counts as yes (API `true_description`); set together with `no_means`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yes_means: Option<String>,
+    /// What counts as no (API `false_description`); set together with `yes_means`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_means: Option<String>,
+    /// When `true` (default), this check must pass regardless of `min_checks_pass`.
     #[serde(default = "default_true")]
     pub required: bool,
-    /// Optional per-check confidence override for auto-approve (`0.0..=1.0`).
+    /// How sure of yes the model must be to pass (`0.5 < x <= 1.0`); inherits the card's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approve_threshold: Option<f32>,
-    /// Optional per-check confidence override for auto-reject (`0.0..=1.0`).
+    pub pass_confidence: Option<f32>,
+    /// How sure of no the model must be to fail (`0.5 < x <= 1.0`); inherits the card's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reject_threshold: Option<f32>,
+    pub fail_confidence: Option<f32>,
 }
 
 /// A single selectable branch for a Decision Model choice prompt (`[cards.verify.choice]`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VerifyChoiceOption {
-    /// Short stable key (`[a-z0-9_-]`, e.g. `"gold"`, `"silver"`, `"reject"`).
+    /// Short stable key (`[a-z0-9_-]`, e.g. `"ferry"`); also the API option key.
     pub id: String,
     /// Human-friendly label shown in the GM review queue and player verdict.
     pub label: String,
-    /// Clear description sent to the Decision Model explaining when to choose this option.
+    /// When to choose this option (sent to the Decision Model as the option's criteria).
     pub criteria: String,
     /// When `true`, choosing this option rejects the submission (retry / appeal).
+    /// Use one as a catch-all, since a choice always picks some option.
     #[serde(default)]
     pub reject: bool,
     /// Rewards or actions executed when this option is selected (e.g. `add_cash`, `grant_curse_card`).
@@ -465,17 +479,17 @@ pub struct VerifyChoiceOption {
     pub on_choose: Vec<CardActionSpec>,
 }
 
-/// Optional multi-option classification prompt evaluated by the Decision Model
-/// (e.g. Bronze/Silver/Gold tiers or distinct reward branches on the same upload).
+/// Optional multi-option question (a Decisions API `choice` question), e.g. reward
+/// tiers by transport type. Applied only after the checks approve the submission.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VerifyChoiceSpec {
-    /// Question telling the Decision Model what to classify on the submitted evidence.
+    /// The full question telling the Decision Model what to choose between.
     pub prompt: String,
     /// Mutually exclusive options the Decision Model (or GM) selects between (minimum 2).
     pub options: Vec<VerifyChoiceOption>,
-    /// Optional confidence threshold override for auto-selecting an option (`0.0..=1.0`).
+    /// Probability the chosen option must reach to apply automatically (`0 < x <= 1.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub confidence_threshold: Option<f32>,
+    pub min_confidence: Option<f32>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -496,30 +510,59 @@ pub struct VerifySpec {
     pub gps_rule: Option<GpsRuleSpec>,
     #[serde(default)]
     pub reviewer: ReviewerMode,
-    /// Optional standalone rubric or shared context/preamble sent alongside `checks`/`choice`.
+    /// Optional trusted text sent with the evidence to every AI question (e.g. the city).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ai_rubric: Option<String>,
-    /// Optional breakdown of discrete Yes/No questions evaluated against the same upload.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub checks: Vec<VerifyCheckSpec>,
-    /// Optional minimum number of checks that must pass (when using optional/non-required checks).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub min_checks_pass: Option<u16>,
-    /// Optional multi-option choice prompt (e.g. tiered rewards or categorical outcomes).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub choice: Option<VerifyChoiceSpec>,
+    pub context: Option<String>,
+    /// Adds the built-in live-capture check for photo and video evidence.
     #[serde(default = "default_true")]
     pub anti_spoof: bool,
+    /// Default pass limit for this card's checks (see [`VerifyCheckSpec::pass_confidence`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub approve_threshold: Option<f32>,
+    pub pass_confidence: Option<f32>,
+    /// Default fail limit for this card's checks (see [`VerifyCheckSpec::fail_confidence`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reject_threshold: Option<f32>,
+    pub fail_confidence: Option<f32>,
+    /// How many of the card's checks must pass (default: all of them).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_checks_pass: Option<u16>,
+    /// Yes/no questions the Decision Model answers about the evidence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<VerifyCheckSpec>,
+    /// Optional multi-option question (e.g. tiered rewards), applied after checks pass.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<VerifyChoiceSpec>,
     #[serde(default = "default_true")]
     pub allow_appeal: bool,
     #[serde(default)]
     pub share_evidence_with: EvidenceShareMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gm_notes: Option<String>,
+}
+
+impl Default for VerifySpec {
+    /// Matches the serde defaults: an AI-reviewed live photo with anti-spoof and appeals on.
+    fn default() -> Self {
+        Self {
+            capture: CaptureMode::default(),
+            camera_facing: CameraFacing::default(),
+            audio: None,
+            min_secs: None,
+            max_secs: None,
+            require_gps: false,
+            gps_rule: None,
+            reviewer: ReviewerMode::default(),
+            context: None,
+            anti_spoof: true,
+            pass_confidence: None,
+            fail_confidence: None,
+            min_checks_pass: None,
+            checks: Vec::new(),
+            choice: None,
+            allow_appeal: true,
+            share_evidence_with: EvidenceShareMode::default(),
+            gm_notes: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1009,11 +1052,27 @@ pub fn validate_pack(
                 card.id, card.rarity
             ));
         }
-        if !manifest.templates.contains_key(&card.template) {
-            report.errors.push(format!(
+        match manifest.templates.get(&card.template) {
+            None => report.errors.push(format!(
                 "Card '{}' references unknown template '{}'",
                 card.id, card.template
-            ));
+            )),
+            Some(tpl) => {
+                let mut seen = BTreeSet::new();
+                for key in &card.hide_regions {
+                    if !seen.insert(key.as_str()) {
+                        report.warnings.push(format!(
+                            "Card '{}' lists hide_regions '{}' more than once",
+                            card.id, key
+                        ));
+                    } else if key != "channel" && !tpl.regions.contains_key(key) {
+                        report.warnings.push(format!(
+                            "Card '{}' hide_regions '{}' is not a region of template '{}'",
+                            card.id, key, card.template
+                        ));
+                    }
+                }
+            }
         }
         if let Some(img) = &card.front_image {
             if !existing_assets.contains(img) {
@@ -1210,33 +1269,37 @@ fn validate_verify(
     v: &VerifySpec,
     report: &mut ValidationReport,
 ) {
-    let has_rubric = !v.ai_rubric.as_deref().map(str::trim).unwrap_or("").is_empty();
-    let has_checks = !v.checks.is_empty();
-    let has_choice = v.choice.is_some();
-    if v.reviewer == ReviewerMode::AiWithGmFallback && !has_rubric && !has_checks && !has_choice {
+    let ctx = format!("Card '{card_id}' {scope}");
+    let uses_ai = v.reviewer == ReviewerMode::AiWithGmFallback;
+    if uses_ai && v.checks.is_empty() && v.choice.is_none() {
         report.errors.push(format!(
-            "Card '{}' {scope}: reviewer = \"ai_with_gm_fallback\" requires a non-empty ai_rubric, [[verify.checks]], or [verify.choice]",
-            card_id
+            "{ctx}: reviewer = \"ai_with_gm_fallback\" requires at least one [[verify.checks]] question or a [verify.choice]"
         ));
     }
+    if !uses_ai && (!v.checks.is_empty() || v.context.is_some()) {
+        report.warnings.push(format!(
+            "{ctx}: checks and context are only used when reviewer = \"ai_with_gm_fallback\""
+        ));
+    }
+    validate_confidence(report, &ctx, "pass_confidence", v.pass_confidence);
+    validate_confidence(report, &ctx, "fail_confidence", v.fail_confidence);
+
     if let Some(choice) = &v.choice {
         if choice.prompt.trim().is_empty() {
-            report.errors.push(format!(
-                "Card '{}' {scope}: [verify.choice] requires a non-empty prompt",
-                card_id
-            ));
+            report.errors.push(format!("{ctx}: [verify.choice] requires a non-empty prompt"));
         }
         if choice.options.len() < 2 {
-            report.errors.push(format!(
-                "Card '{}' {scope}: [verify.choice] requires at least 2 options",
-                card_id
-            ));
+            report.errors.push(format!("{ctx}: [verify.choice] requires at least 2 options"));
         }
-        if let Some(t) = choice.confidence_threshold {
-            if !(0.0..=1.0).contains(&t) {
+        if let Some(t) = choice.min_confidence {
+            if !t.is_finite() || t <= 0.0 || t > 1.0 {
                 report.errors.push(format!(
-                    "Card '{}' {scope}: choice confidence_threshold ({t}) must be in 0.0..=1.0",
-                    card_id
+                    "{ctx}: choice min_confidence ({t}) must be above 0 and at most 1.0"
+                ));
+            } else if !choice.options.is_empty() && t <= 1.0 / choice.options.len() as f32 {
+                report.warnings.push(format!(
+                    "{ctx}: choice min_confidence ({t}) is met by every answer with {} options",
+                    choice.options.len()
                 ));
             }
         }
@@ -1244,67 +1307,56 @@ fn validate_verify(
         for opt in &choice.options {
             if !is_valid_pack_id(&opt.id) {
                 report.errors.push(format!(
-                    "Card '{}' {scope}: choice option id '{}' must match lowercase [a-z0-9_-]",
-                    card_id, opt.id
+                    "{ctx}: choice option id '{}' must match lowercase [a-z0-9_-]",
+                    opt.id
                 ));
             } else if !seen_opts.insert(opt.id.clone()) {
-                report.errors.push(format!(
-                    "Card '{}' {scope}: duplicate choice option id '{}'",
-                    card_id, opt.id
-                ));
+                report.errors.push(format!("{ctx}: duplicate choice option id '{}'", opt.id));
             }
             if opt.label.trim().is_empty() || opt.criteria.trim().is_empty() {
                 report.errors.push(format!(
-                    "Card '{}' {scope}: choice option '{}' must have non-empty label and criteria",
-                    card_id, opt.id
+                    "{ctx}: choice option '{}' must have non-empty label and criteria",
+                    opt.id
                 ));
             }
         }
     }
+
     let mut seen_checks = BTreeSet::new();
     for chk in &v.checks {
+        let check_ctx = format!("{ctx}: check '{}'", chk.id);
         if !is_valid_pack_id(&chk.id) {
-            report.errors.push(format!(
-                "Card '{}' {scope}: check id '{}' must match lowercase [a-z0-9_-]",
-                card_id, chk.id
-            ));
+            report.errors.push(format!("{check_ctx} id must match lowercase [a-z0-9_-]"));
+        } else if chk.id == LIVE_CAPTURE_CHECK_ID || chk.id == CHOICE_QUESTION_KEY {
+            report.errors.push(format!("{check_ctx} id is reserved"));
         } else if !seen_checks.insert(chk.id.clone()) {
-            report.errors.push(format!(
-                "Card '{}' {scope}: duplicate check id '{}'",
-                card_id, chk.id
-            ));
+            report.errors.push(format!("{ctx}: duplicate check id '{}'", chk.id));
         }
         if chk.question.trim().is_empty() {
+            report.errors.push(format!("{check_ctx} must have a non-empty question"));
+        }
+        let filled = |s: &Option<String>| s.as_deref().is_some_and(|s| !s.trim().is_empty());
+        if filled(&chk.yes_means) != filled(&chk.no_means) {
             report.errors.push(format!(
-                "Card '{}' {scope}: check '{}' must have a non-empty question",
-                card_id, chk.id
+                "{check_ctx} must set both yes_means and no_means, or neither"
             ));
         }
-        if let Some(t) = chk.approve_threshold {
-            if !(0.0..=1.0).contains(&t) {
-                report.errors.push(format!(
-                    "Card '{}' {scope}: check '{}' approve_threshold ({t}) must be in 0.0..=1.0",
-                    card_id, chk.id
-                ));
-            }
-        }
-        if let Some(t) = chk.reject_threshold {
-            if !(0.0..=1.0).contains(&t) {
-                report.errors.push(format!(
-                    "Card '{}' {scope}: check '{}' reject_threshold ({t}) must be in 0.0..=1.0",
-                    card_id, chk.id
-                ));
-            }
-        }
+        validate_confidence(report, &check_ctx, "pass_confidence", chk.pass_confidence);
+        validate_confidence(report, &check_ctx, "fail_confidence", chk.fail_confidence);
     }
-    if let Some(min_pass) = v.min_checks_pass {
-        if min_pass == 0 || (min_pass as usize) > v.checks.len() {
+    match v.min_checks_pass {
+        Some(min_pass) if min_pass == 0 || usize::from(min_pass) > v.checks.len() => {
             report.errors.push(format!(
-                "Card '{}' {scope}: min_checks_pass ({min_pass}) must be between 1 and checks.len() ({})",
-                card_id,
+                "{ctx}: min_checks_pass ({min_pass}) must be between 1 and the number of checks ({})",
                 v.checks.len()
             ));
         }
+        None if v.checks.iter().any(|c| !c.required) => {
+            report.warnings.push(format!(
+                "{ctx}: optional checks still all have to pass until min_checks_pass is set"
+            ));
+        }
+        _ => {}
     }
     if let Some(gps) = &v.gps_rule {
         match gps {
@@ -1358,21 +1410,20 @@ fn validate_verify(
             ));
         }
     }
-    if let Some(t) = v.approve_threshold {
-        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-            report.errors.push(format!(
-                "Card '{}' {scope}: approve_threshold ({t}) must be in 0.0..=1.0",
-                card_id
-            ));
-        }
-    }
-    if let Some(t) = v.reject_threshold {
-        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
-            report.errors.push(format!(
-                "Card '{}' {scope}: reject_threshold ({t}) must be in 0.0..=1.0",
-                card_id
-            ));
-        }
+}
+
+/// Check limits are confidences in one direction, so anything at or below 0.5 would
+/// let a coin-flip answer decide.
+fn validate_confidence(report: &mut ValidationReport, ctx: &str, field: &str, value: Option<f32>) {
+    let Some(t) = value else { return };
+    if !t.is_finite() || t <= 0.5 || t > 1.0 {
+        report.errors.push(format!(
+            "{ctx}: {field} ({t}) must be above 0.5 and at most 1.0"
+        ));
+    } else if t > 0.99 {
+        report.warnings.push(format!(
+            "{ctx}: {field} ({t}) is above 0.99, which only gemini-decision-2 can reach"
+        ));
     }
 }
 

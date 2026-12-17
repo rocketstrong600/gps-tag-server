@@ -319,22 +319,34 @@ pub fn CardView(
     let front_url = resolve_asset_url(&pack_id, front_asset, asset_base_url.as_deref());
     let back_url = resolve_asset_url(&pack_id, back_asset, asset_base_url.as_deref());
 
+    let is_hidden = |key: &str| card.hide_regions.iter().any(|k| k == key);
     let has_explicit_channel_region = template.regions.contains_key("channel");
-    let floating_channel = if has_explicit_channel_region {
+    let floating_channel = if has_explicit_channel_region || is_hidden("channel") {
         None
     } else {
         channel.clone()
     };
 
-    let rendered_regions: Vec<(String, String, String)> = template
+    // Regions in `hide_regions` are baked into the art: not drawn (except as a
+    // Studio guide), but their text is kept for screen readers.
+    let mut baked_text: Vec<String> = Vec::new();
+    let rendered_regions: Vec<(String, String, String, bool)> = template
         .regions
         .iter()
-        .map(|(key, reg)| {
+        .filter_map(|(key, reg)| {
             let text = region_text_for_card(key, &card, channel.as_ref(), &resolved_vars);
+            let hidden = is_hidden(key);
+            if hidden && !text.trim().is_empty() {
+                baked_text.push(text.clone());
+            }
+            if hidden && !show_region_guides {
+                return None;
+            }
             let style = build_region_style(&pack_id, reg, &text, aspect_w_over_h, &fonts);
-            (key.clone(), style, text)
+            Some((key.clone(), style, text, hidden))
         })
         .collect();
+    let baked_text = (!baked_text.is_empty()).then(|| baked_text.join(". "));
 
     let can_flip = interactive_flip && show_back.is_none();
     let flip_label = format!("Flip {}", card.title);
@@ -368,9 +380,14 @@ pub fn CardView(
 
                     {rendered_regions
                         .into_iter()
-                        .map(|(reg_key, style, text)| {
+                        .map(|(reg_key, style, text, hidden)| {
                             let rk_sel = reg_key.clone();
-                            let rk_label = reg_key;
+                            let rk_label = if hidden {
+                                format!("{reg_key} (hidden)")
+                            } else {
+                                reg_key
+                            };
+                            let text = (!hidden).then_some(text);
                             view! {
                                 <div
                                     style=style
@@ -403,6 +420,8 @@ pub fn CardView(
                             }
                         })
                         .collect_view()}
+
+                    {baked_text.map(|t| view! { <span class="sr-only">{t}</span> })}
 
                     // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
                     {floating_channel.map(|ch| {

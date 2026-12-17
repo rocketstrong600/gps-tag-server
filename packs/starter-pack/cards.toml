@@ -24,13 +24,30 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if the live photo clearly shows at least two real people mimicking the pose of an outdoor public statue."
 anti_spoof = true
-approve_threshold = 0.85
-reject_threshold = 0.85
+pass_confidence = 0.85
+fail_confidence = 0.85
 allow_appeal = true
 share_evidence_with = "none"
 gm_notes = "Be lenient on exact pose as long as it's clearly a real public statue."
+
+[[cards.verify.checks]]
+id = "public-statue"
+question = "Is a real public statue clearly visible in the photo?"
+yes_means = "A physical statue or monument standing in a public place."
+no_means = "No statue, or a statue shown on a screen, poster or printout."
+required = true
+
+[[cards.verify.checks]]
+id = "two-people"
+question = "Are at least two people clearly visible in the photo?"
+required = true
+
+[[cards.verify.checks]]
+id = "copying-pose"
+question = "Are the people in the photo copying the pose of the statue?"
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "treasure-city-triangle"
@@ -62,10 +79,24 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if a teammate is visible next to a public outdoor clock showing roughly {{current_time}}."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "public-clock"
+question = "Is a public outdoor clock clearly visible in the photo?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "clock-time"
+question = "Does the clock show a time within 5 minutes of {{current_time}}?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "person"
+question = "Is at least one person standing next to the clock?"
+required = true
 
 [[cards.checkpoints]]
 id = "library-entrance"
@@ -76,10 +107,19 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if a teammate is visible outside a public library entrance with signage readable."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "library-sign"
+question = "Is the entrance of a public library visible, with a readable library sign?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "person"
+question = "Is at least one person standing outside the library entrance?"
+required = true
 
 [[cards.checkpoints]]
 id = "footbridge"
@@ -93,10 +133,14 @@ min_secs = 3
 max_secs = 10
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if a teammate is visibly walking across a pedestrian footbridge."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "crossing-footbridge"
+question = "Does the video show a person walking across a pedestrian footbridge?"
+required = true
 
 [[cards]]
 id = "treasure-hunt-item"
@@ -125,10 +169,19 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if the live photo shows a real {{item}} outdoors with a teammate visible."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "item"
+question = "Is a real {{item}} clearly visible in the photo?"
+required = true
+
+[[cards.verify.checks]]
+id = "person"
+question = "Is at least one person visible next to the {{item}}?"
+required = true
 
 [[cards.on_complete]]
 type = "add_cash"
@@ -232,10 +285,16 @@ capture = "photo"
 camera_facing = "environment"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if the live photo clearly shows the surrounding area where the photographer is standing."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "caster"
+
+[[cards.verify.checks]]
+id = "surroundings"
+question = "Does the photo clearly show the surroundings where the photographer is standing?"
+yes_means = "Buildings, streets, landmarks or other features that show the location."
+no_means = "The view is blocked, black, blurred, or pointed at the ground, sky or a person."
+required = true
 
 [cards.targeting]
 target = "hunted"
@@ -318,14 +377,13 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-ai_rubric = "Approve if the live photo clearly completes the challenge."
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Does the photo contain a dog"
+question = "Does the photo contain a dog?"
 required = true
 
 [cards.targeting]

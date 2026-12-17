@@ -1,5 +1,6 @@
 pub mod api;
 pub mod card_view;
+pub mod decision;
 pub mod schema;
 #[cfg(feature = "ssr")]
 pub mod storage;

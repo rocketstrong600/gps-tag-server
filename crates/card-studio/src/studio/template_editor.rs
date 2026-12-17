@@ -54,6 +54,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
         title: "Sample Card Title".to_string(),
         body: "This preview text scales live with your % region bounds, font family, and cqh font-size hints.".to_string(),
         badge: Some("$75".to_string()),
+        hide_regions: Vec::new(),
         rarity: 50,
         can_backfire: true,
         copies: 1,
@@ -114,6 +115,13 @@ pub fn PackTemplateEditor(
     let new_tpl_key = RwSignal::new(String::new());
     let new_reg_key = RwSignal::new(String::new());
     let key_err = RwSignal::new(Option::<String>::None);
+    let region_exists = Memo::new(move |_| {
+        let tk = selected_tpl.get();
+        let rk = selected_region.get()?;
+        Some(manifest_sig.with(|m| m.templates.get(&tk).is_some_and(|t| t.regions.contains_key(&rk))))
+    });
+    let font_keys_memo =
+        Memo::new(move |_| manifest_sig.with(|m| m.fonts.keys().cloned().collect::<Vec<_>>()));
     let img_assets_new = image_assets.clone();
     let img_assets_front = image_assets.clone();
     let img_assets_back = image_assets;
@@ -415,22 +423,28 @@ pub fn PackTemplateEditor(
                                 }
                                 .into_any();
                             };
-                            let Some(reg) = manifest_sig
-                                .get()
-                                .templates
-                                .get(&tk)
-                                .and_then(|t| t.regions.get(&rk))
-                                .cloned()
-                            else {
+                            // Re-render only when the selected region appears/disappears or the
+                            // font list changes, never on field edits: a rebuild rewrites every
+                            // input's value and moves the caret to the end mid-typing.
+                            region_exists.with(|_| ());
+                            let Some(reg) = manifest_sig.with_untracked(|m| {
+                                m.templates.get(&tk).and_then(|t| t.regions.get(&rk)).cloned()
+                            }) else {
                                 return ().into_any();
                             };
 
-                            let font_keys: Vec<String> = manifest_sig
-                                .get()
-                                .fonts
-                                .keys()
-                                .cloned()
-                                .collect();
+                            let font_keys: Vec<String> = font_keys_memo.get();
+                            let tk_color = tk.clone();
+                            let rk_color = rk.clone();
+                            let live_color = Signal::derive(move || {
+                                manifest_sig.with(|m| {
+                                    m.templates
+                                        .get(&tk_color)
+                                        .and_then(|t| t.regions.get(&rk_color))
+                                        .map(|r| r.color.clone())
+                                        .unwrap_or_default()
+                                })
+                            });
 
                             let update_reg = move |f: Box<dyn FnOnce(&mut TextRegionDef)>| {
                                 let tk_now = selected_tpl.get_untracked();
@@ -711,7 +725,7 @@ pub fn PackTemplateEditor(
                                     <div class="form-grid">
                                         <ColorField
                                             label="Text color"
-                                            color=Signal::stored(reg.color.clone())
+                                            color=live_color
                                             change=Callback::new(move |color| update_reg(Box::new(move |r| r.color = color)))
                                         />
                                         <label class="field-label">

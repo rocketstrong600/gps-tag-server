@@ -1147,6 +1147,19 @@ fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
     map
 }
 
+/// A required yes/no check that inherits the card's confidence limits.
+fn check(id: &str, question: &str) -> VerifyCheckSpec {
+    VerifyCheckSpec {
+        id: id.to_string(),
+        question: question.to_string(),
+        yes_means: None,
+        no_means: None,
+        required: true,
+        pass_confidence: None,
+        fail_confidence: None,
+    }
+}
+
 fn default_starter_cards() -> Vec<CardDef> {
     let mut vars = BTreeMap::new();
     vars.insert(
@@ -1174,6 +1187,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Strike a Pose".to_string(),
             body: "Find a public statue and mimic its pose with at least two teammates in frame.".to_string(),
             badge: Some("$50".to_string()),
+            hide_regions: Vec::new(),
             rarity: 25,
             can_backfire: true,
             copies: 1,
@@ -1186,46 +1200,20 @@ fn default_starter_cards() -> Vec<CardDef> {
             }),
             vars: BTreeMap::new(),
             verify: Some(VerifySpec {
-                capture: CaptureMode::Photo,
-                camera_facing: CameraFacing::Any,
-                audio: None,
-                min_secs: None,
-                max_secs: None,
-                require_gps: false,
-                gps_rule: None,
-                reviewer: ReviewerMode::AiWithGmFallback,
-                ai_rubric: Some("Outdoor public statue pose challenge.".to_string()),
                 checks: vec![
                     VerifyCheckSpec {
-                        id: "two-people".to_string(),
-                        question: "Are at least two real people clearly visible in the photo?".to_string(),
-                        required: true,
-                        approve_threshold: None,
-                        reject_threshold: None,
+                        yes_means: Some("A physical statue or monument standing in a public place.".to_string()),
+                        no_means: Some("No statue, or a statue shown on a screen, poster or printout.".to_string()),
+                        ..check("public-statue", "Is a real public statue clearly visible in the photo?")
                     },
+                    check("two-people", "Are at least two people clearly visible in the photo?"),
                     VerifyCheckSpec {
-                        id: "public-statue".to_string(),
-                        question: "Is an outdoor public statue clearly visible in frame?".to_string(),
-                        required: true,
-                        approve_threshold: None,
-                        reject_threshold: None,
-                    },
-                    VerifyCheckSpec {
-                        id: "mimic-pose".to_string(),
-                        question: "Are the people visibly attempting to mimic the statue's pose?".to_string(),
-                        required: true,
-                        approve_threshold: Some(0.75),
-                        reject_threshold: None,
+                        pass_confidence: Some(0.75),
+                        ..check("copying-pose", "Are the people in the photo copying the pose of the statue?")
                     },
                 ],
-                min_checks_pass: None,
-                choice: None,
-                anti_spoof: true,
-                approve_threshold: Some(0.85),
-                reject_threshold: Some(0.85),
-                allow_appeal: true,
-                share_evidence_with: EvidenceShareMode::None,
                 gm_notes: Some("Be lenient on exact pose as long as it's clearly a real public statue.".to_string()),
+                ..VerifySpec::default()
             }),
             checkpoints: Vec::new(),
             targeting: None,
@@ -1248,6 +1236,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "City Triangle".to_string(),
             body: "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order.".to_string(),
             badge: Some("$120".to_string()),
+            hide_regions: Vec::new(),
             rarity: 55,
             can_backfire: true,
             copies: 1,
@@ -1266,24 +1255,12 @@ fn default_starter_cards() -> Vec<CardDef> {
                     label: "Public Clock (Photo)".to_string(),
                     reward_cash: None,
                     verify: VerifySpec {
-                        capture: CaptureMode::Photo,
-                        camera_facing: CameraFacing::Any,
-                        audio: None,
-                        min_secs: None,
-                        max_secs: None,
-                        require_gps: false,
-                        gps_rule: None,
-                        reviewer: ReviewerMode::AiWithGmFallback,
-                        ai_rubric: Some("Approve if a teammate is visible next to a public outdoor clock showing roughly {{current_time}}.".to_string()),
-                        checks: Vec::new(),
-                        min_checks_pass: None,
-                        choice: None,
-                        anti_spoof: true,
-                        approve_threshold: None,
-                        reject_threshold: None,
-                        allow_appeal: true,
-                        share_evidence_with: EvidenceShareMode::None,
-                        gm_notes: None,
+                        checks: vec![
+                            check("public-clock", "Is a public outdoor clock clearly visible in the photo?"),
+                            check("clock-time", "Does the clock show a time within 5 minutes of {{current_time}}?"),
+                            check("person", "Is at least one person standing next to the clock?"),
+                        ],
+                        ..VerifySpec::default()
                     },
                 },
                 CheckpointDef {
@@ -1291,24 +1268,11 @@ fn default_starter_cards() -> Vec<CardDef> {
                     label: "Library Entrance (Photo)".to_string(),
                     reward_cash: None,
                     verify: VerifySpec {
-                        capture: CaptureMode::Photo,
-                        camera_facing: CameraFacing::Any,
-                        audio: None,
-                        min_secs: None,
-                        max_secs: None,
-                        require_gps: false,
-                        gps_rule: None,
-                        reviewer: ReviewerMode::AiWithGmFallback,
-                        ai_rubric: Some("Approve if a teammate is visible outside a public library entrance with signage readable.".to_string()),
-                        checks: Vec::new(),
-                        min_checks_pass: None,
-                        choice: None,
-                        anti_spoof: true,
-                        approve_threshold: None,
-                        reject_threshold: None,
-                        allow_appeal: true,
-                        share_evidence_with: EvidenceShareMode::None,
-                        gm_notes: None,
+                        checks: vec![
+                            check("library-sign", "Is the entrance of a public library visible, with a readable library sign?"),
+                            check("person", "Is at least one person standing outside the library entrance?"),
+                        ],
+                        ..VerifySpec::default()
                     },
                 },
                 CheckpointDef {
@@ -1317,23 +1281,14 @@ fn default_starter_cards() -> Vec<CardDef> {
                     reward_cash: None,
                     verify: VerifySpec {
                         capture: CaptureMode::Video,
-                        camera_facing: CameraFacing::Any,
                         audio: Some(true),
                         min_secs: Some(3),
                         max_secs: Some(10),
-                        require_gps: false,
-                        gps_rule: None,
-                        reviewer: ReviewerMode::AiWithGmFallback,
-                        ai_rubric: Some("Approve if a teammate is visibly walking across a pedestrian footbridge.".to_string()),
-                        checks: Vec::new(),
-                        min_checks_pass: None,
-                        choice: None,
-                        anti_spoof: true,
-                        approve_threshold: None,
-                        reject_threshold: None,
-                        allow_appeal: true,
-                        share_evidence_with: EvidenceShareMode::None,
-                        gm_notes: None,
+                        checks: vec![check(
+                            "crossing-footbridge",
+                            "Does the video show a person walking across a pedestrian footbridge?",
+                        )],
+                        ..VerifySpec::default()
                     },
                 },
             ],
@@ -1357,6 +1312,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Scavenger Find".to_string(),
             body: "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!".to_string(),
             badge: Some("Curse!".to_string()),
+            hide_regions: Vec::new(),
             rarity: 60,
             can_backfire: true,
             copies: 2,
@@ -1365,24 +1321,11 @@ fn default_starter_cards() -> Vec<CardDef> {
             economy: None,
             vars,
             verify: Some(VerifySpec {
-                capture: CaptureMode::Photo,
-                camera_facing: CameraFacing::Any,
-                audio: None,
-                min_secs: None,
-                max_secs: None,
-                require_gps: false,
-                gps_rule: None,
-                reviewer: ReviewerMode::AiWithGmFallback,
-                ai_rubric: Some("Approve if the live photo shows a real {{item}} outdoors with a teammate visible.".to_string()),
-                checks: Vec::new(),
-                min_checks_pass: None,
-                choice: None,
-                anti_spoof: true,
-                approve_threshold: None,
-                reject_threshold: None,
-                allow_appeal: true,
-                share_evidence_with: EvidenceShareMode::None,
-                gm_notes: None,
+                checks: vec![
+                    check("item", "Is a real {{item}} clearly visible in the photo?"),
+                    check("person", "Is at least one person visible next to the {{item}}?"),
+                ],
+                ..VerifySpec::default()
             }),
             checkpoints: Vec::new(),
             targeting: None,
@@ -1416,6 +1359,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Convince a Stranger".to_string(),
             body: "Get a stranger to write a creative compliment about your team on paper and snap a photo.".to_string(),
             badge: Some("$70".to_string()),
+            hide_regions: Vec::new(),
             rarity: 40,
             can_backfire: true,
             copies: 1,
@@ -1428,24 +1372,11 @@ fn default_starter_cards() -> Vec<CardDef> {
             }),
             vars: BTreeMap::new(),
             verify: Some(VerifySpec {
-                capture: CaptureMode::Photo,
                 camera_facing: CameraFacing::Environment,
-                audio: None,
-                min_secs: None,
-                max_secs: None,
-                require_gps: false,
-                gps_rule: None,
                 reviewer: ReviewerMode::GmOnly,
-                ai_rubric: None,
-                checks: Vec::new(),
-                min_checks_pass: None,
-                choice: None,
-                anti_spoof: true,
-                approve_threshold: None,
-                reject_threshold: None,
                 allow_appeal: false,
-                share_evidence_with: EvidenceShareMode::None,
                 gm_notes: Some("GM-only check: make sure the compliment looks genuinely handwritten by a stranger.".to_string()),
+                ..VerifySpec::default()
             }),
             checkpoints: Vec::new(),
             targeting: None,
@@ -1468,6 +1399,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Fragile Box".to_string(),
             body: "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time.".to_string(),
             badge: Some("R75".to_string()),
+            hide_regions: Vec::new(),
             rarity: 75,
             can_backfire: false,
             copies: 2,
@@ -1513,6 +1445,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Scrying".to_string(),
             body: "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you.".to_string(),
             badge: Some("$65".to_string()),
+            hide_regions: Vec::new(),
             rarity: 55,
             can_backfire: true,
             copies: 2,
@@ -1525,24 +1458,14 @@ fn default_starter_cards() -> Vec<CardDef> {
             }),
             vars: BTreeMap::new(),
             verify: Some(VerifySpec {
-                capture: CaptureMode::Photo,
                 camera_facing: CameraFacing::Environment,
-                audio: None,
-                min_secs: None,
-                max_secs: None,
-                require_gps: false,
-                gps_rule: None,
-                reviewer: ReviewerMode::AiWithGmFallback,
-                ai_rubric: Some("Approve if the live photo clearly shows the surrounding area where the photographer is standing.".to_string()),
-                checks: Vec::new(),
-                min_checks_pass: None,
-                choice: None,
-                anti_spoof: true,
-                approve_threshold: None,
-                reject_threshold: None,
-                allow_appeal: true,
+                checks: vec![VerifyCheckSpec {
+                    yes_means: Some("Buildings, streets, landmarks or other features that show the location.".to_string()),
+                    no_means: Some("The view is blocked, black, blurred, or pointed at the ground, sky or a person.".to_string()),
+                    ..check("surroundings", "Does the photo clearly show the surroundings where the photographer is standing?")
+                }],
                 share_evidence_with: EvidenceShareMode::Caster,
-                gm_notes: None,
+                ..VerifySpec::default()
             }),
             checkpoints: Vec::new(),
             targeting: Some(TargetingSpec {
@@ -1576,6 +1499,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             title: "Projection".to_string(),
             body: "Project a false box signature in a chosen direction and distance for 10 minutes.".to_string(),
             badge: Some("$80".to_string()),
+            hide_regions: Vec::new(),
             rarity: 65,
             can_backfire: true,
             copies: 1,
@@ -1997,16 +1921,30 @@ mod tests {
             "assets/does_not_exist.png".to_string();
 
         let mut cards = default_starter_cards();
-        // Break one card's AI rubric/checks + rarity
+        // Break one card's AI checks + rarity, and another's confidence limits
         cards[0].rarity = 0;
-        cards[0].verify.as_mut().unwrap().ai_rubric = None;
         cards[0].verify.as_mut().unwrap().checks.clear();
+        let scavenger = cards[2].verify.as_mut().unwrap();
+        scavenger.pass_confidence = Some(0.5);
+        scavenger.checks[0].fail_confidence = Some(1.2);
+        scavenger.checks[1].yes_means = Some("A teammate.".to_string());
 
         let report = validate_pack(&manifest, &cards, &BTreeSet::new());
         assert!(!report.is_valid());
         assert!(report.errors.iter().any(|e| e.contains("missing front_image")));
         assert!(report.errors.iter().any(|e| e.contains("rarity 0")));
-        assert!(report.errors.iter().any(|e| e.contains("requires a non-empty ai_rubric")));
+        assert!(report.errors.iter().any(|e| e.contains("requires at least one [[verify.checks]]")));
+        assert!(report.errors.iter().any(|e| e.contains("pass_confidence (0.5) must be above 0.5")));
+        assert!(report.errors.iter().any(|e| e.contains("check 'item': fail_confidence (1.2)")));
+        assert!(report.errors.iter().any(|e| e.contains("both yes_means and no_means")));
+
+        // hide_regions: known regions are fine, unknown or repeated keys warn
+        let mut art_cards = default_starter_cards();
+        art_cards[0].hide_regions = vec!["title".into(), "bogus".into(), "title".into()];
+        let art_report = validate_pack(&manifest, &art_cards, &BTreeSet::new());
+        assert!(art_report.warnings.iter().any(|w| w.contains("hide_regions 'bogus' is not a region")));
+        assert!(art_report.warnings.iter().any(|w| w.contains("hide_regions 'title' more than once")));
+        assert!(!art_report.warnings.iter().any(|w| w.contains("hide_regions 'title' is not")));
 
         // Verify choice-based verification TOML round-trips cleanly
         let choice_toml = r#"
@@ -2022,10 +1960,18 @@ rarity = 45
 [cards.verify]
 capture = "photo"
 reviewer = "ai_with_gm_fallback"
+fail_confidence = 0.95
+
+[[cards.verify.checks]]
+id = "riding"
+question = "Is at least one person on board a public transport vehicle?"
+yes_means = "Inside or on the deck of a tram, train or ferry."
+no_means = "On a platform, street or wharf, or no vehicle at all."
+pass_confidence = 0.8
 
 [cards.verify.choice]
-prompt = "Which type of real public transport is clearly visible with a teammate?"
-confidence_threshold = 0.80
+prompt = "Which kind of public transport is the person riding?"
+min_confidence = 0.80
 
 [[cards.verify.choice.options]]
 id = "ferry"
@@ -2040,13 +1986,21 @@ criteria = "A real streetcar or tram is clearly visible with a teammate."
 on_choose = [{ type = "add_cash", delta = 40 }]
 
 [[cards.verify.choice.options]]
-id = "none"
+id = "other"
 label = "Reject"
-criteria = "No real public transport or no teammate is visible."
+criteria = "Any other vehicle, or no public transport at all."
 reject = true
 "#;
         let parsed: CardsFile = toml::from_str(choice_toml).unwrap();
         let choice_card = &parsed.cards[0];
+        let verify = choice_card.verify.as_ref().unwrap();
+        assert_eq!(verify.fail_confidence, Some(0.95));
+        assert_eq!(verify.checks[0].pass_confidence, Some(0.8));
+        assert!(verify.checks[0].no_means.is_some());
+        assert_eq!(verify.choice.as_ref().unwrap().min_confidence, Some(0.80));
+        let reparsed: CardsFile =
+            toml::from_str(&toml::to_string_pretty(&parsed).unwrap()).unwrap();
+        assert_eq!(reparsed.cards[0].verify, choice_card.verify);
         let choice = choice_card.verify.as_ref().unwrap().choice.as_ref().unwrap();
         assert_eq!(choice.options.len(), 3);
         assert!(choice.options[2].reject);

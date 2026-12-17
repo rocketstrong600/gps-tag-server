@@ -6,8 +6,9 @@ use leptos::prelude::*;
 use crate::{
     api::StudioSavePackCards,
     card_view::{CardView, PackFontsStyle},
+    decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
     schema::{
-        CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
+        CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
         CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode, GpsRuleSpec, LoadedPack,
         PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, VerifyCheckSpec,
         VerifyChoiceOption, VerifyChoiceSpec, VerifySpec,
@@ -29,25 +30,109 @@ fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> 
 
 fn default_verify() -> VerifySpec {
     VerifySpec {
-        capture: CaptureMode::Photo,
-        camera_facing: CameraFacing::Any,
-        audio: None,
-        min_secs: None,
-        max_secs: None,
-        require_gps: false,
-        gps_rule: None,
-        reviewer: ReviewerMode::AiWithGmFallback,
-        ai_rubric: Some("Approve if the live photo clearly completes the challenge.".to_string()),
-        checks: Vec::new(),
-        min_checks_pass: None,
-        choice: None,
-        anti_spoof: true,
-        approve_threshold: None,
-        reject_threshold: None,
-        allow_appeal: true,
-        share_evidence_with: EvidenceShareMode::None,
-        gm_notes: None,
+        checks: vec![new_check("check-1".to_string())],
+        ..VerifySpec::default()
     }
+}
+
+fn new_check(id: String) -> VerifyCheckSpec {
+    VerifyCheckSpec {
+        id,
+        question: "Is the requirement clearly visible in the photo?".to_string(),
+        yes_means: None,
+        no_means: None,
+        required: true,
+        pass_confidence: None,
+        fail_confidence: None,
+    }
+}
+
+/// Confidence limits are edited as whole percentages.
+fn to_percent(v: f32) -> String {
+    format!("{:.0}", v * 100.0)
+}
+
+fn from_percent(raw: &str) -> Option<f32> {
+    raw.trim().parse::<f32>().ok().map(|p| p / 100.0)
+}
+
+/// Optional confidence limit in percent; left blank it inherits `inherited`.
+#[component]
+fn ConfidenceInput(
+    label: &'static str,
+    value: Option<f32>,
+    inherited: f32,
+    #[prop(default = 51)] min: u8,
+    on_change: Callback<Option<f32>>,
+) -> impl IntoView {
+    view! {
+        <label class="field-label">
+            {label}
+            <input form="studio-save"
+                type="number"
+                min=min max="100" step="1"
+                inputmode="numeric"
+                class="input font-mono"
+                placeholder=format!("{}%", to_percent(inherited))
+                prop:value=value.map(to_percent).unwrap_or_default()
+                on:input=move |ev| on_change.run(from_percent(&event_target_value(&ev)))
+            />
+        </label>
+    }
+}
+
+/// Optional single-line text field that stores `None` when left blank.
+/// The card with every free-text field blanked: what the form's layout depends on.
+///
+/// The form re-renders only when this changes, so typing into a text box never
+/// rebuilds the form. A rebuild rewrites each input's `value`, which moves the
+/// caret to the end (in dev builds Leptos also resets it to `undefined` first).
+/// `Some` vs `None` is kept so sections that appear once text exists still update.
+fn form_shape(card: &CardDef) -> CardDef {
+    fn blank_opt(s: &mut Option<String>) {
+        if let Some(s) = s {
+            s.clear();
+        }
+    }
+    fn blank_verify(v: &mut VerifySpec) {
+        blank_opt(&mut v.context);
+        blank_opt(&mut v.gm_notes);
+        for chk in &mut v.checks {
+            chk.id.clear();
+            chk.question.clear();
+            blank_opt(&mut chk.yes_means);
+            blank_opt(&mut chk.no_means);
+        }
+        if let Some(ch) = &mut v.choice {
+            ch.prompt.clear();
+            for opt in &mut ch.options {
+                opt.id.clear();
+                opt.label.clear();
+                opt.criteria.clear();
+            }
+        }
+    }
+
+    let mut c = card.clone();
+    c.id.clear();
+    c.category.clear();
+    c.title.clear();
+    c.body.clear();
+    blank_opt(&mut c.badge);
+    c.tags.clear();
+    if let Some(v) = &mut c.verify {
+        blank_verify(v);
+    }
+    for cp in &mut c.checkpoints {
+        cp.id.clear();
+        cp.label.clear();
+        blank_verify(&mut cp.verify);
+    }
+    c
+}
+
+fn optional_text(raw: String) -> Option<String> {
+    (!raw.trim().is_empty()).then_some(raw)
 }
 
 fn new_blank_card(id: String, default_tpl: String) -> CardDef {
@@ -62,6 +147,7 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         title: "New Challenge".to_string(),
         body: "Describe what the team must do to complete this card.".to_string(),
         badge: Some("$50".to_string()),
+        hide_regions: Vec::new(),
         rarity: 25,
         can_backfire: true,
         copies: 1,
@@ -173,6 +259,13 @@ pub fn PackCardEditor(
     let adv_json_err = RwSignal::new(Option::<String>::None);
     let editing_json = Signal::derive(move || json_draft.with(Option::is_some));
     let show_advanced = RwSignal::new(false);
+    // The form re-renders on layout changes only (see `form_shape`); bump this to
+    // force a re-render when text changes from outside the inputs, e.g. JSON apply.
+    let form_refresh = RwSignal::new(0u32);
+    let selected_shape = Memo::new(move |_| {
+        let idx = selected_idx.get()?;
+        cards_sig.with(|list| list.get(idx).map(form_shape))
+    });
 
     let save_cards = ServerAction::<StudioSavePackCards>::new();
     let save_pending = save_cards.pending();
@@ -399,7 +492,10 @@ pub fn PackCardEditor(
                             }
                             .into_any();
                         };
-                        let Some(card) = cards_sig.get().get(idx).cloned() else {
+                        // Read (not just track) the memo: a lazy memo that is never read never subscribes to its sources.
+                        selected_shape.with(|_| ());
+                        form_refresh.track();
+                        let Some(card) = cards_sig.with_untracked(|list| list.get(idx).cloned()) else {
                             return ().into_any();
                         };
 
@@ -421,8 +517,6 @@ pub fn PackCardEditor(
                         } else {
                             "none"
                         };
-
-                        let card_for_adv = card.clone();
 
                         view! {
                             <div class="space-y-5">
@@ -672,6 +766,57 @@ pub fn PackCardEditor(
                                                 />
                                             </label>
                                         </div>
+
+                                        // Per-card text regions: switch off any the artwork already shows.
+                                        {
+                                            let mut region_keys: Vec<String> = manifest.with_value(|m| {
+                                                m.templates
+                                                    .get(&card.template)
+                                                    .map(|t| t.regions.keys().cloned().collect())
+                                                    .unwrap_or_default()
+                                            });
+                                            if card.channel.is_some() && !region_keys.iter().any(|k| k == "channel") {
+                                                region_keys.push("channel".to_string());
+                                            }
+                                            let hidden_now = card.hide_regions.clone();
+                                            (!region_keys.is_empty()).then(|| view! {
+                                                <div class="space-y-1.5">
+                                                    <p class="field-label">"Text drawn on the card"</p>
+                                                    <p class="text-xs text-slate-400">
+                                                        "Turn off any text the artwork already shows. Hidden text is still used for screen readers, lists and AI checks."
+                                                    </p>
+                                                    <div class="flex flex-wrap gap-1.5">
+                                                        {region_keys
+                                                            .into_iter()
+                                                            .map(|key| {
+                                                                let shown = !hidden_now.contains(&key);
+                                                                let label = key.clone();
+                                                                view! {
+                                                                    <button
+                                                                        type="button"
+                                                                        aria-pressed=shown.to_string()
+                                                                        title=if shown { "Drawn on the card. Click to hide." } else { "Hidden (baked into the art). Click to draw." }
+                                                                        class=if shown { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer line-through" }
+                                                                        on:click=move |_| {
+                                                                            let key = key.clone();
+                                                                            update_selected(Box::new(move |c| {
+                                                                                if let Some(i) = c.hide_regions.iter().position(|k| *k == key) {
+                                                                                    c.hide_regions.remove(i);
+                                                                                } else {
+                                                                                    c.hide_regions.push(key);
+                                                                                }
+                                                                            }));
+                                                                        }
+                                                                    >
+                                                                        {label}
+                                                                    </button>
+                                                                }
+                                                            })
+                                                            .collect_view()}
+                                                    </div>
+                                                </div>
+                                            })
+                                        }
                                     </section>
 
                                     // 2. Economy shorthand
@@ -799,7 +944,7 @@ pub fn PackCardEditor(
                                             "single" => {
                                                 let v = card.verify.clone().unwrap_or_else(default_verify);
                                                 view! {
-                                                    <SingleVerifyEditor
+                                                    <VerifyEditor
                                                         verify=v
                                                         update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                             update_selected(Box::new(move |c| {
@@ -935,142 +1080,16 @@ pub fn PackCardEditor(
                                                                                 />
                                                                             </label>
                                                                         </div>
-                                                                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                                            <label class="field-label">
-                                                                                "Capture"
-                                                                                <select form="studio-save"
-                                                                                    class="input"
-                                                                                    prop:value=capture_to_str(cp.verify.capture)
-                                                                                    on:change=move |ev| {
-                                                                                        let cap = capture_from_str(&event_target_value(&ev));
-                                                                                        update_selected(Box::new(move |c| {
-                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                ch.verify.capture = cap;
-                                                                                            }
-                                                                                        }));
+                                                                        <VerifyEditor
+                                                                            verify=cp.verify
+                                                                            update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
+                                                                                update_selected(Box::new(move |c| {
+                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                        f(&mut ch.verify);
                                                                                     }
-                                                                                >
-                                                                                    <option value="photo">"Photo"</option>
-                                                                                    <option value="video">"Video"</option>
-                                                                                    <option value="audio">"Audio"</option>
-                                                                                    <option value="gps">"GPS"</option>
-                                                                                    <option value="text">"Text"</option>
-                                                                                    <option value="none">"None"</option>
-                                                                                </select>
-                                                                            </label>
-                                                                            <label class="field-label">
-                                                                                "Reviewer"
-                                                                                <select form="studio-save"
-                                                                                    class="input"
-                                                                                    prop:value=reviewer_to_str(cp.verify.reviewer)
-                                                                                    on:change=move |ev| {
-                                                                                        let rev = reviewer_from_str(&event_target_value(&ev));
-                                                                                        update_selected(Box::new(move |c| {
-                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                ch.verify.reviewer = rev;
-                                                                                            }
-                                                                                        }));
-                                                                                    }
-                                                                                >
-                                                                                    <option value="ai_with_gm_fallback">"AI + GM Fallback"</option>
-                                                                                    <option value="gm_only">"GM Only"</option>
-                                                                                    <option value="auto_gps">"Auto GPS"</option>
-                                                                                    <option value="honor">"Honor"</option>
-                                                                                </select>
-                                                                            </label>
-                                                                        </div>
-                                                                        {matches!(cp.verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
-                                                                            let audio_on = cp.verify.audio.unwrap_or(false);
-                                                                            let min_s = cp.verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
-                                                                            let max_s = cp.verify.max_secs.map(|v| v.to_string()).unwrap_or_default();
-                                                                            view! {
-                                                                                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-end">
-                                                                                    <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
-                                                                                        <input form="studio-save"
-                                                                                            type="checkbox"
-                                                                                            prop:checked=audio_on
-                                                                                            on:change=move |ev| {
-                                                                                                let b = event_target_checked(&ev);
-                                                                                                update_selected(Box::new(move |c| {
-                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                        ch.verify.audio = Some(b);
-                                                                                                    }
-                                                                                                }));
-                                                                                            }
-                                                                                        />
-                                                                                        "Audio"
-                                                                                    </label>
-                                                                                    <label class="field-label">
-                                                                                        "Minimum (seconds)"
-                                                                                        <input form="studio-save"
-                                                                                            type="number"
-                                                                                            min="1" max="65535"
-                                                                                            class="input font-mono"
-                                                                                            prop:value=min_s
-                                                                                            on:input=move |ev| {
-                                                                                                let opt = event_target_value(&ev).trim().parse::<u16>().ok();
-                                                                                                update_selected(Box::new(move |c| {
-                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                        ch.verify.min_secs = opt;
-                                                                                                    }
-                                                                                                }));
-                                                                                            }
-                                                                                        />
-                                                                                    </label>
-                                                                                    <label class="field-label">
-                                                                                        "Maximum (seconds)"
-                                                                                        <input form="studio-save"
-                                                                                            type="number"
-                                                                                            min="1" max="65535"
-                                                                                            class="input font-mono"
-                                                                                            prop:value=max_s
-                                                                                            on:input=move |ev| {
-                                                                                                let opt = event_target_value(&ev).trim().parse::<u16>().ok();
-                                                                                                update_selected(Box::new(move |c| {
-                                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                                        ch.verify.max_secs = opt;
-                                                                                                    }
-                                                                                                }));
-                                                                                            }
-                                                                                        />
-                                                                                    </label>
-                                                                                </div>
-                                                                            }
-                                                                        })}
-                                                                        <label class="field-label">
-                                                                            "AI rubric"
-                                                                            <textarea form="studio-save"
-                                                                                placeholder="AI rubric (supports {{var}} & {{current_time}})"
-                                                                                class="textarea min-h-14"
-                                                                                prop:value=cp.verify.ai_rubric.unwrap_or_default()
-                                                                                on:input=move |ev| {
-                                                                                    let val = event_target_value(&ev);
-                                                                                    let opt = (!val.trim().is_empty()).then_some(val);
-                                                                                    update_selected(Box::new(move |c| {
-                                                                                        if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                            ch.verify.ai_rubric = opt;
-                                                                                        }
-                                                                                    }));
-                                                                                }
-                                                                            ></textarea>
-                                                                        </label>
-                                                                        <label class="field-label">
-                                                                            "Private GM notes (optional)"
-                                                                            <input form="studio-save"
-                                                                                type="text"
-                                                                                class="input"
-                                                                                prop:value=cp.verify.gm_notes.unwrap_or_default()
-                                                                                on:input=move |ev| {
-                                                                                    let val = event_target_value(&ev);
-                                                                                    let opt = (!val.trim().is_empty()).then_some(val);
-                                                                                    update_selected(Box::new(move |c| {
-                                                                                        if let Some(ch) = c.checkpoints.get_mut(ci) {
-                                                                                            ch.verify.gm_notes = opt;
-                                                                                        }
-                                                                                    }));
-                                                                                }
-                                                                            />
-                                                                        </label>
+                                                                                }));
+                                                                            })
+                                                                        />
                                                                     </div>
                                                                 }
                                                             })
@@ -1224,10 +1243,13 @@ pub fn PackCardEditor(
                                             <label class="field-label">
                                                 "Card JSON"
                                                 <textarea class="textarea min-h-56 font-mono"
-                                                    prop:value={
-                                                        let pretty = serde_json::to_string_pretty(&card_for_adv).unwrap_or_default();
-                                                        move || json_draft.get().unwrap_or_else(|| pretty.clone())
-                                                    }
+                                                    prop:value=move || json_draft.get().unwrap_or_else(|| {
+                                                        cards_sig.with(|list| {
+                                                            list.get(idx)
+                                                                .and_then(|c| serde_json::to_string_pretty(c).ok())
+                                                                .unwrap_or_default()
+                                                        })
+                                                    })
                                                     on:input=move |ev| {
                                                         json_draft.set(Some(event_target_value(&ev)));
                                                         adv_json_err.set(None);
@@ -1252,6 +1274,7 @@ pub fn PackCardEditor(
                                                                 adv_json_err.set(None);
                                                                 json_draft.set(None);
                                                                 update_selected(Box::new(move |c| *c = parsed));
+                                                                form_refresh.update(|n| *n = n.wrapping_add(1));
                                                             }
                                                             Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
                                                         }
@@ -1318,12 +1341,15 @@ pub fn PackCardEditor(
 }
 
 #[component]
-fn SingleVerifyEditor(
+fn VerifyEditor(
     verify: VerifySpec,
     update_selected: Callback<Box<dyn FnOnce(&mut VerifySpec)>>,
 ) -> impl IntoView {
     let checks = verify.checks.clone();
     let choice = verify.choice.clone();
+    let uses_ai = verify.reviewer == ReviewerMode::AiWithGmFallback;
+    // The GM picks a choice option by hand on gm_only cards.
+    let show_choice = uses_ai || verify.reviewer == ReviewerMode::GmOnly;
 
     view! {
         <div class="space-y-4">
@@ -1399,17 +1425,6 @@ fn SingleVerifyEditor(
             </div>
 
             <div class="flex flex-wrap gap-4 text-xs text-slate-300">
-                <label class="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input form="studio-save"
-                        type="checkbox"
-                        prop:checked=verify.anti_spoof
-                        on:change=move |ev| {
-                            let b = event_target_checked(&ev);
-                            update_selected.run(Box::new(move |v| v.anti_spoof = b));
-                        }
-                    />
-                    "Anti-Spoof Check"
-                </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
                     <input form="studio-save"
                         type="checkbox"
@@ -1635,20 +1650,6 @@ fn SingleVerifyEditor(
             })}
 
             <label class="field-label">
-                "AI rubric"
-                <textarea form="studio-save"
-                    placeholder="Standalone rubric, or shared context for the discrete checks below..."
-                    class="textarea min-h-16"
-                    prop:value=verify.ai_rubric.unwrap_or_default()
-                    on:input=move |ev| {
-                        let s = event_target_value(&ev);
-                        let opt = (!s.trim().is_empty()).then_some(s);
-                        update_selected.run(Box::new(move |v| v.ai_rubric = opt));
-                    }
-                ></textarea>
-            </label>
-
-            <label class="field-label">
                 "Private GM notes (optional)"
                 <input form="studio-save"
                     type="text"
@@ -1663,110 +1664,213 @@ fn SingleVerifyEditor(
                 />
             </label>
 
-            // Atomic Yes/No AI Checks ([[cards.verify.checks]])
-            <div class="divider pt-3 space-y-2.5">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <p class="field-label">"AI questions"</p>
-                    <button
-                        type="button"
-                        class="btn-ghost py-1 text-xs"
-                        on:click=move |_| {
-                            update_selected.run(Box::new(|v| {
-                                let new_id = next_unique_id(
-                                    "check",
-                                    v.checks.iter().map(|c| c.id.as_str()),
-                                );
-                                v.checks.push(VerifyCheckSpec {
-                                    id: new_id,
-                                    question: "Is the requirement clearly visible in the photo?".to_string(),
-                                    required: true,
-                                    approve_threshold: None,
-                                    reject_threshold: None,
-                                });
-                            }));
+            // AI decision ([cards.verify] context, live-capture check, limits, [[cards.verify.checks]])
+            {uses_ai.then(|| {
+                let card_pass = verify.pass_confidence;
+                let card_fail = verify.fail_confidence;
+                let inherited_pass = card_pass.unwrap_or(DEFAULT_PASS_CONFIDENCE);
+                let inherited_fail = card_fail.unwrap_or(DEFAULT_FAIL_CONFIDENCE);
+                let total = checks.len();
+                let min_pass = verify.min_checks_pass;
+                let context = verify.context.clone().unwrap_or_default();
+                let anti_spoof = verify.anti_spoof;
+                let live_capture = matches!(verify.capture, CaptureMode::Photo | CaptureMode::Video);
+                let checks = checks.clone();
+                let update_check = move |qi: usize, f: Box<dyn FnOnce(&mut VerifyCheckSpec)>| {
+                    update_selected.run(Box::new(move |v| {
+                        if let Some(c) = v.checks.get_mut(qi) {
+                            f(c);
                         }
-                    >
-                        "+ Add Question"
-                    </button>
-                </div>
+                    }));
+                };
+                view! {
+                    <div class="divider pt-3 space-y-3">
+                        <div>
+                            <p class="field-label">"AI decision"</p>
+                            <p class="field-hint">
+                                "The AI answers each question on its own and reports how sure it is. Write every question in full and phrase it so yes means done: the AI never sees the card or the other questions."
+                            </p>
+                        </div>
+                        <label class="field-label">
+                            "Context (optional)"
+                            <textarea form="studio-save"
+                                class="textarea min-h-14"
+                                placeholder="Trusted background sent with the evidence, e.g. The players are in Cairns, Queensland."
+                                prop:value=context
+                                on:input=move |ev| {
+                                    let opt = optional_text(event_target_value(&ev));
+                                    update_selected.run(Box::new(move |v| v.context = opt));
+                                }
+                            ></textarea>
+                        </label>
+                        {live_capture.then(|| view! {
+                            <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                                <input form="studio-save"
+                                    type="checkbox"
+                                    prop:checked=anti_spoof
+                                    on:change=move |ev| {
+                                        let b = event_target_checked(&ev);
+                                        update_selected.run(Box::new(move |v| v.anti_spoof = b));
+                                    }
+                                />
+                                "Live-capture check: reject screens, printouts and photos of photos"
+                            </label>
+                        })}
+                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                            <ConfidenceInput
+                                label="Pass when sure of yes (%)"
+                                value=card_pass
+                                inherited=DEFAULT_PASS_CONFIDENCE
+                                on_change=Callback::new(move |c| update_selected.run(Box::new(move |v| v.pass_confidence = c)))
+                            />
+                            <ConfidenceInput
+                                label="Fail when sure of no (%)"
+                                value=card_fail
+                                inherited=DEFAULT_FAIL_CONFIDENCE
+                                on_change=Callback::new(move |c| update_selected.run(Box::new(move |v| v.fail_confidence = c)))
+                            />
+                            <label class="field-label">
+                                "Questions needed to pass"
+                                <input form="studio-save"
+                                    type="number"
+                                    min="1" max=total step="1"
+                                    inputmode="numeric"
+                                    class="input font-mono"
+                                    placeholder=format!("All ({total})")
+                                    prop:value=min_pass.map(|n| n.to_string()).unwrap_or_default()
+                                    on:input=move |ev| {
+                                        let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                        update_selected.run(Box::new(move |v| v.min_checks_pass = opt));
+                                    }
+                                />
+                            </label>
+                        </div>
 
-                {checks
-                    .into_iter()
-                    .enumerate()
-                    .map(|(qi, chk)| {
-                        view! {
-                            <div class="card-subtle p-3 space-y-2">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <label class="field-label">
-                                        "Question ID"
-                                        <input form="studio-save"
-                                            type="text"
-                                            class="input font-mono"
-                                            prop:value=chk.id
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                update_selected.run(Box::new(move |v| {
-                                                    if let Some(c) = v.checks.get_mut(qi) {
-                                                        c.id = val;
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="field-label">"Questions"</p>
+                            <button
+                                type="button"
+                                class="btn-ghost py-1 text-xs"
+                                on:click=move |_| {
+                                    update_selected.run(Box::new(|v| {
+                                        let id = next_unique_id("check", v.checks.iter().map(|c| c.id.as_str()));
+                                        v.checks.push(new_check(id));
+                                    }));
+                                }
+                            >
+                                "+ Add Question"
+                            </button>
+                        </div>
+
+                        {checks
+                            .into_iter()
+                            .enumerate()
+                            .map(|(qi, chk)| {
+                                view! {
+                                    <div class="card-subtle p-3 space-y-2">
+                                        <div class="flex flex-wrap items-end justify-between gap-2">
+                                            <label class="field-label">
+                                                "Question ID"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input font-mono"
+                                                    prop:value=chk.id
+                                                    on:input=move |ev| {
+                                                        let val = event_target_value(&ev);
+                                                        update_check(qi, Box::new(move |c| c.id = val));
                                                     }
-                                                }));
-                                            }
-                                        />
-                                    </label>
-                                    <div class="flex items-center gap-3 text-xs">
-                                        <label class="inline-flex items-center gap-1 text-slate-300 cursor-pointer">
-                                            <input form="studio-save"
-                                                type="checkbox"
-                                                prop:checked=chk.required
-                                                on:change=move |ev| {
-                                                    let b = event_target_checked(&ev);
-                                                    update_selected.run(Box::new(move |v| {
-                                                        if let Some(c) = v.checks.get_mut(qi) {
-                                                            c.required = b;
+                                                />
+                                            </label>
+                                            <div class="flex items-center gap-3 text-xs">
+                                                <label class="inline-flex items-center gap-1 text-slate-300 cursor-pointer">
+                                                    <input form="studio-save"
+                                                        type="checkbox"
+                                                        prop:checked=chk.required
+                                                        on:change=move |ev| {
+                                                            let b = event_target_checked(&ev);
+                                                            update_check(qi, Box::new(move |c| c.required = b));
                                                         }
-                                                    }));
+                                                    />
+                                                    "Must pass"
+                                                </label>
+                                                <button
+                                                    type="button"
+                                                    class="btn-danger-ghost py-0.5 text-xs"
+                                                    on:click=move |_| {
+                                                        update_selected.run(Box::new(move |v| {
+                                                            if qi < v.checks.len() {
+                                                                v.checks.remove(qi);
+                                                            }
+                                                        }));
+                                                    }
+                                                >
+                                                    "Remove"
+                                                </button>
+                                            </div>
+                                        </div>
+                                        <label class="field-label">
+                                            "Question"
+                                            <input form="studio-save"
+                                                type="text"
+                                                class="input"
+                                                placeholder="Is a real public statue clearly visible in the photo?"
+                                                prop:value=chk.question
+                                                on:input=move |ev| {
+                                                    let val = event_target_value(&ev);
+                                                    update_check(qi, Box::new(move |c| c.question = val));
                                                 }
                                             />
-                                            "Required"
                                         </label>
-                                        <button
-                                            type="button"
-                                            class="btn-danger-ghost py-0.5 text-xs"
-                                            on:click=move |_| {
-                                                update_selected.run(Box::new(move |v| {
-                                                    if qi < v.checks.len() {
-                                                        v.checks.remove(qi);
+                                        <div class="form-grid">
+                                            <label class="field-label">
+                                                "Yes means (optional)"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input"
+                                                    placeholder="A physical statue in a public place."
+                                                    prop:value=chk.yes_means.unwrap_or_default()
+                                                    on:input=move |ev| {
+                                                        let opt = optional_text(event_target_value(&ev));
+                                                        update_check(qi, Box::new(move |c| c.yes_means = opt));
                                                     }
-                                                }));
-                                            }
-                                        >
-                                            "Remove"
-                                        </button>
+                                                />
+                                            </label>
+                                            <label class="field-label">
+                                                "No means (optional)"
+                                                <input form="studio-save"
+                                                    type="text"
+                                                    class="input"
+                                                    placeholder="No statue, or one on a screen or printout."
+                                                    prop:value=chk.no_means.unwrap_or_default()
+                                                    on:input=move |ev| {
+                                                        let opt = optional_text(event_target_value(&ev));
+                                                        update_check(qi, Box::new(move |c| c.no_means = opt));
+                                                    }
+                                                />
+                                            </label>
+                                            <ConfidenceInput
+                                                label="Pass when sure of yes (%)"
+                                                value=chk.pass_confidence
+                                                inherited=inherited_pass
+                                                on_change=Callback::new(move |p| update_check(qi, Box::new(move |c| c.pass_confidence = p)))
+                                            />
+                                            <ConfidenceInput
+                                                label="Fail when sure of no (%)"
+                                                value=chk.fail_confidence
+                                                inherited=inherited_fail
+                                                on_change=Callback::new(move |p| update_check(qi, Box::new(move |c| c.fail_confidence = p)))
+                                            />
+                                        </div>
                                     </div>
-                                </div>
-                                <label class="field-label">
-                                    "Question"
-                                    <input form="studio-save"
-                                        type="text"
-                                        class="input"
-                                        prop:value=chk.question
-                                        on:input=move |ev| {
-                                            let val = event_target_value(&ev);
-                                            update_selected.run(Box::new(move |v| {
-                                                if let Some(c) = v.checks.get_mut(qi) {
-                                                    c.question = val;
-                                                }
-                                            }));
-                                        }
-                                    />
-                                </label>
-                            </div>
-                        }
-                    })
-                    .collect_view()}
-            </div>
+                                }
+                            })
+                            .collect_view()}
+                    </div>
+                }
+            })}
 
-            // Decision Choice Classifier ([cards.verify.choice])
+            // Choice rewards ([cards.verify.choice]): applied after the checks pass
+            {show_choice.then(move || view! {
             <div class="divider pt-3 space-y-2.5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <p class="field-label">"Choice rewards"</p>
@@ -1818,7 +1922,7 @@ fn SingleVerifyEditor(
                                     update_selected.run(Box::new(|v| {
                                         v.choice = Some(VerifyChoiceSpec {
                                             prompt: "Which reward tier best matches the submission?".to_string(),
-                                            confidence_threshold: Some(0.80),
+                                            min_confidence: None,
                                             options: vec![
                                                 VerifyChoiceOption {
                                                     id: "gold".to_string(),
@@ -1832,9 +1936,9 @@ fn SingleVerifyEditor(
                                                     }],
                                                 },
                                                 VerifyChoiceOption {
-                                                    id: "reject".to_string(),
+                                                    id: "other".to_string(),
                                                     label: "Reject".to_string(),
-                                                    criteria: "Does not meet challenge criteria.".to_string(),
+                                                    criteria: "Anything else, or the challenge is not met.".to_string(),
                                                     reject: true,
                                                     on_choose: Vec::new(),
                                                 },
@@ -1851,10 +1955,11 @@ fn SingleVerifyEditor(
                 </div>
 
                 {choice.map(|ch| {
+                    let min_confidence = ch.min_confidence;
                     view! {
                         <div class="space-y-2.5">
                             <label class="field-label">
-                                "Classification prompt"
+                                "Question"
                                 <input form="studio-save"
                                     type="text"
                                     class="input"
@@ -1868,7 +1973,25 @@ fn SingleVerifyEditor(
                                         }));
                                     }
                                 />
+                                <span class="field-hint">
+                                    "Asked only once the questions above pass. Add a Reject option as a catch-all, because the AI always picks one."
+                                </span>
                             </label>
+                            {uses_ai.then(|| view! {
+                                <ConfidenceInput
+                                    label="Apply automatically when sure (%)"
+                                    value=min_confidence
+                                    inherited=DEFAULT_CHOICE_MIN_CONFIDENCE
+                                    min=1
+                                    on_change=Callback::new(move |m| {
+                                        update_selected.run(Box::new(move |v| {
+                                            if let Some(c) = v.choice.as_mut() {
+                                                c.min_confidence = m;
+                                            }
+                                        }));
+                                    })
+                                />
+                            })}
 
                             {ch.options
                                 .into_iter()
@@ -2039,6 +2162,7 @@ fn SingleVerifyEditor(
                     }
                 })}
             </div>
+            })}
         </div>
     }
 }

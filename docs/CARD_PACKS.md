@@ -172,6 +172,10 @@ template = "challenge_tourist"
 # Optional per-card artwork overrides (reuses template regions!)
 # front_image = "assets/custom_statue.png"
 # back_image  = "assets/back_challenge.png"
+# Template regions NOT drawn on this card because the art already shows them
+# (e.g. a title or symbol painted into the image). "channel" hides the floating
+# curse-channel chip. The text is still used for screen readers, lists and AI checks.
+# hide_regions = ["title", "badge"]
 
 title    = "Strike a Pose"
 body     = "Find a public statue and mimic its pose with at least two teammates in frame."
@@ -186,31 +190,32 @@ reward_time_secs = 0                 # optional bonus score seconds
 # cost_cash      = 40                # fixed cost to buy/play (powerups; curses may instead be bought via the Curse Shop)
 
 [cards.verify]
-capture           = "photo"          # none | photo | video | audio | gps | text
-camera_facing     = "any"            # environment | user | any
-require_gps       = false            # attach player's live browser GPS to submission
-reviewer          = "ai_with_gm_fallback"  # ai_with_gm_fallback | gm_only | auto_gps | honor
-ai_rubric         = "Outdoor public statue pose challenge."  # standalone rubric OR shared context for [[cards.verify.checks]]
-anti_spoof        = true             # adds an automatic live-camera anti-spoof check
-approve_threshold = 0.85             # optional override of Config.toml default
-reject_threshold  = 0.85             # optional override of Config.toml default
-allow_appeal      = true             # player may escalate an AI rejection to Gamemaster
-gm_notes          = "Be lenient on exact pose as long as it's clearly a real public statue."
+capture         = "photo"            # none | photo | video | audio | gps | text
+camera_facing   = "any"              # environment | user | any
+require_gps     = false              # attach player's live browser GPS to submission
+reviewer        = "ai_with_gm_fallback"  # ai_with_gm_fallback | gm_only | auto_gps | honor
+anti_spoof      = true               # adds the built-in live-capture check (photo & video)
+pass_confidence = 0.85               # optional card default: how sure of "yes" to pass
+fail_confidence = 0.90               # optional card default: how sure of "no" to fail
+allow_appeal    = true               # player may escalate an AI rejection to Gamemaster
+gm_notes        = "Be lenient on exact pose as long as it's clearly a real public statue."
 
-# Optional breakdown into atomic Yes/No questions evaluated on the same photo/video.
-# Gives much cleaner confidence calibration + per-question breakdown in the GM review queue.
+# Each check is one yes/no question the Decision Model answers about the evidence.
+# Questions are answered independently, so each must be complete on its own.
+[[cards.verify.checks]]
+id        = "public-statue"
+question  = "Is a real public statue clearly visible in the photo?"
+yes_means = "A physical statue or monument standing in a public place."     # optional, with no_means
+no_means  = "No statue, or a statue shown on a screen, poster or printout."
+
 [[cards.verify.checks]]
 id       = "two-people"
-question = "Are at least two real people clearly visible in the photo?"
+question = "Are at least two people clearly visible in the photo?"
 
 [[cards.verify.checks]]
-id       = "public-statue"
-question = "Is an outdoor public statue clearly visible in frame?"
-
-[[cards.verify.checks]]
-id                = "mimic-pose"
-question          = "Are the people visibly mimicking the statue's pose?"
-approve_threshold = 0.75             # optional per-question leniency override
+id              = "copying-pose"
+question        = "Are the people in the photo copying the pose of the statue?"
+pass_confidence = 0.75               # per-check override: more lenient on the pose
 ```
 
 ### Example: Hardware-Backed Curse Card (`Fragile Box`)
@@ -275,9 +280,17 @@ min_secs      = 3
 max_secs      = 12
 camera_facing = "any"
 reviewer      = "ai_with_gm_fallback"
-ai_rubric     = "Approve if a real pedestrian crossing signal is visible or audibly beeping while a person visibly moves/dances to the rhythm."
 anti_spoof    = true
 allow_appeal  = true
+
+[[cards.verify.checks]]
+id       = "crossing-beeps"
+question = "Can you hear the beeping of a pedestrian crossing signal in the recording?"
+
+[[cards.verify.checks]]
+id              = "dancing"
+question        = "Is a person dancing in time with the beeping?"
+pass_confidence = 0.75
 ```
 
 ### Example: Multi-Checkpoint Challenge (`Treasure Hunt` / Multi-Part)
@@ -304,31 +317,42 @@ id    = "flinders-clocks"
 label = "Flinders St Station Clocks"
 # reward_cash = 20                   # optional partial payout per checkpoint
 [cards.checkpoints.verify]
-capture    = "photo"
-reviewer   = "ai_with_gm_fallback"
-ai_rubric  = "Approve if at least one teammate is clearly visible outside the Flinders Street Station clocks."
-anti_spoof = true
+capture  = "photo"
+reviewer = "ai_with_gm_fallback"
+context  = "The photo was taken in central Melbourne, Australia."
+[[cards.checkpoints.verify.checks]]
+id       = "station-clocks"
+question = "Does the photo show the row of clocks above the entrance of Flinders Street Station?"
+[[cards.checkpoints.verify.checks]]
+id       = "person"
+question = "Is at least one person standing under the clocks?"
 
 [[cards.checkpoints]]
 id    = "state-library"
 label = "State Library"
 [cards.checkpoints.verify]
-capture    = "photo"
-reviewer   = "ai_with_gm_fallback"
-ai_rubric  = "Approve if at least one teammate is clearly visible in front of or inside the State Library."
-anti_spoof = true
+capture  = "photo"
+reviewer = "ai_with_gm_fallback"
+context  = "The photo was taken in central Melbourne, Australia."
+[[cards.checkpoints.verify.checks]]
+id       = "library"
+question = "Is the State Library Victoria building, or its interior, clearly visible?"
+[[cards.checkpoints.verify.checks]]
+id       = "person"
+question = "Is at least one person visible in front of or inside the library?"
 
 [[cards.checkpoints]]
 id    = "river-bridge"
 label = "Cross a Footbridge"
 [cards.checkpoints.verify]
-capture    = "video"
-audio      = true
-min_secs   = 3
-max_secs   = 10
-reviewer   = "ai_with_gm_fallback"
-ai_rubric  = "Approve if a teammate is walking across a pedestrian bridge over the river."
-anti_spoof = true
+capture  = "video"
+audio    = true
+min_secs = 3
+max_secs = 10
+reviewer = "ai_with_gm_fallback"
+[[cards.checkpoints.verify.checks]]
+id       = "crossing-footbridge"
+question = "Does the video show a person walking across a pedestrian footbridge over a river?"
 ```
 
 ### Example: Template Variables (`[cards.vars]`) & Flexible Completion Rewards (`[[cards.on_complete]]`)
@@ -348,17 +372,24 @@ rarity   = 60
 copies   = 3
 
 # Rolled once when the card is drawn into a team's hand and frozen on the card instance.
-# Built-in runtime vars also available in text & ai_rubric:
+# Built-in runtime vars also available in card text and in verify context, questions,
+# yes_means / no_means and choice prompts & criteria:
 #   {{current_time}}, {{team_name}}, {{hunted_team_name}}, {{game_name}}
 [cards.vars]
 item = { pick = ["red postbox", "yellow umbrella", "street-art bird", "wooden bench plaque"] }
 # pattern = "[A-Z]{2}[0-9]{2}"       # optional regex-lite generator (e.g. number plates)
 
 [cards.verify]
-capture    = "photo"
-reviewer   = "ai_with_gm_fallback"
-ai_rubric  = "Approve if the live photo shows a real {{item}} next to a clock displaying roughly {{current_time}} (±5 minutes)."
-anti_spoof = true
+capture  = "photo"
+reviewer = "ai_with_gm_fallback"
+
+[[cards.verify.checks]]
+id       = "item"
+question = "Is a real {{item}} clearly visible in the photo?"
+
+[[cards.verify.checks]]
+id       = "clock-time"
+question = "Is a clock visible next to the {{item}}, showing a time within 5 minutes of {{current_time}}?"
 
 # Flexible reward actions (runs alongside or instead of [cards.economy] shorthand)
 [[cards.on_complete]]
@@ -403,9 +434,13 @@ duration_secs = 180                  # creates a pausable timed_effects deadline
 capture             = "photo"
 camera_facing       = "environment"
 reviewer            = "ai_with_gm_fallback"
-ai_rubric           = "Approve if the live photo clearly shows the outdoor or indoor surroundings where the photographer is standing (not covered, black, or zoomed into the ground)."
-anti_spoof          = true
 share_evidence_with = "caster"       # none | caster | all_hunters
+
+[[cards.verify.checks]]
+id        = "surroundings"
+question  = "Does the photo clearly show the surroundings where the photographer is standing?"
+yes_means = "Buildings, streets, landmarks or other features that show the location."
+no_means  = "The view is blocked, black, blurred, or pointed at the ground, sky or a person."
 
 [[cards.on_play]]
 type         = "place_call"
@@ -511,20 +546,67 @@ flowchart TD
     ROUTE -->|"honor"| APPROVED["Auto-Approve\n(logged to Game Feed)"]
     ROUTE -->|"auto_gps"| GPS["Deterministic GPS Check"]
     ROUTE -->|"gm_only"| GM["Gamemaster Review Queue\n(SSE EventAudience::Admins)"]
-    ROUTE -->|"ai_with_gm_fallback"| AI["3. Gemini Decision Model\n(evidence + ai_rubric + anti_spoof)"]
+    ROUTE -->|"ai_with_gm_fallback"| AI["3. Gemini Decisions API\n(evidence + context → one answer per question)"]
 
     GPS -->|pass| APPROVED
     GPS -->|fail| REJECTED["Rejected\n(retry or appeal)"]
 
-    AI -->|"approve >= approve_threshold"| APPROVED
-    AI -->|"reject >= reject_threshold"| REJECTED
-    AI -->|"uncertain / mid-confidence / API error"| GM
+    AI --> JUDGE{"Judge each check\n(pass / fail / unsure)"}
+    JUDGE -->|"a required check fails,\nor quorum unreachable"| REJECTED
+    JUDGE -->|"any check unsure,\nor API error / safety block"| GM
+    JUDGE -->|"all required pass\nand quorum met"| CHOICE{"choice?"}
+    CHOICE -->|"none"| APPROVED
+    CHOICE -->|"confident option"| APPROVED
+    CHOICE -->|"confident reject option"| REJECTED
+    CHOICE -->|"below min_confidence"| GM
 
     REJECTED -->|"player taps Appeal\n(if allow_appeal = true)"| GM
-    GM -->|GM Approve| APPROVED
+    GM -->|GM Approve / picks option| APPROVED
     GM -->|GM Reject| REJECTED
     APPROVED --> PAYOUT["4. Credit team_ledger\n+ Clear Mandatory Tag Lock\n+ Emit Team SSE"]
 ```
+
+### How the Decisions API Works
+
+The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** (here, the evidence plus optional `context` text) and returns **calibrated probabilities**. Each question is answered on its own: questions never see each other, the card, or their own keys. The API applies no thresholds and never combines answers, so the server does both in `card_studio::decision` (`questions` builds the request, `evaluate` judges the response).
+
+| Card field | Decisions API |
+| :--- | :--- |
+| evidence (photo / video / audio) + `context` | shared `input` (content blocks; `context` as a text block) |
+| `[[checks]]` `id` | question key |
+| `[[checks]]` `question` | `noul` question `instructions` |
+| `[[checks]]` `yes_means` / `no_means` | `noul` `criteria.true_description` / `criteria.false_description` |
+| `anti_spoof = true` (photo / video) | built-in `live-capture` `noul` question |
+| `[choice]` `prompt` | `choice` question `instructions` (key `choice`) |
+| `[choice]` option `id` / `criteria` | `choice` `criteria` map (option key → description) |
+| `pass_confidence`, `fail_confidence`, `min_checks_pass`, `required`, `min_confidence` | applied by the server to the answers; never sent |
+
+`live-capture` and `choice` are reserved question keys. Template variables are filled in before sending.
+
+### Judging Checks
+
+A `noul` answer is the probability `p` that the answer is yes. Each check becomes:
+
+- **Pass** when `p >= pass_confidence` (the model is sure enough of yes).
+- **Fail** when `1 - p >= fail_confidence` (the model is sure enough of no).
+- **Unsure** otherwise, or when the answer is missing.
+
+Both limits are confidences between 0.5 and 1.0, so a lenient pass and a strict fail can differ (rejecting a genuine attempt costs a retry or appeal; approving a fake one pays out). Each check uses its own limit, then the card's, then the defaults (`pass_confidence = 0.85`, `fail_confidence = 0.90`). Decision 1 never reports above 0.99; retune limits when changing model or when adding or removing a card's questions, since Decision 2 answers shift slightly with sibling questions.
+
+The submission is then:
+
+- **Rejected** when any required check fails (`required` defaults to `true`, and the `live-capture` check is always required), or when too many checks failed for `min_checks_pass` to be reached.
+- **Approved** when every required check passes and at least `min_checks_pass` of the card's own checks pass (default: all of them; `live-capture` is not counted). Use `required = false` with `min_checks_pass = 2` for "two out of three" cards.
+- **Sent to the Gamemaster** otherwise, with each question's probability and the limit that decided it.
+
+A `choice` question is answered alongside the checks but only applied once they approve: a chosen option at or above `min_confidence` (default `0.70`) runs its `on_choose` actions, or rejects if it is a `reject = true` option; anything less goes to the Gamemaster, who picks an option. A choice always picks some option, so add a `reject = true` catch-all (avoid ids like `none_of_the_above`) and a yes/no check that the evidence is in scope.
+
+### Writing Good Questions
+
+- One fact per question, written in full and phrased so **yes means the challenge is done** ("Is a real pelican visible?", not "Is there no pelican?").
+- Spell out tricky cases with `yes_means` / `no_means` (e.g. a statue on a screen counts as no).
+- Keep `context` to trusted background the questions need (e.g. the city); unrelated text lowers accuracy.
+- Let the server compare numbers and GPS; ask the model only about what it can see or hear.
 
 ### Verification Field Reference (`[cards.verify]`)
 
@@ -536,14 +618,14 @@ flowchart TD
 | `min_secs` / `max_secs` | `u16?` | Enforced client-side and server-side on video/audio clips. |
 | `require_gps` | `bool` (default `false`) | Requires attaching a fresh `navigator.geolocation` fix with the submission. |
 | `gps_rule` | Optional table (`{ lat, lon, radius_m }` or `{ kind = "within_box_m", radius_m }`) | Used when `reviewer = "auto_gps"` (and shown to GM on map). |
-| `reviewer` | `"ai_with_gm_fallback"` \| `"gm_only"` \| `"auto_gps"` \| `"honor"` | Chooses Decision Model vs. **GM-only** (skips AI entirely and routes straight to the Gamemaster review queue) vs. deterministic GPS vs. honor auto-approve. |
-| `ai_rubric` | `string?` | Standalone grading rubric, or shared context/preamble sent alongside `[[cards.verify.checks]]` (supports `{{var}}` and `{{current_time}}`; unused when `reviewer = "gm_only"`). |
-| `checks` | `Vec<{ id, question, required?, approve_threshold?, reject_threshold? }>` | Optional list of discrete Yes/No questions evaluated by the Decision Model against the **same** uploaded media/context. Auto-approves only when all required checks pass (or at least `min_checks_pass`), auto-rejects if any required check fails confidently, and escalates to GM with a per-question confidence breakdown if any check is uncertain. |
-| `min_checks_pass` | `u16?` | Optional quorum when using non-required (`required = false`) checks (e.g. pass at least 2 of 3 questions). |
-| `choice` | `Option<{ prompt, options, confidence_threshold? }>` | Optional multi-option Decision Model classifier (e.g. Bronze/Silver/Gold tiers or Tram `$40` / Train `$60` / Ferry `$100` / Reject). Each option defines `{ id, label, criteria, reject?, on_choose? }` — auto-executes the chosen branch's `on_choose` actions when confident, or presents clickable option buttons in the GM review queue when uncertain or `gm_only`. Can be combined with `checks` (e.g. baseline checks + tier choice). |
-| `anti_spoof` | `bool` (default `true` for photo/video) | Appends anti-spoof instructions (reject photos of phone/laptop screens, printed photos, or obscured frames). |
-| `approve_threshold` | `f32?` (`0.0..=1.0`) | Confidence threshold for automatic approval (defaults to `Config.toml`'s `ai_approve_threshold`, e.g. `0.85`). |
-| `reject_threshold` | `f32?` (`0.0..=1.0`) | Confidence threshold for automatic rejection (defaults to `Config.toml`'s `ai_reject_threshold`, e.g. `0.85`). |
+| `reviewer` | `"ai_with_gm_fallback"` \| `"gm_only"` \| `"auto_gps"` \| `"honor"` | Chooses the Decision Model vs. **GM-only** (skips AI entirely) vs. deterministic GPS vs. honor auto-approve. `ai_with_gm_fallback` needs at least one check or a choice. |
+| `context` | `string?` | Trusted background sent with the evidence to every question (supports `{{var}}`). AI reviewer only. |
+| `anti_spoof` | `bool` (default `true`) | Adds the required `live-capture` check for photo and video: rejects screens, printouts and photos of photos. |
+| `pass_confidence` | `f32?` (`0.5 < x <= 1.0`, default `0.85`) | Card default: how sure of yes the model must be for a check to pass. |
+| `fail_confidence` | `f32?` (`0.5 < x <= 1.0`, default `0.90`) | Card default: how sure of no the model must be for a check to fail. |
+| `min_checks_pass` | `u16?` (default: all checks) | How many of the card's checks must pass. |
+| `checks` | `Vec<{ id, question, yes_means?, no_means?, required?, pass_confidence?, fail_confidence? }>` | Yes/no questions the Decision Model answers about the evidence. `yes_means` and `no_means` are set together; the confidence fields override the card's. |
+| `choice` | `Option<{ prompt, options, min_confidence? }>` | Optional multi-option question (e.g. Tram `$40` / Train `$60` / Ferry `$100` / Reject). Each option defines `{ id, label, criteria, reject?, on_choose? }`. Applied after the checks approve; on `gm_only` cards the Gamemaster picks the option. |
 | `allow_appeal` | `bool` (default `true`) | Allows a player whose submission was auto-rejected by AI to escalate it to the Gamemaster review queue. |
 | `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Optionally grants read access to the approved evidence via `GET /api/media/:id` and pushes an SSE notification (used by *Scrying*). |
 | `gm_notes` | `string?` | Private reviewer guidance displayed **only** to Gamemasters in the review queue (stripped from player DTOs). |
@@ -657,4 +739,4 @@ A dedicated Gamemaster authoring page integrated into `gps-tag-server`:
 - **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, and `cooldown_secs` — with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
 - **Asset & Font Manager:** Upload/preview shared front images, back images, and `.woff2`/`.ttf` fonts into `packs/<id>/assets/`.
 - **Template Editor:** Live side-by-side preview of `CardView` (front & back flip toggle) with sliders/numeric inputs for region `x/y/w/h` and font hints (`font`, `size_cqh`, `weight`, `align`, `color`, `shadow`, `overflow`).
-- **Card Editor:** Form editor for card metadata, friendly **Channel** dropdown (for curses), numeric `rarity` slider & `can_backfire` toggle, template picker, text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, single-step `[cards.verify]` or multi-checkpoint `[[cards.checkpoints]]` builder (`ai_with_gm_fallback`, `gm_only`, `auto_gps`, `honor`, `share_evidence_with`, `gm_notes`), `[[cards.play_inputs]]`, `[cards.usage]` charges/cooldowns, and declarative `effects` / `on_play` / `on_violation` / `on_expire` blocks — writing clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
+- **Card Editor:** Form editor for card metadata, friendly **Channel** dropdown (for curses), numeric `rarity` slider & `can_backfire` toggle, template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[[cards.play_inputs]]`, `[cards.usage]` charges/cooldowns, and declarative `effects` / `on_play` / `on_violation` / `on_expire` blocks — writing clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
