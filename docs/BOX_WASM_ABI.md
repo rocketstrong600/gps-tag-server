@@ -134,7 +134,7 @@ This lets the exact same Rust types serialize cleanly to:
 - **Automatic trap recovery:** If `handle()` ever traps at runtime, `WasmHost` logs the error, re-instantiates a fresh instance from the active module bytes, and sends a recovery `GuestInput::Init` with current hardware state.
 
 ### Built-In Fallback & Disk Persistence
-- `gps-tag-box` embeds the release `box_logic.wasm` via `include_bytes!`.
+- `gps-tag-box` embeds a vendored release `box_logic.wasm` (`assets/box_logic.wasm`, refreshed by its `scripts/update-logic-wasm.sh`) via `include_bytes!`.
 - On boot, `WasmHost::open("/data/gps-tag-box")` tries `/data/gps-tag-box/logic.wasm` first; if missing or corrupt, it seamlessly falls back to the embedded module.
 
 ### Atomic OTA Update Sequence
@@ -162,7 +162,9 @@ cargo build --manifest-path crates/box-logic/Cargo.toml \
   --release --target wasm32-unknown-unknown
 
 # 3. Verify the real .wasm inside wasmi 2.0.6 via gps-tag-box host tests
-(cd ../gps-tag-box && cargo test)
+#    (vendors the build into the Box and tests against your local box-proto)
+(cd ../gps-tag-box && scripts/update-logic-wasm.sh \
+  && cargo --config .cargo/local-deps.toml test)
 
 # 4. Push live to the box!
 #    gps-tag-server reads box_logic.wasm from disk on demand — no server restart
@@ -170,4 +172,4 @@ cargo build --manifest-path crates/box-logic/Cargo.toml \
 ```
 
 > **When DO you need to rebuild `gps-tag-box` itself?**
-> Only when changing `WASM_ABI_VERSION`, adding new `GuestInput` / `HostAction` variants, or modifying native host drivers (`ec21d`, `ec21-boardd`, MQTT, or outbox). Pure logic changes inside `box-logic` are 100% OTA.
+> Only when changing `WASM_ABI_VERSION`, adding new `GuestInput` / `HostAction` variants, or modifying native host drivers (`ec21d`, `ec21-boardd`, MQTT, or outbox). Pure logic changes inside `box-logic` are 100% OTA. Refreshing the Box's vendored fallback module is optional and only changes what a freshly flashed, offline box boots with.

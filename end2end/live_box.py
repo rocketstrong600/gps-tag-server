@@ -1,5 +1,6 @@
 """Run with Python 3.11+ after cargo leptos build and, in the sibling
-gps-tag-box checkout, cargo build --example test_box.
+gps-tag-box checkout, cargo --config .cargo/local-deps.toml build --example test_box
+(so the test peer speaks this checkout's box-proto).
 
 The test peer uses the real MQTT transport. No physical device is involved.
 """
