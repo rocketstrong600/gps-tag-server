@@ -5,9 +5,6 @@ category = "Tourist"
 template = "challenge_default"
 title = "Strike a Pose"
 body = "Find a public statue and mimic its pose with at least two teammates in frame."
-badge = "$50"
-rarity = 25
-can_backfire = true
 copies = 1
 tags = [
     "outdoor",
@@ -56,9 +53,6 @@ category = "Treasure Hunt"
 template = "challenge_default"
 title = "City Triangle"
 body = "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order."
-badge = "$120"
-rarity = 55
-can_backfire = true
 copies = 1
 tags = [
     "multi",
@@ -149,9 +143,7 @@ category = "Treasure Hunt"
 template = "challenge_default"
 title = "Scavenger Find"
 body = "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!"
-badge = "Curse!"
-rarity = 60
-can_backfire = true
+badge = "$40 + Curse"
 copies = 2
 tags = ["scavenger"]
 checkpoint_mode = "any_order"
@@ -201,9 +193,6 @@ category = "Do I Know You?"
 template = "challenge_default"
 title = "Convince a Stranger"
 body = "Get a stranger to write a creative compliment about your team on paper and snap a photo."
-badge = "$70"
-rarity = 40
-can_backfire = true
 copies = 1
 tags = ["social"]
 checkpoint_mode = "any_order"
@@ -230,7 +219,6 @@ channel = "box_movement"
 template = "curse_default"
 title = "Fragile Box"
 body = "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time."
-badge = "R75"
 rarity = 75
 can_backfire = false
 copies = 2
@@ -239,7 +227,6 @@ checkpoint_mode = "any_order"
 
 [cards.targeting]
 target = "hunted"
-duration_secs = 300
 
 [[cards.effects]]
 type = "box_fragile"
@@ -250,13 +237,11 @@ max_gyro_dps = 0
 
 [[cards.on_play]]
 type = "place_call"
-target = "hunted"
 clip = "alert_tone.wav"
 fallback_sms = "CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!"
 
 [[cards.on_violation]]
 type = "add_time_secs"
-target = "hunted"
 delta = -120
 reason = "Fragile Box shock violation"
 
@@ -264,14 +249,10 @@ reason = "Fragile Box shock violation"
 id = "powerup-scrying"
 kind = "powerup"
 category = "Hunter Power-Up"
-channel = "task_prompt"
 template = "powerup_default"
 title = "Scrying"
 body = "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you."
-badge = "$65"
-rarity = 55
-can_backfire = true
-copies = 2
+used_by = "hunter"
 tags = ["intel"]
 checkpoint_mode = "any_order"
 
@@ -298,17 +279,15 @@ required = true
 
 [cards.targeting]
 target = "hunted"
-duration_secs = 180
+deadline_secs = 180
 
 [[cards.on_play]]
 type = "place_call"
-target = "hunted"
 clip = "alert_tone.wav"
 fallback_sms = "SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!"
 
 [[cards.on_expire]]
 type = "add_time_secs"
-target = "hunted"
 delta = -120
 reason = "Failed to answer Scrying prompt in time"
 
@@ -319,10 +298,7 @@ category = "Hunted Power-Up"
 template = "powerup_default"
 title = "Projection"
 body = "Project a false box signature in a chosen direction and distance for 10 minutes."
-badge = "$80"
-rarity = 65
-can_backfire = true
-copies = 1
+used_by = "hunted"
 tags = ["stealth"]
 checkpoint_mode = "any_order"
 
@@ -330,10 +306,6 @@ checkpoint_mode = "any_order"
 reward_cash = 0
 reward_time_secs = 0
 cost_cash = 80
-
-[cards.targeting]
-target = "self"
-duration_secs = 600
 
 [[cards.play_inputs]]
 key = "bearing_deg"
@@ -352,8 +324,8 @@ max = 1000.0
 [[cards.effects]]
 type = "box_projection"
 duration_secs = 600
-bearing_deg = "{{bearing_deg}}"
-distance_m = "{{distance_m}}"
+bearing_deg = { input = "bearing_deg" }
+distance_m = { input = "distance_m" }
 
 [[cards]]
 id = "good-boy"
@@ -362,9 +334,6 @@ category = "Tourist"
 template = "challenge_default"
 title = "Good Boy"
 body = "Find a cute dog and take photo"
-badge = "$50"
-rarity = 25
-can_backfire = false
 copies = 8
 checkpoint_mode = "any_order"
 
@@ -385,23 +354,6 @@ share_evidence_with = "none"
 id = "check-1"
 question = "Does the photo contain a dog?"
 required = true
-
-[cards.targeting]
-target = "hunted"
-duration_secs = 300
-
-[[cards.effects]]
-type = "box_fragile"
-warmup_secs = 15
-duration_secs = 300
-max_accel_mg = 1200
-max_gyro_dps = 0
-
-[[cards.on_violation]]
-type = "add_time_secs"
-target = "hunted"
-delta = -120
-reason = "Fragile Box shock violation"
 
 [[cards.on_complete]]
 type = "grant_curse_card"

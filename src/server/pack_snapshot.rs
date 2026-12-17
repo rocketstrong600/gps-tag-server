@@ -325,7 +325,9 @@ pub async fn snapshot_game_packs_tx(
             .bind(kind_to_db(card.kind))
             .bind(&card.category)
             .bind(&card.channel)
-            .bind(card.rarity as i64)
+            // Only curses have a rarity now. The column stays NOT NULL until the M3.5
+            // step-3 migration makes it nullable; nothing reads it back meanwhile.
+            .bind(i64::from(card.rarity.unwrap_or(1)))
             .bind(card.can_backfire)
             .bind(card.copies as i64)
             .bind(&card.template)
@@ -398,6 +400,9 @@ pub async fn load_game_pack_snapshot(
                 applies_to: scope,
                 max_active: max_a,
                 cooldown_secs: cd,
+                // Not snapshotted yet: the column arrives with the M3.5 step-3 migration,
+                // and nothing reads this until handoff clearing is built.
+                clears_on_handoff: false,
             },
         );
         channels.push(GameChannelConfig {
@@ -642,7 +647,7 @@ mod tests {
         cyc.insert("b".to_string(), "a".to_string());
         assert!(resolve_merge_target("a", &cyc).is_err());
 
-        // End-to-end snapshot merge: merge `task_prompt` into `box_movement`
+        // End-to-end snapshot merge: merge `box_movement` into `disruption`
         let dir = std::env::temp_dir().join(format!(
             "gps-tag-merge-test-{}",
             uuid::Uuid::new_v4()
@@ -670,7 +675,7 @@ mod tests {
             .unwrap();
         sqlx::query(
             "INSERT INTO game_channel_overrides (game_id, channel_key, applies_to, max_active, cooldown_secs, merge_into)
-             VALUES (1, 'task_prompt', 'hunted', 1, 120, 'box_movement')",
+             VALUES (1, 'box_movement', 'hunted', 1, 180, 'disruption')",
         )
         .execute(&mut *tx)
         .await
@@ -679,18 +684,18 @@ mod tests {
         tx.commit().await.unwrap();
 
         let snap = load_game_pack_snapshot(&pool, 1).await.unwrap();
-        // `task_prompt` must not exist as a separate frozen channel anymore
-        assert!(snap.channels.iter().all(|c| c.channel_key != "task_prompt"));
-        // Scrying (originally `task_prompt`) must now carry `box_movement`
-        let scrying = snap
+        // `box_movement` must not exist as a separate frozen channel anymore
+        assert!(snap.channels.iter().all(|c| c.channel_key != "box_movement"));
+        // Fragile Box (originally `box_movement`) must now carry `disruption`
+        let fragile = snap
             .cards
             .iter()
-            .find(|c| c.card.id == "powerup-scrying")
+            .find(|c| c.card.id == "curse-fragile-box")
             .unwrap();
-        assert_eq!(scrying.card.channel.as_deref(), Some("box_movement"));
+        assert_eq!(fragile.card.channel.as_deref(), Some("disruption"));
         assert_eq!(
-            scrying.channel.as_ref().map(|c| c.name.as_str()),
-            Some("Box Movement")
+            fragile.channel.as_ref().map(|c| c.name.as_str()),
+            Some("Disruption")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

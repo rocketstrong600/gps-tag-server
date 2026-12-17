@@ -170,6 +170,8 @@ pub fn PackMetaAndChannelsEditor(
                                             let k_max_w = ck.clone();
                                             let k_cd_r = ck.clone();
                                             let k_cd_w = ck.clone();
+                                            let k_handoff_r = ck.clone();
+                                            let k_handoff_w = ck.clone();
                                             let k_del = ck.clone();
                                             let k_prev = ck.clone();
                                             let k_disp = ck.clone();
@@ -321,6 +323,24 @@ pub fn PackMetaAndChannelsEditor(
                                                             />
                                                         </label>
                                                     </div>
+
+                                                    <label class="inline-flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+                                                        <input form="studio-save"
+                                                            type="checkbox"
+                                                            prop:checked=move || manifest_sig.with(|m| {
+                                                                m.channels.get(&k_handoff_r).is_some_and(|c| c.clears_on_handoff)
+                                                            })
+                                                            on:change=move |ev| {
+                                                                let checked = event_target_checked(&ev);
+                                                                manifest_sig.update(|m| {
+                                                                    if let Some(c) = m.channels.get_mut(&k_handoff_w) {
+                                                                        c.clears_on_handoff = checked;
+                                                                    }
+                                                                });
+                                                            }
+                                                        />
+                                                        "End these curses and reset the cooldown when The Box changes hands"
+                                                    </label>
                                                 </div>
                                             }
                                         })
@@ -366,6 +386,7 @@ pub fn PackMetaAndChannelsEditor(
                                     applies_to: ChannelScope::Hunted,
                                     max_active: 1,
                                     cooldown_secs: 120,
+                                    clears_on_handoff: false,
                                 },
                             );
                         });

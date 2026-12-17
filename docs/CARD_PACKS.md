@@ -56,6 +56,7 @@ display = { file = "assets/fonts/Cinzel-Bold.woff2", weight = "700" }
 body    = { file = "assets/fonts/Inter-Regular.woff2", weight = "400" }
 
 # Curse channels: group mutually exclusive curses and apply per-channel cooldowns.
+# Only curses have a channel.
 # User-friendly `name` and `description` are displayed directly in the player UI & Cast Modal.
 # Built-in defaults exist for `box_movement`, `task_prompt`, and `disruption`; packs can
 # override them or define additional custom channels.
@@ -67,6 +68,7 @@ color         = "#ef4444"      # accent hex color for badges & status strips
 applies_to    = "hunted"       # hunted (default) | all | none (GM can override per game)
 max_active    = 1              # max simultaneous active curses in this channel
 cooldown_secs = 180            # pause-aware breather after a curse in this channel ends
+clears_on_handoff = true       # end these curses and reset the cooldown when The Box changes hands
 
 [channels.task_prompt]
 name          = "Photo & Task"
@@ -179,15 +181,14 @@ template = "challenge_tourist"
 
 title    = "Strike a Pose"
 body     = "Find a public statue and mimic its pose with at least two teammates in frame."
-badge    = "$50"                     # rendered in template's `badge` region
-rarity   = 25                        # optional numeric rarity (1..=100, default 25); used for weighted draws & Curse Shop
-copies   = 1                         # number of copies shuffled into the deck
+# badge  = "$50"                     # optional: leave it out and the card shows its reward (see below)
+copies   = 1                         # stock: copies of this card in the whole game (default 1)
 tags     = ["outdoor", "travel"]
 
 [cards.economy]
-reward_cash      = 50                # shorthand cash reward on verified completion
+reward_cash      = 50                # cash reward on verified completion
 reward_time_secs = 0                 # optional bonus score seconds
-# cost_cash      = 40                # fixed cost to buy/play (powerups; curses may instead be bought via the Curse Shop)
+# cost_cash      = 40                # power-ups only: the price to buy one
 
 [cards.verify]
 capture         = "photo"            # none | photo | video | audio | gps | text
@@ -218,6 +219,64 @@ question        = "Are the people in the photo copying the pose of the statue?"
 pass_confidence = 0.75               # per-check override: more lenient on the pose
 ```
 
+### Fields by Card Type
+
+Each card type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
+
+| Field | Challenge | Curse | Power-up |
+| --- | --- | --- | --- |
+| `rarity` (1..=100) | — | **required**: the Curse Shop's odds | — |
+| `copies` (default 1) | stock in the deck | stock in the deck | — (power-ups never run out) |
+| `can_backfire` (default `true`) | — | opt out of hitting a Curse Shop buyer | — |
+| `channel` | — | optional [curse channel](#curse-channels--per-channel-cooldowns-anti-swamping) | — |
+| `used_by` | — | — | **required**: `"hunter"`, `"hunted"` or `"any"` |
+| `economy.cost_cash` | — | — (curses are bought through the Curse Shop) | the price |
+| `[cards.targeting]` | not allowed | **required** | optional |
+| `[[cards.effects]]` | not allowed | yes | yes |
+
+**Stock and the discard pile.** Challenges and curses are dealt from per-game decks that hold `copies` of each card. A used card goes to that deck's discard pile, and the discard pile is shuffled back in when the deck runs out. Power-ups are bought, not drawn, so `copies` has no effect on them.
+
+**Badges.** `badge` is an optional override for the template's `badge` region. When a card leaves it out, the card shows:
+
+- **Challenge:** the cash it pays. That is `economy.reward_cash`, plus every checkpoint's `reward_cash`, plus `add_cash` actions in `[[cards.on_complete]]` that pay your own team. If the card has a verify `choice` (see [Judging Checks](#judging-checks)), it shows a range such as `$40–$100`. A challenge that pays only time shows `+N min`.
+- **Curse:** its rarity, e.g. `R75`.
+- **Power-up:** its price, e.g. `$65`.
+
+Set `badge` only when the card needs different wording (for example `"$40 + Curse"`). Otherwise the badge can't drift away from the real reward.
+
+### Who Plays a Card, and on Whom
+
+A curse says which team it is played on in `[cards.targeting]`. So does a power-up that reaches another team. Every power-up also says who may buy and play it with `used_by`. Challenges have no target: the team that holds a challenge completes it.
+
+```toml
+[cards.targeting]
+target        = "hunted"   # see the table below
+deadline_secs = 180        # only when the target must send proof (see below)
+```
+
+| `target` | Who it lands on | Curses | Power-ups |
+| --- | --- | --- | --- |
+| `"none"` (default) | Nobody: the card only helps the player's team | — | yes |
+| `"hunted"` | Whoever holds The Box | yes | yes |
+| `"hunter"` | A Hunter team the player picks | yes | yes |
+| `"any_team"` | Any other team the player picks | yes | yes |
+| `"all_hunters"` | Every Hunter team at once (e.g. *Radar*) | — | yes |
+
+**Backfire.** A curse bought in the Curse Shop can backfire on the buyer only when `can_backfire` is on and its `target` could hit the buyer's role. A Hunter buying a `"hunted"`-only curse such as *Fragile Box* is never cursed with it.
+
+**Deadlines.** A curse or power-up that asks its target for proof (it has `[cards.verify]`, `[[cards.checkpoints]]` or an `assign_challenge` effect) needs a target and `deadline_secs`. That is how long the target has to get the proof approved. The countdown starts once there is evidence the team has seen the card: a text gets through, a call is answered, or someone on the team has the app open. With `all_hunters`, each team's countdown starts separately. A deadline on a card with nothing to prove is an error. Effects keep their own `duration_secs`, which is how long the effect lasts.
+
+**Who actions affect.** Actions (`add_cash`, `add_time_secs`, `place_call`, `send_sms`) take an optional `to`:
+
+| `to` | Recipient |
+| --- | --- |
+| `"self"` | The team that played or completed the card |
+| `"target"` | The team the card was played on |
+| `"hunted"` | Whoever holds The Box when the action runs |
+| `"all_hunters"` | Every Hunter team |
+
+Leave `to` out to use the default: `[[cards.on_complete]]` and `on_choose` go to `"self"`. `[[cards.on_play]]`, `[[cards.on_violation]]` and `[[cards.on_expire]]` go to `"target"` (or `"self"` on a card with no target). An `on_expire` penalty runs once for each target team that missed its deadline. Because recipients follow the play rather than a role, a penalty on *Scrying* still lands on the team that was asked, even if The Box has changed hands since.
+
 ### Example: Hardware-Backed Curse Card (`Fragile Box`)
 
 ```toml
@@ -229,33 +288,33 @@ channel      = "box_movement"        # key from [channels.*] (shown to players b
 template     = "curse_red"
 title        = "Fragile Box"
 body         = "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time."
-badge        = "R75"
-rarity       = 75                    # high numeric rarity (1..=100) — favored by higher Curse Shop spend
-can_backfire = false                 # box-hardware curse; never applied as a self-curse backfire to a Hunter buyer
-copies       = 2
+rarity       = 75                    # high rarity (1..=100): favoured by bigger Curse Shop spends; badge shows "R75"
+can_backfire = false                 # optional opt-out; a Hunter buyer could never be hit by a "hunted" curse anyway
+copies       = 2                     # stock
 
 [cards.targeting]
-target = "hunted"                    # hunted | self | all_hunters | chosen_team
+target = "hunted"                    # hunted | hunter | any_team (curses)
 
 [[cards.effects]]
-type          = "box_fragile"        # dispatches BoxCommand::StartCurse(FragileBox) + timed_effects row
-warmup_secs   = 15
-duration_secs = 300
-max_accel_mg  = 1200
-max_gyro_dps  = 0
+type              = "box_fragile"    # dispatches BoxCommand::StartCurse(FragileBox) + timed_effects row
+warmup_secs       = 15
+duration_secs     = 300
+max_accel_mg      = 1200
+max_gyro_dps      = 0
+ends_on_violation = false            # keep running after a bump (default false; box_dont_move defaults to true)
 
 [[cards.on_play]]
-type         = "place_call"          # intimidating VoLTE call via comms_queue!
-target       = "hunted"
+type         = "place_call"          # intimidating VoLTE call via comms_queue; `to` defaults to the target
 clip         = "fragile_box.wav"
 fallback_sms = "CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!"
 
 [[cards.on_violation]]
-type   = "add_time_secs"
-target = "hunted"
+type   = "add_time_secs"             # `to` defaults to the target: the team that was cursed
 delta  = -120
 reason = "Fragile Box shock violation"
 ```
+
+The three Box curses are `box_fragile`, `box_dont_move` and `box_speed_limit`. They need a curse aimed at `"hunted"`, and they belong in a channel with `clears_on_handoff = true` so a new Hunted never inherits them (the built-in `box_movement` channel has it). `[[cards.on_violation]]` only runs on cards with a Box curse.
 
 ### Example: Video + Audio Challenge (`Traffic Light Beeping`)
 
@@ -267,7 +326,6 @@ category = "Get to Work"
 template = "challenge_amber"
 title    = "Beat the Light"
 body     = "Record a short video with audio of a pedestrian crossing signal beeping while you dance to the beat."
-badge    = "$60"
 copies   = 1
 
 [cards.economy]
@@ -305,12 +363,11 @@ category        = "Treasure Hunt"
 template        = "challenge_tourist"
 title           = "City Triangle"
 body            = "Photograph your team at all three landmarks in any order."
-badge           = "$120"
 copies          = 1
 checkpoint_mode = "any_order"        # any_order | sequential
 
 [cards.economy]
-reward_cash = 120                    # granted once all checkpoints are Approved
+reward_cash = 120                    # granted once all checkpoints are Approved (badge: "$120")
 
 [[cards.checkpoints]]
 id    = "flinders-clocks"
@@ -367,8 +424,7 @@ category = "Treasure Hunt"
 template = "challenge_tourist"
 title    = "Scavenger Find"
 body     = "Find a {{item}} and photograph it next to a public clock showing the current time."
-badge    = "Curse!"
-rarity   = 60
+badge    = "$40 + Curse"              # override: the derived badge would only say "$40"
 copies   = 3
 
 # Rolled once when the card is drawn into a team's hand and frozen on the card instance.
@@ -409,7 +465,7 @@ rarity_max    = 80
 
 ### Example: Timed Verification Curse & Evidence Sharing (`Scrying` / `Paparazzi` / `Floor is Lava`)
 
-Curses and power-ups that force a target team to prove compliance within a deadline combine `duration_secs`, `[cards.verify]`, and `[[cards.on_expire]]`. Setting `share_evidence_with = "caster"` forwards the verified photo/video directly to the casting team (powering *Scrying*):
+Curses and power-ups that make a target team prove something combine `targeting.deadline_secs`, `[cards.verify]` and `[[cards.on_expire]]`. Setting `share_evidence_with = "caster"` forwards the verified photo/video directly to the casting team (powering *Scrying*):
 
 ```toml
 [[cards]]
@@ -419,16 +475,14 @@ category     = "Hunter Power-Up"
 template     = "powerup_blue"
 title        = "Scrying"
 body         = "The Hunted team has 3 minutes to take a live photo of their immediate surroundings — sent straight to you."
-badge        = "$65"
-rarity       = 55
-copies       = 2
+used_by      = "hunter"              # hunter | hunted | any
 
 [cards.economy]
 cost_cash = 65
 
 [cards.targeting]
 target        = "hunted"
-duration_secs = 180                  # creates a pausable timed_effects deadline
+deadline_secs = 180                  # pausable; starts once the Hunted have seen the card
 
 [cards.verify]
 capture             = "photo"
@@ -443,14 +497,12 @@ yes_means = "Buildings, streets, landmarks or other features that show the locat
 no_means  = "The view is blocked, black, blurred, or pointed at the ground, sky or a person."
 
 [[cards.on_play]]
-type         = "place_call"
-target       = "hunted"
+type         = "place_call"           # to the target (the default)
 clip         = "scrying_alert.wav"
 fallback_sms = "SCRYING: Submit a live surroundings photo in the app within 3 minutes or lose 2 minutes of hold time!"
 
-[[cards.on_expire]]                  # fires only if deadline expires without an Approved submission
-type   = "add_time_secs"
-target = "hunted"
+[[cards.on_expire]]                  # runs only if the deadline passes without an approved submission
+type   = "add_time_secs"             # to the team that was asked, even if The Box has changed hands since
 delta  = -120
 reason = "Failed to answer Scrying prompt in time"
 ```
@@ -467,9 +519,7 @@ category = "Hunted Power-Up"
 template = "powerup_purple"
 title    = "Projection"
 body     = "Project a false box signature in a chosen direction and distance for 10 minutes."
-badge    = "$80"
-rarity   = 65
-copies   = 1
+used_by  = "hunted"                  # no [cards.targeting]: it only helps the player's team
 
 [cards.economy]
 cost_cash = 80
@@ -487,10 +537,10 @@ min     = 100
 max     = 1000
 
 [[cards.effects]]
-type          = "box_projection"     # offsets coordinates served to Hunter intel
+type          = "box_projection"     # moves the signature the Hunters see
 duration_secs = 600
-bearing_deg   = "{{bearing_deg}}"
-distance_m    = "{{distance_m}}"
+bearing_deg   = { input = "bearing_deg" }   # a number, or { input = "key" } to read a play input
+distance_m    = { input = "distance_m" }    # the input must be a matching type (direction / distance)
 ```
 
 ```toml
@@ -506,6 +556,65 @@ type             = "replace_hand_card_blocker"
 remove_cost_cash = 50                # team must pay $50 to discard this blocker
 ```
 
+### Effect Reference (`[[cards.effects]]`)
+
+Only curses and power-ups have effects. Every `duration_secs` must be above 0 and is how long the effect lasts.
+
+**The signature** is the location The Box reports to Hunters. *Decoy* and *Projection* move it, and every location power-up reads it rather than The Box's real position, so a well-timed *Projection* fools *Dowsing* too. The validator warns when a signature-reading effect is on anything but a power-up.
+
+| `type` | Fields | Used for |
+| --- | --- | --- |
+| `box_fragile` | `warmup_secs`, `duration_secs`, `max_accel_mg`, `max_gyro_dps`, `ends_on_violation` (default `false`) | *Fragile Box* (curse on the Hunted) |
+| `box_dont_move` | `warmup_secs`, `duration_secs`, `max_accel_mg`, `max_gyro_dps`, `ends_on_violation` (default `true`) | *Don't Move* (curse on the Hunted) |
+| `box_speed_limit` | `warmup_secs`, `duration_secs`, `max_speed_mps`, `window_secs`, `ends_on_violation` (default `false`) | *40 Minute Mile* (curse on the Hunted) |
+| `box_projection` | `duration_secs`, `bearing_deg`, `distance_m` | *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg` |
+| `box_decoy` | `duration_secs`, `bearing_deg`, `distance_m`, `speed_mps` (optional, default walking pace) | *Decoy*: the signature walks off and waits there |
+| `bearing` | `duration_secs` | *Dowsing*: the bearing from the player to the signature |
+| `sector` | `sectors` (2 or more) | *Echo*: which sector of the play area holds the signature |
+| `within_radius` | `radius_m` | *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player |
+| `hotter_colder` | — | *Thermometer*: hotter or colder than the last press (pair with `[cards.usage]`) |
+| `nearest_place` | `place_type` (e.g. `"restaurant"`) | *Take-Out*: the nearest such place to the signature |
+| `swap_hands` | — | *Change of Plans*: swap challenge hands with the target team |
+| `assign_challenge` | `input` (an `own_hand_card` play input) | *Not It*: the target must complete the chosen challenge before `deadline_secs` |
+| `lethargy` | `duration_secs` | *Lethargy*: the target can't use power-ups |
+| `stranded` | `duration_secs` | *Stranded*: the target can't cross a road (honour system or Gamemaster) |
+| `replace_hand_card_blocker` | `remove_cost_cash` | A curse that clogs a hand slot until paid off |
+| `custom` | `handler`, `params` | [WASM escape hatch](#7-custom-logic-escape-hatch-optional-wasm) |
+
+`bearing_deg` and `distance_m` take a number or `{ input = "key" }`. A bearing must be in `0..360` and read a `direction` input. A distance must be above 0 and read a `distance` input. `swap_hands`, `assign_challenge` and `replace_hand_card_blocker` need a target that is a single team. `box_projection` and `box_decoy` belong on power-ups with `used_by = "hunted"`.
+
+### Example: Every Hunter at Once (`Radar`)
+
+*Radar* needs no special effect. It targets every Hunter, gives each a deadline to send a GPS fix, forwards the fixes to the player and fines each team that misses:
+
+```toml
+[[cards]]
+id       = "powerup-radar"
+kind     = "powerup"
+category = "Hunted Power-Up"
+template = "powerup_default"
+title    = "Radar"
+body     = "Every Hunter team has 2 minutes to send you its location."
+used_by  = "hunted"
+
+[cards.economy]
+cost_cash = 70
+
+[cards.targeting]
+target        = "all_hunters"
+deadline_secs = 120                  # each team's countdown starts when that team has seen the card
+
+[cards.verify]
+capture             = "gps"
+reviewer            = "auto_gps"     # with no gps_rule, any fresh fix passes
+share_evidence_with = "caster"
+
+[[cards.on_expire]]                  # runs once for each Hunter team that missed the deadline
+type   = "add_time_secs"
+delta  = -60
+reason = "Ignored Radar"
+```
+
 ### Example: GM-Only Verification Card (`reviewer = "gm_only"`)
 
 For subjective, social, or real-world challenges where the AI Decision Model should **not** be invoked at all, set `reviewer = "gm_only"`. Submissions bypass Gemini completely and appear immediately in the Gamemaster Review Queue (`EventAudience::Admins`). Set `capture = "none"` when no media upload is needed (GM confirms directly):
@@ -518,8 +627,6 @@ category = "Do I Know You?"
 template = "challenge_amber"
 title    = "Convince a Stranger"
 body     = "Get a stranger to sign a piece of paper with a creative compliment about your team."
-badge    = "$70"
-rarity   = 40
 copies   = 1
 
 [cards.economy]
@@ -639,9 +746,7 @@ A `choice` question is answered alongside the checks but only applied once they 
 
 ## 6. Numeric `rarity` & Risky Curse Shop Mechanic
 
-Rather than rigid string tiers (`common` / `rare` / `epic`), cards carry a continuous numeric **`rarity`** (`1..=100`, default `25`) where lower values are common/mild and higher values are rare/potent:
-- **Curses (required/primary use):** Drives the **Risky Curse Shop** probability distribution below.
-- **Challenges & Power-Ups (optional):** Enables weighted deck drawing (e.g., harder/rarer challenges appearing less often unless boosted), rarity-bounded rewards (`rarity_min` / `rarity_max` in `[[cards.on_complete]]`), and optional rarity badges in `CardView`.
+Every curse has a numeric **`rarity`** (`1..=100`, required) instead of string tiers such as `common` / `rare` / `epic`. Low values are common and mild, high values rare and potent. Rarity drives the **Risky Curse Shop** odds below and the `rarity_min` / `rarity_max` bounds on `grant_curse_card`. Challenges and power-ups have no rarity: challenges are dealt evenly from their deck by stock (`copies`), and power-ups are bought.
 
 ### Buying Curses: Spend-to-Shift Distribution + Backfire Risk
 
@@ -658,9 +763,9 @@ overpay = max(0, spend - min_curse_cost) / curse_spend_scale
      ```text
      mu(spend) = rarity_floor + (100 - rarity_floor) * (1 - exp(-overpay))
      ```
-   - Each eligible curse `c` in the active game's curse pool receives draw weight:
+   - Each curse `c` still in the game's curse deck receives draw weight, where `copies_left(c)` counts its copies not yet dealt (the discard pile is shuffled back in when the deck runs out):
      ```text
-     weight(c) = c.copies * exp(-((c.rarity - mu(spend))^2) / (2 * sigma^2))
+     weight(c) = copies_left(c) * exp(-((c.rarity - mu(spend))^2) / (2 * sigma^2))
      ```
    - At `spend == min_curse_cost`, `mu = rarity_floor` so common/low-rarity curses dominate; spending significantly above the minimum shifts the bell curve upward so high-rarity curses become much more likely while low-rarity curses taper off.
 
@@ -674,7 +779,7 @@ overpay = max(0, spend - min_curse_cost) / curse_spend_scale
      - `curse_spend_scale = 100`
      - `curse_rarity_floor = 20.0`, `curse_rarity_sigma = 22.0`
      - `curse_backfire_base = 0.08` (8% at minimum spend), `curse_backfire_max = 0.70` (asymptotic cap), `curse_backfire_rate = 1.0`
-   - **What happens on a backfire:** The buyer still receives the drawn curse card in their hand (or casts it), **and** immediately gets hit by a self-curse drawn from the game's eligible backfire pool (`can_backfire = true` — excluding box-hardware-only curses like *Fragile Box* when the buyer is a Hunter so the penalty is always meaningful, e.g. *Lethargy*, *Paparazzi*, *Floor is Lava*, *Stranded*, or an inventory blocker).
+   - **What happens on a backfire:** The buyer still receives the drawn curse card in their hand (or casts it), **and** immediately gets hit by a self-curse drawn from the curses that can hit the buyer: `can_backfire = true` and a `target` that covers the buyer's role. A Hunter buyer can't be hit by a `"hunted"`-only curse such as *Fragile Box*, so the penalty always applies (e.g. *Lethargy*, *Paparazzi*, *Floor is Lava*, *Stranded*, or an inventory blocker).
    - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop.
    - **Shop UI Transparency:** As the player drags the spend slider in the Curse Shop, the UI displays live computed odds (e.g., expected rarity range + current **Backfire Risk %**) without spoiling which specific curse will be drawn.
 
@@ -691,12 +796,13 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 | `applies_to` | `"hunted"` \| `"all"` \| `"none"` | `"hunted"` | Who the channel cap & cooldown protect. Defaults to **`"hunted"`** so the lone Hunted team isn't dogpiled in larger games while Hunters can still be stacked freely; set `"none"` (or lower `cooldown_secs`) for small games, or `"all"` to protect Hunters too. Overridable per game on Game Setup. |
 | `max_active` | `u8` | `1` | Max simultaneous active curses in this channel on a protected target. |
 | `cooldown_secs` | `u32` | `120` | Pause-aware breather on a protected target **after** a curse in this channel expires/ends before another curse in the same channel can be cast on them. |
+| `clears_on_handoff` | `bool` | `false` (`true` on the built-in `box_movement`) | When The Box changes hands, end this channel's curses on the old Hunted and reset its cooldown, so the new Hunted never inherit them. The validator warns when a curse with a Box effect sits in a channel without it. |
 
 - **How it plays:**
   - **Asymmetric protection (`applies_to = "hunted"` by default):** Because there is only 1 Hunted team against multiple Hunter teams, channel limits & cooldowns protect the **Hunted** by default while **Hunters have no channel cap or cooldown** (so the Hunted can unload multiple curses onto a dangerous closing Hunter, or rival Hunters can pile onto a leader). Pack authors can set `applies_to = "all"` on any specific channel if they ever want it capped on Hunters too.
   - Different channels are completely independent — Hunters can still pull off high-impact cross-channel combos against the Hunted (e.g. a **Box Movement** curse + a **Photo & Task** curse at the same time).
   - Within the same channel on a protected target, once `max_active` is reached, that channel is occupied until the curse finishes and then enters its **per-channel cooldown** (`cooldown_secs`, tracked as a pause-aware `timed_effects` entry so game pauses freeze cooldowns too).
-  - When The Box changes hands on a tag, active `box_movement` curses (and their channel cooldown) reset cleanly for the new Hunted team.
+  - When The Box changes hands, curses in channels with `clears_on_handoff = true` (by default just `box_movement`) end, and their channel cooldown resets, so the new Hunted start clean.
   - **Per-Game Tuning & Cross-Pack Merging:** On Game Setup (before snapshotting), the Gamemaster can override each channel's `applies_to` (`"hunted"` / `"all"` / `"none"`), `max_active`, and `cooldown_secs` to suit the group size, and optionally set **`merge_into`** to combine two differently named channels from separate packs into one canonical channel at snapshot time (rewriting matching cards' `channel` cleanly with cycle detection).
 
 - **Clear Player UI Requirements:**
@@ -736,7 +842,7 @@ To keep active and completed games immune to disk pack edits:
 
 A dedicated Gamemaster authoring page integrated into `gps-tag-server`:
 - **Pack Browser:** List packs in `packs_dir`, create/duplicate/delete packs, import `.zip`, export `.zip`, and validate TOML/asset integrity with inline error diagnostics.
-- **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, and `cooldown_secs` — with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
+- **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, `cooldown_secs` and `clears_on_handoff`, with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
 - **Asset & Font Manager:** Upload/preview shared front images, back images, and `.woff2`/`.ttf` fonts into `packs/<id>/assets/`.
 - **Template Editor:** Live side-by-side preview of `CardView` (front & back flip toggle) with sliders/numeric inputs for region `x/y/w/h` and font hints (`font`, `size_cqh`, `weight`, `align`, `color`, `shadow`, `overflow`).
-- **Card Editor:** Form editor for card metadata, friendly **Channel** dropdown (for curses), numeric `rarity` slider & `can_backfire` toggle, template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[[cards.play_inputs]]`, `[cards.usage]` charges/cooldowns, and declarative `effects` / `on_play` / `on_violation` / `on_expire` blocks — writing clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
+- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[[cards.play_inputs]]`, `[cards.usage]` charges/cooldowns, and declarative `effects` / `on_play` / `on_violation` / `on_expire` blocks — writing clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.

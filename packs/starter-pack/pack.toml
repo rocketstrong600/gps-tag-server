@@ -18,6 +18,7 @@ color = "#ef4444"
 applies_to = "hunted"
 max_active = 1
 cooldown_secs = 180
+clears_on_handoff = true
 
 [channels.disruption]
 name = "Disruption"

@@ -220,9 +220,9 @@ fn region_text_for_card(
         "category" => card.category.clone(),
         "title" => card.title.clone(),
         "body" => card.body.clone(),
-        "badge" => card.badge.clone().unwrap_or_default(),
+        "badge" => card.display_badge().unwrap_or_default(),
         "channel" => channel.map(|c| c.name.clone()).unwrap_or_default(),
-        "rarity" => format!("R{}", card.rarity),
+        "rarity" => card.rarity.map(|r| format!("R{r}")).unwrap_or_default(),
         _ => String::new(),
     };
     interpolate_vars(&raw, vars)

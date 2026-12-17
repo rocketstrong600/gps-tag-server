@@ -26,8 +26,8 @@ use crate::schema::{
     is_valid_pack_id, validate_pack, CameraFacing, CaptureMode, CardActionSpec, CardDef,
     CardEconomy, CardEffectSpec, CardKind, CardTemplateDef, CardVarSpec, CardsFile, CheckpointDef,
     CheckpointMode, EvidenceShareMode, LoadedPack, PackManifest, PackMeta, PackSummary,
-    PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, TextAlign,
-    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, VerifyCheckSpec, VerifySpec,
+    NumberOrInput, PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, TextAlign,
+    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, UsedBy, VerifyCheckSpec, VerifySpec,
     PACK_SCHEMA_VERSION,
 };
 
@@ -1186,11 +1186,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "Strike a Pose".to_string(),
             body: "Find a public statue and mimic its pose with at least two teammates in frame.".to_string(),
-            badge: Some("$50".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 25,
+            rarity: None,
             can_backfire: true,
             copies: 1,
+            used_by: None,
             tags: vec!["outdoor".to_string(), "travel".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: Some(CardEconomy {
@@ -1235,11 +1236,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "City Triangle".to_string(),
             body: "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order.".to_string(),
-            badge: Some("$120".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 55,
+            rarity: None,
             can_backfire: true,
             copies: 1,
+            used_by: None,
             tags: vec!["multi".to_string(), "travel".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: Some(CardEconomy {
@@ -1311,11 +1313,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "Scavenger Find".to_string(),
             body: "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!".to_string(),
-            badge: Some("Curse!".to_string()),
+            badge: Some("$40 + Curse".to_string()),
             hide_regions: Vec::new(),
-            rarity: 60,
+            rarity: None,
             can_backfire: true,
             copies: 2,
+            used_by: None,
             tags: vec!["scavenger".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: None,
@@ -1336,7 +1339,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             on_violation: Vec::new(),
             on_complete: vec![
                 CardActionSpec::AddCash {
-                    target: None,
+                    to: None,
                     delta: 40,
                     reason: Some("Scavenger Find reward".to_string()),
                 },
@@ -1358,11 +1361,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "Convince a Stranger".to_string(),
             body: "Get a stranger to write a creative compliment about your team on paper and snap a photo.".to_string(),
-            badge: Some("$70".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 40,
+            rarity: None,
             can_backfire: true,
             copies: 1,
+            used_by: None,
             tags: vec!["social".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: Some(CardEconomy {
@@ -1398,11 +1402,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "Fragile Box".to_string(),
             body: "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time.".to_string(),
-            badge: Some("R75".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 75,
-            can_backfire: false,
+            rarity: Some(75),
+            can_backfire: true,
             copies: 2,
+            used_by: None,
             tags: vec!["hardware".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: None,
@@ -1411,7 +1416,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             checkpoints: Vec::new(),
             targeting: Some(TargetingSpec {
                 target: TargetKind::Hunted,
-                duration_secs: Some(300),
+                deadline_secs: None,
             }),
             play_inputs: Vec::new(),
             usage: None,
@@ -1420,14 +1425,15 @@ fn default_starter_cards() -> Vec<CardDef> {
                 duration_secs: 300,
                 max_accel_mg: 1200,
                 max_gyro_dps: 0,
+                ends_on_violation: false,
             }],
             on_play: vec![CardActionSpec::PlaceCall {
-                target: TargetKind::Hunted,
+                to: None,
                 clip: "alert_tone.wav".to_string(),
                 fallback_sms: Some("CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!".to_string()),
             }],
             on_violation: vec![CardActionSpec::AddTimeSecs {
-                target: Some(TargetKind::Hunted),
+                to: None,
                 delta: -120,
                 reason: Some("Fragile Box shock violation".to_string()),
             }],
@@ -1438,17 +1444,18 @@ fn default_starter_cards() -> Vec<CardDef> {
             id: "powerup-scrying".to_string(),
             kind: CardKind::Powerup,
             category: "Hunter Power-Up".to_string(),
-            channel: Some("task_prompt".to_string()),
+            channel: None,
             template: "powerup_default".to_string(),
             front_image: None,
             back_image: None,
             title: "Scrying".to_string(),
             body: "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you.".to_string(),
-            badge: Some("$65".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 55,
+            rarity: None,
             can_backfire: true,
-            copies: 2,
+            copies: 1,
+            used_by: Some(UsedBy::Hunter),
             tags: vec!["intel".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: Some(CardEconomy {
@@ -1470,20 +1477,20 @@ fn default_starter_cards() -> Vec<CardDef> {
             checkpoints: Vec::new(),
             targeting: Some(TargetingSpec {
                 target: TargetKind::Hunted,
-                duration_secs: Some(180),
+                deadline_secs: Some(180),
             }),
             play_inputs: Vec::new(),
             usage: None,
             effects: Vec::new(),
             on_play: vec![CardActionSpec::PlaceCall {
-                target: TargetKind::Hunted,
+                to: None,
                 clip: "alert_tone.wav".to_string(),
                 fallback_sms: Some("SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!".to_string()),
             }],
             on_violation: Vec::new(),
             on_complete: Vec::new(),
             on_expire: vec![CardActionSpec::AddTimeSecs {
-                target: Some(TargetKind::Hunted),
+                to: None,
                 delta: -120,
                 reason: Some("Failed to answer Scrying prompt in time".to_string()),
             }],
@@ -1498,11 +1505,12 @@ fn default_starter_cards() -> Vec<CardDef> {
             back_image: None,
             title: "Projection".to_string(),
             body: "Project a false box signature in a chosen direction and distance for 10 minutes.".to_string(),
-            badge: Some("$80".to_string()),
+            badge: None,
             hide_regions: Vec::new(),
-            rarity: 65,
+            rarity: None,
             can_backfire: true,
             copies: 1,
+            used_by: Some(UsedBy::Hunted),
             tags: vec!["stealth".to_string()],
             checkpoint_mode: CheckpointMode::AnyOrder,
             economy: Some(CardEconomy {
@@ -1513,10 +1521,7 @@ fn default_starter_cards() -> Vec<CardDef> {
             vars: BTreeMap::new(),
             verify: None,
             checkpoints: Vec::new(),
-            targeting: Some(TargetingSpec {
-                target: TargetKind::SelfTeam,
-                duration_secs: Some(600),
-            }),
+            targeting: None,
             play_inputs: vec![
                 PlayInputSpec {
                     key: "bearing_deg".to_string(),
@@ -1536,8 +1541,8 @@ fn default_starter_cards() -> Vec<CardDef> {
             usage: None,
             effects: vec![CardEffectSpec::BoxProjection {
                 duration_secs: 600,
-                bearing_deg: "{{bearing_deg}}".to_string(),
-                distance_m: "{{distance_m}}".to_string(),
+                bearing_deg: NumberOrInput::Input { input: "bearing_deg".to_string() },
+                distance_m: NumberOrInput::Input { input: "distance_m".to_string() },
             }],
             on_play: Vec::new(),
             on_violation: Vec::new(),
@@ -1922,7 +1927,7 @@ mod tests {
 
         let mut cards = default_starter_cards();
         // Break one card's AI checks + rarity, and another's confidence limits
-        cards[0].rarity = 0;
+        cards[0].rarity = Some(0);
         cards[0].verify.as_mut().unwrap().checks.clear();
         let scavenger = cards[2].verify.as_mut().unwrap();
         scavenger.pass_confidence = Some(0.5);
@@ -2077,6 +2082,7 @@ reject = true
                 applies_to: crate::schema::ChannelScope::Hunted,
                 max_active: 1,
                 cooldown_secs: 60,
+                clears_on_handoff: false,
             },
         );
         manifest
@@ -2175,5 +2181,381 @@ reject = true
         assert!(err_split.contains("Conflict"), "unexpected err: {err_split}");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn starter_manifest() -> PackManifest {
+        PackManifest {
+            schema_version: PACK_SCHEMA_VERSION,
+            pack: PackMeta {
+                id: "rules-pack".to_string(),
+                name: "Rules".to_string(),
+                version: "1.0.0".to_string(),
+                author: String::new(),
+                description: String::new(),
+                enabled_by_default: false,
+            },
+            fonts: BTreeMap::new(),
+            channels: BTreeMap::new(),
+            templates: default_starter_templates(),
+        }
+    }
+
+    #[test]
+    fn shipped_packs_validate() {
+        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let mut checked = 0;
+        for entry in fs::read_dir(&packs).expect("packs dir").flatten() {
+            if !entry.path().join("pack.toml").is_file() {
+                continue;
+            }
+            let loaded = load_pack_from_dir(&entry.path(), None).expect("pack loads");
+            for w in &loaded.validation.warnings {
+                eprintln!("{}: warning: {w}", loaded.manifest.pack.id);
+            }
+            assert!(
+                loaded.validation.errors.is_empty(),
+                "{}: {:#?}",
+                loaded.manifest.pack.id,
+                loaded.validation.errors
+            );
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    /// Every full `[[cards]]` example in docs/CARD_PACKS.md parses and validates.
+    #[test]
+    fn card_pack_doc_examples_parse() {
+        let doc = include_str!("../../../docs/CARD_PACKS.md");
+        let mut parsed = 0;
+        for block in doc.split("```toml").skip(1) {
+            let block = block.split("```").next().unwrap_or_default();
+            if !block.trim_start().starts_with("[[cards]]") {
+                continue;
+            }
+            let file: CardsFile = toml::from_str(block)
+                .unwrap_or_else(|e| panic!("doc example failed to parse: {e}\n{block}"));
+            let report = validate_pack(&starter_manifest(), &file.cards, &BTreeSet::new());
+            // The examples use the doc's own templates and artwork, which this manifest lacks.
+            let problems: Vec<_> = report
+                .errors
+                .iter()
+                .chain(&report.warnings)
+                .filter(|m| !m.contains("template") && !m.contains("_image"))
+                .collect();
+            assert!(problems.is_empty(), "doc example: {problems:#?}\n{block}");
+            parsed += 1;
+        }
+        assert!(parsed >= 8, "only {parsed} doc examples found");
+    }
+
+    fn validate_toml(cards_toml: &str) -> crate::schema::ValidationReport {
+        let parsed: CardsFile = toml::from_str(cards_toml).expect("cards TOML parses");
+        let manifest = starter_manifest();
+        let assets: BTreeSet<String> = manifest
+            .templates
+            .values()
+            .flat_map(|t| [t.front_image.clone(), t.back_image.clone()])
+            .collect();
+        validate_pack(&manifest, &parsed.cards, &assets)
+    }
+
+    #[test]
+    fn who_can_play_and_be_hit_follows_the_rules() {
+        use crate::schema::{ActionHook, Recipient, TeamRole};
+        let cards = default_starter_cards();
+        let fragile = cards.iter().find(|c| c.id == "curse-fragile-box").unwrap();
+        let scrying = cards.iter().find(|c| c.id == "powerup-scrying").unwrap();
+        let projection = cards.iter().find(|c| c.id == "powerup-projection").unwrap();
+        let statue = cards.iter().find(|c| c.id == "tourist-statue-selfie").unwrap();
+
+        // A Box curse can only backfire on a buyer who is currently Hunted.
+        assert!(fragile.backfire_eligible(TeamRole::Hunted));
+        assert!(!fragile.backfire_eligible(TeamRole::Hunter));
+        let mut opted_out = fragile.clone();
+        opted_out.can_backfire = false;
+        assert!(!opted_out.backfire_eligible(TeamRole::Hunted));
+        assert!(!scrying.backfire_eligible(TeamRole::Hunted), "only curses backfire");
+
+        assert!(scrying.usable_by(TeamRole::Hunter) && !scrying.usable_by(TeamRole::Hunted));
+        assert!(projection.usable_by(TeamRole::Hunted) && !projection.usable_by(TeamRole::Hunter));
+        assert!(statue.usable_by(TeamRole::Hunter) && statue.usable_by(TeamRole::Hunted));
+
+        // Penalties land on the team the card was played on, rewards on its own team.
+        assert_eq!(ActionHook::OnExpire.default_recipient(scrying.target()), Recipient::Target);
+        assert_eq!(ActionHook::OnComplete.default_recipient(scrying.target()), Recipient::SelfTeam);
+        assert_eq!(ActionHook::OnPlay.default_recipient(projection.target()), Recipient::SelfTeam);
+    }
+
+    #[test]
+    fn badges_follow_rewards_and_prices_unless_overridden() {
+        let cards = default_starter_cards();
+        let badge = |id: &str| cards.iter().find(|c| c.id == id).unwrap().display_badge();
+        assert_eq!(badge("tourist-statue-selfie").as_deref(), Some("$50"));
+        assert_eq!(badge("treasure-city-triangle").as_deref(), Some("$120"));
+        assert_eq!(badge("treasure-hunt-item").as_deref(), Some("$40 + Curse"));
+        assert_eq!(badge("curse-fragile-box").as_deref(), Some("R75"));
+        assert_eq!(badge("powerup-scrying").as_deref(), Some("$65"));
+
+        let report = validate_toml(
+            r#"
+[[cards]]
+id = "transit"
+kind = "challenge"
+template = "challenge_default"
+title = "Transit"
+body = "Ride something."
+
+[cards.economy]
+reward_cash = 10
+
+[cards.verify.choice]
+prompt = "Which kind of public transport is the team riding?"
+options = [
+  { id = "tram", label = "Tram", criteria = "A tram.", on_choose = [{ type = "add_cash", delta = 30 }] },
+  { id = "ferry", label = "Ferry", criteria = "A ferry.", on_choose = [{ type = "add_cash", delta = 90 }] },
+  { id = "other", label = "Other", criteria = "Anything else.", reject = true },
+]
+"#,
+        );
+        assert!(report.is_valid(), "{:?}", report.errors);
+        let parsed: CardsFile = toml::from_str(
+            r#"
+[[cards]]
+id = "transit"
+kind = "challenge"
+template = "challenge_default"
+title = "Transit"
+body = "Ride something."
+[cards.economy]
+reward_cash = 10
+[cards.verify.choice]
+prompt = "Which?"
+options = [
+  { id = "tram", label = "Tram", criteria = "A tram.", on_choose = [{ type = "add_cash", delta = 30 }] },
+  { id = "ferry", label = "Ferry", criteria = "A ferry.", on_choose = [{ type = "add_cash", delta = 90 }] },
+]
+"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.cards[0].display_badge().as_deref(), Some("$40–$100"));
+    }
+
+    #[test]
+    fn box_curses_belong_in_a_channel_that_clears_on_handoff() {
+        let card = |id: &str, channel: &str| {
+            format!(
+                r#"
+[[cards]]
+id = "{id}"
+kind = "curse"
+channel = "{channel}"
+rarity = 40
+template = "curse_default"
+title = "Don't Move"
+body = "Stay put."
+[cards.targeting]
+target = "hunted"
+[[cards.effects]]
+type = "box_dont_move"
+warmup_secs = 10
+duration_secs = 300
+max_accel_mg = 300
+"#
+            )
+        };
+        let toml = card("in-box-movement", "box_movement") + &card("in-disruption", "disruption");
+        let report = validate_toml(&toml);
+        let handoff: Vec<_> = report
+            .warnings
+            .iter()
+            .filter(|w| w.contains("clear on handoff"))
+            .collect();
+        assert_eq!(handoff.len(), 1, "{:#?}", report.warnings);
+        assert!(handoff[0].contains("in-disruption"));
+        assert!(crate::schema::default_curse_channels()["box_movement"].clears_on_handoff);
+    }
+
+    #[test]
+    fn validator_enforces_card_type_targeting_and_deadlines() {
+        let report = validate_toml(
+            r#"
+[[cards]]
+id = "no-target-curse"
+kind = "curse"
+template = "curse_default"
+title = "Lethargy"
+body = "No power-ups."
+[[cards.effects]]
+type = "lethargy"
+duration_secs = 300
+
+[[cards]]
+id = "anonymous-powerup"
+kind = "powerup"
+template = "powerup_default"
+title = "Dowsing"
+body = "Bearing to The Box."
+copies = 3
+[[cards.effects]]
+type = "bearing"
+duration_secs = 120
+
+[[cards]]
+id = "proof-without-deadline"
+kind = "powerup"
+used_by = "hunter"
+template = "powerup_default"
+title = "Paparazzi"
+body = "Photo of another Hunter."
+[cards.targeting]
+target = "hunted"
+[cards.verify]
+[[cards.verify.checks]]
+id = "hunter"
+question = "Is a person visible in the photo?"
+[[cards.on_complete]]
+type = "add_cash"
+to = "target"
+delta = 10
+
+[[cards]]
+id = "deadline-without-proof"
+kind = "curse"
+rarity = 30
+template = "curse_default"
+title = "Stranded"
+body = "No crossing roads."
+[cards.targeting]
+target = "hunter"
+deadline_secs = 60
+[[cards.effects]]
+type = "stranded"
+duration_secs = 300
+
+[[cards]]
+id = "box-curse-on-a-hunter"
+kind = "curse"
+rarity = 50
+template = "curse_default"
+title = "Don't Move"
+body = "Stay put."
+[cards.targeting]
+target = "any_team"
+[[cards.effects]]
+type = "box_dont_move"
+duration_secs = 120
+
+[[cards]]
+id = "challenge-with-extras"
+kind = "challenge"
+rarity = 40
+used_by = "hunter"
+template = "challenge_default"
+title = "Pelican"
+body = "Photo of a pelican."
+[cards.targeting]
+target = "hunted"
+
+[[cards]]
+id = "bad-projection"
+kind = "powerup"
+used_by = "hunter"
+template = "powerup_default"
+title = "Projection"
+body = "Move the signature."
+[[cards.play_inputs]]
+key = "how-far"
+label = "Distance"
+type = "text"
+[[cards.effects]]
+type = "box_projection"
+duration_secs = 600
+bearing_deg = 400
+distance_m = { input = "how-far" }
+"#,
+        );
+        let has_err = |s: &str| report.errors.iter().any(|e| e.contains(s));
+        let has_warn = |s: &str| report.warnings.iter().any(|w| w.contains(s));
+        assert!(has_err("Curse 'no-target-curse' needs a rarity"), "{:?}", report.errors);
+        assert!(has_err("Curse 'no-target-curse' needs [cards.targeting]"));
+        assert!(has_err("Power-up 'anonymous-powerup' must set used_by"));
+        assert!(has_warn("Power-up 'anonymous-powerup': copies has no effect"));
+        assert!(has_err("'proof-without-deadline' asks the target team for proof, so it needs targeting.deadline_secs"));
+        assert!(has_err("'deadline-without-proof' has targeting.deadline_secs but nothing for the target to prove"));
+        assert!(has_err("'box-curse-on-a-hunter' box_dont_move needs The Box"));
+        assert!(has_err("Challenge 'challenge-with-extras' can't have [cards.targeting]"));
+        assert!(has_warn("'challenge-with-extras': rarity only applies to curses"));
+        assert!(has_warn("'challenge-with-extras': used_by only applies to power-ups"));
+        assert!(has_err("'bad-projection' box_projection bearing_deg (400) must be in 0..360"));
+        assert!(has_err("'bad-projection' box_projection distance_m uses play input 'how-far', which must be a Distance input"));
+        assert!(has_warn("'bad-projection' box_projection moves the Hunted's signature"));
+    }
+
+    #[test]
+    fn recipients_need_a_target_and_new_effects_roundtrip() {
+        let toml_src = r#"
+[[cards]]
+id = "radar"
+kind = "powerup"
+used_by = "hunted"
+template = "powerup_default"
+title = "Radar"
+body = "Every Hunter shares their location."
+
+[cards.economy]
+cost_cash = 60
+
+[cards.targeting]
+target = "all_hunters"
+deadline_secs = 120
+
+[cards.verify]
+capture = "gps"
+reviewer = "auto_gps"
+share_evidence_with = "caster"
+
+[[cards.on_play]]
+type = "send_sms"
+body = "RADAR: share your location in the app within 2 minutes."
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -60
+
+[[cards]]
+id = "thermometer"
+kind = "powerup"
+used_by = "hunter"
+template = "powerup_default"
+title = "Thermometer"
+body = "Hotter or colder?"
+
+[[cards.effects]]
+type = "hotter_colder"
+
+[[cards.on_play]]
+type = "add_cash"
+to = "target"
+delta = 5
+"#;
+        let report = validate_toml(toml_src);
+        assert!(
+            !report.errors.iter().any(|e| e.contains("'radar'")),
+            "{:?}",
+            report.errors
+        );
+        assert!(report
+            .errors
+            .iter()
+            .any(|e| e.contains("'thermometer' on_play: to = \"target\" but the card has no target team")));
+
+        // New shapes survive a save/load round trip.
+        let parsed: CardsFile = toml::from_str(toml_src).unwrap();
+        let written = toml::to_string_pretty(&parsed).unwrap();
+        let reparsed: CardsFile = toml::from_str(&written).unwrap();
+        assert_eq!(parsed, reparsed);
+        assert!(written.contains("deadline_secs = 120"));
+        assert!(!written.contains("can_backfire"), "defaults stay out of the file:\n{written}");
     }
 }

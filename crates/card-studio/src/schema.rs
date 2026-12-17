@@ -108,6 +108,11 @@ pub struct CurseChannelDef {
     pub max_active: u8,
     #[serde(default = "default_channel_cooldown")]
     pub cooldown_secs: u32,
+    /// End this channel's curses on the old Hunted, and reset its cooldown, when
+    /// The Box changes hands, so the new Hunted never inherit them. Use it for
+    /// channels whose curses restrict how The Box moves.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub clears_on_handoff: bool,
 }
 
 fn default_channel_color() -> String {
@@ -135,6 +140,7 @@ pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
             applies_to: ChannelScope::Hunted,
             max_active: 1,
             cooldown_secs: 180,
+            clears_on_handoff: true,
         },
     );
     map.insert(
@@ -148,6 +154,7 @@ pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
             applies_to: ChannelScope::Hunted,
             max_active: 1,
             cooldown_secs: 120,
+            clears_on_handoff: false,
         },
     );
     map.insert(
@@ -160,6 +167,7 @@ pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
             applies_to: ChannelScope::Hunted,
             max_active: 1,
             cooldown_secs: 90,
+            clears_on_handoff: false,
         },
     );
     map
@@ -318,12 +326,18 @@ pub struct CardDef {
     /// lists, screen readers and AI context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hide_regions: Vec<String>,
-    #[serde(default = "default_rarity")]
-    pub rarity: u8,
-    #[serde(default = "default_true")]
+    /// Curses only (`1..=100`): higher Curse Shop spend favours rarer curses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rarity: Option<u8>,
+    /// Curses only: `false` keeps this curse out of Curse Shop backfires.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub can_backfire: bool,
-    #[serde(default = "default_copies")]
+    /// Challenges and curses: the card's stock for the whole game. Power-ups never run out.
+    #[serde(default = "default_copies", skip_serializing_if = "is_one")]
     pub copies: u16,
+    /// Power-ups only: which side can use the card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_by: Option<UsedBy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default)]
@@ -355,12 +369,176 @@ pub struct CardDef {
     pub on_expire: Vec<CardActionSpec>,
 }
 
-fn default_rarity() -> u8 {
-    25
-}
-
 fn default_copies() -> u16 {
     1
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+fn is_one(n: &u16) -> bool {
+    *n == 1
+}
+
+/// The two sides a team can be on at any moment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TeamRole {
+    Hunted,
+    Hunter,
+}
+
+/// Which side can use a power-up (the Hunter / Hunted / Mixed headings in the rules).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsedBy {
+    Hunter,
+    Hunted,
+    Any,
+}
+
+impl UsedBy {
+    pub fn allows(self, role: TeamRole) -> bool {
+        match self {
+            UsedBy::Any => true,
+            UsedBy::Hunter => role == TeamRole::Hunter,
+            UsedBy::Hunted => role == TeamRole::Hunted,
+        }
+    }
+}
+
+impl CardDef {
+    /// The team the card is played on, if it targets one.
+    pub fn target(&self) -> TargetKind {
+        self.targeting.as_ref().map_or(TargetKind::None, |t| t.target)
+    }
+
+    /// A curse or power-up whose target team must send proof (photos, a GPS fix,
+    /// an assigned challenge) before `targeting.deadline_secs` runs out.
+    pub fn asks_target_for_proof(&self) -> bool {
+        self.kind != CardKind::Challenge
+            && (self.verify.is_some()
+                || !self.checkpoints.is_empty()
+                || self
+                    .effects
+                    .iter()
+                    .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
+    }
+
+    pub fn deadline_secs(&self) -> Option<u32> {
+        self.targeting.as_ref().and_then(|t| t.deadline_secs)
+    }
+
+    /// Whether this card can be played on (or, for backfires, hit) a team in `role`.
+    pub fn can_target_role(&self, role: TeamRole) -> bool {
+        match self.target() {
+            TargetKind::None => false,
+            TargetKind::Hunted => role == TeamRole::Hunted,
+            TargetKind::Hunter | TargetKind::AllHunters => role == TeamRole::Hunter,
+            TargetKind::AnyTeam => true,
+        }
+    }
+
+    /// Whether a Curse Shop backfire may hit a buyer currently in `buyer_role`:
+    /// only curses that can affect the buyer's side, and never opted-out ones.
+    pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
+        self.kind == CardKind::Curse && self.can_backfire && self.can_target_role(buyer_role)
+    }
+
+    /// Whether a team in `role` can use this card (power-ups); other kinds are unrestricted.
+    pub fn usable_by(&self, role: TeamRole) -> bool {
+        match self.kind {
+            CardKind::Powerup => self.used_by.is_some_and(|u| u.allows(role)),
+            _ => true,
+        }
+    }
+
+    /// Short stock line for Studio lists, e.g. "Rarity 75 · Stock 2".
+    pub fn stock_summary(&self) -> String {
+        match self.kind {
+            CardKind::Curse => match self.rarity {
+                Some(r) => format!("Rarity {r} · Stock {}", self.copies),
+                None => format!("No rarity · Stock {}", self.copies),
+            },
+            CardKind::Challenge => format!("Stock {}", self.copies),
+            CardKind::Powerup => "Unlimited".to_string(),
+        }
+    }
+
+    /// Text for the `badge` region: the card's own `badge`, or else one derived from
+    /// what the card pays or costs so the two can't drift apart.
+    pub fn display_badge(&self) -> Option<String> {
+        self.badge.clone().or_else(|| self.derived_badge())
+    }
+
+    /// The badge the card shows when it doesn't set its own `badge`.
+    pub fn derived_badge(&self) -> Option<String> {
+        let econ = self.economy.clone().unwrap_or_default();
+        match self.kind {
+            CardKind::Powerup => econ.cost_cash.filter(|c| *c > 0).map(|c| format!("${c}")),
+            CardKind::Curse => self.rarity.map(|r| format!("R{r}")),
+            CardKind::Challenge => {
+                let base = econ.reward_cash
+                    + self.checkpoints.iter().filter_map(|cp| cp.reward_cash).sum::<i64>()
+                    + action_cash(&self.on_complete);
+                let option_cash: Vec<i64> = self
+                    .verify
+                    .as_ref()
+                    .and_then(|v| v.choice.as_ref())
+                    .map(|ch| {
+                        ch.options
+                            .iter()
+                            .filter(|o| !o.reject)
+                            .map(|o| action_cash(&o.on_choose))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let (lo, hi) = match (option_cash.iter().min(), option_cash.iter().max()) {
+                    (Some(lo), Some(hi)) => (base + lo, base + hi),
+                    _ => (base, base),
+                };
+                if hi > 0 {
+                    return Some(if lo == hi { format!("${hi}") } else { format!("${lo}–${hi}") });
+                }
+                let secs = econ.reward_time_secs + action_time_secs(&self.on_complete);
+                (secs > 0).then(|| format!("+{} min", (secs + 59) / 60))
+            }
+        }
+    }
+}
+
+/// Cash an action list pays to the team that completed the card.
+fn action_cash(actions: &[CardActionSpec]) -> i64 {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            CardActionSpec::AddCash {
+                to: None | Some(Recipient::SelfTeam),
+                delta,
+                ..
+            } => Some(*delta),
+            _ => None,
+        })
+        .sum()
+}
+
+fn action_time_secs(actions: &[CardActionSpec]) -> i64 {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            CardActionSpec::AddTimeSecs {
+                to: None | Some(Recipient::SelfTeam),
+                delta,
+                ..
+            } => Some(*delta),
+            _ => None,
+        })
+        .sum()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -430,9 +608,17 @@ pub enum GpsRuleSpec {
         radius_m: f64,
     },
     Relative {
-        kind: String,
+        kind: RelativeGpsKind,
         radius_m: f64,
     },
+}
+
+/// What a relative GPS rule measures the distance to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelativeGpsKind {
+    /// Within `radius_m` of The Box's real location (not its signature).
+    WithinBoxM,
 }
 
 /// One yes/no question the Decision Model answers about the evidence (a Decisions
@@ -574,23 +760,79 @@ pub struct CheckpointDef {
     pub verify: VerifySpec,
 }
 
+/// Which team a curse or power-up is played on (the Hunted / Hunter / Mixed headings).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum TargetKind {
+    /// No target team (power-ups that only help the player's own team).
     #[default]
+    None,
+    /// Whoever holds The Box.
     Hunted,
-    #[serde(rename = "self")]
-    SelfTeam,
+    /// A Hunter team the player chooses.
+    Hunter,
+    /// Any other team the player chooses (Mixed).
+    AnyTeam,
+    /// Every Hunter team at once (power-ups only, e.g. *Radar*).
     AllHunters,
-    ChosenTeam,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TargetingSpec {
     #[serde(default)]
     pub target: TargetKind,
+    /// With `[cards.verify]`: how long the target team has to get its proof approved.
+    /// The countdown starts once the team has seen the notice (see `PLAN.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_secs: Option<u32>,
+    pub deadline_secs: Option<u32>,
+}
+
+/// Who an action pays or penalises, relative to the play rather than to whoever
+/// holds a role when it resolves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recipient {
+    /// The team that holds, completed or played the card.
+    #[serde(rename = "self")]
+    SelfTeam,
+    /// The team the card was played on (each one, for `all_hunters`).
+    Target,
+    /// Whoever holds The Box when the action runs.
+    Hunted,
+    /// Every Hunter team when the action runs.
+    AllHunters,
+}
+
+/// When an action list runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActionHook {
+    OnPlay,
+    OnComplete,
+    OnChoose,
+    OnViolation,
+    OnExpire,
+}
+
+impl ActionHook {
+    /// Recipient used when an action leaves `to` unset. `on_complete` / `on_choose`
+    /// reward the team that did the card; the others hit the target, if any.
+    pub fn default_recipient(self, target: TargetKind) -> Recipient {
+        match self {
+            ActionHook::OnComplete | ActionHook::OnChoose => Recipient::SelfTeam,
+            _ if target == TargetKind::None => Recipient::SelfTeam,
+            _ => Recipient::Target,
+        }
+    }
+
+    fn field(self) -> &'static str {
+        match self {
+            ActionHook::OnPlay => "on_play",
+            ActionHook::OnComplete => "on_complete",
+            ActionHook::OnChoose => "on_choose",
+            ActionHook::OnViolation => "on_violation",
+            ActionHook::OnExpire => "on_expire",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +877,9 @@ pub enum CardEffectSpec {
         max_accel_mg: u16,
         #[serde(default)]
         max_gyro_dps: u16,
+        /// End the curse at the first violation (default off: every bump costs).
+        #[serde(default)]
+        ends_on_violation: bool,
     },
     BoxDontMove {
         #[serde(default)]
@@ -644,6 +889,9 @@ pub enum CardEffectSpec {
         max_accel_mg: u16,
         #[serde(default = "default_dont_move_gyro")]
         max_gyro_dps: u16,
+        /// End the curse at the first violation (default on).
+        #[serde(default = "default_true")]
+        ends_on_violation: bool,
     },
     BoxSpeedLimit {
         #[serde(default)]
@@ -652,17 +900,49 @@ pub enum CardEffectSpec {
         max_speed_mps: f32,
         #[serde(default = "default_speed_window")]
         window_secs: u16,
+        /// End the curse at the first violation (default off).
+        #[serde(default)]
+        ends_on_violation: bool,
     },
+    /// *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg`.
     BoxProjection {
         duration_secs: u32,
-        bearing_deg: String,
-        distance_m: String,
+        bearing_deg: NumberOrInput,
+        distance_m: NumberOrInput,
     },
+    /// *Decoy*: a false signature heads off `distance_m` in direction `bearing_deg` at
+    /// `speed_mps` (default walking pace) and stays there until `duration_secs` ends.
     BoxDecoy {
         duration_secs: u32,
-        bearing_deg: String,
-        #[serde(default)]
+        bearing_deg: NumberOrInput,
+        distance_m: NumberOrInput,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         speed_mps: Option<f32>,
+    },
+    /// *Dowsing*: the bearing from the player to the signature, live for `duration_secs`.
+    Bearing {
+        duration_secs: u32,
+    },
+    /// *Echo*: which of `sectors` sectors of the play area holds the signature.
+    Sector {
+        sectors: u8,
+    },
+    /// *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player.
+    WithinRadius {
+        radius_m: f64,
+    },
+    /// *Thermometer*: hotter or colder than the previous press (pair with `[cards.usage]`).
+    HotterColder {},
+    /// *Take-Out*: the name of the nearest `place_type` (e.g. `"restaurant"`) to the signature.
+    NearestPlace {
+        place_type: String,
+    },
+    /// *Change of Plans*: swap challenge hands with the target team.
+    SwapHands {},
+    /// *Not It*: the target must complete the player's challenge chosen in the
+    /// `own_hand_card` play input `input`, within `targeting.deadline_secs`.
+    AssignChallenge {
+        input: String,
     },
     Lethargy {
         duration_secs: u32,
@@ -678,6 +958,47 @@ pub enum CardEffectSpec {
         #[serde(default)]
         params: BTreeMap<String, serde_json::Value>,
     },
+}
+
+/// A fixed number, or the value the player gives for a play input (`{ input = "key" }`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NumberOrInput {
+    Number(f64),
+    Input { input: String },
+}
+
+impl CardEffectSpec {
+    /// Box curse effects: tied to whoever holds The Box.
+    pub fn is_box_curse(&self) -> bool {
+        matches!(
+            self,
+            CardEffectSpec::BoxFragile { .. }
+                | CardEffectSpec::BoxDontMove { .. }
+                | CardEffectSpec::BoxSpeedLimit { .. }
+        )
+    }
+
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            CardEffectSpec::BoxFragile { .. } => "box_fragile",
+            CardEffectSpec::BoxDontMove { .. } => "box_dont_move",
+            CardEffectSpec::BoxSpeedLimit { .. } => "box_speed_limit",
+            CardEffectSpec::BoxProjection { .. } => "box_projection",
+            CardEffectSpec::BoxDecoy { .. } => "box_decoy",
+            CardEffectSpec::Bearing { .. } => "bearing",
+            CardEffectSpec::Sector { .. } => "sector",
+            CardEffectSpec::WithinRadius { .. } => "within_radius",
+            CardEffectSpec::HotterColder {} => "hotter_colder",
+            CardEffectSpec::NearestPlace { .. } => "nearest_place",
+            CardEffectSpec::SwapHands {} => "swap_hands",
+            CardEffectSpec::AssignChallenge { .. } => "assign_challenge",
+            CardEffectSpec::Lethargy { .. } => "lethargy",
+            CardEffectSpec::Stranded { .. } => "stranded",
+            CardEffectSpec::ReplaceHandCardBlocker { .. } => "replace_hand_card_blocker",
+            CardEffectSpec::Custom { .. } => "custom",
+        }
+    }
 }
 
 fn default_fragile_accel() -> u16 {
@@ -698,14 +1019,14 @@ fn default_speed_window() -> u16 {
 pub enum CardActionSpec {
     AddCash {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<TargetKind>,
+        to: Option<Recipient>,
         delta: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
     AddTimeSecs {
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        target: Option<TargetKind>,
+        to: Option<Recipient>,
         delta: i64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
@@ -724,13 +1045,15 @@ pub enum CardActionSpec {
         rarity_max: Option<u8>,
     },
     PlaceCall {
-        target: TargetKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Recipient>,
         clip: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fallback_sms: Option<String>,
     },
     SendSms {
-        target: TargetKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<Recipient>,
         body: String,
     },
     Custom {
@@ -742,6 +1065,19 @@ pub enum CardActionSpec {
 
 fn default_draw_count() -> u16 {
     1
+}
+
+impl CardActionSpec {
+    /// The explicit `to` of actions that pay, penalise or message a team.
+    pub fn recipient(&self) -> Option<Recipient> {
+        match self {
+            CardActionSpec::AddCash { to, .. }
+            | CardActionSpec::AddTimeSecs { to, .. }
+            | CardActionSpec::PlaceCall { to, .. }
+            | CardActionSpec::SendSms { to, .. } => *to,
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1046,12 +1382,7 @@ pub fn validate_pack(
                 .errors
                 .push(format!("Card '{}' must have copies >= 1", card.id));
         }
-        if card.rarity == 0 || card.rarity > 100 {
-            report.errors.push(format!(
-                "Card '{}' rarity {} must be in 1..=100",
-                card.id, card.rarity
-            ));
-        }
+        validate_card_kind_fields(card, &mut report);
         match manifest.templates.get(&card.template) {
             None => report.errors.push(format!(
                 "Card '{}' references unknown template '{}'",
@@ -1101,11 +1432,22 @@ pub fn validate_pack(
             }
         }
         if let Some(ch) = &card.channel {
-            if !effective_channels.contains_key(ch) {
-                report.errors.push(format!(
+            match effective_channels.get(ch) {
+                None => report.errors.push(format!(
                     "Card '{}' references unknown curse channel '{}'",
                     card.id, ch
-                ));
+                )),
+                Some(def)
+                    if card.kind == CardKind::Curse
+                        && !def.clears_on_handoff
+                        && card.effects.iter().any(CardEffectSpec::is_box_curse) =>
+                {
+                    report.warnings.push(format!(
+                        "Curse '{}' restricts The Box but channel '{}' doesn't clear on handoff, so the next Hunted would inherit it (set clears_on_handoff = true on the channel)",
+                        card.id, ch
+                    ))
+                }
+                Some(_) => {}
             }
         } else if card.kind == CardKind::Curse {
             report.warnings.push(format!(
@@ -1195,72 +1537,451 @@ pub fn validate_pack(
             }
         }
 
-        // Timed / box effect bounds check
-        for eff in &card.effects {
-            match eff {
-                CardEffectSpec::BoxFragile { duration_secs, .. }
-                | CardEffectSpec::BoxDontMove { duration_secs, .. }
-                | CardEffectSpec::BoxProjection { duration_secs, .. }
-                | CardEffectSpec::Lethargy { duration_secs }
-                | CardEffectSpec::Stranded { duration_secs } => {
-                    if *duration_secs == 0 {
-                        report.errors.push(format!(
-                            "Card '{}' has an effect with duration_secs = 0",
-                            card.id
-                        ));
-                    }
+        validate_effects(card, &mut report);
+        validate_actions(card, &mut report);
+    }
+
+    report
+}
+
+/// Rules for fields that only apply to some kinds of card, plus targeting and deadlines.
+fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
+    let id = &card.id;
+    if let Some(r) = card.rarity {
+        if !(1..=100).contains(&r) {
+            report.errors.push(format!("Card '{id}' rarity {r} must be in 1..=100"));
+        }
+    }
+    match card.kind {
+        CardKind::Curse => {
+            if card.rarity.is_none() {
+                report.errors.push(format!(
+                    "Curse '{id}' needs a rarity (1..=100) for the Curse Shop"
+                ));
+            }
+        }
+        CardKind::Challenge | CardKind::Powerup => {
+            if card.rarity.is_some() {
+                report
+                    .warnings
+                    .push(format!("Card '{id}': rarity only applies to curses"));
+            }
+            if !card.can_backfire {
+                report
+                    .warnings
+                    .push(format!("Card '{id}': can_backfire only applies to curses"));
+            }
+            if card.channel.is_some() {
+                report
+                    .warnings
+                    .push(format!("Card '{id}': channel only applies to curses"));
+            }
+        }
+    }
+    if card.kind == CardKind::Powerup {
+        if card.used_by.is_none() {
+            report.errors.push(format!(
+                "Power-up '{id}' must set used_by = \"hunter\", \"hunted\" or \"any\""
+            ));
+        }
+        if card.copies != 1 {
+            report.warnings.push(format!(
+                "Power-up '{id}': copies has no effect because power-ups never run out"
+            ));
+        }
+    } else {
+        if card.used_by.is_some() {
+            report
+                .warnings
+                .push(format!("Card '{id}': used_by only applies to power-ups"));
+        }
+        if card.economy.as_ref().is_some_and(|e| e.cost_cash.is_some()) {
+            report.warnings.push(format!(
+                "Card '{id}': cost_cash only applies to power-ups (curses are bought through the Curse Shop)"
+            ));
+        }
+    }
+
+    // Who the card is played on.
+    match (card.kind, &card.targeting) {
+        (CardKind::Challenge, Some(_)) => report.errors.push(format!(
+            "Challenge '{id}' can't have [cards.targeting]: challenges aren't played on a team"
+        )),
+        (CardKind::Curse, None) => report.errors.push(format!(
+            "Curse '{id}' needs [cards.targeting] target = \"hunted\", \"hunter\" or \"any_team\""
+        )),
+        (CardKind::Curse, Some(t)) if matches!(t.target, TargetKind::None | TargetKind::AllHunters) => {
+            report.errors.push(format!(
+                "Curse '{id}' target must be \"hunted\", \"hunter\" or \"any_team\""
+            ))
+        }
+        _ => {}
+    }
+
+    // A target that must prove something gets a deadline, and only then.
+    let deadline = card.targeting.as_ref().and_then(|t| t.deadline_secs);
+    if deadline == Some(0) {
+        report
+            .errors
+            .push(format!("Card '{id}' targeting.deadline_secs must be > 0"));
+    }
+    if card.asks_target_for_proof() {
+        if card.target() == TargetKind::None {
+            report.errors.push(format!(
+                "Card '{id}' asks for proof but has no target team to give it (set targeting.target)"
+            ));
+        }
+        if deadline.is_none() {
+            report.errors.push(format!(
+                "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs"
+            ));
+        }
+    } else if deadline.is_some() && card.kind != CardKind::Challenge {
+        report.errors.push(format!(
+            "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
+        ));
+    }
+}
+
+fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
+    let id = &card.id;
+    let target = card.target();
+    let single_target = matches!(
+        target,
+        TargetKind::Hunted | TargetKind::Hunter | TargetKind::AnyTeam
+    );
+    for eff in &card.effects {
+        let name = eff.type_name();
+        if card.kind == CardKind::Challenge {
+            report.errors.push(format!(
+                "Challenge '{id}' can't have effects ({name}); put rewards in on_complete"
+            ));
+            continue;
+        }
+        let positive_duration = |report: &mut ValidationReport, secs: u32| {
+            if secs == 0 {
+                report
+                    .errors
+                    .push(format!("Card '{id}' {name} duration_secs must be > 0"));
+            }
+        };
+        match eff {
+            CardEffectSpec::BoxFragile { duration_secs, .. }
+            | CardEffectSpec::BoxDontMove { duration_secs, .. } => {
+                positive_duration(report, *duration_secs);
+            }
+            CardEffectSpec::BoxSpeedLimit {
+                duration_secs,
+                max_speed_mps,
+                window_secs,
+                ..
+            } => {
+                positive_duration(report, *duration_secs);
+                if !max_speed_mps.is_finite() || *max_speed_mps <= 0.0 {
+                    report.errors.push(format!(
+                        "Card '{id}' box_speed_limit max_speed_mps must be finite and > 0"
+                    ));
                 }
-                CardEffectSpec::BoxSpeedLimit {
-                    duration_secs,
-                    max_speed_mps,
-                    window_secs,
-                    ..
-                } => {
-                    if *duration_secs == 0 {
-                        report.errors.push(format!(
-                            "Card '{}' box_speed_limit duration_secs must be > 0",
-                            card.id
-                        ));
-                    }
-                    if !max_speed_mps.is_finite() || *max_speed_mps <= 0.0 {
-                        report.errors.push(format!(
-                            "Card '{}' box_speed_limit max_speed_mps must be finite and > 0",
-                            card.id
-                        ));
-                    }
-                    if *window_secs == 0 {
-                        report.errors.push(format!(
-                            "Card '{}' box_speed_limit window_secs must be > 0",
-                            card.id
-                        ));
-                    }
+                if *window_secs == 0 {
+                    report.errors.push(format!(
+                        "Card '{id}' box_speed_limit window_secs must be > 0"
+                    ));
                 }
-                CardEffectSpec::BoxDecoy {
-                    duration_secs,
-                    speed_mps,
-                    ..
-                } => {
-                    if *duration_secs == 0 {
-                        report.errors.push(format!(
-                            "Card '{}' box_decoy duration_secs must be > 0",
-                            card.id
-                        ));
-                    }
-                    if let Some(spd) = speed_mps {
-                        if !spd.is_finite() || *spd < 0.0 {
-                            report.errors.push(format!(
-                                "Card '{}' box_decoy speed_mps must be finite and >= 0",
-                                card.id
-                            ));
-                        }
-                    }
+            }
+            CardEffectSpec::BoxProjection {
+                duration_secs,
+                bearing_deg,
+                distance_m,
+            } => {
+                positive_duration(report, *duration_secs);
+                check_bearing(card, report, name, bearing_deg);
+                check_distance(card, report, name, distance_m);
+            }
+            CardEffectSpec::BoxDecoy {
+                duration_secs,
+                bearing_deg,
+                distance_m,
+                speed_mps,
+            } => {
+                positive_duration(report, *duration_secs);
+                check_bearing(card, report, name, bearing_deg);
+                check_distance(card, report, name, distance_m);
+                if speed_mps.is_some_and(|s| !s.is_finite() || s <= 0.0) {
+                    report.errors.push(format!(
+                        "Card '{id}' box_decoy speed_mps must be finite and > 0"
+                    ));
                 }
-                _ => {}
+            }
+            CardEffectSpec::Bearing { duration_secs }
+            | CardEffectSpec::Lethargy { duration_secs }
+            | CardEffectSpec::Stranded { duration_secs } => {
+                positive_duration(report, *duration_secs);
+            }
+            CardEffectSpec::Sector { sectors } => {
+                if *sectors < 2 {
+                    report
+                        .errors
+                        .push(format!("Card '{id}' sector needs at least 2 sectors"));
+                }
+            }
+            CardEffectSpec::WithinRadius { radius_m } => {
+                if !radius_m.is_finite() || *radius_m <= 0.0 {
+                    report.errors.push(format!(
+                        "Card '{id}' within_radius radius_m must be finite and > 0"
+                    ));
+                }
+            }
+            CardEffectSpec::NearestPlace { place_type } => {
+                if place_type.trim().is_empty() {
+                    report.errors.push(format!(
+                        "Card '{id}' nearest_place needs a place_type (e.g. \"restaurant\")"
+                    ));
+                }
+            }
+            CardEffectSpec::AssignChallenge { input } => {
+                let ok = card
+                    .play_inputs
+                    .iter()
+                    .any(|i| i.key == *input && i.input_type == PlayInputType::OwnHandCard);
+                if !ok {
+                    report.errors.push(format!(
+                        "Card '{id}' assign_challenge input '{input}' must be an own_hand_card play input"
+                    ));
+                }
+            }
+            CardEffectSpec::ReplaceHandCardBlocker { remove_cost_cash } => {
+                if *remove_cost_cash < 0 {
+                    report.errors.push(format!(
+                        "Card '{id}' replace_hand_card_blocker remove_cost_cash must be >= 0"
+                    ));
+                }
+            }
+            CardEffectSpec::Custom { handler, .. } => {
+                if handler.trim().is_empty() {
+                    report
+                        .errors
+                        .push(format!("Card '{id}' custom effect needs a handler"));
+                }
+            }
+            CardEffectSpec::HotterColder {} | CardEffectSpec::SwapHands {} => {}
+        }
+
+        // Effects that only make sense for one side or need one target team.
+        if eff.is_box_curse() && !(card.kind == CardKind::Curse && target == TargetKind::Hunted) {
+            report.errors.push(format!(
+                "Card '{id}' {name} needs The Box, so it must be a curse with targeting.target = \"hunted\""
+            ));
+        }
+        let moves_signature = matches!(
+            eff,
+            CardEffectSpec::BoxProjection { .. } | CardEffectSpec::BoxDecoy { .. }
+        );
+        if moves_signature && card.used_by != Some(UsedBy::Hunted) {
+            report.warnings.push(format!(
+                "Card '{id}' {name} moves the Hunted's signature; set used_by = \"hunted\""
+            ));
+        }
+        let reads_signature = matches!(
+            eff,
+            CardEffectSpec::Bearing { .. }
+                | CardEffectSpec::Sector { .. }
+                | CardEffectSpec::WithinRadius { .. }
+                | CardEffectSpec::HotterColder {}
+                | CardEffectSpec::NearestPlace { .. }
+        );
+        if reads_signature && card.kind != CardKind::Powerup {
+            report.warnings.push(format!(
+                "Card '{id}' {name} is a power-up effect but the card is a {:?}",
+                card.kind
+            ));
+        }
+        let needs_single_target = matches!(
+            eff,
+            CardEffectSpec::SwapHands {}
+                | CardEffectSpec::AssignChallenge { .. }
+                | CardEffectSpec::ReplaceHandCardBlocker { .. }
+        );
+        if needs_single_target && !single_target {
+            report.errors.push(format!(
+                "Card '{id}' {name} needs one target team (hunted, hunter or any_team)"
+            ));
+        }
+    }
+}
+
+fn check_bearing(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
+    match v {
+        NumberOrInput::Number(n) => {
+            if !n.is_finite() || !(0.0..360.0).contains(n) {
+                report.errors.push(format!(
+                    "Card '{}' {effect} bearing_deg ({n}) must be in 0..360",
+                    card.id
+                ));
+            }
+        }
+        NumberOrInput::Input { input } => {
+            check_input_ref(card, report, effect, "bearing_deg", input, PlayInputType::Direction)
+        }
+    }
+}
+
+fn check_distance(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
+    match v {
+        NumberOrInput::Number(n) => {
+            if !n.is_finite() || *n <= 0.0 {
+                report.errors.push(format!(
+                    "Card '{}' {effect} distance_m ({n}) must be finite and > 0",
+                    card.id
+                ));
+            }
+        }
+        NumberOrInput::Input { input } => {
+            check_input_ref(card, report, effect, "distance_m", input, PlayInputType::Distance)
+        }
+    }
+}
+
+fn check_input_ref(
+    card: &CardDef,
+    report: &mut ValidationReport,
+    effect: &str,
+    field: &str,
+    key: &str,
+    want: PlayInputType,
+) {
+    match card.play_inputs.iter().find(|i| i.key == key) {
+        None => report.errors.push(format!(
+            "Card '{}' {effect} {field} uses play input '{key}', which isn't defined",
+            card.id
+        )),
+        Some(i) if i.input_type != want => report.errors.push(format!(
+            "Card '{}' {effect} {field} uses play input '{key}', which must be a {want:?} input",
+            card.id
+        )),
+        Some(_) => {}
+    }
+}
+
+fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
+    let id = &card.id;
+    let target = card.target();
+    let deadline = card.targeting.as_ref().and_then(|t| t.deadline_secs);
+
+    let mut lists: Vec<(ActionHook, &[CardActionSpec])> = vec![
+        (ActionHook::OnPlay, &card.on_play),
+        (ActionHook::OnComplete, &card.on_complete),
+        (ActionHook::OnViolation, &card.on_violation),
+        (ActionHook::OnExpire, &card.on_expire),
+    ];
+    let verifies = card
+        .verify
+        .iter()
+        .chain(card.checkpoints.iter().map(|cp| &cp.verify));
+    for v in verifies {
+        if let Some(ch) = &v.choice {
+            for opt in &ch.options {
+                lists.push((ActionHook::OnChoose, &opt.on_choose));
             }
         }
     }
 
-    report
+    if card.kind == CardKind::Challenge {
+        for (hook, list) in &lists {
+            if !list.is_empty()
+                && matches!(
+                    hook,
+                    ActionHook::OnPlay | ActionHook::OnViolation | ActionHook::OnExpire
+                )
+            {
+                report.warnings.push(format!(
+                    "Challenge '{id}' {} never runs: challenges aren't played on a team",
+                    hook.field()
+                ));
+            }
+        }
+    }
+    if !card.on_expire.is_empty() && deadline.is_none() && card.kind != CardKind::Challenge {
+        report.warnings.push(format!(
+            "Card '{id}' on_expire only runs when a deadline passes, but the card has no targeting.deadline_secs"
+        ));
+    }
+    if !card.on_violation.is_empty() && !card.effects.iter().any(CardEffectSpec::is_box_curse) {
+        report.warnings.push(format!(
+            "Card '{id}' on_violation only runs for Box curse effects, but the card has none"
+        ));
+    }
+
+    for (hook, list) in lists {
+        let field = hook.field();
+        for action in list {
+            if action.recipient() == Some(Recipient::Target) && target == TargetKind::None {
+                report.errors.push(format!(
+                    "Card '{id}' {field}: to = \"target\" but the card has no target team"
+                ));
+            }
+            match action {
+                CardActionSpec::AddCash { delta, .. } | CardActionSpec::AddTimeSecs { delta, .. } => {
+                    if *delta == 0 {
+                        report
+                            .warnings
+                            .push(format!("Card '{id}' {field} has an action with delta = 0"));
+                    }
+                }
+                CardActionSpec::DrawCards { deck, count } => {
+                    if *count == 0 {
+                        report
+                            .errors
+                            .push(format!("Card '{id}' {field} draw_cards count must be >= 1"));
+                    }
+                    if *deck == CardKind::Powerup {
+                        report.errors.push(format!(
+                            "Card '{id}' {field} draw_cards can't use the power-up deck: power-ups are bought, not drawn"
+                        ));
+                    }
+                }
+                CardActionSpec::GrantCurseCard {
+                    rarity_min,
+                    rarity_max,
+                    ..
+                } => {
+                    let in_range = |r: &Option<u8>| r.is_none_or(|r| (1..=100).contains(&r));
+                    if !in_range(rarity_min) || !in_range(rarity_max) {
+                        report.errors.push(format!(
+                            "Card '{id}' {field} grant_curse_card rarity bounds must be in 1..=100"
+                        ));
+                    }
+                    if let (Some(lo), Some(hi)) = (rarity_min, rarity_max) {
+                        if lo > hi {
+                            report.errors.push(format!(
+                                "Card '{id}' {field} grant_curse_card rarity_min ({lo}) > rarity_max ({hi})"
+                            ));
+                        }
+                    }
+                }
+                CardActionSpec::PlaceCall { clip, .. } => {
+                    if clip.trim().is_empty() {
+                        report
+                            .errors
+                            .push(format!("Card '{id}' {field} place_call needs a clip"));
+                    }
+                }
+                CardActionSpec::SendSms { body, .. } => {
+                    if body.trim().is_empty() {
+                        report
+                            .errors
+                            .push(format!("Card '{id}' {field} send_sms needs a body"));
+                    }
+                }
+                CardActionSpec::Custom { handler, .. } => {
+                    if handler.trim().is_empty() {
+                        report
+                            .errors
+                            .push(format!("Card '{id}' {field} custom action needs a handler"));
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn validate_verify(
@@ -1380,13 +2101,7 @@ fn validate_verify(
                     ));
                 }
             }
-            GpsRuleSpec::Relative { kind, radius_m } => {
-                if kind.trim().is_empty() {
-                    report.errors.push(format!(
-                        "Card '{}' {scope}: relative gps_rule kind must not be empty",
-                        card_id
-                    ));
-                }
+            GpsRuleSpec::Relative { radius_m, .. } => {
                 if !radius_m.is_finite() || *radius_m <= 0.0 {
                     report.errors.push(format!(
                         "Card '{}' {scope}: gps_rule radius_m ({radius_m}) must be finite and > 0",
@@ -1396,9 +2111,10 @@ fn validate_verify(
             }
         }
     }
-    if v.reviewer == ReviewerMode::AutoGps && v.gps_rule.is_none() {
+    // With no gps_rule, auto_gps accepts any fresh fix (e.g. *Radar*), so it needs one.
+    if v.reviewer == ReviewerMode::AutoGps && v.capture != CaptureMode::Gps && !v.require_gps {
         report.errors.push(format!(
-            "Card '{}' {scope}: reviewer = \"auto_gps\" requires gps_rule",
+            "Card '{}' {scope}: reviewer = \"auto_gps\" needs a GPS fix (capture = \"gps\" or require_gps = true)",
             card_id
         ));
     }

@@ -847,7 +847,7 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                                 .map(|c| {
                                     let vars = sample_vars(c);
                                     let w_style = width_style.clone();
-                                    let meta_line = format!("Rarity {} · ×{}", c.rarity, c.copies);
+                                    let meta_line = c.stock_summary();
                                     let name = c.title.clone();
                                     let Some(tpl) = templates.get(&c.template).cloned() else {
                                         let missing_tpl = c.template.clone();

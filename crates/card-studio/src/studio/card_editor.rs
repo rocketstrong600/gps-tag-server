@@ -10,7 +10,8 @@ use crate::{
     schema::{
         CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
         CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode, GpsRuleSpec, LoadedPack,
-        PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, VerifyCheckSpec,
+        PlayInputSpec, PlayInputType, RelativeGpsKind, ReviewerMode, TargetKind,
+        TargetingSpec, UsedBy, VerifyCheckSpec,
         VerifyChoiceOption, VerifyChoiceSpec, VerifySpec,
     },
 };
@@ -146,11 +147,12 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         back_image: None,
         title: "New Challenge".to_string(),
         body: "Describe what the team must do to complete this card.".to_string(),
-        badge: Some("$50".to_string()),
+        badge: None,
         hide_regions: Vec::new(),
-        rarity: 25,
+        rarity: None,
         can_backfire: true,
         copies: 1,
+        used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
         economy: Some(CardEconomy {
@@ -169,6 +171,68 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         on_violation: Vec::new(),
         on_complete: Vec::new(),
         on_expire: Vec::new(),
+    }
+}
+
+/// Change a card's type and fill in, or clear, the fields that only that type uses.
+fn set_card_kind(c: &mut CardDef, kind: CardKind) {
+    if c.kind == kind {
+        return;
+    }
+    c.kind = kind;
+    match kind {
+        CardKind::Challenge => {
+            c.rarity = None;
+            c.can_backfire = true;
+            c.used_by = None;
+            c.channel = None;
+            c.targeting = None;
+        }
+        CardKind::Curse => {
+            c.rarity.get_or_insert(25);
+            c.used_by = None;
+            let t = c.targeting.get_or_insert_with(TargetingSpec::default);
+            if matches!(t.target, TargetKind::None | TargetKind::AllHunters) {
+                t.target = TargetKind::Hunted;
+            }
+        }
+        CardKind::Powerup => {
+            c.rarity = None;
+            c.can_backfire = true;
+            c.copies = 1;
+            c.channel = None;
+            c.used_by.get_or_insert(UsedBy::Hunter);
+        }
+    }
+}
+
+fn target_to_str(t: TargetKind) -> &'static str {
+    match t {
+        TargetKind::None => "none",
+        TargetKind::Hunted => "hunted",
+        TargetKind::Hunter => "hunter",
+        TargetKind::AnyTeam => "any_team",
+        TargetKind::AllHunters => "all_hunters",
+    }
+}
+
+fn target_from_str(s: &str) -> TargetKind {
+    match s {
+        "hunted" => TargetKind::Hunted,
+        "hunter" => TargetKind::Hunter,
+        "any_team" => TargetKind::AnyTeam,
+        "all_hunters" => TargetKind::AllHunters,
+        _ => TargetKind::None,
+    }
+}
+
+/// Set who a card is played on. "Nobody" drops `[cards.targeting]` unless a deadline
+/// is still set, so the validator can point at the leftover deadline.
+fn set_target(c: &mut CardDef, target: TargetKind) {
+    if target == TargetKind::None && c.deadline_secs().is_none() {
+        c.targeting = None;
+    } else {
+        c.targeting.get_or_insert_with(TargetingSpec::default).target = target;
     }
 }
 
@@ -470,7 +534,7 @@ pub fn PackCardEditor(
                                                         {c.title}
                                                     </span>
                                                 </span>
-                                                <span class="block truncate meta-text">{format!("{} · R{}", c.id, c.rarity)}</span>
+                                                <span class="block truncate meta-text">{match c.rarity { Some(r) => format!("{} · R{r}", c.id), None => c.id.clone() }}</span>
                                             </span>
                                         </button>
                                     }
@@ -553,7 +617,7 @@ pub fn PackCardEditor(
                                                             "powerup" => CardKind::Powerup,
                                                             _ => CardKind::Challenge,
                                                         };
-                                                        update_selected(Box::new(move |c| c.kind = k));
+                                                        update_selected(Box::new(move |c| set_card_kind(c, k)));
                                                     }
                                                 >
                                                     <option value="challenge">"Challenge"</option>
@@ -597,32 +661,43 @@ pub fn PackCardEditor(
                                                 </select>
                                             </label>
 
-                                            <label class="field-label">
-                                                "Curse channel"
-                                                <select form="studio-save"
-                                                    class="input"
-                                                    prop:value=card.channel.clone().unwrap_or_default()
-                                                    on:change=move |ev| {
-                                                        let v = event_target_value(&ev);
-                                                        let opt = (!v.is_empty()).then_some(v);
-                                                        update_selected(Box::new(move |c| c.channel = opt));
-                                                    }
-                                                >
-                                                    <option value="">"None"</option>
-                                                    {channels_list
-                                                        .into_iter()
-                                                        .map(|(ck, cname)| {
-                                                            view! { <option value=ck.clone()>{format!("{cname} ({ck})")}</option> }
-                                                        })
-                                                        .collect_view()}
-                                                </select>
-                                            </label>
+                                            {(card.kind == CardKind::Curse || card.channel.is_some()).then(|| view! {
+                                                <label class="field-label">
+                                                    "Curse channel"
+                                                    <select form="studio-save"
+                                                        class="input"
+                                                        prop:value=card.channel.clone().unwrap_or_default()
+                                                        on:change=move |ev| {
+                                                            let v = event_target_value(&ev);
+                                                            let opt = (!v.is_empty()).then_some(v);
+                                                            update_selected(Box::new(move |c| c.channel = opt));
+                                                        }
+                                                    >
+                                                        <option value="">"None"</option>
+                                                        {channels_list
+                                                            .into_iter()
+                                                            .map(|(ck, cname)| {
+                                                                view! { <option value=ck.clone()>{format!("{cname} ({ck})")}</option> }
+                                                            })
+                                                            .collect_view()}
+                                                    </select>
+                                                </label>
+                                            })}
 
                                             <label class="field-label">
-                                                "Badge text"
+                                                "Badge text (optional)"
                                                 <input form="studio-save"
                                                     type="text"
-                                                    placeholder="$50 / R75 / Curse!"
+                                                    title="Leave empty to show the reward, the price or the rarity"
+                                                    placeholder=move || {
+                                                        cards_sig.with(|cs| {
+                                                            selected_idx
+                                                                .get()
+                                                                .and_then(|i| cs.get(i))
+                                                                .and_then(CardDef::derived_badge)
+                                                                .unwrap_or_default()
+                                                        })
+                                                    }
                                                     class="input font-mono"
                                                     prop:value=card.badge.clone().unwrap_or_default()
                                                     on:input=move |ev| {
@@ -659,51 +734,160 @@ pub fn PackCardEditor(
                                             ></textarea>
                                         </label>
 
+                                        // Fields that only apply to some card types.
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
-                                            <label class="field-label">
-                                                {format!("Rarity ({} / 100)", card.rarity)}
-                                                <input form="studio-save"
-                                                    type="range"
-                                                    min="1"
-                                                    max="100"
-                                                    class="mt-2 w-full"
-                                                    prop:value=card.rarity.to_string()
-                                                    on:input=move |ev| {
-                                                        if let Ok(v) = event_target_value(&ev).parse::<u8>() {
-                                                            update_selected(Box::new(move |c| c.rarity = v));
-                                                        }
-                                                    }
-                                                />
-                                            </label>
+                                            {(card.kind == CardKind::Curse).then(|| {
+                                                let rarity = card.rarity.unwrap_or(25);
+                                                view! {
+                                                    <label class="field-label">
+                                                        {format!("Rarity ({rarity} / 100)")}
+                                                        <input form="studio-save"
+                                                            type="range"
+                                                            min="1"
+                                                            max="100"
+                                                            class="mt-2 w-full"
+                                                            prop:value=rarity.to_string()
+                                                            on:input=move |ev| {
+                                                                if let Ok(v) = event_target_value(&ev).parse::<u8>() {
+                                                                    update_selected(Box::new(move |c| c.rarity = Some(v)));
+                                                                }
+                                                            }
+                                                        />
+                                                    </label>
+                                                }
+                                            })}
 
-                                            <label class="field-label">
-                                                "Deck copies"
-                                                <input form="studio-save"
-                                                    type="number"
-                                                    min="1"
-                                                    max="65535" required
-                                                    class="input font-mono"
-                                                    prop:value=card.copies.to_string()
-                                                    on:input=move |ev| {
-                                                        if let Ok(v) = event_target_value(&ev).parse::<u16>() {
-                                                            update_selected(Box::new(move |c| c.copies = v.max(1)));
+                                            {(card.kind != CardKind::Powerup).then(|| view! {
+                                                <label class="field-label">
+                                                    "Stock"
+                                                    <input form="studio-save"
+                                                        type="number"
+                                                        min="1"
+                                                        max="65535" required
+                                                        title="Copies of this card in the whole game"
+                                                        class="input font-mono"
+                                                        prop:value=card.copies.to_string()
+                                                        on:input=move |ev| {
+                                                            if let Ok(v) = event_target_value(&ev).parse::<u16>() {
+                                                                update_selected(Box::new(move |c| c.copies = v.max(1)));
+                                                            }
                                                         }
-                                                    }
-                                                />
-                                            </label>
+                                                    />
+                                                </label>
+                                            })}
 
-                                            <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
-                                                <input form="studio-save"
-                                                    type="checkbox"
-                                                    prop:checked=card.can_backfire
-                                                    on:change=move |ev| {
-                                                        let b = event_target_checked(&ev);
-                                                        update_selected(Box::new(move |c| c.can_backfire = b));
-                                                    }
-                                                />
-                                                "Can Backfire (Curse Shop)"
-                                            </label>
+                                            {(card.kind == CardKind::Curse).then(|| view! {
+                                                <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
+                                                    <input form="studio-save"
+                                                        type="checkbox"
+                                                        prop:checked=card.can_backfire
+                                                        on:change=move |ev| {
+                                                            let b = event_target_checked(&ev);
+                                                            update_selected(Box::new(move |c| c.can_backfire = b));
+                                                        }
+                                                    />
+                                                    "Can backfire on a Curse Shop buyer"
+                                                </label>
+                                            })}
+
+                                            {(card.kind == CardKind::Powerup).then(|| view! {
+                                                <label class="field-label">
+                                                    "Used by"
+                                                    <select form="studio-save"
+                                                        class="input"
+                                                        prop:value=match card.used_by {
+                                                            Some(UsedBy::Hunter) => "hunter",
+                                                            Some(UsedBy::Hunted) => "hunted",
+                                                            Some(UsedBy::Any) => "any",
+                                                            None => "",
+                                                        }
+                                                        on:change=move |ev| {
+                                                            let u = match event_target_value(&ev).as_str() {
+                                                                "hunter" => Some(UsedBy::Hunter),
+                                                                "hunted" => Some(UsedBy::Hunted),
+                                                                "any" => Some(UsedBy::Any),
+                                                                _ => None,
+                                                            };
+                                                            update_selected(Box::new(move |c| c.used_by = u));
+                                                        }
+                                                    >
+                                                        <option value="">"Choose…"</option>
+                                                        <option value="hunter">"Hunters"</option>
+                                                        <option value="hunted">"The Hunted"</option>
+                                                        <option value="any">"Either side"</option>
+                                                    </select>
+                                                </label>
+                                            })}
                                         </div>
+
+                                        // Who the card is played on, and how long they have to answer it.
+                                        {(card.kind != CardKind::Challenge).then(|| {
+                                            let is_curse = card.kind == CardKind::Curse;
+                                            let target = card.target();
+                                            let deadline = card.deadline_secs();
+                                            let show_deadline = card.asks_target_for_proof() || deadline.is_some();
+                                            let options: &[(TargetKind, &str)] = if is_curse {
+                                                &[
+                                                    (TargetKind::Hunted, "The Hunted"),
+                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
+                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
+                                                ]
+                                            } else {
+                                                &[
+                                                    (TargetKind::None, "Nobody (helps the player's team)"),
+                                                    (TargetKind::Hunted, "The Hunted"),
+                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
+                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
+                                                    (TargetKind::AllHunters, "Every Hunter team"),
+                                                ]
+                                            };
+                                            view! {
+                                                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-start">
+                                                    <label class="field-label">
+                                                        "Played on"
+                                                        <select form="studio-save"
+                                                            class="input"
+                                                            prop:value=target_to_str(target)
+                                                            on:change=move |ev| {
+                                                                let t = target_from_str(&event_target_value(&ev));
+                                                                update_selected(Box::new(move |c| set_target(c, t)));
+                                                            }
+                                                        >
+                                                            {options
+                                                                .iter()
+                                                                .map(|(t, label)| view! {
+                                                                    <option value=target_to_str(*t)>{*label}</option>
+                                                                })
+                                                                .collect_view()}
+                                                        </select>
+                                                    </label>
+
+                                                    {show_deadline.then(|| view! {
+                                                        <label class="field-label">
+                                                            "Deadline (seconds)"
+                                                            <input form="studio-save"
+                                                                type="number"
+                                                                min="1"
+                                                                max="4294967295"
+                                                                required
+                                                                title="How long the target team has to get its proof approved. It starts once they have seen the card."
+                                                                class="input font-mono"
+                                                                prop:value=deadline.map(|d| d.to_string()).unwrap_or_default()
+                                                                on:input=move |ev| {
+                                                                    let d = event_target_value(&ev).parse::<u32>().ok().filter(|d| *d > 0);
+                                                                    update_selected(Box::new(move |c| {
+                                                                        c.targeting.get_or_insert_with(TargetingSpec::default).deadline_secs = d;
+                                                                    }));
+                                                                }
+                                                            />
+                                                        </label>
+                                                        <p class="text-xs text-slate-400 sm:pt-6">
+                                                            "The countdown starts once the target team has seen the card: a text gets through, a call is answered or someone opens the app."
+                                                        </p>
+                                                    })}
+                                                </div>
+                                            }
+                                        })}
 
                                         // Optional per-card image overrides + tags
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -1144,18 +1328,19 @@ pub fn PackCardEditor(
                                                     .with_value(|m| m.templates.contains_key("curse_default"));
                                                 update_selected(Box::new(move |c| {
                                                     // Complete, role-appropriate Fragile Box curse recipe (B5).
-                                                    c.kind = CardKind::Curse;
+                                                    set_card_kind(c, CardKind::Curse);
+                                                    c.rarity = Some(75);
+                                                    c.badge = None;
                                                     if has_curse_tpl {
                                                         c.template = "curse_default".to_string();
                                                     }
                                                     c.channel = Some("box_movement".to_string());
-                                                    c.can_backfire = false;
                                                     c.economy = None;
                                                     c.verify = None;
                                                     c.checkpoints.clear();
                                                     c.targeting = Some(TargetingSpec {
                                                         target: TargetKind::Hunted,
-                                                        duration_secs: Some(300),
+                                                        deadline_secs: None,
                                                     });
                                                     if !c.effects.iter().any(|e| matches!(e, CardEffectSpec::BoxFragile { .. })) {
                                                         c.effects.push(CardEffectSpec::BoxFragile {
@@ -1163,11 +1348,12 @@ pub fn PackCardEditor(
                                                             duration_secs: 300,
                                                             max_accel_mg: 1200,
                                                             max_gyro_dps: 0,
+                                                            ends_on_violation: false,
                                                         });
                                                     }
                                                     if c.on_violation.is_empty() {
                                                         c.on_violation.push(CardActionSpec::AddTimeSecs {
-                                                            target: Some(TargetKind::Hunted),
+                                                            to: None,
                                                             delta: -120,
                                                             reason: Some("Fragile Box shock violation".to_string()),
                                                         });
@@ -1183,7 +1369,7 @@ pub fn PackCardEditor(
                                             on:click=move |_| {
                                                 update_selected(Box::new(|c| {
                                                     c.on_play.push(CardActionSpec::PlaceCall {
-                                                        target: TargetKind::Hunted,
+                                                        to: None,
                                                         clip: "alert_tone.wav".to_string(),
                                                         fallback_sms: Some("CURSE ALERT!".to_string()),
                                                     });
@@ -1385,7 +1571,7 @@ fn VerifyEditor(
                                 if r == ReviewerMode::AutoGps && v.gps_rule.is_none() {
                                     v.require_gps = true;
                                     v.gps_rule = Some(GpsRuleSpec::Relative {
-                                        kind: "near_box".to_string(),
+                                        kind: RelativeGpsKind::WithinBoxM,
                                         radius_m: 100.0,
                                     });
                                 }
@@ -1502,7 +1688,7 @@ fn VerifyEditor(
             // Auto GPS / Geofence Rule Editor (B7)
             {(verify.reviewer == ReviewerMode::AutoGps || verify.gps_rule.is_some()).then(|| {
                 let rule = verify.gps_rule.clone().unwrap_or(GpsRuleSpec::Relative {
-                    kind: "near_box".to_string(),
+                    kind: RelativeGpsKind::WithinBoxM,
                     radius_m: 100.0,
                 });
                 let is_point = matches!(rule, GpsRuleSpec::Point { .. });
@@ -1534,7 +1720,7 @@ fn VerifyEditor(
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
                                             v.gps_rule = Some(GpsRuleSpec::Relative {
-                                                kind: "near_box".to_string(),
+                                                kind: RelativeGpsKind::WithinBoxM,
                                                 radius_m: 100.0,
                                             });
                                         }));
@@ -1604,25 +1790,12 @@ fn VerifyEditor(
                                 </div>
                             }
                             .into_any(),
-                            GpsRuleSpec::Relative { kind, radius_m } => view! {
+                            GpsRuleSpec::Relative { radius_m, .. } => view! {
                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                    <label class="field-label">
-                                        "Relative Rule Kind"
-                                        <input form="studio-save"
-                                            type="text"
-                                            placeholder="near_box"
-                                            class="input font-mono"
-                                            prop:value=kind
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev);
-                                                update_selected.run(Box::new(move |v| {
-                                                    if let Some(GpsRuleSpec::Relative { kind, .. }) = v.gps_rule.as_mut() {
-                                                        *kind = val;
-                                                    }
-                                                }));
-                                            }
-                                        />
-                                    </label>
+                                    <p class="field-label">
+                                        "Measured from"
+                                        <span class="block pt-2 text-sm text-slate-300">"The Box's real location"</span>
+                                    </p>
                                     <label class="field-label">
                                         "Radius (m)"
                                         <input form="studio-save"
@@ -1930,7 +2103,7 @@ fn VerifyEditor(
                                                     criteria: "Exceeds all challenge criteria.".to_string(),
                                                     reject: false,
                                                     on_choose: vec![CardActionSpec::AddCash {
-                                                        target: None,
+                                                        to: None,
                                                         delta: 90,
                                                         reason: Some("Gold tier reward".to_string()),
                                                     }],
@@ -2110,7 +2283,7 @@ fn VerifyEditor(
                                                                                 o.on_choose.retain(|a| !matches!(a, CardActionSpec::AddCash { .. }));
                                                                                 if val != 0 {
                                                                                     o.on_choose.push(CardActionSpec::AddCash {
-                                                                                        target: None,
+                                                                                        to: None,
                                                                                         delta: val,
                                                                                         reason: Some(format!("{} reward", o.label)),
                                                                                     });
@@ -2140,7 +2313,7 @@ fn VerifyEditor(
                                                                                 o.on_choose.retain(|a| !matches!(a, CardActionSpec::AddTimeSecs { .. }));
                                                                                 if val != 0 {
                                                                                     o.on_choose.push(CardActionSpec::AddTimeSecs {
-                                                                                        target: None,
+                                                                                        to: None,
                                                                                         delta: val,
                                                                                         reason: Some(format!("{} reward", o.label)),
                                                                                     });
