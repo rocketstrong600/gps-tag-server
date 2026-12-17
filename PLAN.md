@@ -35,7 +35,7 @@ Scores, economy, and timers are derived from **separate purpose-built timestampe
    - `(id, game_id, team_id, currency ['cash' | 'time_secs'], delta, reason, source_type, source_id, created_at)`
    - Reused by challenge rewards, power-up purchases, curse time penalties, Radar penalties, and GM manual adjustments/refunds.
    - Derived totals: `cash = SUM(delta WHERE currency = 'cash')` and `score_secs = MAX(0, hold_secs + SUM(delta WHERE currency = 'time_secs'))` — keeping **Time** as the score and **Cash (`$`)** as the distinct economy resource.
-   - **No time debt (decided):** a time penalty is capped at the team's live score when it is written, so a team on 0 loses nothing and later holding time counts in full. The ledger stores the amount actually taken (noting the requested amount in `reason` when capped); the `MAX(0, …)` stays as a safety net.
+   - **No time debt (implemented):** a time penalty is capped at the team's live score when it is written (`record_time_delta_tx`), so a team on 0 loses nothing and later holding time counts in full. The ledger stores the amount actually taken (noting the requested amount in `reason` when capped); the `MAX(0, …)` stays as a safety net.
 3. **Pausable Timed Effects Ledger (`timed_effects` — implemented):** Finite countdown spans for every timed curse, power-up, and cooldown (*Fragile Box*, *Don't Move*, *40 Minute Mile*, *Stranded*, *Lethargy*, *Dowsing*, *Decoy*, *Projection*, *Radar* deadlines):
    - `(id, game_id, kind, effect_type, label, channel_key, target_team_id, source_team_id, params_json, duration_secs, remaining_secs, started_at, status ['active' | 'expired' | 'violated' | 'cancelled'], created_at, ended_at, instructions, consequence)` — `instructions` / `consequence` follow the same visibility as the curse identity.
    - Post-tag immunity is **not** a timed effect: it is derived from `box_holds` (running hold time since the latest non-resume capture) and `tag_immunity_secs`, so it freezes on pause and restarts on each capture. The schema's `immunity` kind is unused.
@@ -94,7 +94,7 @@ Active curses in `timed_effects` and the live Game Log are redacted server-side 
 ### M3 — Audio Split & Outbound SMS / Voice Call Queue *(Done)*
 - Completed: RTTTL buzzer tunes embedded in `crates/box-logic`, server-hosted `.wav` sound packs (`audio_dir`, auto-synthesized default `alert_tone.wav`, `GET /api/box/audio/{name}` + manifest), SHA-256 content-addressed `/data/gps-tag-box/audio/` cache with 16 MiB LRU pruning on the box, `BoxCommand::{PlaceCall, PrefetchAudio}` wired to `ec21d` (`call.dial`, `call.play`, `call.hangup`), durable `comms_queue` + sequential worker with retry backoff & unanswered-call SMS fallback, player signup/resend/change-number SMS, GM **Verify / Kick Player** escape hatches, and `/admin` **SMS & Voice Calls** + **Sync Audio** controls.
 
-### M3.5 — Align Card Schema, Settings & Ledger with the Game Rules *(Next)*
+### M3.5 — Align Card Schema, Settings & Ledger with the Game Rules *(Done)*
 Fixes what already exists so M4 and M5 build in the right direction (from the December 2026 review of [`GPS_Tag_Rules_Example.md`](GPS_Tag_Rules_Example.md) against the codebase). Order: 1 → 2–4 → 5 → 6.
 
 1. **Card schema & validator (`crates/card-studio`):**
@@ -106,13 +106,13 @@ Fixes what already exists so M4 and M5 build in the right direction (from the De
    - [x] `GpsRuleSpec::Relative { kind }` becomes an enum instead of free text.
 2. **Curse channels:** [x] add `clears_on_handoff` (built-in `box_movement` defaults on; both packs set it); [x] warn when a curse with a Box effect is in a channel without it; [x] snapshot it per game.
 3. **Game settings & DB (one migration):** [x] `game_sessions` gains challenge hand limit (default 5), curse hand limit (default 3), optional power-up limit (default none) and an IANA time zone (default from `Config.toml` `time_zone`, checked at startup; tz database bundled via `jiff`), all set on `/admin/game/:id` during setup and locked once the game starts; `game_cards.rarity` becomes nullable (table rebuild); `game_curse_channels` gains `clears_on_handoff`. `{{current_time}}` will resolve at capture time in the game's time zone (wired up in M4).
-4. **No time debt:** [ ] a shared helper caps time penalties at the team's live score (see the ledger section); `admin_adjust_team_ledger` uses it now, future penalties later.
+4. **No time debt:** [x] `record_time_delta_tx` (`src/api/ledger.rs`) caps time penalties at the team's live score (see the ledger section); `admin_adjust_team_ledger` uses it now and reports when it capped; every future penalty must go through it. A fully waived penalty is still logged as a 0 entry.
 5. **Card Studio:** [x] the card form changes with the card type (rarity and backfire for curses; "Stock" for challenges and curses; "Used by" and target for power-ups; target for curses; a deadline field when a curse or power-up has verification; the derived badge as a placeholder); quick-add recipes move to the new shapes; the Channels editor gets `clears_on_handoff`; the card list's "Rarity · ×copies" line follows the card type.
 6. **Packs & docs:** [x] rewrite the starter pack's curses and power-ups; drop rarity and reward-matching badges from `packs/cairns-city` (its author pauses briefly); update `docs/CARD_PACKS.md` (examples, who can play / who receives, the signature, stock and discard, backfire eligibility, field reference).
 
 Verification: unit tests for validation, recipients, backfire eligibility and the time cap; `cargo test`; both `cargo leptos` builds; both packs validate; a Playwright pass over the new Studio forms.
 
-### M4 — Live Camera Capture, Media Uploads & AI + Gamemaster Verification
+### M4 — Live Camera Capture, Media Uploads & AI + Gamemaster Verification *(Next)*
 - **In-App Live Capture (`ui/camera.rs` — no file picker / gallery access):**
   - Uses `navigator.mediaDevices.getUserMedia` with an inline `<video autoplay playsinline>` viewfinder and rear/front camera toggle (`facingMode: "environment"` default, `"user"` for selfies).
   - **Photos:** Captures a frame from `<video>` via offscreen `<canvas>` → `toBlob("image/jpeg", 0.85)` (prevents gallery picking and auto-compresses large phone photos for LTE).

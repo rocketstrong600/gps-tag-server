@@ -286,15 +286,21 @@ pub async fn get_game_log(
                     format!("-${}", row.delta.abs())
                 }
             }
+            // A penalty waived by the no-time-debt cap.
+            LedgerCurrency::TimeSecs if row.delta == 0 => "no change".to_string(),
             LedgerCurrency::TimeSecs => {
-                if row.delta >= 0 {
+                if row.delta > 0 {
                     format!("+{}", format_secs_short(row.delta))
                 } else {
                     format!("-{}", format_secs_short(row.delta.abs()))
                 }
             }
         };
-        let tone = if row.delta >= 0 { "emerald" } else { "rose" };
+        let tone = match row.delta {
+            0 => "muted",
+            d if d > 0 => "emerald",
+            _ => "rose",
+        };
         entries.push(GameLogEntry {
             key: format!("ledger-{}", row.id),
             timestamp: row.created_at,

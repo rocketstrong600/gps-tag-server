@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::models::{ClaimPageState, LedgerCurrency, Scoreboard, ViewerMode};
+use crate::models::{ClaimPageState, LedgerAdjustment, LedgerCurrency, Scoreboard, ViewerMode};
 
 #[cfg(feature = "ssr")]
 use std::collections::HashMap;
@@ -277,6 +277,102 @@ pub(crate) async fn record_ledger_tx(
     Ok(id)
 }
 
+/// A team's live score in seconds: holding time (an open hold counts up to `now`)
+/// plus its time ledger, floored at 0 like the scoreboard.
+#[cfg(feature = "ssr")]
+pub(crate) async fn team_score_secs_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    team_id: i64,
+    now: i64,
+) -> Result<i64, ServerFnError> {
+    let score: i64 = sqlx::query_scalar(
+        "SELECT
+             COALESCE((SELECT SUM(MAX(0, COALESCE(ended_at, ?) - started_at))
+                       FROM box_holds WHERE game_id = ? AND team_id = ?), 0)
+           + COALESCE((SELECT SUM(delta)
+                       FROM team_ledger
+                       WHERE game_id = ? AND team_id = ? AND currency = 'time_secs'), 0)",
+    )
+    .bind(now)
+    .bind(game_id)
+    .bind(team_id)
+    .bind(game_id)
+    .bind(team_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(score.max(0))
+}
+
+/// No time debt: a time penalty takes at most the team's current score, so a team
+/// on 0 loses nothing and later holding time counts in full. Rewards pass through.
+pub fn cap_time_penalty(score_secs: i64, delta: i64) -> i64 {
+    if delta >= 0 {
+        delta
+    } else {
+        delta.max(-score_secs.max(0))
+    }
+}
+
+#[cfg(feature = "ssr")]
+fn format_mmss(secs: i64) -> String {
+    let s = secs.abs();
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Record a time reward or penalty, capping penalties at the team's live score.
+/// The ledger stores what was actually taken, and the reason notes the requested
+/// amount when it was capped. Every penalty should go through here.
+#[cfg(feature = "ssr")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_time_delta_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    team_id: i64,
+    delta: i64,
+    reason: &str,
+    source_type: LedgerSourceType,
+    source_id: Option<i64>,
+    now: i64,
+) -> Result<LedgerAdjustment, ServerFnError> {
+    let applied = if delta < 0 {
+        cap_time_penalty(team_score_secs_tx(tx, game_id, team_id, now).await?, delta)
+    } else {
+        delta
+    };
+    let reason = if applied == delta {
+        reason.to_string()
+    } else if applied == 0 {
+        format!(
+            "{reason} (-{} waived: the team had no time to lose)",
+            format_mmss(delta)
+        )
+    } else {
+        format!(
+            "{reason} (-{} capped to -{}: the team's whole score)",
+            format_mmss(delta),
+            format_mmss(applied)
+        )
+    };
+    record_ledger_tx(
+        tx,
+        game_id,
+        team_id,
+        LedgerCurrency::TimeSecs,
+        applied,
+        &reason,
+        source_type,
+        source_id,
+        now,
+    )
+    .await?;
+    Ok(LedgerAdjustment {
+        currency: LedgerCurrency::TimeSecs,
+        requested: delta,
+        applied,
+    })
+}
+
 /// Gamemaster manual cash or points adjustment for a team.
 #[server]
 pub async fn admin_adjust_team_ledger(
@@ -285,7 +381,7 @@ pub async fn admin_adjust_team_ledger(
     currency: LedgerCurrency,
     delta: i64,
     reason: String,
-) -> Result<(), ServerFnError> {
+) -> Result<LedgerAdjustment, ServerFnError> {
     require_admin().await?;
     if delta == 0 {
         return Err(ServerFnError::new("Adjustment amount must be non-zero"));
@@ -310,24 +406,47 @@ pub async fn admin_adjust_team_ledger(
         return Err(ServerFnError::new("Team does not belong to this game"));
     }
 
-    record_ledger_tx(
-        &mut tx,
-        game_id,
-        team_id,
-        currency,
-        delta,
-        clean_reason,
-        LedgerSourceType::Admin,
-        None,
-        unix_now(),
-    )
-    .await?;
+    let now = unix_now();
+    let adjustment = match currency {
+        LedgerCurrency::TimeSecs => {
+            record_time_delta_tx(
+                &mut tx,
+                game_id,
+                team_id,
+                delta,
+                clean_reason,
+                LedgerSourceType::Admin,
+                None,
+                now,
+            )
+            .await?
+        }
+        LedgerCurrency::Cash => {
+            record_ledger_tx(
+                &mut tx,
+                game_id,
+                team_id,
+                currency,
+                delta,
+                clean_reason,
+                LedgerSourceType::Admin,
+                None,
+                now,
+            )
+            .await?;
+            LedgerAdjustment {
+                currency,
+                requested: delta,
+                applied: delta,
+            }
+        }
+    };
 
     tx.commit().await?;
 
     let bus = events()?;
     bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
-    Ok(())
+    Ok(adjustment)
 }
 
 /// Returns remaining immunity seconds based on *running* hold time since the latest
@@ -637,6 +756,85 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 mod tests {
     use super::*;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+
+    #[test]
+    fn time_penalties_never_take_more_than_the_score() {
+        assert_eq!(cap_time_penalty(300, -120), -120);
+        assert_eq!(cap_time_penalty(45, -120), -45);
+        assert_eq!(cap_time_penalty(0, -120), 0);
+        assert_eq!(cap_time_penalty(-30, -120), 0, "a negative score is treated as 0");
+        assert_eq!(cap_time_penalty(0, 90), 90, "rewards pass through");
+    }
+
+    #[tokio::test]
+    async fn time_penalties_are_capped_at_the_live_score() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red'), (2, 1, 'Blue');
+             -- Red: a closed 100s hold, an open hold since t=1000, and a 30s penalty.
+             INSERT INTO box_holds (game_id, team_id, start_reason, started_at, ended_at, end_reason)
+             VALUES (1, 1, 'game_start', 0, 100, 'claimed');
+             INSERT INTO box_holds (game_id, team_id, start_reason, started_at)
+             VALUES (1, 1, 'claim', 1000);
+             INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+             VALUES (1, 1, 'time_secs', -30, 'Earlier penalty', 'admin');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        // Live score at t=1020: 100 + 20 - 30 = 90.
+        assert_eq!(team_score_secs_tx(&mut tx, 1, 1, 1020).await.unwrap(), 90);
+
+        let full = record_time_delta_tx(&mut tx, 1, 1, -60, "Small", LedgerSourceType::Admin, None, 1020)
+            .await
+            .unwrap();
+        assert_eq!((full.requested, full.applied), (-60, -60));
+
+        let capped = record_time_delta_tx(&mut tx, 1, 1, -120, "Big", LedgerSourceType::Admin, None, 1020)
+            .await
+            .unwrap();
+        assert_eq!((capped.requested, capped.applied), (-120, -30));
+
+        // Blue has no time at all, so the penalty is waived but still logged.
+        let waived = record_time_delta_tx(&mut tx, 1, 2, -60, "Broke", LedgerSourceType::Admin, None, 1020)
+            .await
+            .unwrap();
+        assert_eq!((waived.requested, waived.applied), (-60, 0));
+
+        let reward = record_time_delta_tx(&mut tx, 1, 1, 45, "Reward", LedgerSourceType::Admin, None, 1020)
+            .await
+            .unwrap();
+        assert_eq!(reward.applied, 45);
+        tx.commit().await.unwrap();
+
+        let reasons: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT reason, delta FROM team_ledger WHERE team_id = 1 ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(reasons[2], ("Big (-2:00 capped to -0:30: the team's whole score)".to_string(), -30));
+        let blue: (String, i64) =
+            sqlx::query_as("SELECT reason, delta FROM team_ledger WHERE team_id = 2")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(blue, ("Broke (-1:00 waived: the team had no time to lose)".to_string(), 0));
+
+        // Holding time after the cap counts in full: no debt to pay off first.
+        // At t=1080: holds 100 + 80, ledger -30 - 60 - 30 + 45.
+        let mut tx = pool.begin().await.unwrap();
+        assert_eq!(team_score_secs_tx(&mut tx, 1, 1, 1080).await.unwrap(), 180 - 75);
+    }
 
     #[tokio::test]
     async fn simultaneous_claims_roll_the_code_once_and_preserve_reader_snapshot() {

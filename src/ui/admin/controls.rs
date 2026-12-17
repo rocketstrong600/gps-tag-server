@@ -1,7 +1,10 @@
 //! Manual game controls. Keep form inputs mounted while the live rows refresh.
 use leptos::prelude::*;
 
-use crate::api::{effects::AdminCreateTimedEffect, ledger::AdminAdjustTeamLedger};
+use crate::{
+    api::{effects::AdminCreateTimedEffect, ledger::AdminAdjustTeamLedger},
+    models::LedgerAdjustment,
+};
 
 pub type TeamOptions = Signal<Vec<(i64, String)>>;
 
@@ -36,7 +39,7 @@ pub fn AdjustmentForm(
     let amount = RwSignal::new(String::new());
     let reason = RwSignal::new(String::new());
     Effect::new(move |_| {
-        if matches!(action.value().get(), Some(Ok(()))) {
+        if matches!(action.value().get(), Some(Ok(_))) {
             amount.set(String::new());
             reason.set(String::new());
         }
@@ -76,7 +79,7 @@ pub fn AdjustmentForm(
                 </div>
             </fieldset>
             {move || action.value().get().map(|result| match result {
-                Ok(()) => view! { <p class="alert-success" role="status">"Adjustment saved."</p> }.into_any(),
+                Ok(adj) => view! { <p class="alert-success" role="status">{adjustment_message(adj)}</p> }.into_any(),
                 Err(e) => view! { <p class="alert-error" role="alert">{e.to_string()}</p> }.into_any(),
             })}
             <div class="form-actions">
@@ -162,5 +165,20 @@ pub fn TimerForm(
                 </button>
             </div>
         </ActionForm>
+    }
+}
+
+/// What the Gamemaster sees after an adjustment, including when "no time debt" capped it.
+fn adjustment_message(adj: LedgerAdjustment) -> String {
+    let mmss = |s: i64| format!("{}:{:02}", s.abs() / 60, s.abs() % 60);
+    if adj.applied == adj.requested {
+        "Adjustment saved.".to_string()
+    } else if adj.applied == 0 {
+        "No time taken: the team's score is already 0.".to_string()
+    } else {
+        format!(
+            "Only {} taken: a score can't go below 0.",
+            mmss(adj.applied)
+        )
     }
 }

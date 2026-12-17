@@ -254,6 +254,15 @@ pub enum LedgerCurrency {
     TimeSecs,
 }
 
+/// What a ledger write actually did. Time penalties are capped at the team's live
+/// score (no time debt), so `applied` can be smaller than `requested`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LedgerAdjustment {
+    pub currency: LedgerCurrency,
+    pub requested: i64,
+    pub applied: i64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::Type))]
 #[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
