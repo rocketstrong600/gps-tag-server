@@ -251,8 +251,43 @@ pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerF
 pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> {
     require_admin().await?;
     let pool = db()?;
+    let now = unix_now();
 
     let mut tx = pool.begin().await?;
+
+    // Validate destination exists BEFORE deactivating the current game (B2).
+    if let Some(target_id) = game_id {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_sessions WHERE id = ?)")
+                .bind(target_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !exists {
+            return Err(ServerFnError::new("Target game not found"));
+        }
+    }
+
+    // If a different game is currently active and Running, pause it atomically so it
+    // doesn't keep accruing time / deadlines invisibly in the background (B2).
+    let prev_active: Option<(i64, GameStatus)> = sqlx::query_as(
+        "SELECT id, status FROM game_sessions WHERE is_active = 1 LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let mut auto_paused_id: Option<i64> = None;
+    if let Some((prev_id, prev_status)) = prev_active {
+        if Some(prev_id) != game_id && prev_status == GameStatus::Running {
+            sqlx::query("UPDATE game_sessions SET status = 'paused' WHERE id = ?")
+                .bind(prev_id)
+                .execute(&mut *tx)
+                .await?;
+            close_open_hold_tx(&mut tx, prev_id, now, HoldEndReason::Paused).await?;
+            pause_game_effects_tx(&mut tx, prev_id, now).await?;
+            auto_paused_id = Some(prev_id);
+        }
+    }
+
     sqlx::query("UPDATE game_sessions SET is_active = 0 WHERE is_active = 1")
         .execute(&mut *tx)
         .await?;
@@ -271,6 +306,18 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
     }
 
     tx.commit().await?;
+
+    let switched = prev_active.map(|(id, _)| id) != game_id;
+    if switched {
+        // Clear cached box recent events so the new game's spectator view never inherits old events (S2).
+        boxes()?.clear_recent_events();
+    }
+    if let Some(prev_id) = auto_paused_id {
+        effects_mgr()?.notify();
+        let bus = events()?;
+        bus.emit_game(prev_id, ServerEvent::ScoresChanged { game_id: prev_id });
+        bus.emit_game(prev_id, ServerEvent::EffectsChanged { game_id: prev_id });
+    }
     if let Some(code) = activated_claim_code {
         boxes()?.sync_claim_nfc_all(&code);
     }
@@ -433,6 +480,9 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
+    if !game.is_active {
+        return Err(ServerFnError::new("Activate this game before resuming it"));
+    }
     if game.status != GameStatus::Paused {
         return Err(ServerFnError::new("Only a paused game can be resumed"));
     }
@@ -442,14 +492,16 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     let mut tx = pool.begin().await?;
 
     let resumed = sqlx::query(
-        "UPDATE game_sessions SET status = 'running' WHERE id = ? AND status = 'paused'",
+        "UPDATE game_sessions SET status = 'running' WHERE id = ? AND status = 'paused' AND is_active = 1",
     )
     .bind(game.id)
     .execute(&mut *tx)
     .await?
     .rows_affected();
     if resumed == 0 {
-        return Err(ServerFnError::new("Only a paused game can be resumed"));
+        return Err(ServerFnError::new(
+            "Only an active paused game can be resumed",
+        ));
     }
 
     let current_hunted: Option<i64> =
@@ -463,12 +515,27 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
         None => pick_random_team_tx(&mut tx, game.id).await?,
     };
 
+    // Detect if the GM transferred The Box to a different team while paused (B1):
+    // if so, open an `admin_override` span so the new team receives fresh immunity & capture count.
+    let last_span_team_id: Option<i64> = sqlx::query_scalar(
+        "SELECT team_id FROM box_holds WHERE game_id = ? ORDER BY id DESC LIMIT 1",
+    )
+    .bind(game.id)
+    .fetch_optional(&mut *tx)
+    .await?;
+
+    let start_reason = if last_span_team_id == Some(hunted_id) {
+        HoldStartReason::Resume
+    } else {
+        HoldStartReason::AdminOverride
+    };
+
     open_hold_tx(
         &mut tx,
         game.id,
         hunted_id,
         now,
-        HoldStartReason::Resume,
+        start_reason,
         HoldEndReason::AdminOverride,
     )
     .await?;

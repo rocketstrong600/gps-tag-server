@@ -225,19 +225,49 @@ pub fn AdminTeamAllocationUI(
                                                                 </div>
 
                                                                 {can_delete_teams.then(|| {
+                                                                    let confirm_del = RwSignal::new(false);
                                                                     view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            disabled=delete_pending
-                                                                            class="btn-danger-ghost shrink-0"
-                                                                            on:click=move |_| {
-                                                                                delete_team.dispatch(AdminDeleteTeam {
-                                                                                    team_id: tid,
-                                                                                });
+                                                                        {move || {
+                                                                            if confirm_del.get() {
+                                                                                view! {
+                                                                                    <div class="flex items-center gap-1.5 shrink-0">
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            disabled=delete_pending
+                                                                                            class="btn-danger-sm"
+                                                                                            on:click=move |_| {
+                                                                                                confirm_del.set(false);
+                                                                                                delete_team.dispatch(AdminDeleteTeam {
+                                                                                                    team_id: tid,
+                                                                                                });
+                                                                                            }
+                                                                                        >
+                                                                                            "Confirm Delete"
+                                                                                        </button>
+                                                                                        <button
+                                                                                            type="button"
+                                                                                            class="btn-ghost"
+                                                                                            on:click=move |_| confirm_del.set(false)
+                                                                                        >
+                                                                                            "Cancel"
+                                                                                        </button>
+                                                                                    </div>
+                                                                                }
+                                                                                .into_any()
+                                                                            } else {
+                                                                                view! {
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        disabled=delete_pending
+                                                                                        class="btn-danger-ghost shrink-0"
+                                                                                        on:click=move |_| confirm_del.set(true)
+                                                                                    >
+                                                                                        "Delete"
+                                                                                    </button>
+                                                                                }
+                                                                                .into_any()
                                                                             }
-                                                                        >
-                                                                            "Delete"
-                                                                        </button>
+                                                                        }}
                                                                     }
                                                                 })}
                                                             </div>
@@ -376,18 +406,48 @@ pub fn AdminTeamAllocationUI(
                                                                             "Verify"
                                                                         </button>
                                                                     })}
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled=kick_pending
-                                                                        class="btn-danger-ghost shrink-0 text-xs"
-                                                                        on:click=move |_| {
-                                                                            kick_player.dispatch(AdminKickPlayer {
-                                                                                player_id: pid,
-                                                                            });
+                                                                    {
+                                                                        let confirm_kick = RwSignal::new(false);
+                                                                        move || {
+                                                                            if confirm_kick.get() {
+                                                                                view! {
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        disabled=kick_pending
+                                                                                        class="btn-danger-sm shrink-0 text-xs"
+                                                                                        on:click=move |_| {
+                                                                                            confirm_kick.set(false);
+                                                                                            kick_player.dispatch(AdminKickPlayer {
+                                                                                                player_id: pid,
+                                                                                            });
+                                                                                        }
+                                                                                    >
+                                                                                        "Confirm Kick"
+                                                                                    </button>
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        class="btn-ghost shrink-0 text-xs"
+                                                                                        on:click=move |_| confirm_kick.set(false)
+                                                                                    >
+                                                                                        "Cancel"
+                                                                                    </button>
+                                                                                }
+                                                                                .into_any()
+                                                                            } else {
+                                                                                view! {
+                                                                                    <button
+                                                                                        type="button"
+                                                                                        disabled=kick_pending
+                                                                                        class="btn-danger-ghost shrink-0 text-xs"
+                                                                                        on:click=move |_| confirm_kick.set(true)
+                                                                                    >
+                                                                                        "Kick"
+                                                                                    </button>
+                                                                                }
+                                                                                .into_any()
+                                                                            }
                                                                         }
-                                                                    >
-                                                                        "Kick"
-                                                                    </button>
+                                                                    }
                                                                 </form>
                                                             </div>
                                                         }

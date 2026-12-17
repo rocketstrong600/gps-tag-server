@@ -89,7 +89,11 @@ pub fn PlayerHeader(
             <div class="min-w-0">
                 <div class="flex items-center gap-2">
                     <h1 class="truncate section-title">{game.game_name}</h1>
-                    <GameStatusBadge status=game.status />
+                    // Hide the static "Live" game-status badge while Running so the header
+                    // shows only one real SSE-driven LiveIndicator (Setup/Paused/Completed still show).
+                    {(game.status != GameStatus::Running).then(|| view! {
+                        <GameStatusBadge status=game.status />
+                    })}
                 </div>
                 <p class="mt-0.5 truncate meta-text">{player.player_name}</p>
             </div>

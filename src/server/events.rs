@@ -312,18 +312,32 @@ pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Respo
     let pool = state.pool.clone();
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(32);
 
-    // Flush an immediate handshake comment + 1 s retry interval so HTTP headers and
-    // `EventSource.onopen` fire right away instead of waiting for the first keep-alive.
+    // Flush an immediate handshake `ping` event + 1 s retry interval so HTTP headers,
+    // `EventSource.onopen`, and the client heartbeat watchdog all arm immediately.
     let _ = tx.try_send(Ok(
         Event::default()
             .retry(Duration::from_secs(1))
-            .comment("connected"),
+            .event("ping")
+            .data("1"),
     ));
 
     tokio::spawn(async move {
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Consume the immediate first tick (we already flushed the handshake ping above).
+        heartbeat.tick().await;
+
         loop {
             tokio::select! {
                 _ = tx.closed() => break,
+                _ = heartbeat.tick() => {
+                    // Named `ping` event lets the browser JS watchdog detect dead/half-open
+                    // mobile TCP sockets (unlike SSE comments which browsers swallow silently).
+                    let ping = Event::default().event("ping").data("1");
+                    if tx.send(Ok(ping)).await.is_err() {
+                        break;
+                    }
+                }
                 recv = rx.recv() => {
                     let event = match recv {
                         Ok(msg) => {
@@ -359,7 +373,7 @@ pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Respo
 
     let sse = Sse::new(ReceiverStream::new(stream_rx)).keep_alive(
         KeepAlive::new()
-            .interval(Duration::from_secs(10))
+            .interval(Duration::from_secs(15))
             .text("keep-alive"),
     );
 

@@ -225,6 +225,34 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
         ),
     });
 
+    // 8. Public Base URL Reachability (NFC Claim Links for Phones)
+    let pub_lower = cfg.public_base_url.to_ascii_lowercase();
+    let pub_looks_local = pub_lower.contains("localhost")
+        || pub_lower.contains("127.0.0.1")
+        || pub_lower.contains("10.42.0.1")
+        || pub_lower.contains("[::1]");
+    checks.push(DevInvariantCheck {
+        name: "Public NFC URL Reachability".to_string(),
+        status: if pub_looks_local {
+            DevCheckStatus::Warn
+        } else {
+            DevCheckStatus::Pass
+        },
+        detail: if pub_looks_local {
+            format!(
+                "public_base_url='{}' is local/USB-debug only — phones on LAN cannot open NFC claim links (box_base_url='{}')",
+                cfg.public_base_url,
+                cfg.effective_box_base_url()
+            )
+        } else {
+            format!(
+                "public_base_url='{}' · box_base_url='{}'",
+                cfg.public_base_url,
+                cfg.effective_box_base_url()
+            )
+        },
+    });
+
     Ok(Some(DevDiagnosticsSnapshot {
         server_now: now,
         sse_subscribers,

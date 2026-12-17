@@ -95,6 +95,21 @@ pub fn SpectatorPage() -> impl IntoView {
         |(code, ..)| get_spectator_state(code),
     );
 
+    // Reconnect SSE whenever the authorized spectator code switches to a different game
+    // (avoiding an unnecessary drop+reconnect on initial load when the cookie was already set).
+    let last_auth_code = RwSignal::new(Option::<String>::None);
+    Effect::new(move |_| {
+        if let Some(Ok(SpectatorState::Authorized { code, .. })) = state.get() {
+            let prev = last_auth_code.get_untracked();
+            if prev.as_deref() != Some(code.as_str()) {
+                last_auth_code.set(Some(code));
+                if prev.is_some() {
+                    live.reconnect();
+                }
+            }
+        }
+    });
+
     view! {
         <div class="page-wide">
             <Transition fallback=|| view! { <p class="loading-text">"Loading spectator view..."</p> }>
@@ -161,15 +176,19 @@ pub fn SpectatorPage() -> impl IntoView {
                                             allow_admin_handoff=false
                                             spectator_code=sb_code
                                         />
+                                    })}
+
+                                    // Show Live Box telemetry right under Scoreboard (U3), only while active & live (S2).
+                                    {(is_active && matches!(status, GameStatus::Running | GameStatus::Paused)).then(|| view! {
+                                        <SpectatorBoxesCard game_id=game_id code=box_code />
+                                    })}
+
+                                    {(status != GameStatus::Setup).then(|| view! {
                                         <GameLogUI
                                             game_id=game_id
                                             is_admin=false
                                             spectator_code=log_code
                                         />
-                                    })}
-
-                                    {is_active.then(|| view! {
-                                        <SpectatorBoxesCard game_id=game_id code=box_code />
                                     })}
 
                                     <SpectatorRosterCard

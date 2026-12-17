@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::models::{ClaimPageState, LedgerCurrency, Scoreboard};
+use crate::models::{ClaimPageState, LedgerCurrency, Scoreboard, ViewerMode};
 
 #[cfg(feature = "ssr")]
 use std::collections::HashMap;
@@ -114,29 +114,43 @@ pub(crate) async fn pick_random_team_tx(
 #[server]
 pub async fn get_scoreboard(
     game_id: i64,
+    viewer_mode: ViewerMode,
     spectator_code: Option<String>,
 ) -> Result<Scoreboard, ServerFnError> {
     let game = get_game(game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
-    let viewer_is_admin = is_admin().await?;
-    let viewer_is_spectator =
-        !viewer_is_admin && is_spectator_of_with_code(game_id, spectator_code.as_deref()).await?;
-    let viewer_player = if !viewer_is_admin && !viewer_is_spectator {
-        get_active_player().await?
-    } else {
-        None
-    };
-
-    if game.status != GameStatus::Completed && !viewer_is_admin && !viewer_is_spectator {
-        let allowed = viewer_player
-            .as_ref()
-            .is_some_and(|p| p.number_confirmed && p.game_id == game_id);
-        if !allowed {
-            return Err(ServerFnError::new("Unauthorized"));
+    // Explicitly authorize only the requested presentation role so shared-browser cookies
+    // (e.g. GM opening /spectate or a player with a stale spectator cookie) never bleed (S1).
+    let (viewer_is_admin, viewer_is_spectator, viewer_player) = match viewer_mode {
+        ViewerMode::Admin => {
+            if !is_admin().await? {
+                return Err(ServerFnError::new("Unauthorized"));
+            }
+            (true, false, None)
         }
-    }
+        ViewerMode::Spectator => {
+            let ok = is_spectator_of_with_code(game_id, spectator_code.as_deref()).await?
+                || (game.status == GameStatus::Completed);
+            if !ok {
+                return Err(ServerFnError::new("Unauthorized"));
+            }
+            (false, true, None)
+        }
+        ViewerMode::Player => {
+            let p = get_active_player().await?;
+            if game.status != GameStatus::Completed {
+                let allowed = p
+                    .as_ref()
+                    .is_some_and(|pl| pl.number_confirmed && pl.game_id == game_id);
+                if !allowed {
+                    return Err(ServerFnError::new("Unauthorized"));
+                }
+            }
+            (false, false, p)
+        }
+    };
 
     let viewer_team_id = viewer_player.as_ref().and_then(|p| p.team_id);
     let can_see_all_cash =
@@ -556,23 +570,31 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
 #[server]
 pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
-    if !matches!(game.status, GameStatus::Running | GameStatus::Paused) {
+    let pool = db()?;
+    let mut tx = pool.begin().await?;
+
+    // Validate game status inside the write transaction so a concurrent pause/complete
+    // can never be crossed (C2).
+    let row: Option<(GameStatus, bool)> =
+        sqlx::query_as("SELECT status, is_active FROM game_sessions WHERE id = ? LIMIT 1")
+            .bind(game_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some((status, is_active)) = row else {
+        return Err(ServerFnError::new("Game not found"));
+    };
+
+    if !matches!(status, GameStatus::Running | GameStatus::Paused) {
         return Err(ServerFnError::new(
             "Box ownership can only be changed while a game is running or paused",
         ));
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin().await?;
-
     let valid_team: bool =
         sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
             .bind(team_id)
-            .bind(game.id)
+            .bind(game_id)
             .fetch_one(&mut *tx)
             .await?;
     if !valid_team {
@@ -581,10 +603,10 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 
     let now = unix_now();
     let new_code = generate_claim_code();
-    if game.status == GameStatus::Running {
+    if status == GameStatus::Running {
         open_hold_tx(
             &mut tx,
-            game.id,
+            game_id,
             team_id,
             now,
             HoldStartReason::AdminOverride,
@@ -593,36 +615,36 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
         .await?;
     } else {
         // While paused, record who will hold the box when resumed (no open span yet).
-        close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::AdminOverride).await?;
+        close_open_hold_tx(&mut tx, game_id, now, HoldEndReason::AdminOverride).await?;
         sqlx::query("UPDATE game_sessions SET hunted_team_id = ? WHERE id = ?")
             .bind(team_id)
-            .bind(game.id)
+            .bind(game_id)
             .execute(&mut *tx)
             .await?;
     }
 
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
-        .bind(game.id)
+        .bind(game_id)
         .execute(&mut *tx)
         .await?;
 
     tx.commit().await?;
 
-    if game.is_active {
+    if is_active {
         boxes()?.sync_claim_nfc_all(&new_code);
     }
 
     let bus = events()?;
-    if game.is_active {
+    if is_active {
         bus.emit_all(ServerEvent::GameChanged {
-            game_id: Some(game.id),
+            game_id: Some(game_id),
         });
     } else {
         bus.emit_admins(ServerEvent::GameChanged {
-            game_id: Some(game.id),
+            game_id: Some(game_id),
         });
     }
-    bus.emit_game(game.id, ServerEvent::ScoresChanged { game_id: game.id });
+    bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
     Ok(())
 }

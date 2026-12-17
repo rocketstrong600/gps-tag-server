@@ -1,5 +1,5 @@
 CREATE TABLE game_sessions (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_name TEXT NOT NULL,
     is_active BOOLEAN NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'setup'
@@ -41,7 +41,7 @@ CREATE TABLE players (
     last_code_sent_at INTEGER NOT NULL DEFAULT 0,
     code_expires_at INTEGER NOT NULL DEFAULT 0,
     failed_verify_attempts INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (game_id, player_name),
+    UNIQUE (game_id, player_name COLLATE NOCASE),
     UNIQUE (game_id, phone_number)
 );
 
@@ -82,6 +82,9 @@ CREATE TABLE comms_queue (
     id INTEGER PRIMARY KEY,
     game_id INTEGER REFERENCES game_sessions(id) ON DELETE CASCADE,
     parent_id INTEGER UNIQUE REFERENCES comms_queue(id) ON DELETE CASCADE,
+    player_id INTEGER REFERENCES players(id) ON DELETE CASCADE,
+    purpose TEXT,
+    expires_at INTEGER,
     channel TEXT NOT NULL CHECK (channel IN ('sms', 'call')),
     to_number TEXT NOT NULL,
     body TEXT NOT NULL,

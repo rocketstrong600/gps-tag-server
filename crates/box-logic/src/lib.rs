@@ -73,6 +73,15 @@ impl Ctx {
         }));
     }
 
+    fn ack_err(&mut self, req_id: String, message: impl Into<String>) {
+        self.actions.push(HostAction::SendAck(CommandAck {
+            req_id,
+            ok: false,
+            message: Some(message.into()),
+            rtt_ms: None,
+        }));
+    }
+
     fn log(&mut self, msg: impl Into<String>) {
         self.actions.push(HostAction::Log(msg.into()));
     }
@@ -413,8 +422,12 @@ impl BoxLogic {
     fn on_command(&mut self, now_unix: i64, req_id: String, cmd: BoxCommand, ctx: &mut Ctx) {
         match cmd {
             BoxCommand::StartCurse(job) => {
-                self.start_curse(now_unix, job, ctx);
-                ctx.ack_ok(req_id, None);
+                if now_unix >= job.expires_at_unix {
+                    ctx.ack_err(req_id, "curse already expired");
+                } else {
+                    self.start_curse(now_unix, job, ctx);
+                    ctx.ack_ok(req_id, None);
+                }
             }
             BoxCommand::CancelCurse { curse_id } => {
                 let before = self.curses.len();
@@ -428,9 +441,20 @@ impl BoxLogic {
                 ctx.ack_ok(req_id, None);
             }
             BoxCommand::SyncCurses { active } => {
-                self.curses.clear();
-                for job in active {
-                    if job.expires_at_unix > now_unix {
+                // Reconcile by curse_id without wiping already-running curses so warmups
+                // and violation counters survive reconnects cleanly (R3).
+                let valid_jobs: Vec<CurseJob> = active
+                    .into_iter()
+                    .filter(|j| j.expires_at_unix > now_unix)
+                    .collect();
+                self.curses.retain(|existing| {
+                    existing.job.expires_at_unix > now_unix
+                        && valid_jobs
+                            .iter()
+                            .any(|j| j.curse_id == existing.job.curse_id)
+                });
+                for job in valid_jobs {
+                    if !self.curses.iter().any(|c| c.job.curse_id == job.curse_id) {
                         self.start_curse(now_unix, job, ctx);
                     }
                 }
@@ -1016,6 +1040,75 @@ mod tests {
         assert!(acts.iter().any(|a| matches!(
             a,
             HostAction::EmitEvent { event: BoxEvent::CurseFinished { curse_id: 12, .. }, .. }
+        )));
+    }
+
+    #[test]
+    fn sync_curses_reconciles_by_id_without_resetting_warmup_or_counters() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 5000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+
+        let job = CurseJob {
+            curse_id: 77,
+            kind: BoxCurseKind::FragileBox {
+                max_accel_mg: 900,
+                max_gyro_dps: 0,
+            },
+            warmup_secs: 10,
+            duration_secs: 60,
+            expires_at_unix: 5060,
+        };
+
+        // Start curse at t=5000 (arms at t=5010)
+        logic.handle(GuestInput::Command {
+            now_unix: 5000,
+            req_id: "start-77".into(),
+            cmd: BoxCommand::StartCurse(job.clone()),
+        });
+        // Tick at t=5010 -> curse #77 becomes armed
+        let acts = logic.handle(GuestInput::Tick { now_unix: 5010 });
+        assert!(acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseArmed { curse_id: 77 }, .. }
+        )));
+
+        // Reconnect SyncCurses at t=5055 (only 5s left, < original 10s warmup!)
+        // Must preserve armed state without re-arming or resetting warmup (R3)!
+        let sync_acts = logic.handle(GuestInput::Command {
+            now_unix: 5055,
+            req_id: "sync-77".into(),
+            cmd: BoxCommand::SyncCurses { active: vec![job] },
+        });
+        assert!(!sync_acts.iter().any(|a| matches!(
+            a,
+            HostAction::EmitEvent { event: BoxEvent::CurseArmed { curse_id: 77 }, .. }
+        )));
+        assert!(logic.curses[0].armed);
+        assert_eq!(logic.curses[0].arm_at_unix, 5010);
+
+        // Starting an already-expired curse must ACK ok=false
+        let exp_acts = logic.handle(GuestInput::Command {
+            now_unix: 6000,
+            req_id: "exp-99".into(),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id: 99,
+                kind: BoxCurseKind::FragileBox {
+                    max_accel_mg: 900,
+                    max_gyro_dps: 0,
+                },
+                warmup_secs: 0,
+                duration_secs: 10,
+                expires_at_unix: 5999,
+            }),
+        });
+        assert!(exp_acts.iter().any(|a| matches!(
+            a,
+            HostAction::SendAck(ack) if ack.req_id == "exp-99" && !ack.ok
         )));
     }
 }

@@ -94,6 +94,19 @@ pub async fn create_player(
     let conf_code = generate_conf_code();
     let expires_at = now + VERIFY_CODE_TTL_SECS;
 
+    // Enforce registration only while the active game is in Setup (S3).
+    let mut tx = pool.begin().await?;
+    let active_setup_game: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM game_sessions WHERE is_active = 1 AND status = 'setup' LIMIT 1",
+    )
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(game_id) = active_setup_game else {
+        return Err(ServerFnError::new(
+            "Registration is closed — this game is already underway or no game is open in Setup.",
+        ));
+    };
+
     let player: Player = sqlx::query_as::<_, Player>(
         "INSERT INTO players (
              game_id, player_name, phone_number, pin,
@@ -102,21 +115,22 @@ pub async fn create_player(
          VALUES (?, ?, ?, ?, ?, ?, ?, 0)
          RETURNING id, game_id, team_id, player_name, phone_number, number_confirmed",
     )
-    .bind(get_active_game_id().await?)
+    .bind(game_id)
     .bind(clean_name)
     .bind(&clean_phone)
     .bind(&pin_hash)
     .bind(&conf_code)
     .bind(now)
     .bind(expires_at)
-    .fetch_one(&pool)
+    .fetch_one(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let player_id = player.id;
     dev_log_code(player_id, clean_name, &conf_code);
     let sms_body = format!("GPS Tag verification code: {conf_code}");
     if let Err(e) = comms()?
-        .enqueue_sms(Some(player.game_id), &player.phone_number, &sms_body)
+        .enqueue_verification_sms(player.game_id, player_id, &player.phone_number, &sms_body, expires_at)
         .await
     {
         eprintln!("Failed to enqueue verification SMS for player {player_id}: {e}");
@@ -223,6 +237,7 @@ pub async fn confirm_player_phone(code: String) -> Result<bool, ServerFnError> {
     .rows_affected();
 
     if updated == 1 {
+        comms()?.cancel_player_verification_sms(active_player.id).await;
         events()?.emit_game(
             active_player.game_id,
             ServerEvent::RosterChanged {
@@ -305,7 +320,13 @@ pub async fn change_number(phone_contact: String) -> Result<(), ServerFnError> {
     dev_log_code(active_player.id, &active_player.player_name, &new_code);
     let sms_body = format!("GPS Tag verification code: {new_code}");
     let _ = comms()?
-        .enqueue_sms(Some(active_player.game_id), &clean_phone, &sms_body)
+        .enqueue_verification_sms(
+            active_player.game_id,
+            active_player.id,
+            &clean_phone,
+            &sms_body,
+            expires_at,
+        )
         .await;
 
     events()?.emit_admins(ServerEvent::RosterChanged {
@@ -362,7 +383,13 @@ pub async fn resend_confirmation_code() -> Result<(), ServerFnError> {
     dev_log_code(active_player.id, &active_player.player_name, &new_code);
     let sms_body = format!("GPS Tag verification code: {new_code}");
     comms()?
-        .enqueue_sms(Some(active_player.game_id), &phone, &sms_body)
+        .enqueue_verification_sms(
+            active_player.game_id,
+            active_player.id,
+            &phone,
+            &sms_body,
+            expires_at,
+        )
         .await
         .map_err(ServerFnError::new)?;
     Ok(())
@@ -384,6 +411,8 @@ pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
         return Err(ServerFnError::new("Player not found"));
     };
 
+    comms()?.cancel_player_verification_sms(player_id).await;
+
     let bus = events()?;
     bus.emit_game(game_id, ServerEvent::RosterChanged { game_id });
     bus.emit_player(
@@ -400,6 +429,7 @@ pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
 pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
     let pool = db()?;
+    comms()?.cancel_player_verification_sms(player_id).await;
     let game_id: Option<i64> =
         sqlx::query_scalar("DELETE FROM players WHERE id = ? RETURNING game_id")
             .bind(player_id)

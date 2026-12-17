@@ -11,7 +11,7 @@ use crate::{
     card_packs::ChannelScope,
     models::{GameChannelConfig, GameStatus},
     ui::{
-        card_view::{CardView, PackFontsStyle},
+        card_view::{safe_css_color, CardView, PackFontsStyle},
         events::use_live_events,
     },
 };
@@ -102,7 +102,18 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                     setup.get().map(|res| match res {
                         Ok(state) => {
                             let enabled_set: BTreeSet<String> =
-                                state.enabled_pack_ids.into_iter().collect();
+                                state.enabled_pack_ids.iter().cloned().collect();
+                            let available_ids: BTreeSet<String> = state
+                                .available_packs
+                                .iter()
+                                .map(|p| p.id.clone())
+                                .collect();
+                            // B8: Show missing/broken enabled packs so GM can remove them and unblock Start.
+                            let missing_enabled_ids: Vec<String> = state
+                                .enabled_pack_ids
+                                .into_iter()
+                                .filter(|id| !available_ids.contains(id))
+                                .collect();
 
                             view! {
                                 <div class="space-y-5">
@@ -118,6 +129,43 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                 )}
                                             </span>
                                         </div>
+
+                                        {(!missing_enabled_ids.is_empty()).then(|| view! {
+                                            <div class="space-y-2">
+                                                {missing_enabled_ids
+                                                    .into_iter()
+                                                    .map(|missing_id| {
+                                                        let mid_remove = missing_id.clone();
+                                                        view! {
+                                                            <div class="alert-error flex flex-wrap items-center justify-between gap-2">
+                                                                <div class="min-w-0">
+                                                                    <p class="font-semibold">
+                                                                        {format!("Missing or unreadable pack: {missing_id}")}
+                                                                    </p>
+                                                                    <p class="text-xs opacity-90">
+                                                                        "This pack is enabled for this game but could not be loaded from disk. Remove it or restore it in Card Studio before starting."
+                                                                    </p>
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled=toggle_pack.pending()
+                                                                    class="btn-danger-sm shrink-0"
+                                                                    on:click=move |_| {
+                                                                        toggle_pack.dispatch(AdminToggleGamePack {
+                                                                            game_id,
+                                                                            pack_id: mid_remove.clone(),
+                                                                            enabled: false,
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    "Remove"
+                                                                </button>
+                                                            </div>
+                                                        }
+                                                    })
+                                                    .collect_view()}
+                                            </div>
+                                        })}
 
                                         {if state.available_packs.is_empty() {
                                             view! {
@@ -207,11 +255,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
 
                                         <div class="space-y-2.5">
                                             {
-                                                let all_channel_targets: Vec<(String, String)> = state
-                                                    .channels
-                                                    .iter()
-                                                    .map(|c| (c.channel_key.clone(), c.name.clone()))
-                                                    .collect();
+                                                let all_channels_snapshot = state.channels.clone();
                                                 state
                                                     .channels
                                                     .into_iter()
@@ -220,7 +264,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                             <ChannelOverrideRow
                                                                 game_id=game_id
                                                                 channel=ch
-                                                                all_channels=all_channel_targets.clone()
+                                                                all_channels=all_channels_snapshot.clone()
                                                                 save_channel=save_channel
                                                                 reset_channel=reset_channel
                                                             />
@@ -245,27 +289,69 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     }
 }
 
+/// Resolve a channel's full merge chain and effective terminal rule summary (U9).
+fn describe_effective_channel(
+    channel: &GameChannelConfig,
+    all_channels: &[GameChannelConfig],
+) -> String {
+    let mut visited = BTreeSet::new();
+    let mut chain_names = vec![channel.name.clone()];
+    let mut cur = channel;
+    while let Some(next_key) = cur.merge_into.as_deref() {
+        if !visited.insert(cur.channel_key.as_str()) {
+            return format!("{} · Merge cycle detected!", chain_names.join(" → "));
+        }
+        if let Some(next_ch) = all_channels.iter().find(|c| c.channel_key == next_key) {
+            chain_names.push(next_ch.name.clone());
+            cur = next_ch;
+        } else {
+            return format!(
+                "{} → {next_key} (missing target — reset or re-enable pack)",
+                chain_names.join(" → ")
+            );
+        }
+    }
+    let rule = match cur.applies_to {
+        ChannelScope::None => "Unlimited (limits disabled)".to_string(),
+        scope => format!(
+            "{} · {} active · {}s cooldown",
+            scope_label(scope),
+            cur.max_active,
+            cur.cooldown_secs
+        ),
+    };
+    if chain_names.len() > 1 {
+        format!("{} · {rule}", chain_names.join(" → "))
+    } else {
+        rule
+    }
+}
+
 #[component]
 fn ChannelOverrideRow(
     game_id: i64,
     channel: GameChannelConfig,
-    all_channels: Vec<(String, String)>,
+    all_channels: Vec<GameChannelConfig>,
     save_channel: ServerAction<AdminSaveGameChannelOverride>,
     reset_channel: ServerAction<AdminResetGameChannelOverride>,
 ) -> impl IntoView {
     let key = channel.channel_key.clone();
     let key_reset = channel.channel_key.clone();
     let is_overridden = channel.is_overridden;
-    let source_packs = channel.source_packs;
+    let source_packs = channel.source_packs.clone();
+    let effective_summary = describe_effective_channel(&channel, &all_channels);
+    let safe_dot_color = safe_css_color(&channel.color, "#ef4444");
 
     let scope_sig = RwSignal::new(scope_to_value(channel.applies_to).to_string());
     let max_sig = RwSignal::new(channel.max_active.to_string());
     let cd_sig = RwSignal::new(channel.cooldown_secs.to_string());
     let merge_sig = RwSignal::new(channel.merge_into.clone().unwrap_or_default());
+    let parse_err = RwSignal::new(Option::<String>::None);
 
     let other_channels: Vec<(String, String)> = all_channels
         .into_iter()
-        .filter(|(ck, _)| ck != &channel.channel_key)
+        .filter(|c| c.channel_key != channel.channel_key)
+        .map(|c| (c.channel_key, c.name))
         .collect();
     let target_name_lookup = other_channels.clone();
 
@@ -275,7 +361,7 @@ fn ChannelOverrideRow(
                 <div class="flex flex-wrap items-center gap-2">
                     <span
                         class="h-2.5 w-2.5 rounded-full shrink-0"
-                        style=format!("background-color: {};", channel.color)
+                        style=format!("background-color: {};", safe_dot_color)
                     ></span>
                     <span class="font-semibold text-slate-100">{channel.name}</span>
                     <code class="meta-text">{channel.channel_key}</code>
@@ -308,13 +394,7 @@ fn ChannelOverrideRow(
                         }
                     })}
                 </div>
-                <span class="meta-text">
-                    {if channel.merge_into.is_some() {
-                        "Merged"
-                    } else {
-                        scope_label(channel.applies_to)
-                    }}
-                </span>
+                <span class="meta-text">{effective_summary}</span>
             </div>
 
             {(!channel.description.is_empty()).then(|| view! {
@@ -391,6 +471,8 @@ fn ChannelOverrideRow(
                 </div>
             </Show>
 
+            {move || parse_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
+
             <div class="flex items-center justify-end gap-2 pt-1">
                 {is_overridden.then(|| view! {
                     <button
@@ -398,6 +480,7 @@ fn ChannelOverrideRow(
                         disabled=reset_channel.pending()
                         class="btn-ghost py-1.5 text-xs"
                         on:click=move |_| {
+                            parse_err.set(None);
                             reset_channel.dispatch(AdminResetGameChannelOverride {
                                 game_id,
                                 channel_key: key_reset.clone(),
@@ -412,11 +495,27 @@ fn ChannelOverrideRow(
                     disabled=save_channel.pending()
                     class="btn-secondary py-1.5 text-xs"
                     on:click=move |_| {
-                        let applies_to = scope_from_value(&scope_sig.get_untracked());
-                        let max_active = max_sig.get_untracked().trim().parse::<u8>().unwrap_or(1);
-                        let cooldown_secs = cd_sig.get_untracked().trim().parse::<u32>().unwrap_or(120);
+                        parse_err.set(None);
                         let raw_merge = merge_sig.get_untracked();
                         let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
+                        let applies_to = scope_from_value(&scope_sig.get_untracked());
+                        let (max_active, cooldown_secs) = if merge_into.is_some() {
+                            (1, 0)
+                        } else {
+                            let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
+                                parse_err.set(Some("Max Active must be a whole number (0–255).".to_string()));
+                                return;
+                            };
+                            if ma == 0 && applies_to != ChannelScope::None {
+                                parse_err.set(Some("Max Active must be >= 1 (or set Applies To = Off).".to_string()));
+                                return;
+                            }
+                            let Ok(cd) = cd_sig.get_untracked().trim().parse::<u32>() else {
+                                parse_err.set(Some("Cooldown (sec) must be a whole number >= 0.".to_string()));
+                                return;
+                            };
+                            (ma, cd)
+                        };
                         save_channel.dispatch(AdminSaveGameChannelOverride {
                             game_id,
                             channel_key: key.clone(),

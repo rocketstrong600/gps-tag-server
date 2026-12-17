@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::models::{GameLogSnapshot, TimedEffectKind, TimedEffectStatus};
+use crate::models::{GameLogSnapshot, TimedEffectKind, TimedEffectStatus, ViewerMode};
 
 #[cfg(feature = "ssr")]
 use std::collections::HashMap;
@@ -84,6 +84,7 @@ fn format_secs_short(secs: i64) -> String {
 #[server]
 pub async fn get_game_log(
     game_id: i64,
+    viewer_mode: ViewerMode,
     spectator_code: Option<String>,
     limit: Option<i64>,
 ) -> Result<GameLogSnapshot, ServerFnError> {
@@ -91,22 +92,37 @@ pub async fn get_game_log(
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
-    let viewer_is_admin = is_admin().await?;
-    let viewer_is_spectator =
-        !viewer_is_admin && is_spectator_of_with_code(game_id, spectator_code.as_deref()).await?;
-
-    let viewer = if viewer_is_admin {
-        EffectViewer::Admin
-    } else if viewer_is_spectator {
-        EffectViewer::Spectator
-    } else if game.status == GameStatus::Completed {
-        EffectViewer::PublicCompleted
-    } else {
-        let player = get_active_player().await?;
-        let Some(p) = player.filter(|p| p.number_confirmed && p.game_id == game_id) else {
-            return Err(ServerFnError::new("Unauthorized"));
-        };
-        EffectViewer::Player { team_id: p.team_id }
+    // Explicitly authorize only the requested presentation role (S1).
+    let viewer = match viewer_mode {
+        ViewerMode::Admin => {
+            if !is_admin().await? {
+                return Err(ServerFnError::new("Unauthorized"));
+            }
+            EffectViewer::Admin
+        }
+        ViewerMode::Spectator => {
+            let ok = is_spectator_of_with_code(game_id, spectator_code.as_deref()).await?
+                || game.status == GameStatus::Completed;
+            if !ok {
+                return Err(ServerFnError::new("Unauthorized"));
+            }
+            if game.status == GameStatus::Completed {
+                EffectViewer::PublicCompleted
+            } else {
+                EffectViewer::Spectator
+            }
+        }
+        ViewerMode::Player => {
+            if game.status == GameStatus::Completed {
+                EffectViewer::PublicCompleted
+            } else {
+                let player = get_active_player().await?;
+                let Some(p) = player.filter(|p| p.number_confirmed && p.game_id == game_id) else {
+                    return Err(ServerFnError::new("Unauthorized"));
+                };
+                EffectViewer::Player { team_id: p.team_id }
+            }
+        }
     };
 
     let can_see_all_cash = matches!(
@@ -145,17 +161,52 @@ pub async fn get_game_log(
     .fetch_all(&pool)
     .await?;
 
-    let ledger_rows: Vec<TeamLedgerEntry> = sqlx::query_as(
-        "SELECT id, game_id, team_id, currency, delta, reason, source_type, source_id, created_at
-         FROM team_ledger
-         WHERE game_id = ?
-         ORDER BY created_at DESC, id DESC
-         LIMIT ?",
+    // Apply cash visibility predicate BEFORE LIMIT so hidden opponent cash never starves history (B3).
+    let ledger_rows: Vec<TeamLedgerEntry> = if can_see_all_cash {
+        sqlx::query_as(
+            "SELECT id, game_id, team_id, currency, delta, reason, source_type, source_id, created_at
+             FROM team_ledger
+             WHERE game_id = ?
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?",
+        )
+        .bind(game_id)
+        .bind(max_entries as i64)
+        .fetch_all(&pool)
+        .await?
+    } else {
+        sqlx::query_as(
+            "SELECT id, game_id, team_id, currency, delta, reason, source_type, source_id, created_at
+             FROM team_ledger
+             WHERE game_id = ?
+               AND (currency != 'cash' OR team_id = ?)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?",
+        )
+        .bind(game_id)
+        .bind(viewer_team_id.unwrap_or(-1))
+        .bind(max_entries as i64)
+        .fetch_all(&pool)
+        .await?
+    };
+
+    // Query ALL currently active effects independently of history LIMIT so long curses never vanish (B3).
+    let active_effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
+        "SELECT id, game_id, kind, effect_type, label, channel_key,
+                target_team_id, source_team_id, duration_secs, remaining_secs,
+                started_at, status, created_at, ended_at
+         FROM timed_effects
+         WHERE game_id = ? AND status = 'active'
+         ORDER BY created_at DESC, id DESC",
     )
     .bind(game_id)
-    .bind(max_entries as i64)
     .fetch_all(&pool)
     .await?;
+
+    let active_effects: Vec<TimedEffectView> = active_effect_rows
+        .iter()
+        .map(|row| project_effect_view(row, &team_names, viewer))
+        .collect();
 
     let effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, channel_key,
@@ -174,12 +225,6 @@ pub async fn get_game_log(
     let projected_effects: Vec<TimedEffectView> = effect_rows
         .iter()
         .map(|row| project_effect_view(row, &team_names, viewer))
-        .collect();
-
-    let active_effects: Vec<TimedEffectView> = projected_effects
-        .iter()
-        .filter(|e| e.status == TimedEffectStatus::Active)
-        .cloned()
         .collect();
 
     let mut entries: Vec<GameLogEntry> = Vec::with_capacity(max_entries);
@@ -351,18 +396,23 @@ pub async fn admin_create_timed_effect(
         ));
     }
 
-    let game = get_game(game_id)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    if !matches!(game.status, GameStatus::Running | GameStatus::Paused) {
+    let pool = db()?;
+    let mut tx = pool.begin().await?;
+
+    // Check game lifecycle status inside the write transaction (C2).
+    let game_status: Option<GameStatus> =
+        sqlx::query_scalar("SELECT status FROM game_sessions WHERE id = ? LIMIT 1")
+            .bind(game_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let Some(game_status) = game_status else {
+        return Err(ServerFnError::new("Game not found"));
+    };
+    if !matches!(game_status, GameStatus::Running | GameStatus::Paused) {
         return Err(ServerFnError::new(
             "Effects can only be started while a game is running or paused",
         ));
     }
-
-    let pool = db()?;
-    let now = unix_now();
-    let mut tx = pool.begin().await?;
 
     for tid in [target_team_id, source_team_id].into_iter().flatten() {
         let valid: bool =
@@ -376,6 +426,7 @@ pub async fn admin_create_timed_effect(
         }
     }
 
+    let now = unix_now();
     let effect_type: String = clean_label
         .to_ascii_lowercase()
         .chars()
@@ -384,7 +435,7 @@ pub async fn admin_create_timed_effect(
     let clean_channel = channel_key
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
-    let started_at = (game.status == GameStatus::Running).then_some(now);
+    let started_at = (game_status == GameStatus::Running).then_some(now);
 
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO timed_effects
@@ -430,6 +481,10 @@ pub async fn admin_end_timed_effect(
 
     let pool = db()?;
     let now = unix_now();
+    let mut tx = pool.begin().await?;
+    // Settle any already-due effects in this game first so a late manual cancel/violate
+    // cannot overwrite a logical expiry deadline (R9).
+    crate::server::effects::expire_due_game_effects_tx(&mut tx, game_id, now).await?;
     let rows = sqlx::query(
         "UPDATE timed_effects
          SET remaining_secs = CASE
@@ -448,9 +503,10 @@ pub async fn admin_end_timed_effect(
     .bind(now)
     .bind(effect_id)
     .bind(game_id)
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
+    tx.commit().await?;
 
     if rows == 0 {
         return Err(ServerFnError::new("Active effect not found"));

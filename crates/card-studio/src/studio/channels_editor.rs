@@ -1,8 +1,9 @@
 use leptos::prelude::*;
 
 use crate::{
-    api::packs::AdminSavePackManifest,
-    card_packs::{ChannelScope, CurseChannelDef, LoadedPack},
+    api::StudioSavePackManifest,
+    card_view::safe_css_color,
+    schema::{ChannelScope, CurseChannelDef, LoadedPack},
 };
 
 fn scope_to_str(s: ChannelScope) -> &'static str {
@@ -25,11 +26,15 @@ fn scope_from_str(s: &str) -> ChannelScope {
 pub fn PackMetaAndChannelsEditor(
     pack: LoadedPack,
     on_saved: Callback<LoadedPack>,
+    dirty: RwSignal<bool>,
 ) -> impl IntoView {
+    let initial_manifest = StoredValue::new(pack.manifest.clone());
+    let pack_rev = RwSignal::new(pack.revision.clone());
     let manifest_sig = RwSignal::new(pack.manifest.clone());
-    let save_manifest = ServerAction::<AdminSavePackManifest>::new();
+    let save_manifest = ServerAction::<StudioSavePackManifest>::new();
     let save_pending = save_manifest.pending();
-    let saved_banner = RwSignal::new(Option::<String>::None);
+    let saved_banner = RwSignal::new(Option::<(bool, String)>::None);
+    let ch_key_err = RwSignal::new(Option::<String>::None);
 
     // New channel form
     let new_ch_key = RwSignal::new(String::new());
@@ -37,17 +42,35 @@ pub fn PackMetaAndChannelsEditor(
     let new_ch_color = RwSignal::new("#06b6d4".to_string());
 
     Effect::new(move |_| {
+        dirty.set(manifest_sig.get() != initial_manifest.get_value());
+    });
+
+    Effect::new(move |_| {
         if let Some(Ok(updated)) = save_manifest.value().get() {
+            initial_manifest.set_value(updated.manifest.clone());
+            pack_rev.set(updated.revision.clone());
             manifest_sig.set(updated.manifest.clone());
-            saved_banner.set(Some("Saved pack.toml cleanly.".to_string()));
+            dirty.set(false);
+            let err_n = updated.validation.errors.len();
+            if err_n == 0 {
+                saved_banner.set(Some((true, "Saved pack.toml cleanly.".to_string())));
+            } else {
+                saved_banner.set(Some((
+                    false,
+                    format!(
+                        "Saved pack.toml with {err_n} validation error(s) — check banner above."
+                    ),
+                )));
+            }
             on_saved.run(updated);
         }
     });
 
     let trigger_save = move || {
         saved_banner.set(None);
-        save_manifest.dispatch(AdminSavePackManifest {
+        save_manifest.dispatch(StudioSavePackManifest {
             manifest: manifest_sig.get_untracked(),
+            expected_rev: Some(pack_rev.get_untracked()),
         });
     };
 
@@ -57,7 +80,11 @@ pub fn PackMetaAndChannelsEditor(
                 Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
                 _ => ().into_any(),
             }}
-            {move || saved_banner.get().map(|msg| view! { <div class="alert-success">{msg}</div> })}
+            {move || ch_key_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
+            {move || saved_banner.get().map(|(ok, msg)| {
+                let cls = if ok { "alert-success" } else { "alert-warning" };
+                view! { <div class=cls>{msg}</div> }
+            })}
 
             // 1. Pack Metadata ([pack])
             <section class="card space-y-4">
@@ -219,14 +246,16 @@ pub fn PackMetaAndChannelsEditor(
                                                             <span
                                                                 class="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-xs font-semibold text-slate-100"
                                                                 style=move || {
-                                                                    let col = manifest_sig.get().channels.get(&k_prev).map(|c| c.color.clone()).unwrap_or_else(|| "#ef4444".into());
+                                                                    let raw = manifest_sig.get().channels.get(&k_prev).map(|c| c.color.clone()).unwrap_or_else(|| "#ef4444".into());
+                                                                    let col = safe_css_color(&raw, "#ef4444");
                                                                     format!("border-color: {col}66;")
                                                                 }
                                                             >
                                                                 <span
                                                                     class="h-2 w-2 rounded-full"
                                                                     style=move || {
-                                                                        let col = manifest_sig.get().channels.get(&ck).map(|c| c.color.clone()).unwrap_or_else(|| "#ef4444".into());
+                                                                        let raw = manifest_sig.get().channels.get(&ck).map(|c| c.color.clone()).unwrap_or_else(|| "#ef4444".into());
+                                                                        let col = safe_css_color(&raw, "#ef4444");
                                                                         format!("background-color: {col};")
                                                                     }
                                                                 ></span>
@@ -422,6 +451,7 @@ pub fn PackMetaAndChannelsEditor(
                                 type="button"
                                 class="btn-secondary flex-1 py-2 text-xs"
                                 on:click=move |_| {
+                                    ch_key_err.set(None);
                                     let key = new_ch_key
                                         .get_untracked()
                                         .trim()
@@ -429,6 +459,12 @@ pub fn PackMetaAndChannelsEditor(
                                         .replace(' ', "_");
                                     let name = new_ch_name.get_untracked().trim().to_string();
                                     if key.is_empty() || name.is_empty() {
+                                        return;
+                                    }
+                                    if manifest_sig.get_untracked().channels.contains_key(&key) {
+                                        ch_key_err.set(Some(format!(
+                                            "Channel '{key}' already exists — edit it above instead of re-adding."
+                                        )));
                                         return;
                                     }
                                     let color = new_ch_color.get_untracked();

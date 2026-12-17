@@ -86,33 +86,33 @@
     }
 
     /* =====================================================================
-     * Form controls
+     * Form controls (outdoor-readable contrast + 16px mobile text to prevent iOS zoom)
      * ===================================================================== */
     .field-label {
-        @apply block text-xs font-medium uppercase tracking-wider text-slate-400;
+        @apply block text-xs font-medium uppercase tracking-wider text-slate-300;
     }
     .field-hint {
-        @apply mt-1 text-xs text-slate-500;
+        @apply mt-1 text-xs text-slate-400;
     }
     .field-error {
         @apply mt-1 text-xs text-rose-400;
     }
     .input {
-        @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100
-               placeholder:text-slate-500 transition
-               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 focus:outline-none
+        @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-base sm:text-sm text-slate-100
+               placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
                disabled:cursor-not-allowed disabled:opacity-50;
     }
     .input-code {
         @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-3 text-center
-               font-mono text-lg tracking-[0.35em] text-slate-100 placeholder:text-slate-600 transition
-               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 focus:outline-none
+               font-mono text-lg tracking-[0.35em] text-slate-100 placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
                disabled:cursor-not-allowed disabled:opacity-50;
     }
     .textarea {
-        @apply mt-1.5 min-h-24 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-sm text-slate-100
-               placeholder:text-slate-500 transition
-               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/20 focus:outline-none
+        @apply mt-1.5 min-h-24 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-base sm:text-sm text-slate-100
+               placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
                disabled:cursor-not-allowed disabled:opacity-50;
     }
     .upload-zone {
@@ -153,12 +153,12 @@
                transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
     }
     .btn-ghost {
-        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-800 px-3 py-1.5 text-xs font-medium text-slate-400
-               transition hover:border-slate-700 hover:text-slate-200 disabled:cursor-not-allowed disabled:opacity-50;
+        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 px-3 py-1.5 text-xs font-medium text-slate-300
+               transition hover:border-slate-600 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50;
     }
     .btn-danger-ghost {
-        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-800 px-3 py-1.5 text-xs font-medium text-slate-400
-               transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-300 disabled:cursor-not-allowed disabled:opacity-50;
+        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 px-3 py-1.5 text-xs font-medium text-slate-300
+               transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-50;
     }
     .btn-icon {
         @apply inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-slate-800 bg-slate-900/80 text-slate-300
@@ -257,16 +257,17 @@
         @apply cursor-pointer rounded-lg bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-cyan-300 shadow-sm;
     }
     .bottom-nav {
-        @apply fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-slate-950/90 backdrop-blur;
+        @apply fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-slate-950/95 backdrop-blur;
+        padding-bottom: env(safe-area-inset-bottom);
     }
     .bottom-nav-inner {
         @apply mx-auto flex max-w-md items-center justify-around px-2 py-2;
     }
     .bottom-nav-item {
-        @apply flex flex-col items-center gap-0.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-400 transition hover:text-slate-200;
+        @apply flex flex-col items-center justify-center gap-0.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 transition hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60;
     }
     .bottom-nav-item-active {
-        @apply flex flex-col items-center gap-0.5 rounded-lg bg-cyan-500/10 px-3 py-1.5 text-xs font-semibold text-cyan-300;
+        @apply flex flex-col items-center justify-center gap-0.5 rounded-lg bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60;
     }
 
     /* =====================================================================
@@ -350,13 +351,15 @@
 
     /* =====================================================================
      * Swipeable Tabs (native CSS Scroll-Snap track + panes)
+     * NOTE: Do NOT set `scroll-behavior: smooth` on `.swipe-tabs-track` so
+     * initial mount positioning snaps instantly without a slide glitch (U6);
+     * user-triggered tab jumps pass `ScrollBehavior::Smooth` explicitly.
      * ===================================================================== */
     .swipe-tabs-track {
         display: flex;
         width: 100%;
         overflow-x: auto;
         scroll-snap-type: x mandatory;
-        scroll-behavior: smooth;
         -webkit-overflow-scrolling: touch;
         overscroll-behavior-x: contain;
         scrollbar-width: none;
@@ -371,5 +374,27 @@
         scroll-snap-align: start;
         scroll-snap-stop: always;
         box-sizing: border-box;
+    }
+
+    @media (pointer: coarse) {
+        .btn-primary,
+        .btn-secondary,
+        .btn-success,
+        .btn-warning,
+        .btn-danger,
+        .btn-icon,
+        .tab,
+        .tab-active,
+        .bottom-nav-item,
+        .bottom-nav-item-active,
+        .input {
+            min-height: 44px;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .game-card-flip {
+            transition: none;
+        }
     }
 }

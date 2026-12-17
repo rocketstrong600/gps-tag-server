@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 
 use crate::{
-    card_packs::{CardDef, ChannelScope, LoadedPack, PackManifest, PackSummary},
+    card_packs::ChannelScope,
     models::{GamePackSetupState, GamePackSnapshot},
 };
 
@@ -12,80 +12,6 @@ use crate::{
     models::{GameStatus, ServerEvent},
     server::{pack_snapshot, packs},
 };
-
-#[server]
-pub async fn admin_list_packs() -> Result<Vec<PackSummary>, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    Ok(packs::list_packs(&cfg.packs_dir))
-}
-
-#[server]
-pub async fn admin_get_pack(pack_id: String) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::load_pack(&cfg.packs_dir, &pack_id).map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_create_pack(
-    pack_id: String,
-    name: String,
-    author: String,
-    description: String,
-) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::create_pack(&cfg.packs_dir, pack_id.trim(), &name, &author, &description)
-        .map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_duplicate_pack(
-    src_pack_id: String,
-    new_pack_id: String,
-    new_name: String,
-) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::duplicate_pack(&cfg.packs_dir, &src_pack_id, new_pack_id.trim(), &new_name)
-        .map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_delete_pack(pack_id: String) -> Result<(), ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::delete_pack(&cfg.packs_dir, &pack_id).map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_save_pack_manifest(manifest: PackManifest) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::save_pack_manifest(&cfg.packs_dir, &manifest).map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_save_pack_cards(
-    pack_id: String,
-    cards: Vec<CardDef>,
-) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::save_pack_cards(&cfg.packs_dir, &pack_id, &cards).map_err(ServerFnError::new)
-}
-
-#[server]
-pub async fn admin_delete_pack_asset(
-    pack_id: String,
-    rel_path: String,
-) -> Result<LoadedPack, ServerFnError> {
-    require_admin().await?;
-    let cfg = srv_cfg()?;
-    packs::delete_pack_asset(&cfg.packs_dir, &pack_id, &rel_path).map_err(ServerFnError::new)?;
-    packs::load_pack(&cfg.packs_dir, &pack_id).map_err(ServerFnError::new)
-}
 
 /// Fetch available disk packs, enabled toggles, and merged Curse Channel configs for a game in Setup.
 #[server]

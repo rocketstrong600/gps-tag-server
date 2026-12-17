@@ -210,6 +210,15 @@ impl BoxManager {
         guard.get(box_id).map(|state| state.snapshot(box_id))
     }
 
+    /// Clear cached recent box events when switching active games so a new game's
+    /// spectator screen never inherits events from a previous game (S2).
+    pub fn clear_recent_events(&self) {
+        let mut guard = self.inner.boxes.write().unwrap();
+        for st in guard.values_mut() {
+            st.recent_events.clear();
+        }
+    }
+
     pub fn build_claim_uri(&self, claim_code: &str) -> String {
         format!(
             "{}/claim/{}",
@@ -438,9 +447,19 @@ impl BoxManager {
                                 };
 
                                 if is_new {
+                                    // Redact private payloads (SMS sender/body, rolling NFC claim URI) in logs (C4).
+                                    let event_summary = match &env.event {
+                                        box_proto::BoxEvent::SmsReceived { .. } => "SmsReceived([redacted])".to_string(),
+                                        box_proto::BoxEvent::NfcWritten { .. } => "NfcWritten([redacted])".to_string(),
+                                        box_proto::BoxEvent::CurseArmed { curse_id } => format!("CurseArmed({curse_id})"),
+                                        box_proto::BoxEvent::CurseViolation { curse_id, .. } => format!("CurseViolation({curse_id})"),
+                                        box_proto::BoxEvent::CurseFinished { curse_id, .. } => format!("CurseFinished({curse_id})"),
+                                        box_proto::BoxEvent::RibbonLockChanged { pulled } => format!("RibbonLockChanged(pulled={pulled})"),
+                                        box_proto::BoxEvent::RibbonViolation { .. } => "RibbonViolation".to_string(),
+                                    };
                                     eprintln!(
-                                        "MQTT event from '{}' ({}): {:?}",
-                                        box_id_owned, env.event_id, env.event
+                                        "MQTT event from '{}' ({}): {}",
+                                        box_id_owned, env.event_id, event_summary
                                     );
                                     events_bus.emit_admins_and_spectators(
                                         ServerEvent::BoxUpdated {

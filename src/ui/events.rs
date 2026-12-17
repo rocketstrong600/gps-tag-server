@@ -79,6 +79,7 @@ fn connect_sse(live: LiveEvents) {
         source: EventSource,
         _on_open: Closure<dyn FnMut()>,
         _on_message: Closure<dyn FnMut(MessageEvent)>,
+        _on_ping: Closure<dyn FnMut(MessageEvent)>,
         _on_error: Closure<dyn FnMut()>,
     }
 
@@ -87,6 +88,9 @@ fn connect_sse(live: LiveEvents) {
             self.source.set_onopen(None);
             self.source.set_onmessage(None);
             self.source.set_onerror(None);
+            let _ = self
+                .source
+                .remove_event_listener_with_callback("ping", self._on_ping.as_ref().unchecked_ref());
             self.source.close();
         }
     }
@@ -95,11 +99,17 @@ fn connect_sse(live: LiveEvents) {
         _on_vis: Option<Closure<dyn FnMut()>>,
         _on_online: Option<Closure<dyn FnMut()>>,
         _on_pagehide: Option<Closure<dyn FnMut()>>,
+        _on_pageshow: Option<Closure<dyn FnMut()>>,
+        watchdog_handle: Option<i32>,
+        _on_watchdog: Option<Closure<dyn FnMut()>>,
     }
 
     impl Drop for LifecycleGuards {
         fn drop(&mut self) {
             if let Some(window) = web_sys::window() {
+                if let Some(h) = self.watchdog_handle {
+                    window.clear_interval_with_handle(h);
+                }
                 if let (Some(doc), Some(cb)) = (window.document(), &self._on_vis) {
                     let _ = doc.remove_event_listener_with_callback(
                         "visibilitychange",
@@ -116,25 +126,35 @@ fn connect_sse(live: LiveEvents) {
                         cb.as_ref().unchecked_ref(),
                     );
                 }
+                if let Some(cb) = &self._on_pageshow {
+                    let _ = window.remove_event_listener_with_callback(
+                        "pageshow",
+                        cb.as_ref().unchecked_ref(),
+                    );
+                }
             }
         }
     }
 
     let active = StoredValue::new_local(Option::<ActiveStream>::None);
-    let had_connected = Rc::new(Cell::new(false));
+    let last_activity_ms = Rc::new(Cell::new(js_sys::Date::now()));
 
-    // Attach browser lifecycle listeners once:
-    // - `visibilitychange`: instant resync (and reconnect if socket dropped) when tab/phone wakes
+    // Attach browser lifecycle listeners + 5s heartbeat watchdog once:
+    // - `visibilitychange` & `pageshow`: instant resync + reconnect if socket dropped or stale
     // - `online`: immediate reconnect + resync when LTE/Wi-Fi returns
-    // - `pagehide`: close EventSource immediately so refreshes/closed tabs don't hog HTTP/1.1 slots
+    // - `pagehide`: close EventSource so refreshes/closed tabs don't hog HTTP/1.1 slots
+    // - watchdog: detects half-open zombie mobile TCP sockets (missed `ping`s) or permanent `CLOSED`
     let lifecycle = StoredValue::new_local(Option::<LifecycleGuards>::None);
     if let Some(window) = web_sys::window() {
+        let act_vis = last_activity_ms.clone();
         let on_vis = window.document().map(|doc| {
             let doc_chk = doc.clone();
             let cb = Closure::<dyn FnMut()>::new(move || {
                 if doc_chk.visibility_state() == VisibilityState::Visible {
                     live.resync();
+                    let stale = (js_sys::Date::now() - act_vis.get()) > 15_000.0;
                     let needs_reconnect = !live.connected.get_untracked()
+                        || stale
                         || active.with_value(|a| {
                             a.as_ref()
                                 .is_none_or(|s| s.source.ready_state() == EventSource::CLOSED)
@@ -168,36 +188,100 @@ fn connect_sse(live: LiveEvents) {
             Some(cb)
         };
 
+        let act_ps = last_activity_ms.clone();
+        let on_pageshow = {
+            let cb = Closure::<dyn FnMut()>::new(move || {
+                let stale = (js_sys::Date::now() - act_ps.get()) > 15_000.0;
+                let missing_or_closed = active.with_value(|a| {
+                    a.as_ref()
+                        .is_none_or(|s| s.source.ready_state() == EventSource::CLOSED)
+                });
+                if missing_or_closed || !live.connected.get_untracked() || stale {
+                    live.reconnect();
+                }
+            });
+            let _ =
+                window.add_event_listener_with_callback("pageshow", cb.as_ref().unchecked_ref());
+            Some(cb)
+        };
+
+        let act_wd = last_activity_ms.clone();
+        let doc_wd = window.document();
+        let wd_cb = Closure::<dyn FnMut()>::new(move || {
+            let visible = doc_wd
+                .as_ref()
+                .is_none_or(|d| d.visibility_state() == VisibilityState::Visible);
+            if !visible {
+                return;
+            }
+            let age_ms = js_sys::Date::now() - act_wd.get();
+            let closed_or_missing = active.with_value(|a| {
+                a.as_ref()
+                    .is_none_or(|s| s.source.ready_state() == EventSource::CLOSED)
+            });
+            let zombie_open = live.connected.get_untracked() && age_ms > 25_000.0;
+            let stuck_connecting = !live.connected.get_untracked() && age_ms > 8_000.0;
+            if closed_or_missing || zombie_open || stuck_connecting {
+                act_wd.set(js_sys::Date::now());
+                live.reconnect();
+            }
+        });
+        let watchdog_handle = window
+            .set_interval_with_callback_and_timeout_and_arguments_0(
+                wd_cb.as_ref().unchecked_ref(),
+                5000,
+            )
+            .ok();
+
         lifecycle.set_value(Some(LifecycleGuards {
             _on_vis: on_vis,
             _on_online: on_online,
             _on_pagehide: on_pagehide,
+            _on_pageshow: on_pageshow,
+            watchdog_handle,
+            _on_watchdog: Some(wd_cb),
         }));
     }
 
+    let act_effect = last_activity_ms;
     Effect::new(move |_| {
         let _ = live.reconnect_tick.get();
         // Drop any existing stream cleanly before opening a new one.
         active.set_value(None);
         live.connected.set(false);
+        act_effect.set(js_sys::Date::now());
 
         let Ok(source) = EventSource::new("/api/events") else {
             return;
         };
         let connect_started_ms = js_sys::Date::now();
 
-        let seen_open = had_connected.clone();
+        let act_open = act_effect.clone();
         let on_open = Closure::<dyn FnMut()>::new(move || {
-            let elapsed = (js_sys::Date::now() - connect_started_ms).max(0.0) as u32;
+            let now = js_sys::Date::now();
+            act_open.set(now);
+            let elapsed = (now - connect_started_ms).max(0.0) as u32;
             live.connect_ms.set(Some(elapsed));
             live.connected.set(true);
-            // On reconnect after a drop/sleep/auth change, catch up on anything missed offline.
-            if seen_open.replace(true) {
-                live.resync();
+            // Always resync on open (both initial open to close the SSR->hydration gap
+            // and subsequent reconnects after sleep/drop/auth change) (R11).
+            live.resync();
+        });
+
+        let act_ping = act_effect.clone();
+        let on_ping = Closure::<dyn FnMut(MessageEvent)>::new(move |_ev: MessageEvent| {
+            act_ping.set(js_sys::Date::now());
+            if !live.connected.get_untracked() {
+                live.connected.set(true);
             }
         });
 
+        let act_msg = act_effect.clone();
         let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
+            act_msg.set(js_sys::Date::now());
+            if !live.connected.get_untracked() {
+                live.connected.set(true);
+            }
             let Some(raw) = ev.data().as_string() else {
                 return;
             };
@@ -238,18 +322,37 @@ fn connect_sse(live: LiveEvents) {
             }
         });
 
+        let source_err = source.clone();
         let on_error = Closure::<dyn FnMut()>::new(move || {
             live.connected.set(false);
+            // If the browser permanently closed the EventSource instead of auto-retrying,
+            // force a clean re-open after a short backoff (also backed up by the 5s watchdog).
+            if source_err.ready_state() == EventSource::CLOSED {
+                if let Some(w) = web_sys::window() {
+                    let retry = Closure::once_into_js(move || {
+                        if !live.connected.get_untracked() {
+                            live.reconnect();
+                        }
+                    });
+                    let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
+                        retry.unchecked_ref(),
+                        1500,
+                    );
+                }
+            }
         });
 
         source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
         source.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
         source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+        let _ =
+            source.add_event_listener_with_callback("ping", on_ping.as_ref().unchecked_ref());
 
         active.set_value(Some(ActiveStream {
             source,
             _on_open: on_open,
             _on_message: on_message,
+            _on_ping: on_ping,
             _on_error: on_error,
         }));
     });

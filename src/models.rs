@@ -295,7 +295,7 @@ pub enum TimedEffectStatus {
 /// Respects Curse Anonymity Until Expiry: while `kind == Curse && status == Active`,
 /// `source_team_*` is stripped for the cursed target, and both curse identity and caster
 /// are redacted for other teams/spectators until the curse ends.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimedEffectView {
     pub id: i64,
     pub game_id: i64,
@@ -456,6 +456,17 @@ pub struct GamePackSnapshot {
     pub powerup_count: i64,
     pub channels: Vec<GameChannelConfig>,
     pub cards: Vec<SnapshottedCardItem>,
+}
+
+/// Explicit presentation role passed by each page so shared browser cookies
+/// (e.g., GM opening `/spectate/:code` or a player with a stale spectator cookie)
+/// never silently escalate or downgrade the projected view (S1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ViewerMode {
+    Admin,
+    Spectator,
+    Player,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

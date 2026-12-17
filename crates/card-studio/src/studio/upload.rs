@@ -1,7 +1,7 @@
 //! Small WASM multipart upload helper for `.zip` pack import and image/font uploads.
 
 #[cfg(feature = "hydrate")]
-use crate::card_packs::LoadedPack;
+use crate::schema::LoadedPack;
 
 #[cfg(feature = "hydrate")]
 pub async fn upload_file_to_pack_endpoint(

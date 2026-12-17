@@ -16,7 +16,10 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
             {move || {
                 match dev_mode.get() {
                     Some(Ok(true)) => view! {
-                        <div class="fixed bottom-16 right-3 sm:bottom-3 z-50 max-w-xs text-xs">
+                        <div
+                            class="fixed right-3 z-50 max-w-xs text-xs"
+                            style="bottom: calc(4.75rem + env(safe-area-inset-bottom));"
+                        >
                             <Show when=move || expanded.get()>
                                 <div class="mb-2 rounded-xl border border-cyan-500/40 bg-slate-950/95 p-3 shadow-2xl shadow-black/70 backdrop-blur space-y-2">
                                     <div class="flex items-center justify-between gap-2">

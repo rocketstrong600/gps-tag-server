@@ -1,0 +1,525 @@
+//! Reusable proportional `CardView` component and pack-local `@font-face` loader.
+//!
+//! Renders any `CardDef` + `CardTemplateDef` identically at any width (hand tray,
+//! inspect modal, spectator feed, or Card Studio) using CSS `aspect-ratio`,
+//! `container-type: size`, `%` text regions, and `cqh` font-size scaling.
+
+use std::collections::BTreeMap;
+
+use leptos::prelude::*;
+
+use crate::schema::{
+    is_builtin_font, is_valid_css_color, is_valid_css_font_style, is_valid_css_font_weight,
+    is_valid_pack_id, parse_aspect_ratio, CardDef, CardTemplateDef, CurseChannelDef, PackFontDef,
+    TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
+};
+
+/// Build the HTTP URL for a pack-relative asset path (e.g. `"assets/front_challenge.svg"`).
+/// When `asset_base_url` is provided (e.g. for a snapshotted game), prefixes that base instead
+/// of `/api/packs/{pack_id}/assets`.
+pub fn resolve_asset_url(
+    pack_id: &str,
+    asset_rel: &str,
+    asset_base_url: Option<&str>,
+) -> String {
+    let sub = asset_rel
+        .trim()
+        .trim_start_matches("./")
+        .strip_prefix("assets/")
+        .unwrap_or(asset_rel.trim());
+    match asset_base_url {
+        Some(base) if !base.trim().is_empty() => {
+            format!("{}/{}", base.trim_end_matches('/'), sub)
+        }
+        _ => format!("/api/packs/{pack_id}/assets/{sub}"),
+    }
+}
+
+/// Replace `{{var_name}}` placeholders with values from `vars` (leaving unknown tokens intact).
+pub fn interpolate_vars(text: &str, vars: &BTreeMap<String, String>) -> String {
+    if vars.is_empty() || !text.contains("{{") {
+        return text.to_string();
+    }
+    let mut out = text.to_string();
+    for (k, v) in vars {
+        let token = format!("{{{{{k}}}}}");
+        if out.contains(&token) {
+            out = out.replace(&token, v);
+        }
+    }
+    out
+}
+
+/// Sanitize a CSS identifier segment (used for scoped `@font-face` family names).
+fn safe_css_ident(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect()
+}
+
+/// Sanitize a simple CSS value (letter-spacing, shadow) against injection tokens.
+fn safe_css_val(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(';')
+        || trimmed.contains('}')
+        || trimmed.contains('{')
+        || trimmed.contains('<')
+        || trimmed.contains('>')
+        || trimmed.to_ascii_lowercase().contains("url(")
+        || trimmed.to_ascii_lowercase().contains("expression(")
+    {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Strict whitelist wrapper for CSS colors used in inline styles.
+pub fn safe_css_color(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if is_valid_css_color(trimmed) {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn safe_css_weight(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if is_valid_css_font_weight(trimmed) {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+fn safe_css_font_style(raw: &str, fallback: &str) -> String {
+    let trimmed = raw.trim();
+    if is_valid_css_font_style(trimmed) {
+        trimmed.to_string()
+    } else {
+        fallback.to_string()
+    }
+}
+
+/// Resolve a region's `font` hint into a CSS `font-family` value.
+pub fn resolve_font_family(
+    pack_id: &str,
+    font_key: &str,
+    fonts: &BTreeMap<String, PackFontDef>,
+) -> String {
+    match font_key {
+        "sans" => "ui-sans-serif, system-ui, -apple-system, sans-serif".to_string(),
+        "serif" => "ui-serif, Georgia, Cambria, serif".to_string(),
+        "mono" => "ui-monospace, SFMono-Regular, Menlo, Monaco, monospace".to_string(),
+        other if fonts.contains_key(other) => {
+            let pid = safe_css_ident(pack_id);
+            let fkey = safe_css_ident(other);
+            format!("\"pack-{pid}-{fkey}\", ui-sans-serif, system-ui, sans-serif")
+        }
+        _ => "ui-sans-serif, system-ui, -apple-system, sans-serif".to_string(),
+    }
+}
+
+fn font_format_hint(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".woff2") {
+        "woff2"
+    } else if lower.ends_with(".woff") {
+        "woff"
+    } else if lower.ends_with(".otf") {
+        "opentype"
+    } else {
+        "truetype"
+    }
+}
+
+/// Generate scoped `@font-face` rules for all custom fonts declared in a pack's `[fonts]`.
+pub fn build_pack_fonts_css(
+    pack_id: &str,
+    fonts: &BTreeMap<String, PackFontDef>,
+    asset_base_url: Option<&str>,
+) -> String {
+    if fonts.is_empty() || !is_valid_pack_id(pack_id) {
+        return String::new();
+    }
+    let pid = safe_css_ident(pack_id);
+    let mut css = String::new();
+    for (key, def) in fonts {
+        if is_builtin_font(key) {
+            continue;
+        }
+        let fkey = safe_css_ident(key);
+        if fkey.is_empty() {
+            continue;
+        }
+        let url = resolve_asset_url(pack_id, &def.file, asset_base_url);
+        if url.contains('"')
+            || url.contains('\'')
+            || url.contains(')')
+            || url.contains('\n')
+            || url.contains('<')
+            || url.contains('>')
+        {
+            continue;
+        }
+        let fmt = font_format_hint(&def.file);
+        let weight = safe_css_weight(&def.weight, "400");
+        let style = safe_css_font_style(&def.style, "normal");
+        css.push_str(&format!(
+            "@font-face {{ font-family: \"pack-{pid}-{fkey}\"; src: url(\"{url}\") format(\"{fmt}\"); font-weight: {weight}; font-style: {style}; font-display: swap; }}\n"
+        ));
+    }
+    css
+}
+
+/// Heuristic font-size shrink calculation for `overflow = "shrink"` regions.
+/// Runs identically on SSR and WASM without DOM layout thrashing: estimates how many
+/// characters comfortably fit inside `(w%, h%)` at `size_cqh` and smoothly scales
+/// down toward `min_size_cqh` when text is longer.
+pub fn effective_font_size_cqh(region: &TextRegionDef, text: &str, aspect_w_over_h: f32) -> f32 {
+    if region.overflow != TextOverflowMode::Shrink || text.is_empty() {
+        return region.size_cqh;
+    }
+    let char_count = text.chars().count() as f32;
+    let region_w_in_h = (region.w / 100.0) * aspect_w_over_h * 100.0; // in cqh units
+    let region_h_in_h = region.h; // already in cqh units
+    let line_h = region.line_height.max(1.0);
+
+    let mut size = region.size_cqh;
+    let floor = region.min_size_cqh.min(size).max(1.0);
+    // Step down smoothly if estimated wrapped lines exceed region height
+    for _ in 0..16 {
+        let chars_per_line = (region_w_in_h / (size * 0.56)).max(1.0);
+        let explicit_lines = text.lines().count().max(1) as f32;
+        let wrapped_lines = (char_count / chars_per_line).ceil().max(explicit_lines);
+        let needed_h = wrapped_lines * size * line_h;
+        if needed_h <= region_h_in_h * 0.96 || size <= floor {
+            break;
+        }
+        size = (size * 0.92).max(floor);
+    }
+    size
+}
+
+/// Injects scoped `@font-face` rules for a pack's custom bundled fonts.
+#[component]
+pub fn PackFontsStyle(
+    pack_id: String,
+    fonts: BTreeMap<String, PackFontDef>,
+    #[prop(optional)] asset_base_url: Option<String>,
+) -> impl IntoView {
+    let css = build_pack_fonts_css(&pack_id, &fonts, asset_base_url.as_deref());
+    (!css.is_empty()).then(move || view! { <style>{css}</style> })
+}
+
+fn region_text_for_card(
+    region_key: &str,
+    card: &CardDef,
+    channel: Option<&CurseChannelDef>,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    let raw = match region_key {
+        "category" => card.category.clone(),
+        "title" => card.title.clone(),
+        "body" => card.body.clone(),
+        "badge" => card.badge.clone().unwrap_or_default(),
+        "channel" => channel.map(|c| c.name.clone()).unwrap_or_default(),
+        "rarity" => format!("R{}", card.rarity),
+        _ => String::new(),
+    };
+    interpolate_vars(&raw, vars)
+}
+
+fn build_region_style(
+    pack_id: &str,
+    reg: &TextRegionDef,
+    text: &str,
+    aspect_w_over_h: f32,
+    fonts: &BTreeMap<String, PackFontDef>,
+) -> String {
+    let font_family = resolve_font_family(pack_id, &reg.font, fonts);
+    let font_size = effective_font_size_cqh(reg, text, aspect_w_over_h);
+    let align_css = match reg.align {
+        TextAlign::Left => "left",
+        TextAlign::Center => "center",
+        TextAlign::Right => "right",
+    };
+    let justify_css = match reg.valign {
+        TextVAlign::Top => "flex-start",
+        TextVAlign::Middle => "center",
+        TextVAlign::Bottom => "flex-end",
+    };
+    let transform_css = match reg.transform {
+        TextTransform::None => "none",
+        TextTransform::Uppercase => "uppercase",
+        TextTransform::Lowercase => "lowercase",
+        TextTransform::Capitalize => "capitalize",
+    };
+    let overflow_css = match reg.overflow {
+        TextOverflowMode::Shrink => "overflow: hidden;",
+        TextOverflowMode::Scroll => "overflow-y: auto; overflow-x: hidden;",
+        TextOverflowMode::Ellipsis => {
+            "overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"
+        }
+    };
+    let color = safe_css_val(&reg.color, "#f8fafc");
+    let letter_spacing = safe_css_val(&reg.letter_spacing, "normal");
+    let font_style = if reg.italic { "italic" } else { "normal" };
+    let shadow_css = reg
+        .shadow
+        .as_deref()
+        .map(|s| format!("text-shadow: {};", safe_css_val(s, "none")))
+        .unwrap_or_default();
+
+    format!(
+        "position: absolute; left: {:.2}%; top: {:.2}%; width: {:.2}%; height: {:.2}%; \
+         display: flex; flex-direction: column; justify-content: {justify_css}; \
+         font-family: {font_family}; font-size: {font_size:.2}cqh; font-weight: {}; \
+         font-style: {font_style}; text-align: {align_css}; text-transform: {transform_css}; \
+         line-height: {:.2}; letter-spacing: {letter_spacing}; color: {color}; \
+         {shadow_css} {overflow_css} word-break: break-word; box-sizing: border-box;",
+        reg.x, reg.y, reg.w, reg.h, reg.weight, reg.line_height
+    )
+}
+
+/// Reusable proportional game card renderer (front + back 3D flip).
+#[component]
+pub fn CardView(
+    pack_id: String,
+    card: CardDef,
+    template: CardTemplateDef,
+    #[prop(optional)] fonts: BTreeMap<String, PackFontDef>,
+    #[prop(default = None)] channel: Option<CurseChannelDef>,
+    #[prop(optional)] resolved_vars: BTreeMap<String, String>,
+    #[prop(default = None)] asset_base_url: Option<String>,
+    /// Optional controlled flip state (`true` = show card back).
+    #[prop(default = None)] show_back: Option<Signal<bool>>,
+    /// When `true`, clicking/tapping the card toggles front/back locally.
+    #[prop(optional)] interactive_flip: bool,
+    /// Card Studio overlay: show dashed `%` region bounding boxes & labels.
+    #[prop(optional)] show_region_guides: bool,
+    /// Card Studio overlay: highlight one region key.
+    #[prop(default = None)] selected_region: Option<Signal<Option<String>>>,
+) -> impl IntoView {
+    let local_flipped = RwSignal::new(false);
+    let is_flipped = move || {
+        show_back
+            .map(|sig| sig.get())
+            .unwrap_or_else(|| local_flipped.get())
+    };
+
+    let (aspect_w, aspect_h) = parse_aspect_ratio(&template.aspect_ratio).unwrap_or((5.0, 7.0));
+    let aspect_w_over_h = aspect_w / aspect_h;
+    let stage_style = format!("aspect-ratio: {aspect_w} / {aspect_h};");
+
+    let front_asset = card
+        .front_image
+        .as_deref()
+        .unwrap_or(&template.front_image);
+    let back_asset = card.back_image.as_deref().unwrap_or(&template.back_image);
+    let front_url = resolve_asset_url(&pack_id, front_asset, asset_base_url.as_deref());
+    let back_url = resolve_asset_url(&pack_id, back_asset, asset_base_url.as_deref());
+
+    let has_explicit_channel_region = template.regions.contains_key("channel");
+    let floating_channel = if has_explicit_channel_region {
+        None
+    } else {
+        channel.clone()
+    };
+
+    let rendered_regions: Vec<(String, String, String)> = template
+        .regions
+        .iter()
+        .map(|(key, reg)| {
+            let text = region_text_for_card(key, &card, channel.as_ref(), &resolved_vars);
+            let style = build_region_style(&pack_id, reg, &text, aspect_w_over_h, &fonts);
+            (key.clone(), style, text)
+        })
+        .collect();
+
+    let stage_class = if interactive_flip {
+        "game-card-stage cursor-pointer select-none"
+    } else {
+        "game-card-stage select-none"
+    };
+
+    view! {
+        <div
+            class=stage_class
+            style=stage_style
+            title=if interactive_flip { "Click to flip card" } else { "" }
+            on:click=move |_| {
+                if interactive_flip && show_back.is_none() {
+                    local_flipped.update(|f| *f = !*f);
+                }
+            }
+        >
+            <div class=move || {
+                if is_flipped() {
+                    "game-card-flip is-flipped"
+                } else {
+                    "game-card-flip"
+                }
+            }>
+                // Front face
+                <div class="game-card-face bg-slate-950">
+                    <img
+                        src=front_url
+                        alt=card.title.clone()
+                        class="absolute inset-0 h-full w-full object-cover pointer-events-none select-none"
+                    />
+
+                    {rendered_regions
+                        .into_iter()
+                        .map(|(reg_key, style, text)| {
+                            let rk_sel = reg_key.clone();
+                            let rk_label = reg_key;
+                            view! {
+                                <div
+                                    style=style
+                                    class=move || {
+                                        if !show_region_guides {
+                                            ""
+                                        } else if selected_region
+                                            .and_then(|s| s.get())
+                                            .as_deref()
+                                            == Some(rk_sel.as_str())
+                                        {
+                                            "ring-2 ring-cyan-400 bg-cyan-400/15 rounded"
+                                        } else {
+                                            "outline outline-1 outline-dashed outline-cyan-400/60 rounded"
+                                        }
+                                    }
+                                >
+                                    {show_region_guides.then(|| {
+                                        view! {
+                                            <span
+                                                class="pointer-events-none absolute top-0 left-0 rounded-br bg-cyan-950/90 px-1 font-mono text-cyan-300"
+                                                style="font-size: 1.7cqh; line-height: 1.2;"
+                                            >
+                                                {rk_label}
+                                            </span>
+                                        }
+                                    })}
+                                    <span class="w-full">{text}</span>
+                                </div>
+                            }
+                        })
+                        .collect_view()}
+
+                    // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
+                    {floating_channel.map(|ch| {
+                        let dot_color = safe_css_color(&ch.color, "#ef4444");
+                        view! {
+                            <div
+                                class="pointer-events-none absolute inline-flex max-w-[47%] items-center rounded-full border border-slate-700/80 bg-slate-950/85 font-semibold text-slate-100 backdrop-blur-sm"
+                                style=format!(
+                                    "left: 9%; bottom: 7.5%; gap: 1.2cqh; padding: 0.7cqh 1.8cqh; font-size: 2.1cqh; line-height: 1.1; border-color: {dot_color}66;"
+                                )
+                            >
+                                <span
+                                    class="rounded-full shrink-0"
+                                    style=format!(
+                                        "width: 1.4cqh; height: 1.4cqh; background-color: {dot_color};"
+                                    )
+                                ></span>
+                                <span class="truncate">{ch.name}</span>
+                            </div>
+                        }
+                    })}
+                </div>
+
+                // Back face
+                <div class="game-card-face game-card-back bg-slate-950">
+                    <img
+                        src=back_url
+                        alt="Card back"
+                        class="absolute inset-0 h-full w-full object-cover pointer-events-none select-none"
+                    />
+                </div>
+            </div>
+        </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolates_vars_and_resolves_asset_urls() {
+        let mut vars = BTreeMap::new();
+        vars.insert("item".to_string(), "red postbox".to_string());
+        vars.insert("current_time".to_string(), "14:35".to_string());
+
+        let out = interpolate_vars(
+            "Find a {{item}} near a clock showing {{current_time}} ({{unknown}}).",
+            &vars,
+        );
+        assert_eq!(
+            out,
+            "Find a red postbox near a clock showing 14:35 ({{unknown}})."
+        );
+
+        assert_eq!(
+            resolve_asset_url("starter-pack", "assets/front_curse.svg", None),
+            "/api/packs/starter-pack/assets/front_curse.svg"
+        );
+        assert_eq!(
+            resolve_asset_url(
+                "starter-pack",
+                "assets/fonts/Cinzel.woff2",
+                Some("/api/games/7/pack-assets")
+            ),
+            "/api/games/7/pack-assets/fonts/Cinzel.woff2"
+        );
+    }
+
+    #[test]
+    fn builds_safe_font_face_css_and_shrinks_long_text() {
+        let mut fonts = BTreeMap::new();
+        fonts.insert(
+            "display".to_string(),
+            PackFontDef {
+                file: "assets/fonts/Cinzel-Bold.woff2".to_string(),
+                weight: "700".to_string(),
+                style: "normal".to_string(),
+            },
+        );
+        let css = build_pack_fonts_css("melbourne-base", &fonts, None);
+        assert!(css.contains("font-family: \"pack-melbourne-base-display\""));
+        assert!(css.contains("/api/packs/melbourne-base/assets/fonts/Cinzel-Bold.woff2"));
+        assert!(css.contains("format(\"woff2\")"));
+
+        let reg = TextRegionDef {
+            x: 10.0,
+            y: 30.0,
+            w: 80.0,
+            h: 20.0,
+            font: "sans".to_string(),
+            size_cqh: 4.5,
+            min_size_cqh: 2.0,
+            weight: 400,
+            italic: false,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            transform: TextTransform::None,
+            line_height: 1.35,
+            letter_spacing: "normal".to_string(),
+            color: "#f8fafc".to_string(),
+            shadow: None,
+            overflow: TextOverflowMode::Shrink,
+        };
+        let short_sz = effective_font_size_cqh(&reg, "Short text", 5.0 / 7.0);
+        let long_sz = effective_font_size_cqh(
+            &reg,
+            "This is a much longer challenge description with lots of detailed instructions so it must shrink smoothly inside the body region without overflowing.",
+            5.0 / 7.0,
+        );
+        assert_eq!(short_sz, 4.5);
+        assert!(long_sz < short_sz);
+        assert!(long_sz >= 2.0);
+    }
+}

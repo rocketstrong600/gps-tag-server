@@ -16,10 +16,7 @@ use sqlx::sqlite::{
 
 #[tokio::main]
 async fn main() {
-    use axum::{
-        routing::{get, post},
-        Router,
-    };
+    use axum::{routing::get, Router};
     use gps_tag_server::app::*;
     use leptos::logging::log;
     use leptos::prelude::*;
@@ -79,6 +76,8 @@ async fn main() {
     );
     let effects_mgr = EffectsManager::start(pool.clone(), event_bus.clone());
 
+    let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
+
     let app_state = AppState {
         leptos_options,
         pool,
@@ -95,19 +94,14 @@ async fn main() {
         .route("/api/box/logic.sha256", get(box_ota::sha256_handler))
         .route("/api/box/audio", get(audio::manifest_handler))
         .route("/api/box/audio/{name}", get(audio::clip_handler))
-        .route(
-            "/api/packs/{pack_id}/assets",
-            post(packs::upload_asset_handler),
-        )
-        .route("/api/packs/{pack_id}/assets/{*rel_path}", get(packs::asset_handler))
+        .merge(packs::routes())
         .route(
             "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
             get(pack_snapshot::snapshot_asset_handler),
         )
-        .route("/api/packs/{pack_id}/export", get(packs::export_zip_handler))
-        .route("/api/packs/import", post(packs::import_zip_handler))
         .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
+        .layer(axum::Extension(studio_state))
         .with_state(app_state); // run our app with hyper
 
     // `axum::Server` is a re-export of `hyper::Server`

@@ -1,9 +1,9 @@
 use leptos::prelude::*;
 
 use crate::{
-    api::packs::{AdminDeletePackAsset, AdminSavePackManifest},
-    card_packs::{LoadedPack, PackFontDef},
-    ui::card_view::resolve_asset_url,
+    api::{StudioDeletePackAsset, StudioSavePackManifest},
+    card_view::resolve_asset_url,
+    schema::{LoadedPack, PackFontDef},
 };
 
 fn is_font_asset(path: &str) -> bool {
@@ -18,13 +18,16 @@ fn is_font_asset(path: &str) -> bool {
 pub fn PackAssetsAndFontsEditor(
     pack: LoadedPack,
     on_saved: Callback<LoadedPack>,
+    dirty: RwSignal<bool>,
 ) -> impl IntoView {
     let pack_id = pack.manifest.pack.id.clone();
+    let initial_manifest = StoredValue::new(pack.manifest.clone());
+    let pack_rev = RwSignal::new(pack.revision.clone());
     let manifest_sig = RwSignal::new(pack.manifest.clone());
     let assets_sig = RwSignal::new(pack.assets.clone());
 
-    let save_manifest = ServerAction::<AdminSavePackManifest>::new();
-    let delete_asset = ServerAction::<AdminDeletePackAsset>::new();
+    let save_manifest = ServerAction::<StudioSavePackManifest>::new();
+    let delete_asset = ServerAction::<StudioDeletePackAsset>::new();
 
     let upload_busy = RwSignal::new(false);
     let upload_err = RwSignal::new(Option::<String>::None);
@@ -37,9 +40,16 @@ pub fn PackAssetsAndFontsEditor(
     let new_font_style = RwSignal::new("normal".to_string());
 
     Effect::new(move |_| {
+        dirty.set(manifest_sig.get() != initial_manifest.get_value());
+    });
+
+    Effect::new(move |_| {
         if let Some(Ok(updated)) = save_manifest.value().get() {
+            initial_manifest.set_value(updated.manifest.clone());
+            pack_rev.set(updated.revision.clone());
             manifest_sig.set(updated.manifest.clone());
             assets_sig.set(updated.assets.clone());
+            dirty.set(false);
             upload_ok.set(Some("Saved [fonts] to pack.toml.".to_string()));
             on_saved.run(updated);
         }
@@ -47,10 +57,12 @@ pub fn PackAssetsAndFontsEditor(
 
     Effect::new(move |_| {
         if let Some(Ok(updated)) = delete_asset.value().get() {
-            manifest_sig.set(updated.manifest.clone());
+            // Merge assets list only so unsaved [fonts] manifest edits aren't overwritten (B9).
             assets_sig.set(updated.assets.clone());
             upload_ok.set(Some("Deleted asset.".to_string()));
-            on_saved.run(updated);
+            if !dirty.get_untracked() {
+                on_saved.run(updated);
+            }
         }
     });
 
@@ -84,14 +96,16 @@ pub fn PackAssetsAndFontsEditor(
             upload_ok.set(None);
 
             wasm_bindgen_futures::spawn_local(async move {
-                match crate::ui::admin::packs::upload::upload_file_to_pack_endpoint(&url, file)
+                match crate::studio::upload::upload_file_to_pack_endpoint(&url, file)
                     .await
                 {
                     Ok(updated) => {
-                        manifest_sig.set(updated.manifest.clone());
+                        // Merge only the assets list so unsaved [fonts] edits aren't discarded (B9).
                         assets_sig.set(updated.assets.clone());
                         upload_ok.set(Some(format!("Uploaded '{fname}' cleanly.")));
-                        on_saved.run(updated);
+                        if !dirty.get_untracked() {
+                            on_saved.run(updated);
+                        }
                     }
                     Err(e) => upload_err.set(Some(e)),
                 }
@@ -201,7 +215,7 @@ pub fn PackAssetsAndFontsEditor(
                                                     disabled=delete_asset.pending()
                                                     class="btn-danger-ghost w-full py-1 text-xs"
                                                     on:click=move |_| {
-                                                        delete_asset.dispatch(AdminDeletePackAsset {
+                                                        delete_asset.dispatch(StudioDeletePackAsset {
                                                             pack_id: pid_del.clone(),
                                                             rel_path: rel_del.clone(),
                                                         });
@@ -235,8 +249,9 @@ pub fn PackAssetsAndFontsEditor(
                         disabled=save_manifest.pending()
                         class="btn-primary w-auto"
                         on:click=move |_| {
-                            save_manifest.dispatch(AdminSavePackManifest {
+                            save_manifest.dispatch(StudioSavePackManifest {
                                 manifest: manifest_sig.get_untracked(),
+                                expected_rev: Some(pack_rev.get_untracked()),
                             });
                         }
                     >
@@ -352,9 +367,22 @@ pub fn PackAssetsAndFontsEditor(
                             type="button"
                             class="btn-secondary py-2 text-xs sm:col-span-2"
                             on:click=move |_| {
+                                upload_err.set(None);
                                 let k = new_font_key.get_untracked().trim().to_ascii_lowercase();
                                 let f = new_font_file.get_untracked().trim().to_string();
                                 if k.is_empty() || f.is_empty() {
+                                    return;
+                                }
+                                if crate::schema::is_builtin_font(&k) {
+                                    upload_err.set(Some(format!(
+                                        "'{k}' is a built-in font key — pick a custom key like 'display' or 'body'."
+                                    )));
+                                    return;
+                                }
+                                if manifest_sig.get_untracked().fonts.contains_key(&k) {
+                                    upload_err.set(Some(format!(
+                                        "Font key '{k}' is already registered — remove it first if you want to replace it."
+                                    )));
                                     return;
                                 }
                                 let w = new_font_weight.get_untracked().trim().to_string();

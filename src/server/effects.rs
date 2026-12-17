@@ -36,27 +36,31 @@ impl EffectsManager {
                     }
                 }
 
-                let next_deadline: Option<i64> = sqlx::query_scalar(
+                let next_res: Result<Option<Option<i64>>, sqlx::Error> = sqlx::query_scalar(
                     "SELECT MIN(started_at + remaining_secs)
                      FROM timed_effects
                      WHERE status = 'active' AND started_at IS NOT NULL",
                 )
                 .fetch_optional(&pool)
-                .await
-                .ok()
-                .flatten()
-                .flatten();
+                .await;
 
-                match next_deadline {
-                    Some(deadline) => {
+                match next_res {
+                    Ok(Some(Some(deadline))) => {
                         let wait_secs = (deadline - unix_now()).max(1) as u64;
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
                             _ = worker_notify.notified() => {}
                         }
                     }
-                    None => {
+                    Ok(_) => {
                         worker_notify.notified().await;
+                    }
+                    Err(e) => {
+                        eprintln!("EffectsManager next-deadline query failed: {e} (retrying in 2s)");
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                            _ = worker_notify.notified() => {}
+                        }
                     }
                 }
             }
@@ -101,12 +105,39 @@ pub async fn expire_due_effects(pool: &SqlitePool, now: i64) -> Result<Vec<i64>,
     Ok(game_ids)
 }
 
+/// Settle any running effects in `game_id` whose deadline has already elapsed at `now` (R9).
+pub async fn expire_due_game_effects_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    now: i64,
+) -> Result<u64, sqlx::Error> {
+    let res = sqlx::query(
+        "UPDATE timed_effects
+         SET status = 'expired',
+             ended_at = MIN(?, started_at + remaining_secs),
+             remaining_secs = 0,
+             started_at = NULL
+         WHERE game_id = ?
+           AND status = 'active'
+           AND started_at IS NOT NULL
+           AND (started_at + remaining_secs) <= ?",
+    )
+    .bind(now)
+    .bind(game_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?;
+    Ok(res.rows_affected())
+}
+
 /// Bank elapsed seconds into `remaining_secs` and freeze all active effects in `game_id`.
+/// Any effect already due at `now` is settled to `'expired'` first so it never freezes at 0s (R9).
 pub async fn pause_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
 ) -> Result<u64, sqlx::Error> {
+    expire_due_game_effects_tx(tx, game_id, now).await?;
     let res = sqlx::query(
         "UPDATE timed_effects
          SET remaining_secs = MAX(0, remaining_secs - MAX(0, ? - started_at)),
@@ -138,12 +169,13 @@ pub async fn resume_game_effects_tx(
     Ok(res.rows_affected())
 }
 
-/// Cancel all remaining active effects when a game completes.
+/// Cancel all remaining active effects when a game completes (settling already-due ones first).
 pub async fn cancel_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
 ) -> Result<u64, sqlx::Error> {
+    expire_due_game_effects_tx(tx, game_id, now).await?;
     let res = sqlx::query(
         "UPDATE timed_effects
          SET remaining_secs = CASE
@@ -407,5 +439,46 @@ mod tests {
         assert_eq!(status, TimedEffectStatus::Expired);
         assert_eq!(remaining, 0);
         assert_eq!(ended_at, Some(2060));
+    }
+
+    #[tokio::test]
+    async fn pause_at_exact_expiry_settles_due_effect_instead_of_freezing_at_zero() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+
+        sqlx::query(
+            "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
+             VALUES (1, 'Edge', 1, 'running', 'SPEC9999', 'CLAIM99999')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO timed_effects
+                 (id, game_id, kind, effect_type, label, duration_secs, remaining_secs, started_at, status, created_at)
+             VALUES (1, 1, 'curse', 'speed_limit', 'Speed Limit', 30, 30, 100, 'active', 100)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        // Pause right at t = 130 (R9): must settle to expired with ended_at = 130, NOT stay active with 0s!
+        let mut tx = pool.begin().await.unwrap();
+        pause_game_effects_tx(&mut tx, 1, 130).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let (status, remaining, ended_at): (TimedEffectStatus, i64, Option<i64>) = sqlx::query_as(
+            "SELECT status, remaining_secs, ended_at FROM timed_effects WHERE id = 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(status, TimedEffectStatus::Expired);
+        assert_eq!(remaining, 0);
+        assert_eq!(ended_at, Some(130));
     }
 }

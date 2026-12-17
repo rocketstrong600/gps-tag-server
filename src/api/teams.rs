@@ -54,6 +54,26 @@ async fn insert_team_tx(
 }
 
 #[cfg(feature = "ssr")]
+async fn prune_empty_team_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    team_id: i64,
+) -> Result<(), ServerFnError> {
+    sqlx::query(
+        "DELETE FROM teams
+         WHERE id = ?
+           AND game_id = ?
+           AND NOT EXISTS (SELECT 1 FROM players WHERE team_id = ?)",
+    )
+    .bind(team_id)
+    .bind(game_id)
+    .bind(team_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+#[cfg(feature = "ssr")]
 async fn assign_player_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
@@ -192,8 +212,20 @@ pub async fn create_team(team_name: String) -> Result<Team, ServerFnError> {
     if !allowed {
         return Err(ServerFnError::new("Teams can only be created during setup"));
     }
+    let prev_team_id: Option<i64> =
+        sqlx::query_scalar("SELECT team_id FROM players WHERE id = ? AND game_id = ? LIMIT 1")
+            .bind(player.id)
+            .bind(game.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     let team = insert_team_tx(&mut tx, game.id, &team_name, game.max_teams_rule).await?;
     assign_player_tx(&mut tx, game.id, player.id, Some(team.id)).await?;
+    if let Some(old_tid) = prev_team_id {
+        if old_tid != team.id {
+            prune_empty_team_tx(&mut tx, game.id, old_tid).await?;
+        }
+    }
     tx.commit().await?;
     events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
 
@@ -229,7 +261,20 @@ pub async fn select_team(team_id: Option<i64>) -> Result<(), ServerFnError> {
     if !allowed {
         return Err(ServerFnError::new("Teams can only be changed during setup"));
     }
+    let prev_team_id: Option<i64> =
+        sqlx::query_scalar("SELECT team_id FROM players WHERE id = ? AND game_id = ? LIMIT 1")
+            .bind(player.id)
+            .bind(game.id)
+            .fetch_optional(&mut *tx)
+            .await?
+            .flatten();
     assign_player_tx(&mut tx, game.id, player.id, team_id).await?;
+    // Auto-delete a player-formed team during Setup when the last member leaves or switches away.
+    if let Some(old_tid) = prev_team_id {
+        if Some(old_tid) != team_id {
+            prune_empty_team_tx(&mut tx, game.id, old_tid).await?;
+        }
+    }
     tx.commit().await?;
     events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
 
@@ -247,8 +292,25 @@ pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, 
     let pool = db()?;
     let mut tx = pool.begin().await?;
     let team = insert_team_tx(&mut tx, game.id, &team_name, game.max_teams_rule).await?;
+    // Seed starting cash for late-created teams when the game is already underway (B12).
+    if matches!(game.status, GameStatus::Running | GameStatus::Paused) && game.starting_cash > 0 {
+        crate::api::ledger::record_ledger_tx(
+            &mut tx,
+            game.id,
+            team.id,
+            crate::models::LedgerCurrency::Cash,
+            game.starting_cash,
+            "Starting cash",
+            crate::models::LedgerSourceType::StartingCash,
+            None,
+            crate::api::ledger::unix_now(),
+        )
+        .await?;
+    }
     tx.commit().await?;
-    events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    let bus = events()?;
+    bus.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    bus.emit_game(game.id, ServerEvent::ScoresChanged { game_id: game.id });
 
     Ok(team)
 }
@@ -368,6 +430,14 @@ pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> 
     auto_assign_teams_tx(&mut tx, &game).await?;
     tx.commit().await?;
 
-    events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    let bus = events()?;
+    bus.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    // Also refresh running players' own HomePage views so their team & role cards update live (B12).
+    bus.emit_game(
+        game.id,
+        ServerEvent::GameChanged {
+            game_id: Some(game.id),
+        },
+    );
     Ok(())
 }

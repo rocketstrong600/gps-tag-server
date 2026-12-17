@@ -7,10 +7,11 @@ use leptos_router::components::A;
 use crate::{
     api::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
+        effects::get_game_log,
         games::get_session_state,
         ledger::ClaimBoxWithCode,
     },
-    models::{GameSession, GameStatus, Player, SessionState},
+    models::{GameSession, GameStatus, Player, SessionState, TimedEffectKind, ViewerMode},
     ui::{
         events::use_live_events,
         game_log::GameLogUI,
@@ -18,7 +19,7 @@ use crate::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             lobby::GameSetupUI,
         },
-        scoreboard::ScoreboardUI,
+        scoreboard::{format_duration, ScoreboardUI},
         swipe_tabs::{SwipeTabPane, SwipeTabs, SwipeTabsNavPosition},
         GameStatusBadge, LiveIndicator, PlayerHeader,
     },
@@ -33,6 +34,8 @@ pub fn HomePage() -> impl IntoView {
     let confirm_phone = ServerAction::<ConfirmPlayerPhone>::new();
     let change_num = ServerAction::<ChangeNumber>::new();
     let live = use_live_events();
+    // Persist the player's selected running tab (default center = Status = 1) across SSE refreshes.
+    let active_tab = RwSignal::new(1usize);
 
     // Re-open SSE with updated player_session cookie after auth transitions.
     Effect::new(move |_| {
@@ -100,6 +103,7 @@ pub fn HomePage() -> impl IntoView {
                                         game=game
                                         player=player
                                         logout=logout
+                                        active_tab=active_tab
                                     />
                                 }
                                     .into_any()
@@ -152,15 +156,38 @@ fn GameRunningUI(
     game: GameSession,
     player: Player,
     logout: ServerAction<PlayerLogout>,
+    active_tab: RwSignal<usize>,
 ) -> impl IntoView {
     let claim_box = ServerAction::<ClaimBoxWithCode>::new();
     let claim_pending = claim_box.pending();
+    let live = use_live_events();
 
     let game_id = game.id;
     let is_paused = game.status == GameStatus::Paused;
     let my_team_id = player.team_id;
     let unassigned = my_team_id.is_none();
     let is_hunted = my_team_id.is_some() && my_team_id == game.hunted_team_id;
+
+    // Fetch active effects targeting this player's team directly on Status so players
+    // immediately see movement/box curses without swiping away (U1).
+    let status_effects = Resource::new(
+        move || (game_id, live.effects_tick.get(), live.game_tick.get()),
+        |(gid, ..)| get_game_log(gid, ViewerMode::Player, None, Some(10)),
+    );
+
+    let my_active_effects = Memo::new(move |_| {
+        let Some(tid) = my_team_id else {
+            return Vec::new();
+        };
+        match status_effects.get() {
+            Some(Ok(snap)) => snap
+                .active_effects
+                .into_iter()
+                .filter(|e| e.target_team_id == Some(tid))
+                .collect(),
+            _ => Vec::new(),
+        }
+    });
 
     let role_card = if unassigned {
         view! {
@@ -171,7 +198,7 @@ fn GameRunningUI(
         .into_any()
     } else if is_hunted {
         view! {
-            <section class="card-hunted space-y-2">
+            <section class="card-hunted space-y-3">
                 <div class="flex items-center justify-between gap-2">
                     <p class="eyebrow text-amber-400">"Your Role"</p>
                     <span class="badge-amber">
@@ -181,7 +208,17 @@ fn GameRunningUI(
                 </div>
                 <h2 class="section-title">"You hold The Box"</h2>
                 <p class="section-subtitle">
-                    "Stay hidden and keep moving — every second you hold the box counts toward your score."
+                    {move || {
+                        let has_curse = my_active_effects
+                            .get()
+                            .iter()
+                            .any(|e| e.kind == TimedEffectKind::Curse);
+                        if has_curse {
+                            "Active curse on your team — follow the restriction below until it expires!"
+                        } else {
+                            "Stay hidden and keep moving — every second you hold the box counts toward your score."
+                        }
+                    }}
                 </p>
             </section>
         }
@@ -196,7 +233,7 @@ fn GameRunningUI(
                     </div>
                     <h2 class="section-title">"Track down The Box"</h2>
                     <p class="section-subtitle">
-                        "Complete challenges, use intel power-ups, and tag the Hunted to claim the box."
+                        "Tap your phone to The Box's NFC tag when you catch the Hunted team to claim it."
                     </p>
                 </div>
 
@@ -211,40 +248,79 @@ fn GameRunningUI(
                     None => ().into_any(),
                 }}
 
-                <div class="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3 space-y-3">
-                    <p class="meta-text">
-                        "Tap your phone to The Box's NFC tag to claim it, or enter the rolling claim code below:"
-                    </p>
-                    <ActionForm action=claim_box attr:class="flex items-center gap-2">
-                        <input
-                            type="text"
-                            name="code"
-                            required
-                            autocomplete="off"
-                            disabled=is_paused
-                            placeholder="Rolling NFC code"
-                            class="input font-mono uppercase tracking-wider"
-                        />
-                        <button
-                            type="submit"
-                            disabled=move || is_paused || claim_pending.get()
-                            class="btn-primary w-auto shrink-0"
-                        >
-                            {move || {
-                                if is_paused {
-                                    "Paused"
-                                } else if claim_pending.get() {
-                                    "Claiming..."
-                                } else {
-                                    "Claim"
-                                }
-                            }}
-                        </button>
-                    </ActionForm>
-                </div>
+                <details class="rounded-lg border border-slate-800/80 bg-slate-950/60 p-3">
+                    <summary class="cursor-pointer text-xs font-medium text-slate-300 select-none">
+                        "Enter claim code manually (NFC fallback)"
+                    </summary>
+                    <div class="mt-3 space-y-2">
+                        <ActionForm action=claim_box attr:class="flex items-center gap-2">
+                            <label class="sr-only" for="manual-claim-code">"Rolling NFC claim code"</label>
+                            <input
+                                id="manual-claim-code"
+                                type="text"
+                                name="code"
+                                required
+                                autocomplete="off"
+                                disabled=is_paused
+                                placeholder="Rolling NFC code"
+                                class="input mt-0 font-mono uppercase tracking-wider"
+                            />
+                            <button
+                                type="submit"
+                                disabled=move || is_paused || claim_pending.get()
+                                class="btn-primary w-auto shrink-0"
+                            >
+                                {move || {
+                                    if is_paused {
+                                        "Paused"
+                                    } else if claim_pending.get() {
+                                        "Claiming..."
+                                    } else {
+                                        "Claim"
+                                    }
+                                }}
+                            </button>
+                        </ActionForm>
+                    </div>
+                </details>
             </section>
         }
         .into_any()
+    };
+
+    let active_effects_banner = view! {
+        {move || {
+            let effs = my_active_effects.get();
+            (!effs.is_empty()).then(|| {
+                view! {
+                    <section class="card-curse space-y-2.5">
+                        <div class="flex items-center justify-between gap-2">
+                            <p class="eyebrow text-violet-300">"Active on Your Team"</p>
+                            <span class="badge-rose">{format!("{} active", effs.len())}</span>
+                        </div>
+                        <div class="space-y-2">
+                            {effs
+                                .into_iter()
+                                .map(|eff| {
+                                    let rem = format_duration(eff.remaining_secs);
+                                    view! {
+                                        <div class="flex items-center justify-between gap-2 rounded-lg border border-violet-500/30 bg-slate-950/70 px-3 py-2">
+                                            <div class="min-w-0">
+                                                <p class="font-semibold text-slate-100">{eff.label}</p>
+                                                {eff.channel_key.map(|ch| view! {
+                                                    <p class="meta-text">{format!("Channel: {ch}")}</p>
+                                                })}
+                                            </div>
+                                            <span class="timer text-sm text-amber-300 shrink-0">{rem}</span>
+                                        </div>
+                                    }
+                                })
+                                .collect_view()}
+                        </div>
+                    </section>
+                }
+            })
+        }}
     };
 
     let shop_pane = view! {
@@ -266,6 +342,7 @@ fn GameRunningUI(
     let status_pane = view! {
         <div class="space-y-5">
             {role_card}
+            {active_effects_banner}
             <ScoreboardUI game_id=game_id my_team_id=my_team_id allow_admin_handoff=false />
         </div>
     }
@@ -309,6 +386,7 @@ fn GameRunningUI(
             <SwipeTabs
                 panes=panes
                 initial_index=1
+                active_index=Some(active_tab)
                 nav_position=SwipeTabsNavPosition::BottomFixed
             />
         </div>

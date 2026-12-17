@@ -86,8 +86,11 @@ async fn load_spectator_roster(game_id: i64) -> Result<LobbyRoster, ServerFnErro
 }
 
 #[cfg(feature = "ssr")]
-fn load_spectator_boxes(game_is_active: bool) -> Result<Vec<SpectatorBoxInfo>, ServerFnError> {
-    if !game_is_active {
+fn load_spectator_boxes(
+    allow_live_telemetry: bool,
+    mask_curse_details: bool,
+) -> Result<Vec<SpectatorBoxInfo>, ServerFnError> {
+    if !allow_live_telemetry {
         return Ok(Vec::new());
     }
     let snaps = boxes()?.list_boxes();
@@ -98,13 +101,26 @@ fn load_spectator_boxes(game_is_active: bool) -> Result<Vec<SpectatorBoxInfo>, S
                 Some(t) => (t.fix, t.ribbon_pulled, t.active_curse_ids),
                 None => (None, false, Vec::new()),
             };
-            // Strict allowlist for public spectator events: never expose SMS or raw NDEF contents (which contain the rolling claim URI).
+            // Strict allowlist for public spectator events: never expose SMS or raw NDEF contents,
+            // and mask curse violation details while anonymous curses are active (S2).
             let recent_events = s
                 .recent_events
                 .into_iter()
                 .filter_map(|mut ev| match &mut ev.event {
+                    box_proto::BoxEvent::CurseViolation {
+                        accel_mg,
+                        gyro_dps,
+                        speed_mps,
+                        ..
+                    } => {
+                        if mask_curse_details {
+                            *accel_mg = None;
+                            *gyro_dps = None;
+                            *speed_mps = None;
+                        }
+                        Some(ev)
+                    }
                     box_proto::BoxEvent::CurseArmed { .. }
-                    | box_proto::BoxEvent::CurseViolation { .. }
                     | box_proto::BoxEvent::CurseFinished { .. }
                     | box_proto::BoxEvent::RibbonLockChanged { .. }
                     | box_proto::BoxEvent::RibbonViolation { .. } => Some(ev),
@@ -175,6 +191,7 @@ pub async fn get_spectator_roster(
 }
 
 /// Fetch sanitized live box telemetry & events for a spectated active game (driven by `box_tick`).
+/// Only active `Running` / `Paused` games expose live box GPS (stops on `Completed`) (S2).
 #[server]
 pub async fn get_spectator_boxes(
     game_id: i64,
@@ -184,12 +201,32 @@ pub async fn get_spectator_boxes(
         return Err(ServerFnError::new("Unauthorized"));
     }
     let pool = db()?;
-    let is_active: Option<bool> =
-        sqlx::query_scalar("SELECT is_active FROM game_sessions WHERE id = ? LIMIT 1")
-            .bind(game_id)
-            .fetch_optional(&pool)
-            .await?;
-    load_spectator_boxes(is_active.unwrap_or(false))
+    let row: Option<(bool, crate::models::GameStatus)> = sqlx::query_as(
+        "SELECT is_active, status FROM game_sessions WHERE id = ? LIMIT 1",
+    )
+    .bind(game_id)
+    .fetch_optional(&pool)
+    .await?;
+
+    let allow_live = matches!(
+        row,
+        Some((true, crate::models::GameStatus::Running | crate::models::GameStatus::Paused))
+    );
+    if !allow_live {
+        return Ok(Vec::new());
+    }
+
+    let has_active_curse: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM timed_effects
+             WHERE game_id = ? AND kind = 'curse' AND status = 'active'
+         )",
+    )
+    .bind(game_id)
+    .fetch_one(&pool)
+    .await?;
+
+    load_spectator_boxes(true, has_active_curse)
 }
 
 /// Validate a spectator code entered in the `/spectate` form and set the spectator cookie.

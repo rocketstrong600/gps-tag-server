@@ -49,6 +49,58 @@ impl CommsQueue {
         queue
     }
 
+    /// Enqueue a player phone verification SMS, superseding any earlier pending verification SMS
+    /// for the same player and attaching an expiry timestamp so stale codes are never sent (R7).
+    pub async fn enqueue_verification_sms(
+        &self,
+        game_id: i64,
+        player_id: i64,
+        to_number: &str,
+        text: &str,
+        expires_at: i64,
+    ) -> Result<i64, sqlx::Error> {
+        sqlx::query(
+            "UPDATE comms_queue
+             SET status = 'failed', last_error = 'Superseded by newer verification code'
+             WHERE player_id = ? AND purpose = 'verify' AND status = 'pending'",
+        )
+        .bind(player_id)
+        .execute(&self.pool)
+        .await?;
+
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO comms_queue
+                 (game_id, player_id, purpose, expires_at, channel, to_number, body, max_attempts)
+             VALUES (?, ?, 'verify', ?, 'sms', ?, ?, 3)
+             RETURNING id",
+        )
+        .bind(game_id)
+        .bind(player_id)
+        .bind(expires_at)
+        .bind(to_number.trim())
+        .bind(text)
+        .fetch_one(&self.pool)
+        .await?;
+
+        self.notify.notify_one();
+        self.events.emit_admins(ServerEvent::BoxUpdated {
+            box_id: "comms".to_string(),
+        });
+        Ok(id)
+    }
+
+    /// Cancel any pending verification SMS for a player (e.g. after confirmation or kick) (R7).
+    pub async fn cancel_player_verification_sms(&self, player_id: i64) {
+        let _ = sqlx::query(
+            "UPDATE comms_queue
+             SET status = 'failed', last_error = 'Verification no longer needed'
+             WHERE player_id = ? AND purpose = 'verify' AND status = 'pending'",
+        )
+        .bind(player_id)
+        .execute(&self.pool)
+        .await;
+    }
+
     pub async fn enqueue_sms(
         &self,
         game_id: Option<i64>,
@@ -179,6 +231,21 @@ async fn process_next(
         return Ok(false);
     };
 
+    // Mark any expired pending messages as failed before claiming work (R7).
+    let expired_rows = sqlx::query(
+        "UPDATE comms_queue
+         SET status = 'failed', last_error = 'Message expired before dispatch'
+         WHERE status = 'pending' AND expires_at IS NOT NULL AND expires_at <= unixepoch()",
+    )
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if expired_rows > 0 {
+        events.emit_admins(ServerEvent::BoxUpdated {
+            box_id: "comms".to_string(),
+        });
+    }
+
     // Atomically claim the oldest due pending item in a single UPDATE ... RETURNING.
     let item: Option<CommsItem> = sqlx::query_as::<_, CommsItem>(
         "UPDATE comms_queue
@@ -186,7 +253,9 @@ async fn process_next(
          WHERE id = (
              SELECT id
              FROM comms_queue
-             WHERE status = 'pending' AND next_attempt_at <= unixepoch()
+             WHERE status = 'pending'
+               AND next_attempt_at <= unixepoch()
+               AND (expires_at IS NULL OR expires_at > unixepoch())
              ORDER BY id ASC
              LIMIT 1
          )

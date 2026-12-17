@@ -4,7 +4,7 @@ use leptos::prelude::*;
 
 use crate::{
     api::ledger::{get_scoreboard, AdminAdjustTeamLedger, AdminSetHunted},
-    models::{GameStatus, LedgerCurrency, TeamScore},
+    models::{GameStatus, LedgerCurrency, TeamScore, ViewerMode},
     ui::events::use_live_events,
 };
 
@@ -68,6 +68,7 @@ pub fn ScoreboardUI(
     let adjust_ledger = ServerAction::<AdminAdjustTeamLedger>::new();
     let handoff_pending = set_hunted.pending();
     let adjust_pending = adjust_ledger.pending();
+    let confirm_handoff_tid = RwSignal::new(Option::<i64>::None);
 
     let now_secs = RwSignal::new(0i64);
     let skew_secs = RwSignal::new(0i64);
@@ -88,17 +89,26 @@ pub fn ScoreboardUI(
     #[cfg(feature = "hydrate")]
     start_clock_interval(now_secs, skew_secs);
 
+    let viewer_mode = if allow_admin_handoff {
+        ViewerMode::Admin
+    } else if spectator_code.is_some() {
+        ViewerMode::Spectator
+    } else {
+        ViewerMode::Player
+    };
+
     let scoreboard = Resource::new(
         move || {
             (
                 game_id,
+                viewer_mode,
                 spectator_code.clone(),
                 set_hunted.version().get(),
                 adjust_ledger.version().get(),
                 live.scores_tick.get(),
             )
         },
-        |(gid, scode, ..)| get_scoreboard(gid, scode),
+        |(gid, vmode, scode, ..)| get_scoreboard(gid, vmode, scode),
     );
 
     // Sync client clock skew whenever a fresh scoreboard snapshot arrives.
@@ -325,19 +335,48 @@ pub fn ScoreboardUI(
 
                                                                         {(can_handoff && !is_hunted).then(|| {
                                                                             view! {
-                                                                                <button
-                                                                                    type="button"
-                                                                                    disabled=handoff_pending
-                                                                                    class="btn-ghost"
-                                                                                    on:click=move |_| {
-                                                                                        set_hunted.dispatch(AdminSetHunted {
-                                                                                            game_id,
-                                                                                            team_id: tid,
-                                                                                        });
+                                                                                {move || {
+                                                                                    if confirm_handoff_tid.get() == Some(tid) {
+                                                                                        view! {
+                                                                                            <div class="flex items-center gap-1.5">
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    disabled=handoff_pending
+                                                                                                    class="btn-warning py-1 px-2.5 text-xs"
+                                                                                                    on:click=move |_| {
+                                                                                                        confirm_handoff_tid.set(None);
+                                                                                                        set_hunted.dispatch(AdminSetHunted {
+                                                                                                            game_id,
+                                                                                                            team_id: tid,
+                                                                                                        });
+                                                                                                    }
+                                                                                                >
+                                                                                                    "Confirm"
+                                                                                                </button>
+                                                                                                <button
+                                                                                                    type="button"
+                                                                                                    class="btn-ghost py-1 px-2 text-xs"
+                                                                                                    on:click=move |_| confirm_handoff_tid.set(None)
+                                                                                                >
+                                                                                                    "Cancel"
+                                                                                                </button>
+                                                                                            </div>
+                                                                                        }
+                                                                                        .into_any()
+                                                                                    } else {
+                                                                                        view! {
+                                                                                            <button
+                                                                                                type="button"
+                                                                                                disabled=handoff_pending
+                                                                                                class="btn-ghost"
+                                                                                                on:click=move |_| confirm_handoff_tid.set(Some(tid))
+                                                                                            >
+                                                                                                "Give Box"
+                                                                                            </button>
+                                                                                        }
+                                                                                        .into_any()
                                                                                     }
-                                                                                >
-                                                                                    "Give Box"
-                                                                                </button>
+                                                                                }}
                                                                             }
                                                                         })}
                                                                     </div>

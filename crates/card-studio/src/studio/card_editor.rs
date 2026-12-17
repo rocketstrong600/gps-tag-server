@@ -3,15 +3,28 @@ use std::collections::BTreeMap;
 use leptos::prelude::*;
 
 use crate::{
-    api::packs::AdminSavePackCards,
-    card_packs::{
+    api::StudioSavePackCards,
+    card_view::{CardView, PackFontsStyle},
+    schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
-        CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode, LoadedPack, PlayInputSpec,
-        PlayInputType, ReviewerMode, TargetKind, TargetingSpec, VerifyCheckSpec,
+        CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode, GpsRuleSpec, LoadedPack,
+        PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, VerifyCheckSpec,
         VerifyChoiceOption, VerifyChoiceSpec, VerifySpec,
     },
-    ui::card_view::{CardView, PackFontsStyle},
 };
+
+/// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing` (B9).
+fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    let set: std::collections::HashSet<&'a str> = existing.collect();
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix}-{n}");
+        if !set.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
 
 fn default_verify() -> VerifySpec {
     VerifySpec {
@@ -36,9 +49,9 @@ fn default_verify() -> VerifySpec {
     }
 }
 
-fn new_blank_card(index: usize, default_tpl: String) -> CardDef {
+fn new_blank_card(id: String, default_tpl: String) -> CardDef {
     CardDef {
-        id: format!("new-card-{}", index + 1),
+        id,
         kind: CardKind::Challenge,
         category: "Tourist".to_string(),
         channel: None,
@@ -122,7 +135,12 @@ fn reviewer_from_str(s: &str) -> ReviewerMode {
 }
 
 #[component]
-pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl IntoView {
+pub fn PackCardEditor(
+    pack: LoadedPack,
+    on_saved: Callback<LoadedPack>,
+    dirty: RwSignal<bool>,
+    selected_card_id: RwSignal<Option<String>>,
+) -> impl IntoView {
     let pack_id = pack.manifest.pack.id.clone();
     let manifest = StoredValue::new(pack.manifest.clone());
     let image_assets = StoredValue::new(
@@ -133,22 +151,74 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
             .collect::<Vec<_>>(),
     );
 
+    // Preserve previously selected card across saves/reloads (R2).
+    let initial_idx = selected_card_id
+        .get_untracked()
+        .and_then(|wanted| pack.cards.iter().position(|c| c.id == wanted))
+        .or_else(|| (!pack.cards.is_empty()).then_some(0usize));
+    let initial_tags = initial_idx
+        .and_then(|i| pack.cards.get(i))
+        .map(|c| c.tags.join(", "))
+        .unwrap_or_default();
+
+    let initial_cards = StoredValue::new(pack.cards.clone());
+    let pack_rev = RwSignal::new(pack.revision.clone());
     let cards_sig = RwSignal::new(pack.cards.clone());
-    let selected_idx = RwSignal::new((!pack.cards.is_empty()).then_some(0usize));
+    let selected_idx = RwSignal::new(initial_idx);
+    let tags_draft = RwSignal::new(initial_tags);
+    let draft_gen = RwSignal::new(0u64);
+    let submitted_gen = RwSignal::new(0u64);
     let search_q = RwSignal::new(String::new());
     let show_back = RwSignal::new(false);
-    let saved_banner = RwSignal::new(Option::<String>::None);
+    let saved_banner = RwSignal::new(Option::<(bool, String)>::None);
     let adv_json_err = RwSignal::new(Option::<String>::None);
+    let adv_json_rev = RwSignal::new(0u64);
     let show_advanced = RwSignal::new(false);
 
-    let save_cards = ServerAction::<AdminSavePackCards>::new();
+    let save_cards = ServerAction::<StudioSavePackCards>::new();
     let save_pending = save_cards.pending();
+
+    // Sync parent `selected_card_id` + raw `tags_draft` whenever the active card selection changes (B2, R2).
+    Effect::new(move |_| {
+        let idx = selected_idx.get();
+        let list = cards_sig.get_untracked();
+        if let Some(c) = idx.and_then(|i| list.get(i)) {
+            selected_card_id.set(Some(c.id.clone()));
+            tags_draft.set(c.tags.join(", "));
+        } else {
+            selected_card_id.set(None);
+            tags_draft.set(String::new());
+        }
+    });
+
+    Effect::new(move |_| {
+        dirty.set(cards_sig.get() != initial_cards.get_value() || adv_json_err.get().is_some());
+    });
 
     Effect::new(move |_| {
         if let Some(Ok(updated)) = save_cards.value().get() {
-            cards_sig.set(updated.cards.clone());
-            saved_banner.set(Some("Saved cards.toml cleanly.".to_string()));
-            on_saved.run(updated);
+            initial_cards.set_value(updated.cards.clone());
+            pack_rev.set(updated.revision.clone());
+            // Only overwrite the active draft if the user hasn't typed more edits while saving (R2).
+            let no_newer_edits = draft_gen.get_untracked() == submitted_gen.get_untracked();
+            if no_newer_edits {
+                cards_sig.set(updated.cards.clone());
+                dirty.set(false);
+            }
+            let err_n = updated.validation.errors.len();
+            if err_n == 0 {
+                saved_banner.set(Some((true, "Saved cards.toml cleanly.".to_string())));
+            } else {
+                saved_banner.set(Some((
+                    false,
+                    format!(
+                        "Saved cards.toml with {err_n} validation error(s) — fix them in the banner above before starting a game."
+                    ),
+                )));
+            }
+            if no_newer_edits {
+                on_saved.run(updated);
+            }
         }
     });
 
@@ -156,9 +226,11 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
         let Some(idx) = selected_idx.get_untracked() else {
             return;
         };
+        draft_gen.update(|g| *g += 1);
         cards_sig.update(|list| {
             if let Some(c) = list.get_mut(idx) {
                 f(c);
+                selected_card_id.set(Some(c.id.clone()));
             }
         });
     };
@@ -172,7 +244,10 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                 Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
                 _ => ().into_any(),
             }}
-            {move || saved_banner.get().map(|m| view! { <div class="alert-success">{m}</div> })}
+            {move || saved_banner.get().map(|(ok, m)| {
+                let cls = if ok { "alert-success" } else { "alert-warning" };
+                view! { <div class=cls>{m}</div> }
+            })}
 
             <div class="flex flex-wrap items-center justify-between gap-2 card py-4">
                 <div class="flex flex-wrap items-center gap-2">
@@ -180,13 +255,18 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                         type="button"
                         class="btn-secondary py-1.5 text-xs"
                         on:click=move |_| {
+                            if adv_json_err.get_untracked().is_some() {
+                                return;
+                            }
                             let default_tpl = manifest
                                 .with_value(|m| m.templates.keys().next().cloned())
                                 .unwrap_or_else(|| "challenge_default".to_string());
                             let mut next_idx = 0;
+                            draft_gen.update(|g| *g += 1);
                             cards_sig.update(|list| {
+                                let new_id = next_unique_id("new-card", list.iter().map(|c| c.id.as_str()));
                                 next_idx = list.len();
-                                list.push(new_blank_card(next_idx, default_tpl));
+                                list.push(new_blank_card(new_id, default_tpl));
                             });
                             selected_idx.set(Some(next_idx));
                         }
@@ -203,7 +283,14 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                             let mut next_idx = idx;
                             cards_sig.update(|list| {
                                 if let Some(mut cloned) = list.get(idx).cloned() {
-                                    cloned.id = format!("{}-copy", cloned.id);
+                                    let base_id = format!("{}-copy", cloned.id);
+                                    let mut candidate = base_id.clone();
+                                    let mut n = 2usize;
+                                    while list.iter().any(|c| c.id == candidate) {
+                                        candidate = format!("{base_id}-{n}");
+                                        n += 1;
+                                    }
+                                    cloned.id = candidate;
                                     cloned.title = format!("{} (Copy)", cloned.title);
                                     next_idx = list.len();
                                     list.push(cloned);
@@ -236,17 +323,37 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
 
                 <button
                     type="button"
-                    disabled=save_pending
+                    disabled=move || save_pending.get() || adv_json_err.get().is_some()
+                    title=move || {
+                        if adv_json_err.get().is_some() {
+                            "Fix the Advanced JSON syntax error before saving"
+                        } else {
+                            ""
+                        }
+                    }
                     class="btn-primary w-auto"
                     on:click=move |_| {
+                        if adv_json_err.get_untracked().is_some() {
+                            return;
+                        }
                         saved_banner.set(None);
-                        save_cards.dispatch(AdminSavePackCards {
+                        submitted_gen.set(draft_gen.get_untracked());
+                        save_cards.dispatch(StudioSavePackCards {
                             pack_id: pid_save.clone(),
                             cards: cards_sig.get_untracked(),
+                            expected_rev: Some(pack_rev.get_untracked()),
                         });
                     }
                 >
-                    {move || if save_pending.get() { "Saving..." } else { "Save All Cards (cards.toml)" }}
+                    {move || {
+                        if save_pending.get() {
+                            "Saving..."
+                        } else if adv_json_err.get().is_some() {
+                            "Fix JSON Error to Save"
+                        } else {
+                            "Save All Cards (cards.toml)"
+                        }
+                    }}
                 </button>
             </div>
 
@@ -291,7 +398,14 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                 }
                                             }
                                             on:click=move |_| {
-                                                adv_json_err.set(None);
+                                                // Don't silently discard a broken Advanced JSON draft on card switch (B3).
+                                                if adv_json_err.get_untracked().is_some() {
+                                                    adv_json_err.set(Some(
+                                                        "Fix or click 'Revert JSON' in the Advanced JSON drawer before switching cards."
+                                                            .to_string(),
+                                                    ));
+                                                    return;
+                                                }
                                                 selected_idx.set(Some(idx));
                                             }
                                         >
@@ -579,14 +693,21 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                             "Tags (comma-separated)"
                                             <input
                                                 type="text"
+                                                placeholder="outdoor, travel, timed"
                                                 class="input py-1.5 text-xs font-mono"
-                                                prop:value=card.tags.join(", ")
+                                                prop:value=move || tags_draft.get()
                                                 on:input=move |ev| {
-                                                    let tags: Vec<String> = event_target_value(&ev)
+                                                    // Keep raw text while typing so commas are never stripped mid-word (B2).
+                                                    tags_draft.set(event_target_value(&ev));
+                                                }
+                                                on:change=move |_| {
+                                                    let tags: Vec<String> = tags_draft
+                                                        .get_untracked()
                                                         .split(',')
                                                         .map(|s| s.trim().to_string())
                                                         .filter(|s| !s.is_empty())
                                                         .collect();
+                                                    tags_draft.set(tags.join(", "));
                                                     update_selected(Box::new(move |c| c.tags = tags));
                                                 }
                                             />
@@ -605,7 +726,14 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                 class="input py-1.5 text-xs font-mono"
                                                 prop:value=econ.reward_cash.to_string()
                                                 on:input=move |ev| {
-                                                    if let Ok(v) = event_target_value(&ev).parse::<i64>() {
+                                                    let raw = event_target_value(&ev);
+                                                    // Clearing the field sets 0 instead of silently keeping the old value (B1).
+                                                    let parsed = if raw.trim().is_empty() {
+                                                        Some(0)
+                                                    } else {
+                                                        raw.trim().parse::<i64>().ok()
+                                                    };
+                                                    if let Some(v) = parsed {
                                                         update_selected(Box::new(move |c| {
                                                             let e = c.economy.get_or_insert_with(Default::default);
                                                             e.reward_cash = v;
@@ -621,7 +749,13 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                 class="input py-1.5 text-xs font-mono"
                                                 prop:value=econ.reward_time_secs.to_string()
                                                 on:input=move |ev| {
-                                                    if let Ok(v) = event_target_value(&ev).parse::<i64>() {
+                                                    let raw = event_target_value(&ev);
+                                                    let parsed = if raw.trim().is_empty() {
+                                                        Some(0)
+                                                    } else {
+                                                        raw.trim().parse::<i64>().ok()
+                                                    };
+                                                    if let Some(v) = parsed {
                                                         update_selected(Box::new(move |c| {
                                                             let e = c.economy.get_or_insert_with(Default::default);
                                                             e.reward_time_secs = v;
@@ -670,19 +804,22 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                                         c.checkpoints.clear();
                                                                     }
                                                                     "single" => {
+                                                                        // Preserve Step 1's verify config instead of wiping it (B4).
+                                                                        let preserved = c.verify.take().or_else(|| {
+                                                                            c.checkpoints.first().map(|cp| cp.verify.clone())
+                                                                        });
                                                                         c.checkpoints.clear();
-                                                                        if c.verify.is_none() {
-                                                                            c.verify = Some(default_verify());
-                                                                        }
+                                                                        c.verify = Some(preserved.unwrap_or_else(default_verify));
                                                                     }
                                                                     "checkpoints" => {
-                                                                        c.verify = None;
+                                                                        // Carry existing single verify into Step 1 instead of wiping it (B4).
+                                                                        let preserved = c.verify.take();
                                                                         if c.checkpoints.is_empty() {
                                                                             c.checkpoints.push(CheckpointDef {
                                                                                 id: "step-1".to_string(),
                                                                                 label: "Checkpoint 1".to_string(),
                                                                                 reward_cash: None,
-                                                                                verify: default_verify(),
+                                                                                verify: preserved.unwrap_or_else(default_verify),
                                                                             });
                                                                         }
                                                                     }
@@ -746,10 +883,14 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                             class="btn-secondary py-1 text-xs"
                                                             on:click=move |_| {
                                                                 update_selected(Box::new(|c| {
-                                                                    let n = c.checkpoints.len() + 1;
+                                                                    let new_id = next_unique_id(
+                                                                        "step",
+                                                                        c.checkpoints.iter().map(|cp| cp.id.as_str()),
+                                                                    );
+                                                                    let num = c.checkpoints.len() + 1;
                                                                     c.checkpoints.push(CheckpointDef {
-                                                                        id: format!("step-{n}"),
-                                                                        label: format!("Checkpoint {n}"),
+                                                                        id: new_id,
+                                                                        label: format!("Checkpoint {num}"),
                                                                         reward_cash: None,
                                                                         verify: default_verify(),
                                                                     });
@@ -782,7 +923,7 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                                             "Remove"
                                                                         </button>
                                                                     </div>
-                                                                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                                                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
                                                                         <input
                                                                             type="text"
                                                                             placeholder="checkpoint-id"
@@ -807,6 +948,21 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                                                 update_selected(Box::new(move |c| {
                                                                                     if let Some(ch) = c.checkpoints.get_mut(ci) {
                                                                                         ch.label = val;
+                                                                                    }
+                                                                                }));
+                                                                            }
+                                                                        />
+                                                                        <input
+                                                                            type="number"
+                                                                            placeholder="Step reward $ (opt)"
+                                                                            class="input mt-0 py-1.5 text-xs font-mono"
+                                                                            prop:value=cp.reward_cash.map(|v| v.to_string()).unwrap_or_default()
+                                                                            on:input=move |ev| {
+                                                                                let raw = event_target_value(&ev);
+                                                                                let opt = raw.trim().parse::<i64>().ok();
+                                                                                update_selected(Box::new(move |c| {
+                                                                                    if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                        ch.reward_cash = opt;
                                                                                     }
                                                                                 }));
                                                                             }
@@ -850,6 +1006,60 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                                             <option value="honor">"Honor"</option>
                                                                         </select>
                                                                     </div>
+                                                                    {matches!(cp.verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
+                                                                        let audio_on = cp.verify.audio.unwrap_or(false);
+                                                                        let min_s = cp.verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
+                                                                        let max_s = cp.verify.max_secs.map(|v| v.to_string()).unwrap_or_default();
+                                                                        view! {
+                                                                            <div class="grid grid-cols-3 gap-2 items-center">
+                                                                                <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                                                                                    <input
+                                                                                        type="checkbox"
+                                                                                        prop:checked=audio_on
+                                                                                        on:change=move |ev| {
+                                                                                            let b = event_target_checked(&ev);
+                                                                                            update_selected(Box::new(move |c| {
+                                                                                                if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                    ch.verify.audio = Some(b);
+                                                                                                }
+                                                                                            }));
+                                                                                        }
+                                                                                    />
+                                                                                    "Audio"
+                                                                                </label>
+                                                                                <input
+                                                                                    type="number"
+                                                                                    min="1"
+                                                                                    placeholder="Min sec"
+                                                                                    class="input mt-0 py-1 text-xs font-mono"
+                                                                                    prop:value=min_s
+                                                                                    on:input=move |ev| {
+                                                                                        let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.verify.min_secs = opt;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                />
+                                                                                <input
+                                                                                    type="number"
+                                                                                    min="1"
+                                                                                    placeholder="Max sec"
+                                                                                    class="input mt-0 py-1 text-xs font-mono"
+                                                                                    prop:value=max_s
+                                                                                    on:input=move |ev| {
+                                                                                        let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                                                                        update_selected(Box::new(move |c| {
+                                                                                            if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                                ch.verify.max_secs = opt;
+                                                                                            }
+                                                                                        }));
+                                                                                    }
+                                                                                />
+                                                                            </div>
+                                                                        }
+                                                                    })}
                                                                     <textarea
                                                                         placeholder="AI rubric (supports {{var}} & {{current_time}})"
                                                                         class="textarea mt-0 min-h-14 py-1.5 text-xs"
@@ -864,6 +1074,21 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                                             }));
                                                                         }
                                                                     ></textarea>
+                                                                    <input
+                                                                        type="text"
+                                                                        placeholder="Private GM notes for this step (optional)"
+                                                                        class="input mt-0 py-1 text-xs"
+                                                                        prop:value=cp.verify.gm_notes.unwrap_or_default()
+                                                                        on:input=move |ev| {
+                                                                            let val = event_target_value(&ev);
+                                                                            let opt = (!val.trim().is_empty()).then_some(val);
+                                                                            update_selected(Box::new(move |c| {
+                                                                                if let Some(ch) = c.checkpoints.get_mut(ci) {
+                                                                                    ch.verify.gm_notes = opt;
+                                                                                }
+                                                                            }));
+                                                                        }
+                                                                    />
                                                                 </div>
                                                             }
                                                         })
@@ -912,22 +1137,42 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                             type="button"
                                             class="badge-rose cursor-pointer"
                                             on:click=move |_| {
-                                                update_selected(Box::new(|c| {
+                                                let has_curse_tpl = manifest
+                                                    .with_value(|m| m.templates.contains_key("curse_default"));
+                                                update_selected(Box::new(move |c| {
+                                                    // Complete, role-appropriate Fragile Box curse recipe (B5).
+                                                    c.kind = CardKind::Curse;
+                                                    if has_curse_tpl {
+                                                        c.template = "curse_default".to_string();
+                                                    }
                                                     c.channel = Some("box_movement".to_string());
+                                                    c.can_backfire = false;
+                                                    c.economy = None;
+                                                    c.verify = None;
+                                                    c.checkpoints.clear();
                                                     c.targeting = Some(TargetingSpec {
                                                         target: TargetKind::Hunted,
                                                         duration_secs: Some(300),
                                                     });
-                                                    c.effects.push(CardEffectSpec::BoxFragile {
-                                                        warmup_secs: 15,
-                                                        duration_secs: 300,
-                                                        max_accel_mg: 1200,
-                                                        max_gyro_dps: 0,
-                                                    });
+                                                    if !c.effects.iter().any(|e| matches!(e, CardEffectSpec::BoxFragile { .. })) {
+                                                        c.effects.push(CardEffectSpec::BoxFragile {
+                                                            warmup_secs: 15,
+                                                            duration_secs: 300,
+                                                            max_accel_mg: 1200,
+                                                            max_gyro_dps: 0,
+                                                        });
+                                                    }
+                                                    if c.on_violation.is_empty() {
+                                                        c.on_violation.push(CardActionSpec::AddTimeSecs {
+                                                            target: Some(TargetKind::Hunted),
+                                                            delta: -120,
+                                                            reason: Some("Fragile Box shock violation".to_string()),
+                                                        });
+                                                    }
                                                 }));
                                             }
                                         >
-                                            "+ Fragile Box Effect"
+                                            "Recipe: Fragile Box Curse"
                                         </button>
                                         <button
                                             type="button"
@@ -996,21 +1241,41 @@ pub fn PackCardEditor(pack: LoadedPack, on_saved: Callback<LoadedPack>) -> impl 
                                                 .unwrap_or_default();
                                             view! {
                                                 <div class="space-y-2">
-                                                    {move || adv_json_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
-                                                    <textarea
-                                                        class="textarea min-h-56 font-mono text-[11px]"
-                                                        prop:value=pretty
-                                                        on:change=move |ev| {
-                                                            let raw = event_target_value(&ev);
-                                                            match serde_json::from_str::<CardDef>(&raw) {
-                                                                Ok(parsed) => {
+                                                    {move || adv_json_err.get().map(|e| view! {
+                                                        <div class="alert-error flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                            <span>{e}</span>
+                                                            <button
+                                                                type="button"
+                                                                class="btn-ghost py-0.5 text-xs shrink-0"
+                                                                on:click=move |_| {
                                                                     adv_json_err.set(None);
-                                                                    update_selected(Box::new(move |c| *c = parsed));
+                                                                    adv_json_rev.update(|n| *n += 1);
                                                                 }
-                                                                Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
-                                                            }
+                                                            >
+                                                                "Revert JSON"
+                                                            </button>
+                                                        </div>
+                                                    })}
+                                                    {move || {
+                                                        let _rev = adv_json_rev.get();
+                                                        let val = pretty.clone();
+                                                        view! {
+                                                            <textarea
+                                                                class="textarea min-h-56 font-mono text-[11px]"
+                                                                prop:value=val
+                                                                on:change=move |ev| {
+                                                                    let raw = event_target_value(&ev);
+                                                                    match serde_json::from_str::<CardDef>(&raw) {
+                                                                        Ok(parsed) => {
+                                                                            adv_json_err.set(None);
+                                                                            update_selected(Box::new(move |c| *c = parsed));
+                                                                        }
+                                                                        Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
+                                                                    }
+                                                                }
+                                                            ></textarea>
                                                         }
-                                                    ></textarea>
+                                                    }}
                                                 </div>
                                             }
                                         }
@@ -1120,7 +1385,16 @@ fn SingleVerifyEditor(
                         prop:value=reviewer_to_str(verify.reviewer)
                         on:change=move |ev| {
                             let r = reviewer_from_str(&event_target_value(&ev));
-                            update_selected.run(Box::new(move |v| v.reviewer = r));
+                            update_selected.run(Box::new(move |v| {
+                                v.reviewer = r;
+                                if r == ReviewerMode::AutoGps && v.gps_rule.is_none() {
+                                    v.require_gps = true;
+                                    v.gps_rule = Some(GpsRuleSpec::Relative {
+                                        kind: "near_box".to_string(),
+                                        radius_m: 100.0,
+                                    });
+                                }
+                            }));
                         }
                     >
                         <option value="ai_with_gm_fallback">"AI Decision + GM Fallback"</option>
@@ -1191,6 +1465,206 @@ fn SingleVerifyEditor(
                 </label>
             </div>
 
+            // Media duration / audio controls when Capture is Video or Audio (B7)
+            {matches!(verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
+                let audio_on = verify.audio.unwrap_or(false);
+                let min_s = verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
+                let max_s = verify.max_secs.map(|v| v.to_string()).unwrap_or_default();
+                view! {
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center card-subtle p-3">
+                        <label class="inline-flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
+                            <input
+                                type="checkbox"
+                                prop:checked=audio_on
+                                on:change=move |ev| {
+                                    let b = event_target_checked(&ev);
+                                    update_selected.run(Box::new(move |v| v.audio = Some(b)));
+                                }
+                            />
+                            "Require Audio Track"
+                        </label>
+                        <label class="field-label">
+                            "Min Duration (sec)"
+                            <input
+                                type="number"
+                                min="1"
+                                placeholder="e.g. 3"
+                                class="input py-1 text-xs font-mono"
+                                prop:value=min_s
+                                on:input=move |ev| {
+                                    let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                    update_selected.run(Box::new(move |v| v.min_secs = opt));
+                                }
+                            />
+                        </label>
+                        <label class="field-label">
+                            "Max Duration (sec)"
+                            <input
+                                type="number"
+                                min="1"
+                                placeholder="e.g. 15"
+                                class="input py-1 text-xs font-mono"
+                                prop:value=max_s
+                                on:input=move |ev| {
+                                    let opt = event_target_value(&ev).trim().parse::<u16>().ok();
+                                    update_selected.run(Box::new(move |v| v.max_secs = opt));
+                                }
+                            />
+                        </label>
+                    </div>
+                }
+            })}
+
+            // Auto GPS / Geofence Rule Editor (B7)
+            {(verify.reviewer == ReviewerMode::AutoGps || verify.gps_rule.is_some()).then(|| {
+                let rule = verify.gps_rule.clone().unwrap_or(GpsRuleSpec::Relative {
+                    kind: "near_box".to_string(),
+                    radius_m: 100.0,
+                });
+                let is_point = matches!(rule, GpsRuleSpec::Point { .. });
+                view! {
+                    <div class="card-subtle p-3 space-y-2.5">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="field-label">"GPS Geofence Rule ([verify.gps_rule])"</p>
+                            <div class="flex items-center gap-1.5">
+                                <button
+                                    type="button"
+                                    class=if is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                    on:click=move |_| {
+                                        update_selected.run(Box::new(|v| {
+                                            v.gps_rule = Some(GpsRuleSpec::Point {
+                                                lat: -33.8688,
+                                                lon: 151.2093,
+                                                radius_m: 50.0,
+                                            });
+                                        }));
+                                    }
+                                >
+                                    "Fixed Point"
+                                </button>
+                                <button
+                                    type="button"
+                                    class=if !is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                    on:click=move |_| {
+                                        update_selected.run(Box::new(|v| {
+                                            v.gps_rule = Some(GpsRuleSpec::Relative {
+                                                kind: "near_box".to_string(),
+                                                radius_m: 100.0,
+                                            });
+                                        }));
+                                    }
+                                >
+                                    "Relative to Box"
+                                </button>
+                            </div>
+                        </div>
+                        {match rule {
+                            GpsRuleSpec::Point { lat, lon, radius_m } => view! {
+                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                                    <label class="field-label">
+                                        "Latitude"
+                                        <input
+                                            type="number"
+                                            step="0.0001"
+                                            class="input py-1 text-xs font-mono"
+                                            prop:value=lat.to_string()
+                                            on:input=move |ev| {
+                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                    update_selected.run(Box::new(move |v| {
+                                                        if let Some(GpsRuleSpec::Point { lat, .. }) = v.gps_rule.as_mut() {
+                                                            *lat = val;
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        />
+                                    </label>
+                                    <label class="field-label">
+                                        "Longitude"
+                                        <input
+                                            type="number"
+                                            step="0.0001"
+                                            class="input py-1 text-xs font-mono"
+                                            prop:value=lon.to_string()
+                                            on:input=move |ev| {
+                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                    update_selected.run(Box::new(move |v| {
+                                                        if let Some(GpsRuleSpec::Point { lon, .. }) = v.gps_rule.as_mut() {
+                                                            *lon = val;
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        />
+                                    </label>
+                                    <label class="field-label">
+                                        "Radius (m)"
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            step="5"
+                                            class="input py-1 text-xs font-mono"
+                                            prop:value=radius_m.to_string()
+                                            on:input=move |ev| {
+                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                    update_selected.run(Box::new(move |v| {
+                                                        if let Some(GpsRuleSpec::Point { radius_m, .. }) = v.gps_rule.as_mut() {
+                                                            *radius_m = val;
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        />
+                                    </label>
+                                </div>
+                            }
+                            .into_any(),
+                            GpsRuleSpec::Relative { kind, radius_m } => view! {
+                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <label class="field-label">
+                                        "Relative Rule Kind"
+                                        <input
+                                            type="text"
+                                            placeholder="near_box"
+                                            class="input py-1 text-xs font-mono"
+                                            prop:value=kind
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev);
+                                                update_selected.run(Box::new(move |v| {
+                                                    if let Some(GpsRuleSpec::Relative { kind, .. }) = v.gps_rule.as_mut() {
+                                                        *kind = val;
+                                                    }
+                                                }));
+                                            }
+                                        />
+                                    </label>
+                                    <label class="field-label">
+                                        "Radius (m)"
+                                        <input
+                                            type="number"
+                                            min="1"
+                                            step="5"
+                                            class="input py-1 text-xs font-mono"
+                                            prop:value=radius_m.to_string()
+                                            on:input=move |ev| {
+                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                    update_selected.run(Box::new(move |v| {
+                                                        if let Some(GpsRuleSpec::Relative { radius_m, .. }) = v.gps_rule.as_mut() {
+                                                            *radius_m = val;
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        />
+                                    </label>
+                                </div>
+                            }
+                            .into_any(),
+                        }}
+                    </div>
+                }
+            })}
+
             <label class="field-label">
                 "AI Rubric / Context Preamble"
                 <textarea
@@ -1229,9 +1703,12 @@ fn SingleVerifyEditor(
                         class="btn-ghost py-1 text-xs"
                         on:click=move |_| {
                             update_selected.run(Box::new(|v| {
-                                let n = v.checks.len() + 1;
+                                let new_id = next_unique_id(
+                                    "check",
+                                    v.checks.iter().map(|c| c.id.as_str()),
+                                );
                                 v.checks.push(VerifyCheckSpec {
-                                    id: format!("check-{n}"),
+                                    id: new_id,
                                     question: "Is the requirement clearly visible in the photo?".to_string(),
                                     required: true,
                                     approve_threshold: None,
@@ -1327,10 +1804,14 @@ fn SingleVerifyEditor(
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
                                             if let Some(ch) = v.choice.as_mut() {
-                                                let n = ch.options.len() + 1;
+                                                let new_id = next_unique_id(
+                                                    "opt",
+                                                    ch.options.iter().map(|o| o.id.as_str()),
+                                                );
+                                                let num = ch.options.len() + 1;
                                                 ch.options.push(VerifyChoiceOption {
-                                                    id: format!("opt-{n}"),
-                                                    label: format!("Option {n}"),
+                                                    id: new_id,
+                                                    label: format!("Option {num}"),
                                                     criteria: "Describe when to select this branch.".to_string(),
                                                     reject: false,
                                                     on_choose: Vec::new(),
@@ -1492,6 +1973,80 @@ fn SingleVerifyEditor(
                                                     }));
                                                 }
                                             />
+                                            {(!opt.reject).then(|| {
+                                                let cur_cash: i64 = opt.on_choose.iter().find_map(|a| match a {
+                                                    CardActionSpec::AddCash { delta, .. } => Some(*delta),
+                                                    _ => None,
+                                                }).unwrap_or(0);
+                                                let cur_time: i64 = opt.on_choose.iter().find_map(|a| match a {
+                                                    CardActionSpec::AddTimeSecs { delta, .. } => Some(*delta),
+                                                    _ => None,
+                                                }).unwrap_or(0);
+                                                view! {
+                                                    <div class="grid grid-cols-2 gap-2 pt-1">
+                                                        <label class="field-label">
+                                                            "Branch Cash ($)"
+                                                            <input
+                                                                type="number"
+                                                                class="input py-1 text-xs font-mono"
+                                                                prop:value=cur_cash.to_string()
+                                                                on:input=move |ev| {
+                                                                    let raw = event_target_value(&ev);
+                                                                    let parsed = if raw.trim().is_empty() {
+                                                                        Some(0)
+                                                                    } else {
+                                                                        raw.trim().parse::<i64>().ok()
+                                                                    };
+                                                                    if let Some(val) = parsed {
+                                                                        update_selected.run(Box::new(move |v| {
+                                                                            if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
+                                                                                o.on_choose.retain(|a| !matches!(a, CardActionSpec::AddCash { .. }));
+                                                                                if val != 0 {
+                                                                                    o.on_choose.push(CardActionSpec::AddCash {
+                                                                                        target: None,
+                                                                                        delta: val,
+                                                                                        reason: Some(format!("{} reward", o.label)),
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                        }));
+                                                                    }
+                                                                }
+                                                            />
+                                                        </label>
+                                                        <label class="field-label">
+                                                            "Branch Time (sec)"
+                                                            <input
+                                                                type="number"
+                                                                class="input py-1 text-xs font-mono"
+                                                                prop:value=cur_time.to_string()
+                                                                on:input=move |ev| {
+                                                                    let raw = event_target_value(&ev);
+                                                                    let parsed = if raw.trim().is_empty() {
+                                                                        Some(0)
+                                                                    } else {
+                                                                        raw.trim().parse::<i64>().ok()
+                                                                    };
+                                                                    if let Some(val) = parsed {
+                                                                        update_selected.run(Box::new(move |v| {
+                                                                            if let Some(o) = v.choice.as_mut().and_then(|c| c.options.get_mut(oi)) {
+                                                                                o.on_choose.retain(|a| !matches!(a, CardActionSpec::AddTimeSecs { .. }));
+                                                                                if val != 0 {
+                                                                                    o.on_choose.push(CardActionSpec::AddTimeSecs {
+                                                                                        target: None,
+                                                                                        delta: val,
+                                                                                        reason: Some(format!("{} reward", o.label)),
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                        }));
+                                                                    }
+                                                                }
+                                                            />
+                                                        </label>
+                                                    </div>
+                                                }
+                                            })}
                                         </div>
                                     }
                                 })

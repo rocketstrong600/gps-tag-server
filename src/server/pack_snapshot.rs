@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::{
     extract::{Path as AxumPath, State},
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
 };
 use sqlx::{Sqlite, SqlitePool, Transaction};
@@ -222,10 +222,14 @@ pub async fn snapshot_game_packs_tx(
 
     let mut merge_map: BTreeMap<String, String> = BTreeMap::new();
     for (key, applies_to, max_active, cooldown_secs, merge_into) in overrides {
+        // Ignore dormant overrides whose source channel isn't present in any currently enabled pack (B8).
+        if !merged_channels.contains_key(&key) {
+            continue;
+        }
         if let Some(target) = merge_into {
             if !merged_channels.contains_key(&target) {
                 return Err(format!(
-                    "Channel '{key}' cannot merge into unknown channel '{target}'"
+                    "Channel '{key}' cannot merge into unknown channel '{target}' (re-enable its pack or reset the override)"
                 ));
             }
             merge_map.insert(key, target);
@@ -490,6 +494,7 @@ pub async fn load_game_pack_snapshot(
 /// card artwork and fonts directly from `game_pack_assets` (immune to disk pack edits/deletions).
 pub async fn snapshot_asset_handler(
     State(state): State<AppState>,
+    req_headers: HeaderMap,
     AxumPath((game_id, pack_id, rel_path)): AxumPath<(i64, String, String)>,
 ) -> Response {
     let Ok(clean_rel) = packs::sanitize_asset_rel_path(&rel_path, false) else {
@@ -513,17 +518,35 @@ pub async fn snapshot_asset_handler(
         return (StatusCode::NOT_FOUND, "Snapshotted pack asset not found").into_response();
     };
 
+    let etag_val = format!("\"{sha256}\"");
+    if req_headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|inm| inm.trim() == etag_val)
+    {
+        let mut resp = StatusCode::NOT_MODIFIED.into_response();
+        let headers = resp.headers_mut();
+        if let Ok(etag) = HeaderValue::from_str(&etag_val) {
+            headers.insert(header::ETAG, etag);
+        }
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, no-cache"),
+        );
+        return resp;
+    }
+
     let mut resp = (StatusCode::OK, data).into_response();
     let headers = resp.headers_mut();
     if let Ok(ct) = HeaderValue::from_str(&content_type) {
         headers.insert(header::CONTENT_TYPE, ct);
     }
-    if let Ok(etag) = HeaderValue::from_str(&format!("\"{sha256}\"")) {
+    if let Ok(etag) = HeaderValue::from_str(&etag_val) {
         headers.insert(header::ETAG, etag);
     }
     headers.insert(
         header::CACHE_CONTROL,
-        HeaderValue::from_static("public, max-age=86400, immutable"),
+        HeaderValue::from_static("public, no-cache"),
     );
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,

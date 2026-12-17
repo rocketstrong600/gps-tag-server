@@ -38,7 +38,7 @@ kind = "challenge"
 category = "Treasure Hunt"
 template = "challenge_default"
 title = "City Triangle"
-body = "Photograph your team at a public clock, a library entrance, and a pedestrian footbridge in any order."
+body = "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order."
 badge = "$120"
 rarity = 55
 can_backfire = true
@@ -55,7 +55,7 @@ reward_time_secs = 0
 
 [[cards.checkpoints]]
 id = "public-clock"
-label = "Public Clock"
+label = "Public Clock (Photo)"
 
 [cards.checkpoints.verify]
 capture = "photo"
@@ -68,8 +68,22 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints]]
+id = "library-entrance"
+label = "Library Entrance (Photo)"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if a teammate is visible outside a public library entrance with signage readable."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints]]
 id = "footbridge"
-label = "Cross a Footbridge"
+label = "Cross a Footbridge (Video)"
 
 [cards.checkpoints.verify]
 capture = "video"
@@ -281,3 +295,64 @@ type = "box_projection"
 duration_secs = 600
 bearing_deg = "{{bearing_deg}}"
 distance_m = "{{distance_m}}"
+
+[[cards]]
+id = "good-boy"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_default"
+title = "Good Boy"
+body = "Find a cute dog and take photo"
+badge = "$50"
+rarity = 25
+can_backfire = false
+copies = 8
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+ai_rubric = "Approve if the live photo clearly completes the challenge."
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a dog"
+required = true
+
+[cards.targeting]
+target = "hunted"
+duration_secs = 300
+
+[[cards.effects]]
+type = "box_fragile"
+warmup_secs = 15
+duration_secs = 300
+max_accel_mg = 1200
+max_gyro_dps = 0
+
+[[cards.on_violation]]
+type = "add_time_secs"
+target = "hunted"
+delta = -120
+reason = "Fragile Box shock violation"
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+rarity_min = 20
+rarity_max = 80
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+rarity_min = 20
+rarity_max = 80

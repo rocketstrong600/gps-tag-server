@@ -169,66 +169,80 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         photo_str,
                                                     )}
                                                 </p>
-                                                <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-                                                    <span class="meta-text">"Spectator code:"</span>
-                                                    <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-cyan-300 border border-slate-700/80">
-                                                        {spectator_code}
-                                                    </code>
-                                                    <A
-                                                        href=spectate_href
-                                                        attr:class="text-cyan-400 hover:text-cyan-300 underline"
-                                                    >
-                                                        "Open Spectator View ↗"
-                                                    </A>
-                                                    <button
-                                                        type="button"
-                                                        disabled=rotate_spectator.pending()
-                                                        class="btn-ghost py-0.5 text-xs"
-                                                        on:click=move |_| {
-                                                            rotate_spectator.dispatch(AdminRotateSpectatorCode {
-                                                                game_id: id,
-                                                            });
-                                                        }
-                                                    >
-                                                        {move || {
-                                                            if rotate_spectator.pending().get() {
-                                                                "Rotating..."
-                                                            } else {
-                                                                "Rotate Code"
-                                                            }
-                                                        }}
-                                                    </button>
-                                                </div>
-                                                <div class="flex flex-wrap items-center gap-2 text-xs">
-                                                    <span class="meta-text">"NFC claim code:"</span>
-                                                    <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-amber-300 border border-slate-700/80">
-                                                        {claim_code}
-                                                    </code>
-                                                    <A
-                                                        href=claim_href
-                                                        attr:class="text-amber-300 hover:text-amber-200 underline"
-                                                    >
-                                                        "Test Claim Link ↗"
-                                                    </A>
-                                                    <button
-                                                        type="button"
-                                                        disabled=rotate_claim.pending()
-                                                        class="btn-ghost py-0.5 text-xs"
-                                                        on:click=move |_| {
-                                                            rotate_claim.dispatch(AdminRotateClaimCode {
-                                                                game_id: id,
-                                                            });
-                                                        }
-                                                    >
-                                                        {move || {
-                                                            if rotate_claim.pending().get() {
-                                                                "Syncing..."
-                                                            } else {
-                                                                "Rotate & Sync NFC"
-                                                            }
-                                                        }}
-                                                    </button>
-                                                </div>
+                                                {
+                                                    let show_codes = RwSignal::new(false);
+                                                    view! {
+                                                        <div class="pt-1 space-y-2 text-xs">
+                                                            <div class="flex flex-wrap items-center gap-2">
+                                                                <span class="meta-text">"Spectator code:"</span>
+                                                                <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-cyan-300 border border-slate-700/80">
+                                                                    {move || if show_codes.get() { spectator_code.clone() } else { "••••••".to_string() }}
+                                                                </code>
+                                                                <button
+                                                                    type="button"
+                                                                    class="btn-ghost py-0.5 text-xs"
+                                                                    on:click=move |_| show_codes.update(|v| *v = !*v)
+                                                                >
+                                                                    {move || if show_codes.get() { "Hide Codes" } else { "Reveal Codes" }}
+                                                                </button>
+                                                                <A
+                                                                    href=spectate_href
+                                                                    attr:class="text-cyan-400 hover:text-cyan-300 underline"
+                                                                >
+                                                                    "Open Spectator View ↗"
+                                                                </A>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled=rotate_spectator.pending()
+                                                                    class="btn-ghost py-0.5 text-xs"
+                                                                    on:click=move |_| {
+                                                                        rotate_spectator.dispatch(AdminRotateSpectatorCode {
+                                                                            game_id: id,
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    {move || {
+                                                                        if rotate_spectator.pending().get() {
+                                                                            "Rotating..."
+                                                                        } else {
+                                                                            "Rotate Code"
+                                                                        }
+                                                                    }}
+                                                                </button>
+                                                            </div>
+                                                            <div class="flex flex-wrap items-center gap-2">
+                                                                <span class="meta-text">"NFC claim code:"</span>
+                                                                <code class="rounded bg-slate-900 px-2 py-0.5 font-mono font-semibold tracking-wider text-amber-300 border border-slate-700/80">
+                                                                    {move || if show_codes.get() { claim_code.clone() } else { "••••••••".to_string() }}
+                                                                </code>
+                                                                <A
+                                                                    href=claim_href
+                                                                    attr:class="text-amber-300 hover:text-amber-200 underline"
+                                                                >
+                                                                    "Test Claim Link ↗"
+                                                                </A>
+                                                                <button
+                                                                    type="button"
+                                                                    disabled=rotate_claim.pending()
+                                                                    class="btn-ghost py-0.5 text-xs"
+                                                                    on:click=move |_| {
+                                                                        rotate_claim.dispatch(AdminRotateClaimCode {
+                                                                            game_id: id,
+                                                                        });
+                                                                    }
+                                                                >
+                                                                    {move || {
+                                                                        if rotate_claim.pending().get() {
+                                                                            "Syncing..."
+                                                                        } else {
+                                                                            "Rotate & Sync NFC"
+                                                                        }
+                                                                    }}
+                                                                </button>
+                                                            </div>
+                                                        </div>
+                                                    }
+                                                }
                                             </div>
 
                                             {move || match start_game.value().get() {

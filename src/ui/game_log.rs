@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use crate::{
     api::effects::{get_game_log, AdminCreateTimedEffect, AdminEndTimedEffect},
-    models::{GameLogCategory, GameStatus, TimedEffectKind, TimedEffectStatus},
+    models::{GameLogCategory, GameStatus, TimedEffectKind, TimedEffectStatus, ViewerMode},
     ui::{events::use_live_events, scoreboard::format_duration},
 };
 
@@ -91,10 +91,19 @@ pub fn GameLogUI(
     #[cfg(feature = "hydrate")]
     start_clock_interval(now_secs, skew_secs);
 
+    let viewer_mode = if is_admin {
+        ViewerMode::Admin
+    } else if spectator_code.is_some() {
+        ViewerMode::Spectator
+    } else {
+        ViewerMode::Player
+    };
+
     let snapshot = Resource::new(
         move || {
             (
                 game_id,
+                viewer_mode,
                 spectator_code.clone(),
                 live.effects_tick.get(),
                 live.scores_tick.get(),
@@ -102,7 +111,7 @@ pub fn GameLogUI(
                 end_effect.version().get(),
             )
         },
-        |(gid, scode, ..)| get_game_log(gid, scode, Some(80)),
+        |(gid, vmode, scode, ..)| get_game_log(gid, vmode, scode, Some(80)),
     );
 
     Effect::new(move |_| {

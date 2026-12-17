@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use leptos::prelude::*;
 
 use crate::{
-    api::packs::AdminSavePackManifest,
-    card_packs::{
+    api::StudioSavePackManifest,
+    card_view::{CardView, PackFontsStyle},
+    schema::{
         CardDef, CardKind, CardTemplateDef, CheckpointMode, LoadedPack, TextAlign,
         TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
     },
-    ui::card_view::{CardView, PackFontsStyle},
 };
 
 fn is_image_asset(path: &str) -> bool {
@@ -78,6 +78,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
 pub fn PackTemplateEditor(
     pack: LoadedPack,
     on_saved: Callback<LoadedPack>,
+    dirty: RwSignal<bool>,
 ) -> impl IntoView {
     let pack_id = pack.manifest.pack.id.clone();
     let image_assets: Vec<String> = pack
@@ -95,23 +96,44 @@ pub fn PackTemplateEditor(
         .get(&first_tpl)
         .and_then(|t| t.regions.keys().next().cloned());
 
+    let initial_manifest = StoredValue::new(pack.manifest.clone());
+    let pack_rev = RwSignal::new(pack.revision.clone());
     let manifest_sig = RwSignal::new(pack.manifest.clone());
     let selected_tpl = RwSignal::new(first_tpl);
     let selected_region = RwSignal::new(first_region);
     let show_back = RwSignal::new(false);
     let show_guides = RwSignal::new(true);
+    let ignore_card_overrides = RwSignal::new(true);
 
     let new_tpl_key = RwSignal::new(String::new());
     let new_reg_key = RwSignal::new(String::new());
-    let saved_banner = RwSignal::new(Option::<String>::None);
+    let key_err = RwSignal::new(Option::<String>::None);
+    let saved_banner = RwSignal::new(Option::<(bool, String)>::None);
 
-    let save_manifest = ServerAction::<AdminSavePackManifest>::new();
+    let save_manifest = ServerAction::<StudioSavePackManifest>::new();
     let save_pending = save_manifest.pending();
 
     Effect::new(move |_| {
+        dirty.set(manifest_sig.get() != initial_manifest.get_value());
+    });
+
+    Effect::new(move |_| {
         if let Some(Ok(updated)) = save_manifest.value().get() {
+            initial_manifest.set_value(updated.manifest.clone());
+            pack_rev.set(updated.revision.clone());
             manifest_sig.set(updated.manifest.clone());
-            saved_banner.set(Some("Saved templates to pack.toml.".to_string()));
+            dirty.set(false);
+            let err_n = updated.validation.errors.len();
+            if err_n == 0 {
+                saved_banner.set(Some((true, "Saved templates to pack.toml.".to_string())));
+            } else {
+                saved_banner.set(Some((
+                    false,
+                    format!(
+                        "Saved templates with {err_n} validation error(s) — check banner above."
+                    ),
+                )));
+            }
             on_saved.run(updated);
         }
     });
@@ -126,7 +148,11 @@ pub fn PackTemplateEditor(
                 Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
                 _ => ().into_any(),
             }}
-            {move || saved_banner.get().map(|msg| view! { <div class="alert-success">{msg}</div> })}
+            {move || key_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
+            {move || saved_banner.get().map(|(ok, msg)| {
+                let cls = if ok { "alert-success" } else { "alert-warning" };
+                view! { <div class=cls>{msg}</div> }
+            })}
 
             // Top bar: template selector + create + save
             <section class="card space-y-4">
@@ -178,12 +204,19 @@ pub fn PackTemplateEditor(
                                 type="button"
                                 class="btn-secondary py-2 text-xs"
                                 on:click=move |_| {
+                                    key_err.set(None);
                                     let key = new_tpl_key
                                         .get_untracked()
                                         .trim()
                                         .to_ascii_lowercase()
                                         .replace(' ', "_");
                                     if key.is_empty() {
+                                        return;
+                                    }
+                                    if manifest_sig.get_untracked().templates.contains_key(&key) {
+                                        key_err.set(Some(format!(
+                                            "Template '{key}' already exists — choose a new key."
+                                        )));
                                         return;
                                     }
                                     let default_img = img_assets_new
@@ -250,8 +283,9 @@ pub fn PackTemplateEditor(
                             class="btn-primary w-auto"
                             on:click=move |_| {
                                 saved_banner.set(None);
-                                save_manifest.dispatch(AdminSavePackManifest {
+                                save_manifest.dispatch(StudioSavePackManifest {
                                     manifest: manifest_sig.get_untracked(),
+                                    expected_rev: Some(pack_rev.get_untracked()),
                                 });
                             }
                         >
@@ -796,6 +830,13 @@ pub fn PackTemplateEditor(
                             <button
                                 type="button"
                                 class="btn-ghost py-1 text-xs"
+                                on:click=move |_| ignore_card_overrides.update(|v| *v = !*v)
+                            >
+                                {move || if ignore_card_overrides.get() { "Template Art Only" } else { "Card Overrides" }}
+                            </button>
+                            <button
+                                type="button"
+                                class="btn-ghost py-1 text-xs"
                                 on:click=move |_| show_guides.update(|g| *g = !*g)
                             >
                                 {move || if show_guides.get() { "Guides: ON" } else { "Guides: OFF" }}
@@ -809,13 +850,24 @@ pub fn PackTemplateEditor(
                         let Some(tpl) = m.templates.get(&tk).cloned() else {
                             return view! { <p class="empty-state">"Select a template to preview."</p> }.into_any();
                         };
-                        let sample = pack_cards.with_value(|cards| {
+                        let mut sample = pack_cards.with_value(|cards| {
                             cards
                                 .iter()
                                 .find(|c| c.template == tk)
                                 .cloned()
                                 .unwrap_or_else(|| fallback_sample_card(&tk))
                         });
+                        if ignore_card_overrides.get() {
+                            sample.front_image = None;
+                            sample.back_image = None;
+                        }
+                        let mut sample_vars = BTreeMap::new();
+                        sample_vars.insert("current_time".to_string(), "14:35".to_string());
+                        for (vk, vspec) in &sample.vars {
+                            if let Some(first) = vspec.pick.as_ref().and_then(|v| v.first()) {
+                                sample_vars.insert(vk.clone(), first.clone());
+                            }
+                        }
                         let channels = m.effective_channels();
                         let ch = sample.channel.as_ref().and_then(|ck| channels.get(ck)).cloned();
                         let guides = show_guides.get();
@@ -829,6 +881,7 @@ pub fn PackTemplateEditor(
                                     template=tpl
                                     fonts=m.fonts
                                     channel=ch
+                                    resolved_vars=sample_vars
                                     show_back=Some(show_back.into())
                                     show_region_guides=guides
                                     selected_region=Some(selected_region.into())
