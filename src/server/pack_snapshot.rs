@@ -165,6 +165,7 @@ pub async fn build_setup_channels(
             applies_to,
             max_active,
             cooldown_secs,
+            clears_on_handoff: def.clears_on_handoff,
             merge_into,
             source_packs,
             is_overridden,
@@ -251,8 +252,9 @@ pub async fn snapshot_game_packs_tx(
         }
         sqlx::query(
             "INSERT INTO game_curse_channels
-                 (game_id, channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 (game_id, channel_key, name, description, icon, color, applies_to, max_active,
+                  cooldown_secs, clears_on_handoff)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(game_id)
         .bind(key)
@@ -263,6 +265,7 @@ pub async fn snapshot_game_packs_tx(
         .bind(scope_to_db(ch.applies_to))
         .bind(ch.max_active as i64)
         .bind(ch.cooldown_secs as i64)
+        .bind(ch.clears_on_handoff)
         .execute(&mut **tx)
         .await
         .map_err(|e| format!("Failed to snapshot curse channel '{key}': {e}"))?;
@@ -325,9 +328,7 @@ pub async fn snapshot_game_packs_tx(
             .bind(kind_to_db(card.kind))
             .bind(&card.category)
             .bind(&card.channel)
-            // Only curses have a rarity now. The column stays NOT NULL until the M3.5
-            // step-3 migration makes it nullable; nothing reads it back meanwhile.
-            .bind(i64::from(card.rarity.unwrap_or(1)))
+            .bind(card.rarity.map(i64::from))
             .bind(card.can_backfire)
             .bind(card.copies as i64)
             .bind(&card.template)
@@ -371,9 +372,11 @@ pub async fn load_game_pack_snapshot(
     pool: &SqlitePool,
     game_id: i64,
 ) -> Result<GamePackSnapshot, String> {
-    let channel_rows: Vec<(String, String, String, Option<String>, String, String, i64, i64)> =
+    #[allow(clippy::type_complexity)]
+    let channel_rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, bool)> =
         sqlx::query_as(
-            "SELECT channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs
+            "SELECT channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs,
+                    clears_on_handoff
              FROM game_curse_channels
              WHERE game_id = ?
              ORDER BY channel_key ASC",
@@ -385,7 +388,8 @@ pub async fn load_game_pack_snapshot(
 
     let mut channels = Vec::with_capacity(channel_rows.len());
     let mut channel_map: BTreeMap<String, CurseChannelDef> = BTreeMap::new();
-    for (key, name, description, icon, color, applies_to, max_active, cooldown_secs) in channel_rows
+    for (key, name, description, icon, color, applies_to, max_active, cooldown_secs, clears) in
+        channel_rows
     {
         let scope = scope_from_db(&applies_to);
         let max_a = max_active.clamp(0, u8::MAX as i64) as u8;
@@ -400,9 +404,7 @@ pub async fn load_game_pack_snapshot(
                 applies_to: scope,
                 max_active: max_a,
                 cooldown_secs: cd,
-                // Not snapshotted yet: the column arrives with the M3.5 step-3 migration,
-                // and nothing reads this until handoff clearing is built.
-                clears_on_handoff: false,
+                clears_on_handoff: clears,
             },
         );
         channels.push(GameChannelConfig {
@@ -414,6 +416,7 @@ pub async fn load_game_pack_snapshot(
             applies_to: scope,
             max_active: max_a,
             cooldown_secs: cd,
+            clears_on_handoff: clears,
             merge_into: None,
             source_packs: Vec::new(),
             is_overridden: false,
@@ -629,6 +632,23 @@ mod tests {
             .unwrap();
         assert_eq!(box_ch.applies_to, ChannelScope::None);
         assert_eq!(box_ch.cooldown_secs, 45);
+        assert!(box_ch.clears_on_handoff, "the GM override keeps the pack's handoff rule");
+        assert!(snap
+            .channels
+            .iter()
+            .filter(|c| c.channel_key != "box_movement")
+            .all(|c| !c.clears_on_handoff));
+
+        // Only curses keep a rarity column value.
+        let rarities: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT kind, rarity FROM game_cards WHERE game_id = 1 ORDER BY kind",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(rarities
+            .iter()
+            .all(|(kind, r)| (kind == "curse") == r.is_some()));
 
         let asset_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM game_pack_assets WHERE game_id = 1 AND pack_id = 'starter-pack'",

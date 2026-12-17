@@ -831,9 +831,9 @@ For truly bespoke mechanics that cannot be expressed cleanly in TOML:
 To keep active and completed games immune to disk pack edits:
 1. On `/admin` (Create Game / Setup), the Gamemaster toggles which packs from `packs_dir` are enabled for the game (`game_enabled_packs`) and tunes Curse Shop curve settings if desired.
 2. When `admin_start_game` transitions `Setup → Running`, the server loads the enabled packs, validates them, and snapshots:
-   - `game_curse_channels (id, game_id, channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs)`
+   - `game_curse_channels (id, game_id, channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs, clears_on_handoff)`
    - `game_card_templates (id, game_id, pack_id, template_key, layout_json)`
-   - `game_cards (id, game_id, pack_id, card_key, kind, category, channel_key, rarity, can_backfire, template_key, definition_json)`
+   - `game_cards (id, game_id, pack_id, card_key, kind, category, channel_key, rarity, can_backfire, copies, template_key, definition_json)`: `rarity` is set for curses only
    - Pack asset files referenced by the snapshot remain addressable by content hash (or pack copy) so post-game history always renders the exact card artwork players saw.
 
 ---

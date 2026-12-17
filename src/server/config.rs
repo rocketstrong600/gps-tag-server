@@ -28,6 +28,9 @@ pub struct ServerConfig {
     pub secure_cookies: bool,
     /// Development-only fallback: print 6-digit confirmation codes to stderr (forced `false` when `dev_mode = false`).
     pub dev_log_conf_codes: bool,
+    /// IANA time zone for new games' clocks (e.g. `"Australia/Brisbane"`). Each game stores
+    /// its own copy, which the Gamemaster can change during setup.
+    pub time_zone: String,
 }
 impl Default for ServerConfig {
     fn default() -> Self {
@@ -46,6 +49,7 @@ impl Default for ServerConfig {
             packs_dir: "packs".to_string(),
             secure_cookies: false,
             dev_log_conf_codes: true,
+            time_zone: "UTC".to_string(),
         }
     }
 }
@@ -114,6 +118,14 @@ impl ServerConfig {
     }
 }
 
+/// Check that `name` is an IANA time zone in the built-in tz database.
+pub fn check_time_zone(name: &str) -> Result<(), String> {
+    jiff::tz::db()
+        .get(name)
+        .map(|_| ())
+        .map_err(|_| format!("Unknown time zone '{name}' (use an IANA name such as Australia/Brisbane)"))
+}
+
 pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
     let path = path.as_ref();
     match fs::read_to_string(path) {
@@ -136,6 +148,14 @@ pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn time_zones_must_be_iana_names() {
+        assert!(check_time_zone("Australia/Brisbane").is_ok());
+        assert!(check_time_zone(&ServerConfig::default().time_zone).is_ok());
+        assert!(check_time_zone("Cairns").is_err());
+        assert!(check_time_zone("").is_err());
+    }
 
     #[test]
     fn dev_mode_allows_defaults_and_prod_enforces_hardening() {

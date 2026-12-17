@@ -40,6 +40,12 @@ pub struct GameSession {
     pub tag_immunity_secs: i64,
     pub photo_tag_freeze_secs: Option<i64>,
     pub starting_cash: i64,
+    pub challenge_hand_limit: i64,
+    pub curse_hand_limit: i64,
+    /// `None` = no power-up limit.
+    pub powerup_hand_limit: Option<i64>,
+    /// IANA zone for the game clock; `None` = `Config.toml` `time_zone`.
+    pub time_zone: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,7 +122,7 @@ pub enum AdminGameState {
     Unauthorized,
     NotFound,
     Authorized {
-        game: GameSession,
+        game: Box<GameSession>,
         spectator_code: String,
         claim_code: String,
     },
@@ -477,6 +483,8 @@ pub struct GameChannelConfig {
     pub applies_to: ChannelScope,
     pub max_active: u8,
     pub cooldown_secs: u32,
+    /// End this channel's curses and reset its cooldown when The Box changes hands.
+    pub clears_on_handoff: bool,
     pub merge_into: Option<String>,
     pub source_packs: Vec<String>,
     pub is_overridden: bool,

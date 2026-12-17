@@ -34,6 +34,10 @@ async fn main() {
         }
         std::process::exit(1);
     }
+    if let Err(err) = config::check_time_zone(&server_config.time_zone) {
+        eprintln!("Invalid time_zone in Config.toml: {err}");
+        std::process::exit(1);
+    }
     if server_config.dev_mode {
         eprintln!("WARNING: Running in dev_mode = true (relaxed TLS/HTTPS/credentials) — set dev_mode = false for production");
     }
