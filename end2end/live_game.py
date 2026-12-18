@@ -185,7 +185,7 @@ def exercise(url, password, database):
     hunter_page = hunter.get("/")
     assert "holds The Box" in hunter_page and "NFC tag" in hunter_page
     assert "Open to claims" in hunter_page and "Your time" in hunter_page
-    assert "Coming in M" not in hunter_page and 'role="tablist"' in hunter_page
+    assert "Coming in M" not in hunter_page and 'class="game-hud"' in hunter_page
     assert 'name="code"' not in hunter_page and "manual-claim-code" not in hunter_page
     assert "You hold The Box" in players[initial][0].get("/")
     snapshot = gm.call("admin_get_game_pack_snapshot", game_id=gid)
@@ -277,7 +277,7 @@ def exercise(url, password, database):
     assert "Live updates disconnected" not in spectator_page
     active_page = hunter.get("/")
     assert rule in active_page and consequence in active_page
-    assert label in active_page and "Active on Your Team" in active_page
+    assert label in active_page and 'class="hud-effect"' in active_page
     assert "keep moving" not in active_page
     unrelated = players[initial][0].get("/")
     assert all(text not in unrelated for text in (label, rule, consequence))
@@ -290,7 +290,7 @@ def exercise(url, password, database):
         control = f'name="{field}"'
         assert control in management and control not in active_page and control not in spectator_page
     gm.call("admin_pause_game", game_id=gid)
-    assert "Game Paused" in hunter.get("/")
+    assert "Nobody earns time while the game is paused" in hunter.get("/")
     paused = log(hunter)["active_effects"][0]
     assert paused["started_at"] is None and paused["remaining_secs"] > 0
     gm.call("admin_set_hunted", game_id=gid, team_id=caster)
@@ -324,7 +324,8 @@ def exercise(url, password, database):
     assert all(h["ended_at"] is not None for h in final["history"])
     assert not log(guest)["active_effects"] and label in str(log(guest))
     assert "GameCompleted" in hunter.call("get_session_state")
-    assert "Final Results" in guest.get("/")
+    results = guest.get("/")
+    assert "Completed" in results and "Final Results" not in results
     print("Spectator revocation, game switch, public results and final settlement passed")
 
     # A fresh game with a non-zero immunity rule exercises the same protection
@@ -356,7 +357,7 @@ def exercise(url, password, database):
     time.sleep(1.1)
     gm.call("admin_pause_game", game_id=gid)
     frozen = immunity()
-    assert 0 < frozen < 90 and "Tag immunity paused" in hunter.get("/")
+    assert 0 < frozen < 90 and "Immunity paused" in hunter.get("/")
     time.sleep(1.1)
     assert immunity() == frozen
     gm.call("admin_set_hunted", game_id=gid, team_id=other)

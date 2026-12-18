@@ -26,6 +26,17 @@ Follow the existing [SwipeTabs](../src/ui/swipe_tabs.rs) pattern of composing sm
 
 Reuse the [live game clock](../src/ui/live_game.rs), [effect timer and rules](../src/ui/game_log.rs) and existing tab navigation. Keep one selected instance ID and read its current state from the authorized resource so an open card reflects a teammate's progress. Avoid copying card state into the animation or adding a renderer flag for every new game mechanic.
 
+## Using the shared table
+
+The [table components](../crates/card-studio/src/card_table.rs) render the same hand, piles, shops and inspector in each host. The [wire model](../crates/card-studio/src/card_table/model.rs) separates the pack artwork from a team's changing state.
+
+1. Provide the game's `StoredValue<CardCatalog>` as Leptos context and render `CatalogFonts` once. Each face selects its pack's templates, fonts, channels and asset URL.
+2. Pass a reactive `TableState` to `HandTable`. Give each acquisition its own `instance_id`. Keep that ID through acceptance, approvals and pauses so the same card stays focused. A reshuffled card gets a new ID. Use `TableState::apply_update` for successive snapshots of the same team.
+3. Construct faces with `CardFace::new`, which strips GM notes from card and checkpoint verification. The host must withhold unrevealed instructions and proof details before creating the face. Use `CardStatus::for_card` to derive checkpoint availability from the approvals for that instance.
+4. Supply the clock, pause state, selection and error signals. Handle draw, purchase and checkpoint requests through `TableActions`. Supply role-specific buttons through `card_actions` and extra inspector controls through `inspector_extra`.
+
+The [lab adapter](../crates/card-lab/src/state.rs) uses local fixtures, a simulated clock and deterministic shop outcomes. The lab can read the whole sample pack. A live host must build authorized faces on the server and keep balances on the scoreboard.
+
 ## What the player sees
 
 | Moment | Motion | What stays visible |
@@ -43,7 +54,7 @@ M4 can exercise the incoming curse sequence with shop backfires. M6 can reuse it
 
 Run `npm run build` from the project root if shared styles changed, then run `cargo leptos watch` inside [`crates/card-lab`](../crates/card-lab/) and open [the card lab](http://localhost:3004). The standalone sandbox uses the [illustrated sample pack](../artwork/gps-tag-art/), the shared renderer and one horizontally scrolling fan, completely separate from `gps-tag-server`. It has its own local state. Refreshing resets it. There is no login or running game requirement.
 
-- The hand opens with **City Triangle** centered. Swipe the fan or use the arrows, even while the app is loading. Tap a card to inspect it. Tap the face of **City Triangle** to see its checkpoints. **Toggle claim lock** changes whether the claim unlock instruction and lock appear. The approved checkpoint IDs stay the same. **Flip** shows the back.
+- The hand opens with **City Triangle** centered. Swipe the fan or use the arrows. The fan pose is CSS, so swiping and tilting work before the app loads. The arrows, dots and keyboard arrive with the app. Browsers without `scroll-initial-target` open on the first card until then. Tap a card to inspect it. Tap the face of **City Triangle** to see its checkpoints. **Toggle claim lock** changes whether the claim unlock instruction and lock appear. The approved checkpoint IDs stay the same. **Flip** shows the back.
 - Draw twice. Inspect both copies of **Scavenger Find** and check their different items. The challenge count should reach 5/5. Choose **Grant reward** from the sliders menu to test overflow.
 - Buy a curse from the dark stack. Move the slider to see the likely rarity and backfire risk in words. The controls sit below the artwork in portrait and alongside it in landscape. Use the sliders menu to choose a fixed test outcome before buying. **Backfire** charges the chosen spend and reveals one active curse. A successful draw gives a playable curse.
 - Open the gold stack and swipe through the power-ups. Tap one to reveal a **Buy** button centered half off the bottom of the card; tap anywhere off it to cancel. The description and price remain visible on the card. Buy **Dowsing** twice and activate one copy to compare its countdown with the unused copy. **Echo** and **Farsighted** give sample answers.
@@ -51,7 +62,7 @@ Run `npm run build` from the project root if shared styles changed, then run `ca
 - **Public Gym** awards two minutes when completed and has no deadline. Choose **Timed challenge** in the sliders menu for **Quick Snap**, a separate cash challenge with a three-minute deadline that starts on acceptance. Its title, reward and time limit are visible from the deal. The task appears only after the team accepts that copy. Its duration is a lab setting until the pack supports acceptance deadlines. **Not It curse** in the sliders menu assigns a separate required challenge with the curse’s three-minute deadline. A missed deadline removes that example without a reward. The lab does not simulate penalties.
 - Try **Pause**, **Resume** and **+1 minute** from the sliders menu. Check that timers agree between the hand and inspection. Expiring a card closes its inspection and leaves other cards alone.
 - Open the sliders menu while inspecting a challenge to simulate a teammate update or an incoming curse. The incoming reveal waits until you close the current card. The default speed is slow. The system reduced-motion preference takes priority.
-- Keep the standalone [lab sandbox](../crates/card-lab/src/lab.rs) separate from the reusable [fan and inspection components](../crates/card-studio/src/card_motion.rs) and [browser animations](../crates/card-studio/src/card_motion.js). Run the [touch tests](../crates/card-lab/tests/card-lab.spec.ts) with `NODE_PATH=end2end/node_modules end2end/node_modules/.bin/playwright test -c crates/card-lab/tests/playwright.config.cjs` while the Card Lab is running.
+- Keep the standalone [lab sandbox](../crates/card-lab/src/lab.rs) separate from the reusable [fan and inspection components](../crates/card-studio/src/card_motion.rs) and [motion controller](../crates/card-studio/src/card_motion/browser.rs) and [motion styles](../style/card-motion.css). Run the [touch tests](../crates/card-lab/tests/card-lab.spec.ts) with `NODE_PATH=end2end/node_modules end2end/node_modules/.bin/playwright test -c crates/card-lab/tests/playwright.config.cjs` while the Card Lab is running.
 
 When integrating live cards into `gps-tag-server`, avoid competing horizontal gestures between the fan and the player tabs, and keep regression tests for the real screens.
 
@@ -61,7 +72,7 @@ Use the shared [CardView](../crates/card-studio/src/card_view.rs) and its contro
 
 - Put translation, scale and a small tilt on an outer wrapper. Let the inner card own the flip. Use a slight change in shadow opacity to suggest lift. Settle the card flat so text stays sharp.
 - Measure the deck and final slot in viewport coordinates before starting. Reserve the slot in the layout. Animate a temporary, non-interactive copy in a fixed layer outside the [swipe track](../src/ui/swipe_tabs.rs), where overflow and inactive panes can't clip it. Hide the duplicate from assistive technology.
-- Animate transforms and opacity. Avoid per-frame Leptos updates or layout reads. If the destination is off screen, use a visible tab indicator or skip the travel. On scroll, resize, rotation or tab change, cancel safely and show the final layout. Clean up the temporary copy on cancellation and unmount.
+- Let the browser run the motion. The fan pose is a scroll-driven CSS animation sampled from the pose formula, so it moves in step with the native scroll without script. Arrivals, the curse shuffle and inspection are CSS keyframes. Rust measures each path once, passes it in as custom properties and cleans up when the animation finishes. Never update the pose from scroll events. When a card leaves, its width becomes a margin that closes, and a growing leading spacer keeps the focused card still. View timelines ignore transforms, so move cards with layout or scrolling, never a slot transform. Animate transforms and opacity, and avoid per-frame Leptos updates or layout reads. Browsers without scroll-driven animations (Firefox before 159) show a flat fan that still scrolls and snaps. If the destination is off screen, use a visible tab indicator or skip the travel. On scroll, resize, rotation or tab change, cancel safely and show the final layout. Clean up the temporary copy on cancellation and unmount.
 - **Starting values to test** — try a 450 ms deal with the flip overlapping the flight, 70 ms between cards, a 220 ms inspection lift and a slightly slower 500 ms curse turn. Let the player control reading time. Keep skip and close responsive throughout.
 
 ## Live game behaviour

@@ -9,6 +9,7 @@ use crate::{
     models::ClaimPageState,
     ui::{
         events::{use_live_events, Feed},
+        hand::hand_link,
         live_game::server_clock,
         GameStatusBadge,
     },
@@ -126,12 +127,25 @@ pub fn ClaimPage() -> impl IntoView {
                                 <h1 class="section-title">"Your team already holds The Box"</h1>
                                 <p class="section-subtitle">
                                     <span class="font-semibold text-amber-300">{team_name}</span>
-                                    " is currently Hunted. Check Status for any active restrictions."
+                                    " is currently Hunted. Any curses on your team are on your game screen."
                                 </p>
                                 <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
                             </section>
                         }
                         .into_any(),
+                        Ok(ClaimPageState::ChallengeLocked { card }) => view! {
+                            <section class="card space-y-4">
+                                <h1 class="section-title">"Challenge required"</h1>
+                                <p class="section-subtitle">{if card.is_none() {
+                                    "Choose a mandatory challenge in your hand and finish it before claiming The Box."
+                                } else {
+                                    "Finish your team's mandatory challenge before claiming The Box."
+                                }}</p>
+                                <A href=hand_link(card) attr:class="btn-secondary text-center">
+                                    {if card.is_none() { "Choose a Challenge" } else { "Show the Challenge" }}
+                                </A>
+                            </section>
+                        }.into_any(),
                         Ok(ClaimPageState::ImmunityActive { remaining_secs, server_now }) => view! {
                             <ImmunityCountdownCard
                                 initial_secs=remaining_secs server_now=server_now
@@ -193,7 +207,7 @@ fn ImmunityCountdownCard(
     view! {
         <section class="card space-y-4">
             <div class="alert-warning space-y-1">
-                <p class="font-semibold">"Post-tag immunity active"</p>
+                <p class="font-semibold">"Tag immunity active"</p>
                 <p class="text-sm">
                     {move || {
                         let s = remaining.get();

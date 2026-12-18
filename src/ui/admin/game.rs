@@ -16,10 +16,8 @@ use crate::{
     models::{AdminGameState, GameStatus},
     ui::{
         admin::{
-            game_packs::AdminGamePacksPanel,
-            game_settings::{AdminGameSettingsPanel, GameSettings},
-            teams::AdminTeamAllocationUI,
-            AdminHeader, AdminLoginCard,
+            game_packs::AdminGamePacksPanel, game_settings::AdminGameSettingsPanel,
+            hands::AdminHandsPanel, teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
         events::{use_live_events, Feed},
         game_log::GameLogUI,
@@ -145,6 +143,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                 game,
                                 spectator_code,
                                 claim_code,
+                                ..
                             }) => {
                                 let id = game.id;
                                 let is_active = game.is_active;
@@ -506,16 +505,9 @@ fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> im
     // Separate, so saving settings doesn't rebuild the packs and teams panels.
     let settings = Memo::new(move |_| {
         state.with(|result| match result {
-            Some(Ok(AdminGameState::Authorized { game, .. })) => Some((
-                game.id,
-                game.status == GameStatus::Setup,
-                GameSettings {
-                    challenge_hand_limit: game.challenge_hand_limit,
-                    curse_hand_limit: game.curse_hand_limit,
-                    powerup_hand_limit: game.powerup_hand_limit,
-                    time_zone: game.time_zone.clone(),
-                },
-            )),
+            Some(Ok(AdminGameState::Authorized { game, settings, .. })) => {
+                Some((game.id, game.status == GameStatus::Setup, settings.clone()))
+            }
             _ => None,
         })
     });
@@ -527,6 +519,7 @@ fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> im
                     let game = LiveGame::new(id, Viewer::Admin);
                     view! {
                         <ScoreboardUI game=game my_team_id=None />
+                        <AdminHandsPanel game=game />
                         <GameLogUI game=game />
                     }
                 })}

@@ -1,0 +1,481 @@
+//! The Gamemaster's view of the teams' cards: one team's table at a time in the
+//! players' own components, with approvals, grants and removals as its
+//! actions, and the backfires the Gamemaster enforces until M6 runs them.
+use std::collections::BTreeMap;
+
+use card_studio::{
+    card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
+    rules::CardGrant,
+    schema::{CardDef, CardKind, VerifyChoiceSpec},
+};
+use leptos::prelude::*;
+
+use crate::{
+    api::hand::{
+        admin_approve_card, admin_get_team_table, admin_grant_card, admin_list_backfires,
+        admin_list_game_cards, admin_remove_card, GameCard, GmCardOutcome, GmTable,
+    },
+    models::{GameStatus, ServerEvent},
+    ui::{
+        error_text,
+        events::{use_live_events, Feed},
+        hand::{CatalogScope, LiveTable},
+        live_game::LiveGame,
+        ClientOnly,
+    },
+};
+
+#[component]
+pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
+    let live = use_live_events();
+    let game_id = game.id;
+    // In a fixed order, not the leaderboard's, so the tabs and the default
+    // team don't move under the Gamemaster as the scores change.
+    let teams = Memo::new(move |_| {
+        game.scores.with(|result| match result {
+            Some(Ok(scores)) => {
+                let mut teams = scores
+                    .teams
+                    .iter()
+                    .map(|t| (t.team_id, t.team_name.clone()))
+                    .collect::<Vec<_>>();
+                teams.sort_unstable_by_key(|t| t.0);
+                teams
+            }
+            _ => Vec::new(),
+        })
+    });
+    let paused = Signal::derive(move || {
+        game.scores.with(
+            |result| !matches!(result, Some(Ok(scores)) if scores.status == GameStatus::Running),
+        )
+    });
+    let chosen = RwSignal::new(None::<i64>);
+    let team = Memo::new(move |_| {
+        chosen
+            .get()
+            .or_else(|| teams.with(|t| t.first().map(|t| t.0)))
+    });
+    let reveal = RwSignal::new(None::<InstanceId>);
+    let name = move |id: i64| {
+        teams.with(|t| {
+            t.iter()
+                .find(|t| t.0 == id)
+                .map_or_else(|| format!("Team {id}"), |t| t.1.clone())
+        })
+    };
+    // A backfire takes a card from the deck, so the decks feed announces it.
+    let backfires = LocalResource::new(move || {
+        live.version(Feed::Decks(game_id));
+        admin_list_backfires(game_id)
+    });
+
+    view! {
+        <section class="card space-y-4" aria-labelledby="team-hands">
+            <div class="space-y-1">
+                <p class="eyebrow">"Cards"</p>
+                <h2 id="team-hands" class="section-title">"Team Hands"</h2>
+            </div>
+            <ClientOnly>
+                {move || backfires.get().and_then(Result::ok).filter(|b| !b.is_empty()).map(|alerts| view! {
+                    <ul class="space-y-2" aria-label="Backfires to enforce">
+                        {alerts.into_iter().map(|alert| view! {
+                            <li class="alert-warning flex items-center justify-between gap-3">
+                                <span>{format!("ϟ Backfire on {}: {}. Enforce it by hand.", name(alert.team_id), alert.title)}</span>
+                                <button type="button" class="btn-secondary shrink-0" on:click=move |_| {
+                                    chosen.set(Some(alert.team_id));
+                                    reveal.set(Some(alert.instance_id));
+                                }>"Show"</button>
+                            </li>
+                        }).collect_view()}
+                    </ul>
+                })}
+            </ClientOnly>
+            <div role="tablist" aria-label="Teams" class="tab-bar flex-wrap">
+                {move || teams.get().into_iter().map(|(id, team_name)| view! {
+                    <button type="button" role="tab" aria-selected=move || (team.get() == Some(id)).to_string()
+                        class=move || if team.get() == Some(id) { "tab-active" } else { "tab" }
+                        on:click=move |_| chosen.set(Some(id))>{team_name}</button>
+                }).collect_view()}
+            </div>
+            <CatalogScope game_id=game_id>
+                {move || team.get().map(|team_id| view! {
+                    <TeamHand game_id=game_id team_id=team_id paused=paused now=game.now reveal=reveal />
+                })}
+            </CatalogScope>
+        </section>
+    }
+}
+
+#[component]
+fn TeamHand(
+    game_id: i64,
+    team_id: i64,
+    paused: Signal<bool>,
+    #[prop(into)] now: Signal<i64>,
+    reveal: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let table = LiveTable::new(game_id, team_id, move || {
+        admin_get_team_table(game_id, team_id)
+    });
+    let ready = move || table.view.with(Option::is_some);
+    view! {
+        <Show when=ready fallback=move || table.placeholder("Loading hand…")>
+            <GmHand game_id=game_id team_id=team_id table=table paused=paused now=now reveal=reveal />
+        </Show>
+    }
+}
+
+/// A checkpoint or card waiting for the Gamemaster to say which option the
+/// team completed.
+#[derive(Clone)]
+struct Approval {
+    instance_id: InstanceId,
+    checkpoint: Option<String>,
+    checkpoint_choice: Option<VerifyChoiceSpec>,
+    card_choice: Option<VerifyChoiceSpec>,
+}
+
+#[component]
+fn GmHand(
+    game_id: i64,
+    team_id: i64,
+    table: LiveTable<GmTable>,
+    paused: Signal<bool>,
+    now: Signal<i64>,
+    reveal: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let state = table.state();
+    let definitions = Memo::new(move |_| {
+        table
+            .view
+            .with(|v| v.as_ref().map(|v| v.definitions.clone()))
+            .unwrap_or_default()
+    });
+    let selection = RwSignal::new(None::<TableSelection>);
+    let notices = RwSignal::new(Vec::<String>::new());
+    let approval = RwSignal::new(None::<Approval>);
+    let confirm_remove = RwSignal::new(None::<InstanceId>);
+    let blocked = Signal::derive(move || paused.get() || table.busy.get());
+    let events = move || {
+        vec![
+            ServerEvent::HandChanged { game_id, team_id },
+            ServerEvent::DecksChanged { game_id },
+            ServerEvent::ScoresChanged { game_id },
+        ]
+    };
+    let report = move |outcome: GmCardOutcome| {
+        notices.update(|list| list.extend(outcome_notices(&outcome)));
+        outcome.table
+    };
+    let submit = move |approval: Approval, checkpoint_option, completion_option| {
+        let request = admin_approve_card(
+            game_id,
+            team_id,
+            approval.instance_id,
+            approval.checkpoint,
+            checkpoint_option,
+            completion_option,
+        );
+        table.run(request, report, events());
+    };
+    // Ask for the options a payout needs; approve at once when there are none.
+    let approve = move |instance_id: InstanceId, checkpoint: Option<String>| {
+        let Some(card) = definitions.with(|d| d.get(&instance_id).cloned()) else {
+            return;
+        };
+        let pending = Approval {
+            checkpoint_choice: checkpoint.as_deref().and_then(|key| {
+                let step = card.checkpoints.iter().find(|c| c.id == key)?;
+                step.verify.choice.clone()
+            }),
+            card_choice: finishes(
+                &card,
+                &state.get_untracked(),
+                instance_id,
+                checkpoint.as_deref(),
+            )
+            .then(|| card.verify.as_ref().and_then(|v| v.choice.clone()))
+            .flatten(),
+            instance_id,
+            checkpoint,
+        };
+        if pending.checkpoint_choice.is_none() && pending.card_choice.is_none() {
+            submit(pending, None, None);
+        } else {
+            approval.set(Some(pending));
+        }
+    };
+    let actions = TableActions {
+        draw: None,
+        buy_curse: None,
+        buy_power: None,
+        checkpoint: Callback::new(move |(id, key)| approve(id, Some(key))),
+    };
+    let card_actions = Callback::new(move |id: InstanceId| {
+        let completable = state.with_untracked(|s| {
+            s.card(id).is_some_and(|c| {
+                c.face.card().kind == CardKind::Challenge && c.face.card().checkpoints.is_empty()
+            })
+        });
+        let removing = move || confirm_remove.get() == Some(id);
+        view! {
+            {completable.then(|| view! {
+                <button disabled=blocked on:click=move |_| approve(id, None)>"Mark complete"</button>
+            })}
+            <button class:confirm=removing disabled=blocked on:click=move |_| if removing() {
+                confirm_remove.set(None);
+                table.run(admin_remove_card(game_id, team_id, id), report, events());
+            } else {
+                confirm_remove.set(Some(id));
+            }>{move || if removing() { "Confirm remove" } else { "Remove" }}</button>
+        }
+        .into_any()
+    });
+    let inspector_extra = move || {
+        let open = move || match (selection.get(), approval.get()) {
+            (Some(TableSelection::Card(id, _)), Some(pending)) if pending.instance_id == id => {
+                Some(pending)
+            }
+            _ => None,
+        };
+        let notes = move || {
+            let Some(TableSelection::Card(id, _)) = selection.get() else {
+                return None;
+            };
+            definitions
+                .with(|d| d.get(&id).map(gm_notes))
+                .filter(|n| !n.is_empty())
+        };
+        view! {
+            {move || open().map(|pending| view! {
+                <ChoiceForm approval=pending blocked=blocked
+                    on_submit=Callback::new(move |(pending, cp, card)| {
+                        approval.set(None);
+                        submit(pending, cp, card);
+                    })
+                    on_cancel=Callback::new(move |()| approval.set(None)) />
+            })}
+            {move || notes().map(|notes| view! {
+                <ul class="gm-notes" aria-label="Gamemaster notes">
+                    {notes.into_iter().map(|n| view! { <li>{n}</li> }).collect_view()}
+                </ul>
+            })}
+            <p class="inspect-error" role="alert">{move || table.error.get()}</p>
+        }
+    };
+
+    view! {
+        <div class="space-y-3">
+            {move || (!notices.with(Vec::is_empty)).then(|| view! {
+                <div class="alert-info space-y-1" role="status">
+                    {notices.get().into_iter().map(|n| view! { <p>{n}</p> }).collect_view()}
+                    <button type="button" class="btn-ghost" on:click=move |_| notices.set(Vec::new())>"Dismiss"</button>
+                </div>
+            })}
+            <div class="gm-table">
+                <HandTable state=state actions=actions selection=selection error=table.error
+                    paused=blocked now=now baseline=table.baseline reveal=reveal
+                    card_actions=card_actions inspector_extra=inspector_extra
+                    on_close=Callback::new(move |()| {
+                        approval.set(None);
+                        confirm_remove.set(None);
+                    }) />
+            </div>
+            <p class="alert-error" role="alert"
+                hidden=move || selection.with(Option::is_some) || table.error.with(String::is_empty)>
+                {move || table.error.get()}
+            </p>
+            <GrantPicker game_id=game_id team_id=team_id table=table blocked=blocked
+                on_granted=Callback::new(report) events=Callback::new(move |()| events()) />
+        </div>
+    }
+}
+
+/// Whether approving `checkpoint` (or, with none, the card) finishes the card,
+/// so the card's own choice applies too.
+fn finishes(card: &CardDef, state: &TableState, id: InstanceId, checkpoint: Option<&str>) -> bool {
+    let Some(held) = state.card(id) else {
+        return false;
+    };
+    card.checkpoints.iter().all(|step| {
+        Some(step.id.as_str()) == checkpoint
+            || held.status.checkpoint(&step.id)
+                == card_studio::card_table::CheckpointState::Approved
+    })
+}
+
+/// The card's private notes for the Gamemaster, card first, then each checkpoint's.
+fn gm_notes(card: &CardDef) -> Vec<String> {
+    let card_note = card.verify.as_ref().and_then(|v| v.gm_notes.clone());
+    let steps = card.checkpoints.iter().filter_map(|step| {
+        let note = step.verify.gm_notes.as_ref()?;
+        Some(format!("{}: {note}", step.label))
+    });
+    card_note.into_iter().chain(steps).collect()
+}
+
+/// What the Gamemaster has to know or do by hand after a change.
+fn outcome_notices(outcome: &GmCardOutcome) -> Vec<String> {
+    let table = &outcome.table.table;
+    let backfires = outcome.backfires.iter().map(|id| {
+        let title = table
+            .card(*id)
+            .map_or("A curse", |c| c.face.card().title.as_str());
+        format!("ϟ The reward curse backfired: {title} is on the team. Enforce it by hand.")
+    });
+    let shortfalls = outcome.shortfalls.iter().map(|short| match short.grant {
+        CardGrant::Draw { deck, count } => format!(
+            "{} of {count} {} reward card(s) couldn't be drawn: the deck is out.",
+            short.missing,
+            deck_name(deck)
+        ),
+        CardGrant::Curse { .. } => "The reward curse couldn't be drawn: no curse is left.".into(),
+    });
+    let deferred = outcome
+        .deferred
+        .iter()
+        .map(|action| format!("Run by hand: {}.", action.describe()));
+    backfires.chain(shortfalls).chain(deferred).collect()
+}
+
+fn deck_name(kind: CardKind) -> &'static str {
+    match kind {
+        CardKind::Challenge => "challenge",
+        CardKind::Curse => "curse",
+        CardKind::Powerup => "power-up",
+    }
+}
+
+/// Asks which option the team completed for each choice the approval needs.
+#[component]
+fn ChoiceForm(
+    approval: Approval,
+    blocked: Signal<bool>,
+    on_submit: Callback<(Approval, Option<String>, Option<String>)>,
+    on_cancel: Callback<()>,
+) -> impl IntoView {
+    let checkpoint = RwSignal::new(None::<String>);
+    let card = RwSignal::new(None::<String>);
+    let ready = {
+        let (needs_checkpoint, needs_card) = (
+            approval.checkpoint_choice.is_some(),
+            approval.card_choice.is_some(),
+        );
+        move || {
+            (!needs_checkpoint || checkpoint.with(Option::is_some))
+                && (!needs_card || card.with(Option::is_some))
+        }
+    };
+    let question = |choice: Option<VerifyChoiceSpec>, chosen: RwSignal<Option<String>>| {
+        choice.map(|choice| {
+            view! {
+                <label class="field-label">
+                    {choice.prompt}
+                    <select class="input" on:change=move |ev| {
+                        let value = event_target_value(&ev);
+                        chosen.set((!value.is_empty()).then_some(value));
+                    }>
+                        <option value="">"Choose…"</option>
+                        {choice.options.into_iter().filter(|o| !o.reject).map(|option| view! {
+                            <option value=option.id>{option.label}</option>
+                        }).collect_view()}
+                    </select>
+                </label>
+            }
+        })
+    };
+    let pending = StoredValue::new(approval.clone());
+    view! {
+        <form class="choice-form space-y-2" on:submit=move |ev| {
+            ev.prevent_default();
+            on_submit.run((pending.get_value(), checkpoint.get_untracked(), card.get_untracked()));
+        }>
+            {question(approval.checkpoint_choice, checkpoint)}
+            {question(approval.card_choice, card)}
+            <div class="flex gap-2">
+                <button type="submit" class="btn-primary" disabled=move || blocked.get() || !ready()>"Approve"</button>
+                <button type="button" class="btn-ghost" on:click=move |_| on_cancel.run(())>"Cancel"</button>
+            </div>
+        </form>
+    }
+}
+
+/// Gives the team any card in the game's snapshot, even past its hand limit.
+#[component]
+fn GrantPicker(
+    game_id: i64,
+    team_id: i64,
+    table: LiveTable<GmTable>,
+    blocked: Signal<bool>,
+    on_granted: Callback<GmCardOutcome, GmTable>,
+    events: Callback<(), Vec<ServerEvent>>,
+) -> impl IntoView {
+    let live = use_live_events();
+    let cards = LocalResource::new(move || {
+        live.version(Feed::Decks(game_id));
+        admin_list_game_cards(game_id)
+    });
+    let picked = RwSignal::new(String::new());
+    let grant = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Ok(game_card_id) = picked.get_untracked().parse() else {
+            return;
+        };
+        let request = admin_grant_card(game_id, team_id, game_card_id);
+        table.run(request, move |o| on_granted.run(o), events.run(()));
+    };
+    view! {
+        {move || cards.get().map(|result| match result {
+            Ok(cards) => {
+                let groups = group_by_kind(cards);
+                view! {
+                    <form class="flex flex-wrap items-end gap-2" on:submit=grant>
+                        <label class="field-label grow">
+                            "Grant a card"
+                            <select class="input" on:change=move |ev| picked.set(event_target_value(&ev))>
+                                <option value="">"Choose a card…"</option>
+                                {groups.into_iter().map(|(label, cards)| view! {
+                                    <optgroup label=label>
+                                        {cards.into_iter().map(|card| {
+                                            let unlimited = card.card.kind == CardKind::Powerup;
+                                            let text = if unlimited {
+                                                card.card.title.clone()
+                                            } else {
+                                                format!("{} · {} left", card.card.title, card.available)
+                                            };
+                                            view! {
+                                                <option value=card.game_card_id.to_string()
+                                                    disabled=!unlimited && card.available == 0>{text}</option>
+                                            }
+                                        }).collect_view()}
+                                    </optgroup>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                        <button type="submit" class="btn-secondary"
+                            disabled=move || blocked.get() || picked.with(String::is_empty)>"Grant"</button>
+                    </form>
+                }.into_any()
+            }
+            Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+        })}
+    }
+}
+
+fn group_by_kind(cards: Vec<GameCard>) -> Vec<(&'static str, Vec<GameCard>)> {
+    let mut groups = BTreeMap::<u8, (&'static str, Vec<GameCard>)>::new();
+    for card in cards {
+        let (order, label) = match card.card.kind {
+            CardKind::Challenge => (0, "Challenges"),
+            CardKind::Curse => (1, "Curses"),
+            CardKind::Powerup => (2, "Power-ups"),
+        };
+        groups
+            .entry(order)
+            .or_insert((label, Vec::new()))
+            .1
+            .push(card);
+    }
+    groups.into_values().collect()
+}

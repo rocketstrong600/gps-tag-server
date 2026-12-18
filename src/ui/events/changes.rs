@@ -14,6 +14,14 @@ pub enum Feed {
     Play(i64),
     Roster(i64),
     Packs(i64),
+    /// One team's cards. The GM view keys each team panel on its own team.
+    Hand {
+        game_id: i64,
+        team_id: i64,
+    },
+    /// Anything every table in a game reads: the shared piles, roles, locks,
+    /// card-backed effects and the game phase.
+    Decks(i64),
     Boxes,
     Comms,
 }
@@ -26,6 +34,12 @@ pub(super) struct Changes {
 }
 
 impl Changes {
+    /// Changes at each resync, so a table can show the refetched state as it is
+    /// instead of animating cards that only look new.
+    pub fn resync_generation(&self) -> u64 {
+        self.resync
+    }
+
     pub fn version(&self, feed: Feed) -> u64 {
         self.revisions
             .get(&feed)
@@ -46,7 +60,7 @@ impl Changes {
             ServerEvent::ActiveGameChanged { previous, current } => {
                 changed(&[GameList, Session, Spectator, Claim]);
                 for id in [previous, current].into_iter().flatten() {
-                    changed(&[AdminGame(id), Phase(id)]);
+                    changed(&[AdminGame(id), Phase(id), Decks(id)]);
                 }
                 "active_game_changed"
             }
@@ -62,6 +76,7 @@ impl Changes {
                     Claim,
                     AdminGame(id),
                     Phase(id),
+                    Decks(id),
                 ]);
                 "game_changed"
             }
@@ -78,7 +93,7 @@ impl Changes {
                 "spectator_code_changed"
             }
             ServerEvent::Handoff { game_id: id } => {
-                changed(&[AdminGame(id), Play(id), Claim]);
+                changed(&[AdminGame(id), Play(id), Claim, Decks(id)]);
                 "handoff"
             }
             ServerEvent::PacksChanged { game_id } => {
@@ -99,8 +114,18 @@ impl Changes {
             }
             ServerEvent::EffectsChanged { game_id } => {
                 // Active curse counts and effect history belong to the same read cycle.
-                changed(&[Play(game_id)]);
+                // A card-backed effect ending also takes its card off the table.
+                changed(&[Play(game_id), Decks(game_id)]);
                 "effects_changed"
+            }
+            ServerEvent::HandChanged { game_id, team_id } => {
+                // Finishing or picking a mandatory challenge can unblock a claim.
+                changed(&[Hand { game_id, team_id }, Claim]);
+                "hand_changed"
+            }
+            ServerEvent::DecksChanged { game_id } => {
+                changed(&[Decks(game_id)]);
+                "decks_changed"
             }
             ServerEvent::BoxUpdated { .. } => {
                 changed(&[Boxes]);
@@ -163,5 +188,72 @@ mod tests {
         for feed in [Boxes, Comms, Play(7), Roster(1), Session, Claim] {
             assert_eq!(changes.version(feed), 3);
         }
+    }
+
+    #[test]
+    fn a_hand_change_reaches_only_that_team_and_the_claim_page() {
+        let mut changes = Changes::default();
+        let red = Hand {
+            game_id: 7,
+            team_id: 1,
+        };
+        let blue = Hand {
+            game_id: 7,
+            team_id: 2,
+        };
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        });
+        assert_eq!(changes.version(red), 1);
+        assert_eq!(changes.version(Claim), 1);
+        for feed in [blue, Decks(7), Play(7)] {
+            assert_eq!(changes.version(feed), 0, "{feed:?}");
+        }
+        // Shared piles, roles and card-backed effects refresh every table in the game.
+        for (sequence, event) in [
+            DecksChanged { game_id: 7 },
+            Handoff { game_id: 7 },
+            EffectsChanged { game_id: 7 },
+            GameChanged { game_id: 7 },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            changes.apply(&event);
+            assert_eq!(changes.version(Decks(7)), sequence as u64 + 2, "{event:?}");
+        }
+        assert_eq!(changes.version(Decks(8)), 0);
+        assert_eq!(changes.version(blue), 0);
+    }
+
+    #[test]
+    fn a_resync_refreshes_every_hand_and_starts_a_new_generation() {
+        let mut changes = Changes::default();
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        });
+        assert_eq!(changes.resync_generation(), 0);
+        changes.apply(&Resync);
+        assert_eq!(changes.resync_generation(), 2);
+        for team_id in [1, 2, 3] {
+            assert_eq!(
+                changes.version(Hand {
+                    game_id: 7,
+                    team_id
+                }),
+                2
+            );
+        }
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        });
+        assert_eq!(
+            changes.resync_generation(),
+            2,
+            "an ordinary change is not a resync"
+        );
     }
 }

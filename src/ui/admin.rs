@@ -5,6 +5,7 @@ pub mod dev;
 pub mod game;
 pub mod game_packs;
 pub mod game_settings;
+pub mod hands;
 pub mod packs;
 pub mod teams;
 

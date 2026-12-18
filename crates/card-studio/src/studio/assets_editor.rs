@@ -7,6 +7,13 @@ use crate::{
     schema::{LoadedPack, PackFontDef},
 };
 
+fn is_image_asset(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    [".png", ".jpg", ".jpeg", ".webp", ".svg"]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 fn is_font_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".woff2")
@@ -154,7 +161,7 @@ pub fn PackAssetsAndFontsEditor(
                     <h3 class="section-title">"Pack Artwork Files"</h3>
                     <span class="meta-text">
                         {move || {
-                            let n = assets_sig.get().iter().filter(|a| !is_font_asset(a)).count();
+                            let n = assets_sig.get().iter().filter(|a| is_image_asset(a)).count();
                             format!("{n} images")
                         }}
                     </span>
@@ -164,7 +171,7 @@ pub fn PackAssetsAndFontsEditor(
                     let images: Vec<String> = assets_sig
                         .get()
                         .into_iter()
-                        .filter(|a| !is_font_asset(a))
+                        .filter(|a| is_image_asset(a))
                         .collect();
                     if images.is_empty() {
                         view! { <p class="empty-state">"No image assets uploaded yet."</p> }.into_any()

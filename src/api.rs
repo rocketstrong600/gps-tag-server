@@ -4,10 +4,19 @@ pub mod comms;
 pub mod dev;
 pub mod effects;
 pub mod games;
+pub mod hand;
 pub mod ledger;
 pub mod packs;
 pub mod spectator;
 pub mod teams;
+
+#[cfg(feature = "ssr")]
+pub fn app_state() -> Result<crate::server::state::AppState, leptos::prelude::ServerFnError> {
+    use crate::server::state::AppState;
+    use leptos::prelude::{use_context, ServerFnError};
+
+    use_context::<AppState>().ok_or_else(|| ServerFnError::new("AppState missing from context"))
+}
 
 #[cfg(feature = "ssr")]
 pub fn db() -> Result<sqlx::SqlitePool, leptos::prelude::ServerFnError> {

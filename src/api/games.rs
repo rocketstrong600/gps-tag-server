@@ -1,6 +1,11 @@
 use leptos::prelude::*;
 
-use crate::models::{AdminGameState, AdminHomeState, GameSession, SessionState, TeamAllocRule};
+use crate::models::{
+    AdminGameState, AdminHomeState, GameSession, GameSettings, SessionState, TeamAllocRule,
+};
+
+#[cfg(feature = "ssr")]
+pub(crate) mod settings;
 
 #[cfg(feature = "ssr")]
 use crate::{
@@ -182,15 +187,12 @@ pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
     let Some(game) = game_on(&mut *tx, id).await? else {
         return Ok(AdminGameState::NotFound);
     };
-    let (spectator_code, claim_code): (String, String) =
-        sqlx::query_as("SELECT spectator_code, claim_code FROM game_sessions WHERE id = ?")
-            .bind(id)
-            .fetch_one(&mut *tx)
-            .await?;
+    let (settings, spectator_code, claim_code) = settings::load(&mut tx, &game).await?;
     tx.commit().await?;
 
     Ok(AdminGameState::Authorized {
         game: Box::new(game),
+        settings,
         spectator_code,
         claim_code,
     })
@@ -251,59 +253,15 @@ pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerF
 /// Largest hand limit the Gamemaster can set.
 pub const MAX_HAND_LIMIT: i64 = 50;
 
-/// Set a game's hand limits and clock time zone. Only during setup: once the game
-/// starts these are fixed, like the card packs. An empty `time_zone` means the
-/// server's `Config.toml` default.
-#[server]
+/// Update the GM's card and clock controls together, while the game is in setup.
+#[server(input = leptos::server_fn::codec::Json)]
 pub async fn admin_update_game_settings(
     game_id: i64,
-    challenge_hand_limit: i64,
-    curse_hand_limit: i64,
-    powerup_hand_limit: Option<i64>,
-    time_zone: String,
-) -> Result<GameSession, ServerFnError> {
+    settings: GameSettings,
+) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let pool = db()?;
-    let cfg = srv_cfg()?;
-
-    let limit_ok = |n: i64| (1..=MAX_HAND_LIMIT).contains(&n);
-    if !limit_ok(challenge_hand_limit) || !limit_ok(curse_hand_limit) {
-        return Err(ServerFnError::new(format!(
-            "Hand limits must be between 1 and {MAX_HAND_LIMIT}"
-        )));
-    }
-    if powerup_hand_limit.is_some_and(|n| !limit_ok(n)) {
-        return Err(ServerFnError::new(format!(
-            "The power-up limit must be between 1 and {MAX_HAND_LIMIT}, or empty for no limit"
-        )));
-    }
-    let time_zone = match time_zone.trim() {
-        "" => cfg.time_zone.clone(),
-        tz => tz.to_string(),
-    };
-    crate::server::config::check_time_zone(&time_zone).map_err(ServerFnError::new)?;
-
-    let updated = sqlx::query_as::<_, GameSession>(
-        "UPDATE game_sessions
-         SET challenge_hand_limit = ?, curse_hand_limit = ?, powerup_hand_limit = ?,
-             time_zone = ?
-         WHERE id = ? AND status = 'setup'
-         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
-                   starting_cash, challenge_hand_limit, curse_hand_limit,
-                   powerup_hand_limit, time_zone",
-    )
-    .bind(challenge_hand_limit)
-    .bind(curse_hand_limit)
-    .bind(powerup_hand_limit)
-    .bind(&time_zone)
-    .bind(game_id)
-    .fetch_optional(&pool)
-    .await?
-    .ok_or_else(|| ServerFnError::new("Game settings can only change during setup"))?;
-
-    emit_game_changed(updated.id, updated.is_active)?;
-    Ok(updated)
+    let active = settings::save(&db()?, game_id, settings, &srv_cfg()?.time_zone).await?;
+    emit_game_changed(game_id, active)
 }
 
 #[server]
@@ -433,7 +391,10 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
         ));
     }
 
-    // Pack loading time must not count towards the first hold.
+    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_os_rng();
+    crate::server::cards::deal_tx(&mut tx, game.id, unix_now(), &mut rng).await?;
+
+    // Pack loading and dealing must not count towards the first hold.
     let now = unix_now();
     open_hold_tx(
         &mut tx,

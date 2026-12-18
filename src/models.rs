@@ -117,12 +117,25 @@ pub enum AdminHomeState {
     Authorized { games: Vec<GameSession> },
 }
 
+/// Setup-only controls for the GM. Keep the shop curve out of public game data.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameSettings {
+    pub challenge_hand_limit: i64,
+    pub curse_hand_limit: i64,
+    pub powerup_hand_limit: Option<i64>,
+    pub time_zone: Option<String>,
+    pub starting_challenges: i64,
+    pub challenge_discard_fee: i64,
+    pub shop: card_studio::rules::ShopSettings,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum AdminGameState {
     Unauthorized,
     NotFound,
     Authorized {
         game: Box<GameSession>,
+        settings: GameSettings,
         spectator_code: String,
         claim_code: String,
     },
@@ -140,6 +153,10 @@ pub enum ClaimPageState {
         status: GameStatus,
     },
     NotOnTeam,
+    /// The team must finish `card` first, or pick a challenge while it's `None`.
+    ChallengeLocked {
+        card: Option<i64>,
+    },
     AlreadyHunted {
         team_name: String,
     },
@@ -274,6 +291,7 @@ pub enum LedgerSourceType {
     Powerup,
     Radar,
     Shop,
+    Discard,
     Admin,
 }
 
@@ -343,6 +361,10 @@ pub struct TimedEffectView {
     pub is_identity_redacted: bool,
     /// True when the caster was redacted for this viewer (active curse).
     pub is_caster_redacted: bool,
+    /// The effect belongs to a card, which shows it as a seal in the target
+    /// team's hand.
+    #[serde(default)]
+    pub on_card: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -422,6 +444,17 @@ pub enum ServerEvent {
     },
     /// Timed effects (curses, power-ups, cooldowns) created, paused/resumed, expired, or ended.
     EffectsChanged {
+        game_id: i64,
+    },
+    /// A team's cards, checkpoints or mandatory lock changed. Sent to that team and
+    /// the Gamemasters only; the cards themselves come back through an authorized read.
+    HandChanged {
+        game_id: i64,
+        team_id: i64,
+    },
+    /// Cards left or rejoined the shared draw piles, so every team's pile counts
+    /// and shop odds may have moved.
+    DecksChanged {
         game_id: i64,
     },
     /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).

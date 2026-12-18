@@ -17,7 +17,8 @@ main:has(.card-lab) {
     /* The browser already positions this viewport below its top chrome. */
     padding-bottom: max(.5rem, env(safe-area-inset-bottom));
 }
-.card-lab :is(button, summary, select) { cursor: pointer; min-height: 44px; }
+/* Checkpoint rows size themselves inside the card print (card-motion.css). */
+.card-lab :is(button, summary, select):not(.card-extra *) { cursor: pointer; min-height: 44px; }
 .card-lab :disabled { cursor: default; }
 .card-lab :focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 3px; }
 .lab-top, .wallet { display: flex; align-items: center; }
@@ -29,9 +30,6 @@ main:has(.card-lab) {
 .wallet { font-size: 1.1rem; font-variant-numeric: tabular-nums; gap: .5rem; }
 .wallet svg { color: var(--color-amber-300); }
 .time-bonus { color: var(--color-emerald-300); }
-#power-shop { position: relative; }
-#power-shop .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
-#power-shop .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
 .lab-results { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
 .lab-toast {
     position: absolute;

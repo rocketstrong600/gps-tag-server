@@ -1,0 +1,259 @@
+/* The live game around the shared card table: the player's game screen and
+   HUD, the claim-lock notice, the side drawers and the Gamemaster's hand
+   panel. The table itself is styled in card-motion.css. */
+@layer components {
+    /* The running game fills the screen: the HUD on top, the hand below.
+       No `env(safe-area-inset-*)` here or in the drawers: the viewport doesn't
+       opt into `viewport-fit=cover`, so the browser already keeps the page
+       clear of the system bars, and some in-app browsers report the insets
+       anyway, which would leave a status bar's height of empty space. */
+    .page-narrow:has(> .game-screen) {
+        padding-block: .5rem 0;
+    }
+    .game-screen {
+        display: flex;
+        flex-direction: column;
+        gap: .6rem;
+        height: calc(100dvh - .5rem);
+    }
+
+    /* Team, time and cash; who holds The Box; effects not on a card. */
+    .game-hud {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: .45rem .5rem;
+    }
+    .game-hud > :not(.hud-row, .hud-menu) { grid-column: 1 / -1; }
+    .hud-row {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        min-width: 0;
+        grid-column: 1;
+    }
+    .hud-team {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--color-slate-100);
+    }
+    .hud-stat {
+        display: inline-flex;
+        align-items: center;
+        gap: .25rem;
+        flex-shrink: 0;
+        font-family: var(--font-mono);
+        font-size: .85rem;
+        color: var(--color-slate-200);
+    }
+    .hud-cash { color: var(--color-emerald-300); }
+
+    .hud-box, .hud-effect {
+        border: 1px solid var(--color-slate-700);
+        border-radius: .8rem;
+        background: color-mix(in oklab, var(--color-slate-900) 85%, transparent);
+    }
+    .hud-box > summary, .hud-effect > summary {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        padding: .45rem .7rem;
+        list-style: none;
+        cursor: pointer;
+    }
+    :is(.hud-box, .hud-effect, .hud-menu) > summary::-webkit-details-marker { display: none; }
+    .hud-holder {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-weight: 600;
+        color: var(--color-slate-100);
+    }
+    .hud-claim {
+        flex-shrink: 0;
+        border-radius: 999px;
+        padding: .1rem .55rem;
+        font-size: .78rem;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-amber-200);
+        background: color-mix(in oklab, var(--color-amber-500) 18%, transparent);
+    }
+    .hud-claim.open {
+        color: var(--color-emerald-200);
+        background: color-mix(in oklab, var(--color-emerald-500) 18%, transparent);
+    }
+    .hud-box > p, .hud-effect > :not(summary) {
+        padding: 0 .75rem .6rem;
+        font-size: .85rem;
+        color: var(--color-slate-300);
+    }
+
+    .hud-effects { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .hud-effects:not(:has(> *)) { display: none; }
+    .hud-effect { border-color: color-mix(in oklab, var(--color-violet-500) 45%, transparent); }
+    .hud-effect[open] { flex-basis: 100%; }
+    .hud-effect > summary { padding: .3rem .6rem; font-size: .82rem; color: var(--color-violet-200); }
+    .hud-effect .timer { font: inherit; font-family: var(--font-mono); color: var(--color-amber-300); }
+
+    .hud-menu { position: relative; grid-column: 2; grid-row: 1; }
+    .hud-menu > summary {
+        display: grid;
+        place-items: center;
+        width: 2.4rem;
+        height: 2.4rem;
+        border-radius: 999px;
+        list-style: none;
+        cursor: pointer;
+        color: var(--color-slate-300);
+        background: var(--color-slate-800);
+    }
+    .hud-menu > summary:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+    .hud-menu-panel {
+        position: absolute;
+        right: 0;
+        top: calc(100% + .4rem);
+        z-index: 40;
+        width: 15rem;
+        display: grid;
+        gap: .35rem;
+        padding: .8rem;
+        border: 1px solid var(--color-slate-700);
+        border-radius: .9rem;
+        background: var(--color-slate-900);
+        box-shadow: 0 12px 28px #0009;
+    }
+    .hud-menu-panel form { margin-top: .4rem; }
+
+    /* The fan sizes itself to its container, so the pane takes what the HUD
+       leaves. */
+    .hand-pane {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+        min-height: 22rem;
+    }
+
+    .hand-pane > .loading-text, .hand-pane > .table-failed { margin: auto; }
+    .table-failed {
+        display: grid;
+        justify-items: center;
+        gap: .6rem;
+        max-width: 20rem;
+        text-align: center;
+        color: var(--color-rose-200);
+    }
+
+    .claim-lock-notice {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .75rem;
+        margin-bottom: .6rem;
+        padding: .55rem .6rem .55rem .9rem;
+        border: 1px solid color-mix(in oklab, var(--color-amber-400) 45%, transparent);
+        border-radius: .9rem;
+        background: color-mix(in oklab, var(--color-amber-950) 70%, transparent);
+        color: var(--color-amber-100);
+        font-size: .9rem;
+    }
+    .claim-lock-notice button { flex-shrink: 0; }
+
+    .inspect-actions button.confirm { color: var(--color-rose-300); }
+    .inspect-hint, .inspect-error, .table-error {
+        max-width: 23rem;
+        margin: .6rem auto 0;
+        text-align: center;
+        font-size: .85rem;
+    }
+    .inspect-hint { color: var(--color-slate-400); }
+    .inspect-error, .table-error { color: var(--color-rose-300); }
+    .inspect-error:empty, .inspect-hint:empty { display: none; }
+
+    /* Pull-out drawers. The handles sit on the screen edges; tap to open. */
+    .drawer-handle {
+        position: fixed;
+        /* Level with the fan's dots, below the cards. */
+        bottom: 1rem;
+        z-index: 30;
+        min-height: 5.5rem;
+        width: 1.75rem;
+        display: grid;
+        place-items: center;
+        background: color-mix(in oklab, var(--color-slate-800) 92%, transparent);
+        border: 1px solid var(--color-slate-600);
+        color: var(--color-slate-200);
+        font-size: .72rem;
+        font-weight: 600;
+        letter-spacing: .05em;
+        cursor: pointer;
+        box-shadow: 0 6px 14px #0007;
+    }
+    .drawer-handle span { writing-mode: vertical-rl; }
+    .drawer-handle.left { left: 0; border-left: 0; border-radius: 0 .7rem .7rem 0; }
+    .drawer-handle.left span { rotate: 180deg; }
+    .drawer-handle.right { right: 0; border-right: 0; border-radius: .7rem 0 0 .7rem; }
+    .drawer-handle:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+
+    .side-drawer {
+        position: fixed;
+        inset-block: 0;
+        margin: 0;
+        padding: 0;
+        width: min(90vw, 26rem);
+        max-width: none;
+        height: 100dvh;
+        max-height: none;
+        border: 0;
+        background: var(--color-slate-950);
+        color: var(--color-slate-100);
+        overflow: hidden;
+    }
+    .side-drawer[open] { display: flex; flex-direction: column; }
+    .side-drawer.left { left: 0; right: auto; border-right: 1px solid var(--color-slate-800); }
+    .side-drawer.right { right: 0; left: auto; border-left: 1px solid var(--color-slate-800); }
+    .side-drawer::backdrop { background: #020617b3; }
+    .side-drawer.left[open] { animation: drawer-from-left 220ms ease-out; }
+    .side-drawer.right[open] { animation: drawer-from-right 220ms ease-out; }
+    .drawer-header {
+        display: flex;
+        justify-content: flex-end;
+        padding: .6rem .75rem 0;
+    }
+    .drawer-body {
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: .25rem 1rem 1rem;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .side-drawer[open] { animation: none; }
+    }
+
+    /* One team's table on the Gamemaster's page. */
+    .gm-table {
+        display: flex;
+        flex-direction: column;
+        height: min(36rem, 82dvh);
+        padding-top: .6rem;
+        border-radius: 1rem;
+        background: color-mix(in oklab, var(--color-slate-950) 65%, transparent);
+    }
+    .gm-notes {
+        max-width: 23rem;
+        margin: .6rem auto 0;
+        padding-left: 1.1rem;
+        list-style: disc;
+        color: var(--color-amber-200);
+        font-size: .82rem;
+    }
+    .choice-form { width: min(90vw, 23rem); margin: .8rem auto 0; }
+}
+
+@keyframes drawer-from-left { from { translate: -100% 0; } }
+@keyframes drawer-from-right { from { translate: 100% 0; } }

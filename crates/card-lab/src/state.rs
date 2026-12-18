@@ -1,24 +1,17 @@
 //! Local simulations only. Keep fixture rules and time separate from the reusable fan.
 use crate::lab::LIMIT;
 use card_studio::{
-    card_motion::{Arrival, CardAnchor},
+    card_table::{
+        AcquiredVia, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, DeckPile,
+        InstanceId, PowerOffer, Seal, SealKind, TableActions, TableCard, TableSelection,
+        TableState,
+    },
     card_view::interpolate_vars,
-    schema::{CardActionSpec, CardDef, CardEffectSpec, CardKind, LoadedPack},
+    rules::{CardGrant, Payout, ShopSettings},
+    schema::{CardDef, CardEffectSpec, CardKind, LoadedPack},
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
-
-pub(crate) fn format_duration(total_secs: i64) -> String {
-    let s = total_secs.max(0);
-    let hours = s / 3600;
-    let mins = (s % 3600) / 60;
-    let secs = s % 60;
-    if hours > 0 {
-        format!("{hours}:{mins:02}:{secs:02}")
-    } else {
-        format!("{mins:02}:{secs:02}")
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(crate) struct LabClock {
@@ -62,7 +55,7 @@ fn lab_clock() -> LabClock {
 
 const START: usize = 3;
 const CURSE_STOCK: usize = 4;
-pub(crate) const CITY: usize = 1;
+pub(crate) const CITY: InstanceId = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sample {
@@ -123,9 +116,9 @@ impl Sample {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Held {
-    pub id: usize,
+    pub id: InstanceId,
     pub sample: Sample,
-    pub arrival: Arrival,
+    pub via: AcquiredVia,
 }
 
 impl Held {
@@ -147,13 +140,6 @@ impl Held {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Selection {
-    Inspect(Held, CardAnchor),
-    Curse(CardAnchor),
-    Power(CardAnchor),
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TimerKind {
     Effect,
@@ -169,9 +155,9 @@ pub(crate) struct Timer {
 
 #[derive(Clone)]
 pub(crate) struct TeamProgress {
-    pub mandatory: Option<usize>,
-    pub approved: BTreeMap<usize, BTreeSet<String>>,
-    pub timers: BTreeMap<usize, Timer>,
+    pub mandatory: Option<InstanceId>,
+    pub approved: BTreeMap<InstanceId, BTreeSet<String>>,
+    pub timers: BTreeMap<InstanceId, Timer>,
 }
 
 impl TeamProgress {
@@ -183,7 +169,7 @@ impl TeamProgress {
         }
     }
 
-    pub fn done(&self, instance: usize, checkpoint: &str) -> bool {
+    pub fn done(&self, instance: InstanceId, checkpoint: &str) -> bool {
         self.approved
             .get(&instance)
             .is_some_and(|ids| ids.contains(checkpoint))
@@ -194,11 +180,11 @@ impl TeamProgress {
 pub(crate) struct Lab {
     pub pack: StoredValue<LoadedPack>,
     pub hand: RwSignal<Vec<Held>>,
-    pub selected: RwSignal<Option<Selection>>,
+    pub selected: RwSignal<Option<TableSelection>>,
     pub progress: RwSignal<TeamProgress>,
     pub balance: RwSignal<i64>,
     pub bonus: RwSignal<i64>,
-    pub spend: RwSignal<i64>,
+    pub shop: ShopSettings,
     pub notice: RwSignal<String>,
     pub result: RwSignal<String>,
     pub outcome: RwSignal<String>,
@@ -208,7 +194,7 @@ pub(crate) struct Lab {
     pub stock: RwSignal<usize>,
     pub clock: LabClock,
     pub paused: RwSignal<Option<i64>>,
-    next_id: StoredValue<usize>,
+    next_id: StoredValue<InstanceId>,
 }
 
 impl Lab {
@@ -220,7 +206,7 @@ impl Lab {
             progress: RwSignal::new(TeamProgress::example()),
             balance: RwSignal::new(220),
             bonus: RwSignal::new(0),
-            spend: RwSignal::new(50),
+            shop: ShopSettings::default(),
             notice: RwSignal::new(String::new()),
             result: RwSignal::new(String::new()),
             outcome: RwSignal::new("success".into()),
@@ -230,7 +216,7 @@ impl Lab {
             stock: RwSignal::new(CURSE_STOCK),
             clock: lab_clock(),
             paused: RwSignal::new(None),
-            next_id: StoredValue::new(START),
+            next_id: StoredValue::new(START as InstanceId),
         };
         lab.reset();
         Effect::new(move |_| lab.clock.sync(0));
@@ -263,9 +249,9 @@ impl Lab {
                 .iter()
                 .enumerate()
                 .map(|(id, &sample)| Held {
-                    id,
+                    id: id as InstanceId,
                     sample,
-                    arrival: Arrival::Resting,
+                    via: AcquiredVia::Deal,
                 })
                 .collect(),
         );
@@ -273,7 +259,6 @@ impl Lab {
         self.stock.set(CURSE_STOCK);
         self.balance.set(220);
         self.bonus.set(0);
-        self.spend.set(50);
         self.progress.set(TeamProgress::example());
         self.paused.set(None);
         self.notice.set(String::new());
@@ -320,20 +305,15 @@ impl Lab {
         })
     }
 
-    fn push(self, sample: Sample, arrival: Arrival) -> usize {
+    fn push(self, sample: Sample, via: AcquiredVia) -> InstanceId {
         let id = self.next_id.get_value();
         self.next_id.set_value(id + 1);
-        self.hand.update(|cards| {
-            cards.push(Held {
-                id,
-                sample,
-                arrival,
-            })
-        });
+        self.hand
+            .update(|cards| cards.push(Held { id, sample, via }));
         id
     }
 
-    fn remove(self, id: usize) -> Option<Held> {
+    fn remove(self, id: InstanceId) -> Option<Held> {
         let item = self.hand.try_update(|cards| {
             let at = cards.iter().position(|c| c.id == id)?;
             Some(cards.remove(at))
@@ -345,7 +325,7 @@ impl Lab {
                 p.mandatory = None;
             }
         });
-        if matches!(self.selected.get_untracked(), Some(Selection::Inspect(c,_)) if c.id == id) {
+        if matches!(self.selected.get_untracked(), Some(TableSelection::Card(c, _)) if c == id) {
             self.close();
         }
         Some(item)
@@ -367,7 +347,14 @@ impl Lab {
         }
         self.drawn.set(end);
         for &sample in &DEALS[start..end] {
-            self.push(sample, Arrival::Deal("challenge-stack"));
+            self.push(
+                sample,
+                if reward {
+                    AcquiredVia::Reward
+                } else {
+                    AcquiredVia::Draw
+                },
+            );
         }
         self.notice.set(if end == start + 1 {
             let sample = DEALS[start];
@@ -382,24 +369,24 @@ impl Lab {
         });
     }
 
-    pub fn open(self, view: Selection) {
-        self.error.set(String::new());
-        self.selected.set(Some(view));
-    }
-
     pub fn close(self) {
         self.selected.set(None);
+        self.after_close();
+    }
+
+    /// An incoming curse waits until the inspector closes.
+    pub fn after_close(self) {
         if self.pending.get_untracked() {
             self.pending.set(false);
             self.receive();
         }
     }
 
-    pub fn timer(self, id: usize) -> Option<Timer> {
+    pub fn timer(self, id: InstanceId) -> Option<Timer> {
         self.progress.with(|p| p.timers.get(&id).copied())
     }
 
-    fn start(self, id: usize, kind: TimerKind, secs: u32) {
+    fn start(self, id: InstanceId, kind: TimerKind, secs: u32) {
         let end = untrack(|| self.now()) + i64::from(secs);
         self.progress.update(|p| {
             p.timers.entry(id).or_insert(Timer { kind, end });
@@ -407,7 +394,7 @@ impl Lab {
     }
 
     pub fn timed_challenge(self) {
-        self.push(Sprint, Arrival::Deal("challenge-stack"));
+        self.push(Sprint, AcquiredVia::Draw);
     }
 
     pub fn accept(self, item: Held) {
@@ -417,7 +404,7 @@ impl Lab {
     }
 
     pub fn assign(self) {
-        let id = self.push(Assigned, Arrival::Incoming);
+        let id = self.push(Assigned, AcquiredVia::Incoming);
         self.start(
             id,
             TimerKind::Assigned,
@@ -427,7 +414,7 @@ impl Lab {
             .set("Not It! Complete the assigned challenge within three minutes.".into());
     }
 
-    fn activate(self, id: usize, sample: Sample) -> bool {
+    fn activate(self, id: InstanceId, sample: Sample) -> bool {
         for effect in sample.card(self).effects {
             if let CardEffectSpec::Lethargy { duration_secs }
             | CardEffectSpec::Bearing { duration_secs } = effect
@@ -459,7 +446,7 @@ impl Lab {
             self.pending.set(true);
             return;
         }
-        let id = self.push(SlowDown, Arrival::Incoming);
+        let id = self.push(SlowDown, AcquiredVia::Incoming);
         self.activate(id, SlowDown);
         self.notice
             .set("Slow Down is active. Walk only for five minutes.".into());
@@ -474,9 +461,19 @@ impl Lab {
         }
         let card = item.sample.card(self);
         if let Some(key) = checkpoint {
+            let status = self
+                .progress
+                .with_untracked(|p| CardStatus::for_card(&card, None, |key| p.done(item.id, key)));
+            if status.checkpoint(key) != CheckpointState::Open {
+                return;
+            }
+            let Ok(payout) = card.checkpoint_payout(key, None) else {
+                return;
+            };
             self.progress.update(|p| {
                 p.approved.entry(item.id).or_default().insert(key.into());
             });
+            self.pay(payout);
         }
         if !self
             .progress
@@ -484,22 +481,43 @@ impl Lab {
         {
             return;
         }
-        if self.remove(item.id).is_none() {
+        let Ok(payout) = card.completion_payout(None) else {
             return;
+        };
+        if self.remove(item.id).is_some() {
+            self.pay(payout);
+            self.result.set(format!("✓ {} complete", card.title));
         }
-        let economy = card.economy.unwrap_or_default();
-        self.balance.update(|b| *b += economy.reward_cash);
-        self.bonus.update(|b| *b += economy.reward_time_secs);
-        if card
-            .on_complete
-            .iter()
-            .any(|a| matches!(a, CardActionSpec::GrantCurseCard { .. }))
-            && self.stock.get_untracked() > 0
-        {
-            self.stock.update(|s| *s -= 1);
-            self.push(Stranded, Arrival::Reveal("curse-stack"));
+    }
+
+    // The fixture deck has a fixed order and one playable curse.
+    fn pay(self, payout: Payout) {
+        self.balance.update(|b| *b += payout.cash);
+        self.bonus.update(|b| *b += payout.time_secs);
+        for grant in payout.grants {
+            let count = match grant {
+                CardGrant::Draw {
+                    deck: CardKind::Challenge,
+                    count,
+                } => {
+                    self.draw(count.into(), true);
+                    continue;
+                }
+                CardGrant::Draw {
+                    deck: CardKind::Curse,
+                    count,
+                } => count,
+                CardGrant::Curse { .. } => 1,
+                CardGrant::Draw {
+                    deck: CardKind::Powerup,
+                    ..
+                } => continue,
+            };
+            for _ in 0..usize::from(count).min(self.stock.get_untracked()) {
+                self.stock.update(|s| *s -= 1);
+                self.push(Stranded, AcquiredVia::Reward);
+            }
         }
-        self.result.set(format!("✓ {} complete", card.title));
     }
 
     pub fn buy(self, sample: Sample, price: i64) {
@@ -526,7 +544,11 @@ impl Lab {
             let backfire = outcome == "backfire";
             let id = self.push(
                 if backfire { SlowDown } else { Stranded },
-                Arrival::Lottery { backfire },
+                if backfire {
+                    AcquiredVia::Backfire
+                } else {
+                    AcquiredVia::Shop
+                },
             );
             if backfire {
                 self.activate(id, SlowDown);
@@ -536,10 +558,120 @@ impl Lab {
                 self.notice.set("Stranded added to hand.".into());
             }
         } else {
-            self.push(sample, Arrival::FaceUp("power-shop"));
+            self.push(sample, AcquiredVia::Shop);
             self.notice
                 .set(format!("{} added to hand.", sample.card(self).title));
         }
         self.close();
+    }
+
+    pub fn held(self, id: InstanceId) -> Option<Held> {
+        self.hand
+            .with_untracked(|cards| cards.iter().find(|c| c.id == id).copied())
+    }
+
+    pub fn buy_power(self, card_id: &str) {
+        let found = self.pack.with_value(|p| {
+            p.cards.iter().enumerate().find_map(|(i, c)| {
+                (c.id == card_id).then(|| (Power(i), c.economy.as_ref().and_then(|e| e.cost_cash)))
+            })
+        });
+        if let Some((sample, Some(price))) = found {
+            self.buy(sample, price);
+        }
+    }
+
+    /// What a player would see, built the way the server builds it.
+    pub fn table(self) -> TableState {
+        let pack_id = self.pack.with_value(|p| p.manifest.pack.id.clone());
+        let paused_at = self.paused.get();
+        let face = |sample: Sample, card| CardFace::new(pack_id.clone(), card, sample.vars());
+        let cards = self
+            .hand
+            .get()
+            .into_iter()
+            .map(|held| {
+                let card = held.visible_card(self);
+                let curse = card.kind == CardKind::Curse;
+                let seal = self.timer(held.id).map(|timer| Seal {
+                    kind: match timer.kind {
+                        TimerKind::Assigned => SealKind::Assigned {
+                            by: NotIt.card(self).title,
+                        },
+                        TimerKind::Accepted => SealKind::Deadline,
+                        TimerKind::Effect if curse => SealKind::Curse,
+                        TimerKind::Effect => SealKind::Benefit,
+                    },
+                    countdown: match paused_at {
+                        Some(at) => Countdown::Paused {
+                            remaining_secs: timer.end - at,
+                        },
+                        None => Countdown::Running { ends_at: timer.end },
+                    },
+                });
+                let status = self
+                    .progress
+                    .with(|p| CardStatus::for_card(&card, seal, |id| p.done(held.id, id)));
+                TableCard {
+                    instance_id: held.id,
+                    face: face(held.sample, card),
+                    acquired_via: held.via,
+                    status,
+                }
+            })
+            .collect::<Vec<_>>();
+        let curses_held = cards
+            .iter()
+            .filter(|c| c.face.card().kind == CardKind::Curse && c.status.seal.is_none())
+            .count();
+        let power_offers = self
+            .powers()
+            .into_iter()
+            .filter_map(|sample| {
+                let card = sample.card(self);
+                let price = card.economy.as_ref()?.cost_cash?;
+                Some(PowerOffer {
+                    card_id: card.id.clone(),
+                    price,
+                    face: face(sample, card),
+                })
+            })
+            .collect();
+        TableState {
+            revision: 0,
+            cards,
+            challenges: DeckPile {
+                left: (DEALS.len() - self.drawn.get()) as u32,
+                held: self.challenges() as u32,
+                limit: Some(LIMIT as u32),
+            },
+            curses: DeckPile {
+                left: self.stock.get() as u32,
+                held: curses_held as u32,
+                limit: None,
+            },
+            shop: self.shop,
+            power_offers,
+            power_limit: None,
+            claim_lock: self.progress.with(|p| p.mandatory).map(|id| ClaimLock {
+                instance_id: Some(id),
+            }),
+            discard_fee: None,
+        }
+    }
+
+    pub fn actions(self) -> TableActions {
+        TableActions {
+            draw: Some(Callback::new(move |()| self.draw(1, false))),
+            buy_curse: Some(Callback::new(move |spend| self.buy(Stranded, spend))),
+            buy_power: Some(Callback::new(move |card_id: String| {
+                self.buy_power(&card_id)
+            })),
+            checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {
+                if let Some(item) = self.held(id) {
+                    self.approve(item, Some(&key));
+                }
+            }),
+        }
     }
 }

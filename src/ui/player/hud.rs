@@ -1,0 +1,212 @@
+//! The running game's heads-up display, above the card table: your team, role,
+//! time and cash; who holds The Box and whether it can be claimed; and effects
+//! on your team that aren't on a card (a card's effect is a seal on that card).
+//! A Hunter team's own claim lock is the notice above its table, with the card
+//! that lifts it. The scores and the history ledger are in the side drawers.
+use leptos::prelude::*;
+
+use crate::{
+    api::auth::PlayerLogout,
+    models::{GameSession, GameStatus, Player, Scoreboard, TimedEffectView},
+    ui::{
+        game_log::{effect_timer, EffectRules},
+        live_game::LiveGame,
+        scoreboard::format_duration,
+    },
+};
+
+/// Whether The Box can be claimed off its holder right now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ClaimState {
+    /// Nothing counts down, so any immunity left waits for the resume.
+    Paused(i64),
+    Immune(i64),
+    Open,
+}
+
+#[component]
+pub fn GameHud(
+    game: GameSession,
+    player: Player,
+    live: LiveGame,
+    logout: ServerAction<PlayerLogout>,
+) -> impl IntoView {
+    let team_id = player.team_id;
+    let summary = move || {
+        live.scores.get().map(|result| match result {
+            Ok(scores) => {
+                view! { <TeamSummary scores=scores team_id=team_id now=live.now /> }
+                    .into_any()
+            }
+            Err(_) => {
+                view! { <p class="alert-warning">"Could not load the scores."</p> }.into_any()
+            }
+        })
+    };
+    let effects = move || {
+        live.log.get().and_then(Result::ok).map(|log| {
+            let server_now = log.server_now;
+            log.active_effects
+                .into_iter()
+                .filter(|e| !e.on_card && team_id.is_some() && e.target_team_id == team_id)
+                .map(|effect| view! { <EffectChip effect=effect now=live.now server_now=server_now /> })
+                .collect_view()
+        })
+    };
+    view! {
+        <header class="game-hud">
+            <Transition fallback=|| view! { <p class="loading-text">"Checking the holder…"</p> }>
+                {summary}
+            </Transition>
+            <AccountMenu game=game player=player logout=logout />
+            <Transition fallback=|| ()>
+                <div class="hud-effects">{effects}</div>
+            </Transition>
+        </header>
+    }
+}
+
+#[component]
+fn TeamSummary(
+    scores: Scoreboard,
+    team_id: Option<i64>,
+    now: RwSignal<i64>,
+) -> impl IntoView {
+    let Some(me) = scores
+        .teams
+        .iter()
+        .find(|t| Some(t.team_id) == team_id)
+        .cloned()
+    else {
+        return view! {
+            <p class="hud-row alert-info">"Ask the Gamemaster to assign you to a team."</p>
+        }
+        .into_any();
+    };
+    let hunted = me.is_hunted;
+    let paused = scores.status == GameStatus::Paused;
+    let holder = scores
+        .teams
+        .iter()
+        .find(|t| t.is_hunted)
+        .map(|t| t.team_name.clone());
+    let now = move || now.get().max(scores.server_now);
+    let immunity = move || {
+        let elapsed = if paused {
+            0
+        } else {
+            (now() - scores.server_now).max(0)
+        };
+        (scores.immunity_remaining_secs - elapsed).max(0)
+    };
+    let state = move || match immunity() {
+        secs if paused => ClaimState::Paused(secs),
+        0 => ClaimState::Open,
+        secs => ClaimState::Immune(secs),
+    };
+    let title = match (hunted, holder) {
+        (true, _) => "You hold The Box".to_string(),
+        (false, Some(name)) => format!("{name} holds The Box"),
+        (false, None) => "Track down The Box".to_string(),
+    };
+    let how = if paused {
+        "Nobody earns time while the game is paused. You can look at your cards and the scores; claims and cards wait until it resumes."
+    } else if hunted {
+        "When you're tagged, stay still until the claim goes through. Then hand over The Box and put the pin back in."
+    } else {
+        "Pull the ribbon, tap the NFC tag and press Confirm Claim. Once it goes through, take The Box and put the pin back in."
+    };
+    let score = me.clone();
+    view! {
+        <div class="hud-row">
+            <span class=if hunted { "badge-amber" } else { "badge-cyan" }>
+                {if hunted { "Hunted" } else { "Hunter" }}
+            </span>
+            <strong class="hud-team">{me.team_name}</strong>
+            <span class="hud-stat">
+                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" />
+                </svg>
+                <span class="sr-only">"Your time"</span>
+                {move || format_duration(score.total_secs(now()))}
+            </span>
+            {me.cash.map(|cash| view! {
+                <span class="hud-stat hud-cash"><span class="sr-only">"Team cash"</span>{format!("${cash}")}</span>
+            })}
+        </div>
+        <details class="hud-box">
+            <summary>
+                <svg aria-hidden="true" class="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
+                    <path d="M12 2 2.5 7v10L12 22l9.5-5V7L12 2Zm0 10L2.5 7m9.5 5 9.5-5M12 12v10M7.25 4.5l9.5 5" />
+                </svg>
+                <span class="hud-holder">{title}</span>
+                <span class=move || match state() {
+                    ClaimState::Open => "hud-claim open",
+                    ClaimState::Paused(_) | ClaimState::Immune(_) => "hud-claim",
+                }>
+                    {move || match (state(), hunted) {
+                        (ClaimState::Paused(0), _) => "Paused".to_string(),
+                        (ClaimState::Paused(secs), _) => format!("Immunity paused · {}", format_duration(secs)),
+                        (ClaimState::Immune(secs), _) => format!("Tag immunity · {}", format_duration(secs)),
+                        (ClaimState::Open, true) => "Can be claimed".to_string(),
+                        (ClaimState::Open, false) => "Open to claims".to_string(),
+                    }}
+                </span>
+            </summary>
+            <p>{how}</p>
+        </details>
+    }
+    .into_any()
+}
+
+/// An effect on the team that no card shows, such as one the Gamemaster set.
+#[component]
+fn EffectChip(effect: TimedEffectView, now: RwSignal<i64>, server_now: i64) -> impl IntoView {
+    let TimedEffectView {
+        label,
+        instructions,
+        consequence,
+        duration_secs,
+        remaining_secs,
+        started_at,
+        ..
+    } = effect;
+    let timer = move || match duration_secs {
+        0 => "Until cleared".to_string(),
+        _ => effect_timer(remaining_secs, started_at, now.get().max(server_now)),
+    };
+    view! {
+        <details class="hud-effect">
+            <summary>
+                <span>{format!("ϟ {label}")}</span>
+                <span class="timer">{timer}</span>
+            </summary>
+            <EffectRules instructions=instructions consequence=consequence />
+        </details>
+    }
+}
+
+/// The game and player names and logging out, out of the way of play.
+#[component]
+fn AccountMenu(
+    game: GameSession,
+    player: Player,
+    logout: ServerAction<PlayerLogout>,
+) -> impl IntoView {
+    view! {
+        <details class="hud-menu">
+            <summary aria-label="Account">
+                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                    <circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
+                </svg>
+            </summary>
+            <div class="hud-menu-panel">
+                <p class="font-semibold text-slate-100">{player.player_name}</p>
+                <p class="meta-text">{game.game_name}</p>
+                <ActionForm action=logout>
+                    <button type="submit" disabled=logout.pending() class="btn-danger-ghost w-full">"Log out"</button>
+                </ActionForm>
+            </div>
+        </details>
+    }
+}

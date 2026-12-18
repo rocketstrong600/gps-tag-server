@@ -1,189 +1,192 @@
+use card_studio::rules::ShopSettings;
 use leptos::prelude::*;
 
 use crate::{
     api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
-    models::ServerEvent,
+    models::{GameSettings, ServerEvent},
     ui::events::use_live_events,
 };
 
-/// The settings shown in the game settings panel.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct GameSettings {
-    pub challenge_hand_limit: i64,
-    pub curse_hand_limit: i64,
-    pub powerup_hand_limit: Option<i64>,
-    pub time_zone: Option<String>,
+/// A numeric setting keeps its input text while the GM edits it, including a
+/// temporarily empty field or a partially typed decimal.
+#[derive(Clone, Copy)]
+struct Field {
+    label: &'static str,
+    text: RwSignal<String>,
 }
 
-fn time_zone_label(tz: &Option<String>) -> String {
-    tz.clone().unwrap_or_else(|| "Server default".to_string())
-}
+impl Field {
+    fn new(label: &'static str, value: impl ToString) -> Self {
+        Self {
+            label,
+            text: RwSignal::new(value.to_string()),
+        }
+    }
 
-/// Hand limits and the game clock's time zone. Editable during setup, then locked.
-#[component]
-pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings) -> impl IntoView {
-    view! {
-        <section class="card space-y-4">
-            <div>
-                <h2 class="section-title">"Game settings"</h2>
-                <p class="section-subtitle">
-                    {if setup {
-                        "Hand limits and the game clock. These lock when the game starts."
-                    } else {
-                        "Locked when the game started."
-                    }}
-                </p>
-            </div>
-            {if setup {
-                view! { <GameSettingsForm game_id=game_id settings=settings /> }.into_any()
-            } else {
-                let powerups = settings
-                    .powerup_hand_limit
-                    .map(|n| n.to_string())
-                    .unwrap_or_else(|| "No limit".to_string());
-                view! {
-                    <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
-                        <div>
-                            <dt class="meta-text">"Challenge hand"</dt>
-                            <dd class="font-mono">{settings.challenge_hand_limit}</dd>
-                        </div>
-                        <div>
-                            <dt class="meta-text">"Curse hand"</dt>
-                            <dd class="font-mono">{settings.curse_hand_limit}</dd>
-                        </div>
-                        <div>
-                            <dt class="meta-text">"Power-ups"</dt>
-                            <dd class="font-mono">{powerups}</dd>
-                        </div>
-                        <div>
-                            <dt class="meta-text">"Time zone"</dt>
-                            <dd class="font-mono">{time_zone_label(&settings.time_zone)}</dd>
-                        </div>
-                    </dl>
-                }
-                    .into_any()
-            }}
-        </section>
+    fn parse<T: std::str::FromStr>(self) -> Result<T, String> {
+        self.text.with_untracked(|v| {
+            v.trim()
+                .parse()
+                .map_err(|_| format!("Check {}", self.label))
+        })
     }
 }
 
 #[component]
-fn GameSettingsForm(game_id: i64, settings: GameSettings) -> impl IntoView {
+fn NumberSetting(
+    field: Field,
+    setup: bool,
+    #[prop(default = 0)] min: i64,
+    #[prop(optional)] max: Option<i64>,
+    #[prop(optional)] decimal: bool,
+    #[prop(optional)] placeholder: Option<&'static str>,
+) -> impl IntoView {
+    let text = field.text;
+    view! {
+        <label class="field-label">
+            {field.label}
+            {if setup {
+                view! {
+                    <input type="number" min=min max=max step=if decimal { "any" } else { "1" }
+                        required=placeholder.is_none() placeholder=placeholder class="input font-mono"
+                        prop:value=move || text.get() on:input=move |ev| text.set(event_target_value(&ev)) />
+                }.into_any()
+            } else {
+                let value = text.get_untracked();
+                let display = if value.is_empty() { placeholder.unwrap_or_default().to_string() } else { value };
+                view! { <span class="font-mono">{display}</span> }.into_any()
+            }}
+        </label>
+    }
+}
+
+#[component]
+pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings) -> impl IntoView {
     let live = use_live_events();
     let save = ServerAction::<AdminUpdateGameSettings>::new();
     live.after_write(save.value(), ServerEvent::GameChanged { game_id });
 
-    let challenge = RwSignal::new(settings.challenge_hand_limit.to_string());
-    let curse = RwSignal::new(settings.curse_hand_limit.to_string());
-    let powerup = RwSignal::new(
+    let challenge = Field::new("Challenge hand limit", settings.challenge_hand_limit);
+    let curse = Field::new("Curse hand limit", settings.curse_hand_limit);
+    let powerup = Field::new(
+        "Power-up limit",
         settings
             .powerup_hand_limit
             .map(|n| n.to_string())
             .unwrap_or_default(),
     );
-    let time_zone = RwSignal::new(settings.time_zone.clone().unwrap_or_default());
+    let time_zone = RwSignal::new(settings.time_zone.unwrap_or_default());
+    let starting = Field::new("Starting challenges", settings.starting_challenges);
+    let fee = Field::new("Discard fee ($)", settings.challenge_discard_fee);
+    let shop = settings.shop;
+    let minimum = Field::new("Minimum spend ($)", shop.min_curse_cost);
+    let scale = Field::new("Spend scale ($)", shop.curse_spend_scale);
+    let floor = Field::new("Starting rarity", shop.curse_rarity_floor);
+    let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
+    let base = Field::new("Initial backfire (%)", shop.curse_backfire_base * 100.0);
+    let cap = Field::new("Maximum backfire (%)", shop.curse_backfire_max * 100.0);
+    let growth = Field::new("Backfire growth", shop.curse_backfire_rate);
     let parse_err = RwSignal::new(None::<String>);
-    let max = MAX_HAND_LIMIT.to_string();
 
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        parse_err.set(None);
-        let limit = |raw: String, what: &str| {
-            raw.trim()
-                .parse::<i64>()
-                .map_err(|_| format!("Enter a number for the {what} hand limit"))
+    let read = move || -> Result<GameSettings, String> {
+        let shop = ShopSettings {
+            min_curse_cost: minimum.parse()?,
+            curse_spend_scale: scale.parse()?,
+            curse_rarity_floor: floor.parse()?,
+            curse_rarity_sigma: spread.parse()?,
+            curse_backfire_base: base.parse::<f64>()? / 100.0,
+            curse_backfire_max: cap.parse::<f64>()? / 100.0,
+            curse_backfire_rate: growth.parse()?,
         };
-        let parsed = (|| {
-            let challenge_hand_limit = limit(challenge.get_untracked(), "challenge")?;
-            let curse_hand_limit = limit(curse.get_untracked(), "curse")?;
-            let raw_powerup = powerup.get_untracked();
-            let powerup_hand_limit = if raw_powerup.trim().is_empty() {
+        shop.validate()?;
+        Ok(GameSettings {
+            challenge_hand_limit: challenge.parse()?,
+            curse_hand_limit: curse.parse()?,
+            powerup_hand_limit: if powerup.text.get_untracked().is_empty() {
                 None
             } else {
-                Some(limit(raw_powerup, "power-up")?)
-            };
-            Ok::<_, String>((challenge_hand_limit, curse_hand_limit, powerup_hand_limit))
-        })();
-        match parsed {
-            Ok((challenge_hand_limit, curse_hand_limit, powerup_hand_limit)) => {
-                save.dispatch(AdminUpdateGameSettings {
-                    game_id,
-                    challenge_hand_limit,
-                    curse_hand_limit,
-                    powerup_hand_limit,
-                    time_zone: time_zone.get_untracked(),
-                });
+                Some(powerup.parse()?)
+            },
+            time_zone: Some(time_zone.get_untracked()),
+            starting_challenges: starting.parse()?,
+            challenge_discard_fee: fee.parse()?,
+            shop,
+        })
+    };
+    let on_submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if !setup || save.pending().get_untracked() {
+            return;
+        }
+        match read() {
+            Ok(settings) => {
+                parse_err.set(None);
+                save.dispatch(AdminUpdateGameSettings { game_id, settings });
             }
             Err(e) => parse_err.set(Some(e)),
         }
     };
 
     view! {
-        <form class="space-y-3" on:submit=on_submit>
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-4">
-                <label class="field-label">
-                    "Challenge hand limit"
-                    <input
-                        type="number"
-                        min="1"
-                        max=max.clone()
-                        required
-                        class="input font-mono"
-                        prop:value=move || challenge.get()
-                        on:input=move |ev| challenge.set(event_target_value(&ev))
-                    />
-                </label>
-                <label class="field-label">
-                    "Curse hand limit"
-                    <input
-                        type="number"
-                        min="1"
-                        max=max.clone()
-                        required
-                        class="input font-mono"
-                        prop:value=move || curse.get()
-                        on:input=move |ev| curse.set(event_target_value(&ev))
-                    />
-                </label>
-                <label class="field-label">
-                    "Power-up limit"
-                    <input
-                        type="number"
-                        min="1"
-                        max=max
-                        placeholder="No limit"
-                        class="input font-mono"
-                        prop:value=move || powerup.get()
-                        on:input=move |ev| powerup.set(event_target_value(&ev))
-                    />
-                </label>
-                <label class="field-label">
-                    "Time zone"
-                    <input
-                        type="text"
-                        placeholder="Server default"
-                        title="An IANA time zone such as Australia/Brisbane. Used for {{current_time}} on cards."
-                        class="input font-mono"
-                        prop:value=move || time_zone.get()
-                        on:input=move |ev| time_zone.set(event_target_value(&ev))
-                    />
-                </label>
+        <section class="card space-y-4">
+            <div>
+                <h2 class="section-title">"Game settings"</h2>
+                <p class="section-subtitle">
+                    {if setup { "These settings lock when the game starts." } else { "Locked when the game started." }}
+                </p>
             </div>
-            <p class="text-xs text-slate-400">
-                "Cards and rewards can still push a hand past its limit. The team then can't draw, or buy curses, of that type until it is back below the limit."
-            </p>
-
-            {move || parse_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
-            {move || match save.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error text-xs">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
-
-            <div class="form-actions">
-                <button type="submit" disabled=save.pending() class="btn-secondary py-1.5 text-xs">
-                    {move || if save.pending().get() { "Saving..." } else { "Save Settings" }}
-                </button>
-            </div>
-        </form>
+            <form class="space-y-3" on:submit=on_submit>
+                <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                    <NumberSetting field=challenge setup=setup min=1 max=MAX_HAND_LIMIT />
+                    <NumberSetting field=curse setup=setup min=1 max=MAX_HAND_LIMIT />
+                    <NumberSetting field=powerup setup=setup min=1 max=MAX_HAND_LIMIT placeholder="No limit" />
+                    <label class="field-label">
+                        "Time zone"
+                        {if setup {
+                            view! {
+                                <input type="text" placeholder="Server default"
+                                    title="An IANA time zone such as Australia/Brisbane. Used for {{current_time}} on cards."
+                                    class="input font-mono" prop:value=move || time_zone.get()
+                                    on:input=move |ev| time_zone.set(event_target_value(&ev)) />
+                            }.into_any()
+                        } else {
+                            let zone = time_zone.get_untracked();
+                            view! { <span class="font-mono">{if zone.is_empty() { "Server default".into() } else { zone }}</span> }.into_any()
+                        }}
+                    </label>
+                    <NumberSetting field=starting setup=setup max=MAX_HAND_LIMIT />
+                    <NumberSetting field=fee setup=setup min=-1 />
+                </div>
+                <p class="text-xs text-slate-400">
+                    "Rewards can exceed hand limits. Set the discard fee to 0 for free discards or −1 to disable them."
+                </p>
+                <details class="space-y-3">
+                    <summary class="cursor-pointer text-sm font-semibold">"Curse Shop"</summary>
+                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                        <NumberSetting field=minimum setup=setup />
+                        <NumberSetting field=scale setup=setup min=1 />
+                        <NumberSetting field=floor setup=setup min=1 max=100 decimal=true />
+                        <NumberSetting field=spread setup=setup decimal=true />
+                        <NumberSetting field=base setup=setup max=100 decimal=true />
+                        <NumberSetting field=cap setup=setup max=100 decimal=true />
+                        <NumberSetting field=growth setup=setup decimal=true />
+                    </div>
+                    <p class="text-xs text-slate-400">
+                        "A larger spend scale makes rarity and risk rise more slowly. A wider spread gives more variety. Set growth to 0 to keep backfire risk constant."
+                    </p>
+                </details>
+                {setup.then(|| view! {
+                    {move || {
+                        let error = parse_err.get().or_else(|| save.value().get()?.err().map(|e| e.to_string()));
+                        error.map(|e| view! { <div class="alert-error text-xs" role="alert">{e}</div> })
+                    }}
+                    <div class="form-actions">
+                        <button type="submit" disabled=save.pending() class="btn-secondary py-1.5 text-xs">
+                            {move || if save.pending().get() { "Saving..." } else { "Save Settings" }}
+                        </button>
+                    </div>
+                })}
+            </form>
+        </section>
     }
 }

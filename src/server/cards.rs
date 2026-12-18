@@ -1,0 +1,399 @@
+//! Transactional card actions. Only snapshot rows are read during play.
+//! The API supplies a session token, never a price, role, balance or roll.
+/// SQL for whether the copy `c` (a `game_card_copies` row) is in its kind's
+/// draw pile: the deck, or the discard pile once the deck is out, since the
+/// next draw or grant of that kind reshuffles it first (`Stock::refill`). For
+/// reads that must agree with what a draw or grant can take. A literal, so
+/// queries built with `concat!` stay static SQL.
+macro_rules! in_draw_pile {
+    () => {
+        "c.location = CASE WHEN EXISTS (
+            SELECT 1 FROM game_card_copies p
+            WHERE p.game_id = c.game_id AND p.kind = c.kind AND p.location = 'deck'
+        ) THEN 'deck' ELSE 'discard' END"
+    };
+}
+
+mod locks;
+mod rewards;
+mod stock;
+mod table;
+#[cfg(test)]
+mod tests;
+
+use card_studio::{
+    rules::{CardGrant, Payout, ShopSettings},
+    schema::{CardActionSpec, CardDef, CardKind, TeamRole},
+};
+use leptos::prelude::ServerFnError;
+use rand::{rngs::StdRng, SeedableRng};
+use sqlx::{Sqlite, SqlitePool, Transaction};
+
+use super::{cookies::SESSION_MAX_AGE_SECS, state::AppState};
+use crate::{
+    api::{
+        games,
+        ledger::{record_ledger_tx, record_time_delta_tx, unix_now},
+    },
+    models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent},
+};
+
+pub(crate) use locks::{handoff_tx, open_lock, Lock};
+pub(crate) use stock::deal_tx;
+pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
+type Tx<'a> = Transaction<'a, Sqlite>;
+type Result<T> = std::result::Result<T, ServerFnError>;
+
+/// IDs name game snapshot rows for purchases and grants, draw instances for
+/// everything done to a held card. The server function chooses the action.
+#[derive(Debug)]
+pub enum Action {
+    Draw,
+    BuyCurse {
+        spend: i64,
+    },
+    BuyPower {
+        game_card_id: i64,
+    },
+    Discard {
+        instance_id: i64,
+    },
+    PickMandatory {
+        instance_id: i64,
+    },
+    Grant {
+        game_card_id: i64,
+    },
+    Remove {
+        instance_id: i64,
+    },
+    Approve {
+        instance_id: i64,
+        checkpoint: Option<String>,
+        checkpoint_option: Option<String>,
+        completion_option: Option<String>,
+    },
+}
+
+/// Internal receipt for post-commit invalidation and GM feedback. Never forward
+/// it to players: deferred actions may contain private pack instructions.
+#[derive(Default, Debug)]
+pub struct Changes {
+    pub changed: bool,
+    pub stock: bool,
+    pub scores: bool,
+    pub effects: bool,
+    pub backfires: Vec<i64>,
+    pub shortfalls: Vec<(CardGrant, u16)>,
+    pub deferred: Vec<CardActionSpec>,
+}
+
+struct Turn<'a, 'db> {
+    tx: &'a mut Tx<'db>,
+    rng: &'a mut StdRng,
+    game: i64,
+    team: i64,
+    now: i64,
+    changes: Changes,
+}
+
+struct Held {
+    id: i64,
+    copy: i64,
+    card: CardDef,
+    location: String,
+    closed: Option<String>,
+}
+
+pub async fn execute(
+    state: &AppState,
+    token: &str,
+    game: i64,
+    team: i64,
+    action: Action,
+) -> Result<Changes> {
+    let changes = execute_with_rng(
+        &state.pool,
+        token,
+        game,
+        team,
+        action,
+        &mut StdRng::from_os_rng(),
+    )
+    .await?;
+    if changes.scores {
+        state
+            .events
+            .emit_game(game, ServerEvent::ScoresChanged { game_id: game });
+    }
+    if changes.changed {
+        let event = ServerEvent::HandChanged {
+            game_id: game,
+            team_id: team,
+        };
+        state.events.emit_team_and_admins(game, team, event);
+    }
+    if changes.stock {
+        state
+            .events
+            .emit_game(game, ServerEvent::DecksChanged { game_id: game });
+    }
+    if changes.effects {
+        state.effects.notify();
+        // The GM's live effects feed shows the full backfire and instructions.
+        // The same feed redacts active curses for other teams.
+        state
+            .events
+            .emit_game(game, ServerEvent::EffectsChanged { game_id: game });
+    }
+    Ok(changes)
+}
+
+async fn execute_with_rng(
+    pool: &SqlitePool,
+    token: &str,
+    game: i64,
+    team: i64,
+    action: Action,
+    rng: &mut StdRng,
+) -> Result<Changes> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let now = unix_now();
+    let admin = matches!(
+        action,
+        Action::Grant { .. } | Action::Remove { .. } | Action::Approve { .. }
+    );
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auth_sessions s JOIN teams t ON t.id = ? AND t.game_id = ?
+         LEFT JOIN players p ON p.id = s.player_id
+         WHERE s.token = ? AND s.is_admin = ? AND s.created_at > ? AND
+         (s.is_admin OR (p.game_id = t.game_id AND p.team_id = t.id AND p.number_confirmed = 1)))",
+    )
+    .bind(team)
+    .bind(game)
+    .bind(token)
+    .bind(admin)
+    .bind(now - SESSION_MAX_AGE_SECS)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !allowed {
+        return Err(ServerFnError::new("Unauthorized card action"));
+    }
+    let session = games::game_on(&mut *tx, game)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    if !session.is_active || session.status != GameStatus::Running {
+        return Err(ServerFnError::new(
+            "Cards can only change while the active game is running",
+        ));
+    }
+    let (settings, _, _) = games::settings::load(&mut tx, &session).await?;
+    let role = if session.hunted_team_id == Some(team) {
+        TeamRole::Hunted
+    } else {
+        TeamRole::Hunter
+    };
+    let mut turn = Turn::new(&mut tx, rng, game, team, now);
+    use Action::*;
+    match action {
+        Draw => {
+            turn.capacity("challenge", Some(settings.challenge_hand_limit))
+                .await?;
+            turn.draw("challenge", "draw")
+                .await?
+                .ok_or_else(|| ServerFnError::new("No challenges left to draw"))?;
+        }
+        BuyCurse { spend } => {
+            turn.capacity("curse", Some(settings.curse_hand_limit))
+                .await?;
+            if spend < settings.shop.min_curse_cost {
+                return Err(ServerFnError::new("Below the minimum curse price"));
+            }
+            turn.require_cash(spend).await?;
+            let id = turn
+                .curse(settings.shop, role, stock::CurseOrder::Purchase(spend))
+                .await?
+                .ok_or_else(|| ServerFnError::new("No curses left to draw"))?;
+            turn.charge(id, spend, "Mystery curse", LedgerSourceType::Shop)
+                .await?;
+        }
+        BuyPower { game_card_id } => {
+            turn.capacity("powerup", settings.powerup_hand_limit)
+                .await?;
+            let card = turn.definition(game_card_id).await?;
+            if card.kind != CardKind::Powerup || !card.usable_by(role) {
+                return Err(ServerFnError::new("This team cannot buy that power-up"));
+            }
+            let price = card
+                .economy
+                .as_ref()
+                .and_then(|e| e.cost_cash)
+                .filter(|n| *n >= 0)
+                .ok_or_else(|| ServerFnError::new("Missing power-up price"))?;
+            turn.require_cash(price).await?;
+            let id = turn.power(game_card_id, &card, "shop").await?;
+            turn.charge(id, price, "Power-up", LedgerSourceType::Shop)
+                .await?;
+        }
+        PickMandatory { instance_id } => turn.pick(instance_id).await?,
+        Discard { instance_id } => {
+            turn.discard(instance_id, settings.challenge_discard_fee)
+                .await?
+        }
+        Grant { game_card_id } => turn.grant_specific(game_card_id).await?,
+        Remove { instance_id } => turn.remove(instance_id).await?,
+        Approve {
+            instance_id,
+            checkpoint,
+            checkpoint_option,
+            completion_option,
+        } => {
+            turn.approve(
+                instance_id,
+                checkpoint.as_deref(),
+                checkpoint_option.as_deref(),
+                completion_option.as_deref(),
+                settings.shop,
+                role,
+            )
+            .await?;
+        }
+    }
+    let changes = turn.changes;
+    if changes.changed {
+        bump(&mut tx, game).await?;
+    }
+    tx.commit().await?;
+    Ok(changes)
+}
+
+async fn bump(tx: &mut Tx<'_>, game: i64) -> Result<()> {
+    sqlx::query("UPDATE game_sessions SET card_revision = card_revision + 1 WHERE id = ?")
+        .bind(game)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+impl<'a, 'db> Turn<'a, 'db> {
+    fn new(tx: &'a mut Tx<'db>, rng: &'a mut StdRng, game: i64, team: i64, now: i64) -> Self {
+        Self {
+            tx,
+            rng,
+            game,
+            team,
+            now,
+            changes: Changes::default(),
+        }
+    }
+
+    async fn held(&mut self, id: i64) -> Result<Held> {
+        let (copy, location, json, closed): (i64, String, String, Option<String>) = sqlx::query_as(
+            "SELECT c.id, c.location, d.definition_json, i.closed_reason
+             FROM game_card_instances i JOIN game_card_copies c ON i.copy_id = c.id
+             JOIN game_cards d ON c.game_card_id = d.id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.id = ?",
+        )
+        .bind(self.game)
+        .bind(self.team)
+        .bind(id)
+        .fetch_optional(&mut **self.tx)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Card not found in this hand"))?;
+        Ok(Held {
+            id,
+            copy,
+            location,
+            card: serde_json::from_str(&json)?,
+            closed,
+        })
+    }
+
+    async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
+        let location = if held.card.kind == CardKind::Powerup {
+            "spent"
+        } else {
+            "discard"
+        };
+        let rows = sqlx::query(
+            "UPDATE game_card_instances SET closed_at = ?, closed_reason = ?
+            WHERE id = ? AND game_id = ? AND team_id = ? AND closed_at IS NULL",
+        )
+        .bind(self.now)
+        .bind(reason)
+        .bind(held.id)
+        .bind(self.game)
+        .bind(self.team)
+        .execute(&mut **self.tx)
+        .await?
+        .rows_affected();
+        if rows != 1 {
+            return Err(ServerFnError::new("Card already left the hand"));
+        }
+        sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
+            .bind(location)
+            .bind(held.copy)
+            .execute(&mut **self.tx)
+            .await?;
+        self.changes.changed = true;
+        self.changes.stock |= location == "discard";
+        Ok(())
+    }
+
+    async fn capacity(&mut self, kind: &str, limit: Option<i64>) -> Result<()> {
+        let Some(limit) = limit else { return Ok(()) };
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'"
+        ).bind(self.game).bind(self.team).bind(kind).fetch_one(&mut **self.tx).await?;
+        if count >= limit {
+            return Err(ServerFnError::new("Hand limit reached"));
+        }
+        Ok(())
+    }
+
+    async fn require_cash(&mut self, price: i64) -> Result<()> {
+        let cash: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(delta),0) FROM team_ledger WHERE game_id = ? AND team_id = ? AND currency = 'cash'"
+        ).bind(self.game).bind(self.team).fetch_one(&mut **self.tx).await?;
+        if price > 0 && cash < price {
+            return Err(ServerFnError::new("Not enough cash"));
+        }
+        Ok(())
+    }
+
+    async fn charge(
+        &mut self,
+        id: i64,
+        price: i64,
+        label: &str,
+        source: LedgerSourceType,
+    ) -> Result<()> {
+        if price != 0 {
+            record_ledger_tx(
+                self.tx,
+                self.game,
+                self.team,
+                LedgerCurrency::Cash,
+                -price,
+                label,
+                source,
+                Some(id),
+                self.now,
+            )
+            .await?;
+            self.changes.scores = true;
+        }
+        Ok(())
+    }
+}
+
+impl Held {
+    fn require_challenge(&self) -> Result<()> {
+        if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Challenge
+        {
+            return Err(ServerFnError::new("Expected a held challenge"));
+        }
+        Ok(())
+    }
+}

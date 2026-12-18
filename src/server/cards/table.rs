@@ -1,0 +1,364 @@
+//! What a team sees of its cards: the table UI's own types, read from the
+//! database. Only the team's own instances, pile counts and player-safe faces
+//! leave here; deck contents and GM notes never do.
+use super::*;
+use card_studio::{
+    card_table::{
+        AcquiredVia, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InstanceId,
+        OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
+    },
+    rules::DeckEntry,
+    schema::{CardTemplateDef, PackFontDef},
+};
+use sqlx::SqliteConnection;
+use std::collections::BTreeMap;
+
+use crate::{
+    api::hand::{BackfireAlert, GameCard},
+    models::GameSession,
+    server::pack_snapshot::game_channel_defs,
+};
+
+/// Templates, fonts and channels for every pack in a started game's snapshot,
+/// with artwork served from the snapshot rather than the packs on disk.
+pub async fn catalog(conn: &mut SqliteConnection, game: i64) -> Result<CardCatalog> {
+    let channels = game_channel_defs(&mut *conn, game)
+        .await
+        .map_err(ServerFnError::new)?;
+    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+        "SELECT pack_id, template_key, layout_json, fonts_json FROM game_card_templates
+         WHERE game_id = ? ORDER BY pack_id, template_key",
+    )
+    .bind(game)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut packs = BTreeMap::<String, PackStyle>::new();
+    for (pack_id, key, layout, fonts) in rows {
+        let style = packs.entry(pack_id.clone()).or_insert_with(|| PackStyle {
+            asset_base_url: Some(format!("/api/games/{game}/pack-assets/{pack_id}")),
+            channels: channels.clone(),
+            ..PackStyle::default()
+        });
+        style
+            .templates
+            .insert(key, serde_json::from_str::<CardTemplateDef>(&layout)?);
+        style
+            .fonts
+            .extend(serde_json::from_str::<BTreeMap<String, PackFontDef>>(
+                &fonts,
+            )?);
+    }
+    let backs = PileBacks {
+        challenge: pile_back(conn, game, &packs, "challenge").await?,
+        curse: pile_back(conn, game, &packs, "curse").await?,
+    };
+    Ok(CardCatalog { packs, backs })
+}
+
+/// A template named after the pile, else the template of the pile's first card.
+async fn pile_back(
+    conn: &mut SqliteConnection,
+    game: i64,
+    packs: &BTreeMap<String, PackStyle>,
+    kind: &str,
+) -> Result<String> {
+    if let Some(url) = packs.iter().find_map(|(id, s)| s.back_url(id, kind)) {
+        return Ok(url);
+    }
+    let first: Option<(String, String)> = sqlx::query_as(
+        "SELECT pack_id, template_key FROM game_cards WHERE game_id = ? AND kind = ?
+         ORDER BY pack_id, id LIMIT 1",
+    )
+    .bind(game)
+    .bind(kind)
+    .fetch_optional(conn)
+    .await?;
+    Ok(first
+        .and_then(|(pack, template)| packs.get(&pack)?.back_url(&pack, &template))
+        .unwrap_or_default())
+}
+
+/// One team's table. Read it in one transaction so the piles, hand and lock
+/// agree with the revision.
+pub async fn table(
+    conn: &mut SqliteConnection,
+    game: &GameSession,
+    team: i64,
+) -> Result<TableState> {
+    let (revision, settings) = settings(conn, game).await?;
+    let role = role(game, team);
+    let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
+        "SELECT i.id, i.acquired_via, i.vars_json, d.pack_id, d.definition_json, c.location
+         FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+         JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL ORDER BY i.id",
+    )
+    .bind(game.id)
+    .bind(team)
+    .fetch_all(&mut *conn)
+    .await?;
+    let approvals: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT a.instance_id, a.checkpoint_id FROM checkpoint_approvals a
+         JOIN game_card_instances i ON i.id = a.instance_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game.id)
+    .bind(team)
+    .fetch_all(&mut *conn)
+    .await?;
+    let effects: Vec<(i64, String, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT e.card_instance_id, e.kind, e.duration_secs, e.remaining_secs, e.started_at
+         FROM timed_effects e JOIN game_card_instances i ON i.id = e.card_instance_id
+         WHERE e.game_id = ? AND e.status = 'active' AND i.team_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game.id)
+    .bind(team)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut held = Vec::new();
+    let mut cards = Vec::with_capacity(rows.len());
+    for (id, via, vars, pack_id, json, location) in rows {
+        let card: CardDef = serde_json::from_str(&json)?;
+        if location == "held" {
+            held.push(card.kind);
+        }
+        let seal = effects.iter().find(|e| e.0 == id).map(
+            |&(_, ref kind, duration, remaining, started)| Seal {
+                kind: if kind == "powerup" {
+                    SealKind::Benefit
+                } else {
+                    SealKind::Curse
+                },
+                countdown: match started {
+                    _ if duration == 0 => Countdown::UntilCleared,
+                    Some(started) => Countdown::Running {
+                        ends_at: started + remaining,
+                    },
+                    None => Countdown::Paused {
+                        remaining_secs: remaining,
+                    },
+                },
+            },
+        );
+        let status = CardStatus::for_card(&card, seal, |checkpoint| {
+            approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
+        });
+        cards.push(TableCard {
+            instance_id: id,
+            face: CardFace::new(pack_id, card, serde_json::from_str(&vars)?),
+            acquired_via: acquired_via(&via)?,
+            status,
+        });
+    }
+
+    let stock: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT kind, count(*) FROM game_card_copies
+         WHERE game_id = ? AND location IN ('deck', 'discard') GROUP BY kind",
+    )
+    .bind(game.id)
+    .fetch_all(&mut *conn)
+    .await?;
+    // The discard pile is reshuffled as soon as the deck runs out, so it counts.
+    let left = |kind: &str| stock.iter().find(|s| s.0 == kind).map_or(0, |s| s.1 as u32);
+    let held = |kind| held.iter().filter(|&&k| k == kind).count() as u32;
+    let limit = |n: i64| Some(n.max(0) as u32);
+
+    Ok(TableState {
+        revision,
+        cards,
+        challenges: DeckPile {
+            left: left("challenge"),
+            held: held(CardKind::Challenge),
+            limit: limit(game.challenge_hand_limit),
+        },
+        curses: DeckPile {
+            left: left("curse"),
+            held: held(CardKind::Curse),
+            limit: limit(game.curse_hand_limit),
+        },
+        shop: settings.shop,
+        power_offers: power_offers(conn, game.id, role).await?,
+        power_limit: game.powerup_hand_limit.and_then(limit),
+        claim_lock: open_lock(conn, game.id, team).await?.map(|lock| ClaimLock {
+            instance_id: match lock {
+                Lock::Pending => None,
+                Lock::Picked(id) => Some(id),
+            },
+        }),
+        discard_fee: (settings.challenge_discard_fee >= 0)
+            .then_some(settings.challenge_discard_fee),
+    })
+}
+
+/// The shop's rarity and risk bands for `spend` against the curses a draw
+/// could actually give right now.
+pub async fn curse_preview(
+    conn: &mut SqliteConnection,
+    game: &GameSession,
+    team: i64,
+    spend: i64,
+) -> Result<OddsQuote> {
+    let (revision, settings) = settings(conn, game).await?;
+    // A draw reshuffles the discard pile only once the deck is empty.
+    let rows: Vec<(String, u32)> = sqlx::query_as(concat!(
+        "SELECT d.definition_json, count(*) FROM game_card_copies c
+         JOIN game_cards d ON d.id = c.game_card_id
+         WHERE c.game_id = ? AND c.kind = 'curse' AND ",
+        in_draw_pile!(),
+        " GROUP BY d.id ORDER BY d.id"
+    ))
+    .bind(game.id)
+    .fetch_all(conn)
+    .await?;
+    let cards = rows
+        .into_iter()
+        .map(|(json, n)| Ok((serde_json::from_str::<CardDef>(&json)?, n)))
+        .collect::<Result<Vec<_>>>()?;
+    let deck = cards
+        .iter()
+        .map(|(card, n)| DeckEntry {
+            key: (),
+            card,
+            copies_left: *n,
+        })
+        .collect::<Vec<_>>();
+    Ok(OddsQuote {
+        spend,
+        revision,
+        odds: settings.shop.preview(spend, role(game, team), &deck),
+    })
+}
+
+fn role(game: &GameSession, team: i64) -> TeamRole {
+    if game.hunted_team_id == Some(team) {
+        TeamRole::Hunted
+    } else {
+        TeamRole::Hunter
+    }
+}
+
+/// The table's settings and the game-wide card revision, read together.
+async fn settings(
+    conn: &mut SqliteConnection,
+    game: &GameSession,
+) -> Result<(u64, crate::models::GameSettings)> {
+    let revision: i64 = sqlx::query_scalar("SELECT card_revision FROM game_sessions WHERE id = ?")
+        .bind(game.id)
+        .fetch_one(&mut *conn)
+        .await?;
+    let (settings, ..) = games::settings::load(conn, game).await?;
+    Ok((revision as u64, settings))
+}
+
+/// Power-ups the team's current role can buy, by snapshot row ID.
+async fn power_offers(
+    conn: &mut SqliteConnection,
+    game: i64,
+    role: TeamRole,
+) -> Result<Vec<PowerOffer>> {
+    let rows: Vec<(i64, String, String)> = sqlx::query_as(
+        "SELECT id, pack_id, definition_json FROM game_cards
+         WHERE game_id = ? AND kind = 'powerup' ORDER BY pack_id, id",
+    )
+    .bind(game)
+    .fetch_all(conn)
+    .await?;
+    let mut offers = Vec::new();
+    for (id, pack_id, json) in rows {
+        let card: CardDef = serde_json::from_str(&json)?;
+        let Some(price) = card.economy.as_ref().and_then(|e| e.cost_cash) else {
+            continue;
+        };
+        if card.usable_by(role) {
+            offers.push(PowerOffer {
+                card_id: id.to_string(),
+                face: CardFace::new(pack_id, card, BTreeMap::new()),
+                price,
+            });
+        }
+    }
+    Ok(offers)
+}
+
+fn acquired_via(raw: &str) -> Result<AcquiredVia> {
+    Ok(match raw {
+        "deal" => AcquiredVia::Deal,
+        "draw" => AcquiredVia::Draw,
+        "reward" => AcquiredVia::Reward,
+        "shop" => AcquiredVia::Shop,
+        "backfire" => AcquiredVia::Backfire,
+        "gm" => AcquiredVia::Gm,
+        other => return Err(ServerFnError::new(format!("Unknown acquisition '{other}'"))),
+    })
+}
+
+/// The unredacted definitions behind a team's open cards, GM notes included.
+/// Only the Gamemaster's table reads these.
+pub async fn definitions(
+    conn: &mut SqliteConnection,
+    game: i64,
+    team: i64,
+) -> Result<BTreeMap<InstanceId, CardDef>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT i.id, d.definition_json FROM game_card_instances i
+         JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game)
+    .bind(team)
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|(id, json)| Ok((id, serde_json::from_str(&json)?)))
+        .collect()
+}
+
+/// Every card in a game's snapshot, with how many copies are free to draw, so
+/// the Gamemaster can pick one to grant.
+pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<GameCard>> {
+    // Only the draw pile counts: a grant takes from it like a draw does.
+    let rows: Vec<(i64, String, String, u32)> = sqlx::query_as(concat!(
+        "SELECT d.id, d.pack_id, d.definition_json,
+                (SELECT count(*) FROM game_card_copies c WHERE c.game_card_id = d.id AND ",
+        in_draw_pile!(),
+        ") FROM game_cards d WHERE d.game_id = ? ORDER BY d.kind, d.pack_id, d.id"
+    ))
+    .bind(game)
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|(game_card_id, pack_id, json, available)| {
+            Ok(GameCard {
+                game_card_id,
+                pack_id,
+                card: serde_json::from_str(&json)?,
+                available,
+            })
+        })
+        .collect()
+}
+
+/// Backfire curses still in effect across the game, oldest first, for the
+/// Gamemaster to enforce until M6 runs them.
+pub async fn backfires(conn: &mut SqliteConnection, game: i64) -> Result<Vec<BackfireAlert>> {
+    let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+        "SELECT i.team_id, i.id, d.definition_json FROM game_card_instances i
+         JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.game_id = ? AND i.acquired_via = 'backfire' AND i.closed_at IS NULL
+         ORDER BY i.id",
+    )
+    .bind(game)
+    .fetch_all(conn)
+    .await?;
+    rows.into_iter()
+        .map(|(team_id, instance_id, json)| {
+            let card: CardDef = serde_json::from_str(&json)?;
+            Ok(BackfireAlert {
+                team_id,
+                instance_id,
+                title: card.title,
+            })
+        })
+        .collect()
+}

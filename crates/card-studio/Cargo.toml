@@ -12,6 +12,8 @@ leptos_meta = { version = "0.8.0" }
 leptos_router = { version = "0.8.0", features = ["nightly"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
+# Only the `Rng` trait: callers bring the generator (seeded in tests, OS-backed on the server).
+rand = { version = "0.9", default-features = false }
 
 # Hydrate / browser-only dependencies
 console_error_panic_hook = { version = "0.1", optional = true }
@@ -19,8 +21,29 @@ wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = [
+    "AbortController",
+    "AbortSignal",
+    "AddEventListenerOptions",
+    "CssStyleDeclaration",
     "Document",
+    "DomRect",
+    "DomStringMap",
+    "DomTokenList",
     "Element",
+    "Event",
+    "EventTarget",
+    "FocusOptions",
+    "HtmlDialogElement",
+    "HtmlElement",
+    "KeyboardEvent",
+    "MediaQueryList",
+    "MouseEvent",
+    "MutationObserver",
+    "MutationObserverInit",
+    "NodeList",
+    "ResizeObserver",
+    "ScrollBehavior",
+    "ScrollToOptions",
     "File",
     "FileList",
     "FormData",
@@ -43,6 +66,9 @@ toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", features = ["v4"], optional = true }
 sha2 = { version = "0.10", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
+
+[dev-dependencies]
+rand = { version = "0.9", default-features = false, features = ["std_rng"] }
 
 [features]
 default = []

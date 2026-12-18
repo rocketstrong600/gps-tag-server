@@ -203,7 +203,11 @@ pub fn GameLogUI(game: LiveGame) -> impl IntoView {
                                                                         <span class="timer text-sm text-amber-300">
                                                                             {move || {
                                                                                 let now = now_secs.get().max(snapshot_now);
-                                                                                effect_timer(rem_base, started_at, now)
+                                                                                if rem_base == 0 && started_at.is_none() {
+                                                                                    "Until cleared".to_string()
+                                                                                } else {
+                                                                                    effect_timer(rem_base, started_at, now)
+                                                                                }
                                                                             }}
                                                                         </span>
 

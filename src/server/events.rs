@@ -42,6 +42,8 @@ pub enum EventAudience {
     Game(i64),
     /// Players currently on `team_id` in `game_id` (e.g. Hunted-only alerts).
     Team { game_id: i64, team_id: i64 },
+    /// That team's confirmed players plus authenticated Gamemasters (hand changes).
+    TeamAndAdmins { game_id: i64, team_id: i64 },
     /// Players in `game_id` NOT on `excluded_team_id` (e.g. Hunter-only Radar summons).
     ExceptTeam { game_id: i64, excluded_team_id: i64 },
     /// One specific player.
@@ -80,6 +82,9 @@ fn audience_summary(aud: &EventAudience) -> String {
         EventAudience::AdminsAndSpectators => "Admins+Spectators".to_string(),
         EventAudience::Game(gid) => format!("Game({gid})"),
         EventAudience::Team { game_id, team_id } => format!("Team({game_id}:{team_id})"),
+        EventAudience::TeamAndAdmins { game_id, team_id } => {
+            format!("Team+Admins({game_id}:{team_id})")
+        }
         EventAudience::ExceptTeam {
             game_id,
             excluded_team_id,
@@ -107,6 +112,10 @@ fn event_summary(ev: &ServerEvent) -> String {
         ServerEvent::RosterChanged { game_id } => format!("roster_changed({game_id})"),
         ServerEvent::ScoresChanged { game_id } => format!("scores_changed({game_id})"),
         ServerEvent::EffectsChanged { game_id } => format!("effects_changed({game_id})"),
+        ServerEvent::HandChanged { game_id, team_id } => {
+            format!("hand_changed({game_id}:{team_id})")
+        }
+        ServerEvent::DecksChanged { game_id } => format!("decks_changed({game_id})"),
         ServerEvent::BoxUpdated { box_id } => format!("box_updated({box_id})"),
         ServerEvent::DevPing { seq, .. } => format!("dev_ping(#{seq})"),
         ServerEvent::Resync => "resync".to_string(),
@@ -187,6 +196,10 @@ impl EventBus {
 
     pub fn emit_team(&self, game_id: i64, team_id: i64, event: ServerEvent) {
         self.emit(EventAudience::Team { game_id, team_id }, event);
+    }
+
+    pub fn emit_team_and_admins(&self, game_id: i64, team_id: i64, event: ServerEvent) {
+        self.emit(EventAudience::TeamAndAdmins { game_id, team_id }, event);
     }
 
     pub fn emit_except_team(&self, game_id: i64, excluded_team_id: i64, event: ServerEvent) {
@@ -291,6 +304,14 @@ async fn matches_audience(
                 .is_some_and(|p| p.game_id == *game_id)
         }
         EventAudience::Team { game_id, team_id } => {
+            session_player(pool, player_token).await.is_some_and(|p| {
+                p.number_confirmed && p.game_id == *game_id && p.team_id == Some(*team_id)
+            })
+        }
+        EventAudience::TeamAndAdmins { game_id, team_id } => {
+            if is_valid_admin(pool, admin_token).await {
+                return true;
+            }
             session_player(pool, player_token).await.is_some_and(|p| {
                 p.number_confirmed && p.game_id == *game_id && p.team_id == Some(*team_id)
             })

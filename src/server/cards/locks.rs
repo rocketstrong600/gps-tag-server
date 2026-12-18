@@ -1,0 +1,165 @@
+use super::*;
+use rand::seq::SliceRandom;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Lock {
+    Pending,
+    Picked(i64),
+}
+
+pub(crate) async fn open_lock(
+    conn: &mut sqlx::SqliteConnection,
+    game: i64,
+    team: i64,
+) -> Result<Option<Lock>> {
+    let row: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT instance_id FROM team_challenge_locks WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL"
+    ).bind(game).bind(team).fetch_optional(conn).await?;
+    Ok(row.map(|picked| picked.map_or(Lock::Pending, Lock::Picked)))
+}
+
+/// Run after the claim or override, before committing the new holder.
+pub(crate) async fn handoff_tx(
+    tx: &mut Tx<'_>,
+    game: i64,
+    holder: i64,
+    now: i64,
+    reason: &str,
+    rng: &mut StdRng,
+) -> Result<()> {
+    let mut teams: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM teams t WHERE game_id = ? AND id <> ? AND NOT EXISTS (
+            SELECT 1 FROM team_challenge_locks WHERE game_id = t.game_id AND team_id = t.id AND cleared_at IS NULL)"
+    ).bind(game).bind(holder).fetch_all(&mut **tx).await?;
+    teams.shuffle(rng);
+    for team in teams {
+        let mut turn = Turn::new(tx, rng, game, team, now);
+        let Some(lock) = turn.next_lock(None).await? else {
+            continue;
+        };
+        let picked = match lock {
+            Lock::Pending => None,
+            Lock::Picked(id) => Some(id),
+        };
+        sqlx::query("INSERT INTO team_challenge_locks(game_id,team_id,instance_id,reason,created_at) VALUES (?,?,?,?,?)")
+            .bind(game).bind(team).bind(picked).bind(reason).bind(now).execute(&mut **tx).await?;
+    }
+    bump(tx, game).await
+}
+
+impl Turn<'_, '_> {
+    async fn has_challenge(&mut self, excluding: Option<i64>) -> Result<bool> {
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+            WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = 'challenge'
+            AND c.location = 'held' AND i.id IS NOT ?)")
+            .bind(self.game).bind(self.team).bind(excluding).fetch_one(&mut **self.tx).await?)
+    }
+
+    async fn next_lock(&mut self, excluding: Option<i64>) -> Result<Option<Lock>> {
+        if self.has_challenge(excluding).await? {
+            return Ok(Some(Lock::Pending));
+        }
+        Ok(self.draw("challenge", "draw").await?.map(Lock::Picked))
+    }
+
+    pub(super) async fn pick(&mut self, id: i64) -> Result<()> {
+        self.held(id).await?.require_challenge()?;
+        let update = sqlx::query(
+            "UPDATE team_challenge_locks SET instance_id = ?
+            WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL AND instance_id IS NULL",
+        )
+        .bind(id)
+        .bind(self.game)
+        .bind(self.team)
+        .execute(&mut **self.tx)
+        .await?;
+        if update.rows_affected() == 0 {
+            return Err(ServerFnError::new("No mandatory pick pending"));
+        }
+        self.changes.changed = true;
+        Ok(())
+    }
+
+    pub(super) async fn discard(&mut self, id: i64, fee: i64) -> Result<()> {
+        if fee < 0 {
+            return Err(ServerFnError::new("Discarding is disabled"));
+        }
+        let held = self.held(id).await?;
+        held.require_challenge()?;
+        match open_lock(self.tx, self.game, self.team).await? {
+            Some(Lock::Pending) => {
+                return Err(ServerFnError::new("Pick a mandatory challenge first"))
+            }
+            Some(Lock::Picked(picked)) if picked == id => {
+                return Err(ServerFnError::new("Mandatory challenge"))
+            }
+            _ => {}
+        }
+        let assigned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active')")
+            .bind(id).fetch_one(&mut **self.tx).await?;
+        if assigned {
+            return Err(ServerFnError::new("Assigned challenge"));
+        }
+        self.require_cash(fee).await?;
+        self.charge(id, fee, "Discard challenge", LedgerSourceType::Discard)
+            .await?;
+        self.close(&held, "discarded").await
+    }
+
+    pub(super) async fn remove(&mut self, id: i64) -> Result<()> {
+        let held = self.held(id).await?;
+        if held.closed.is_some() || !matches!(held.location.as_str(), "held" | "active") {
+            return Err(ServerFnError::new("Card is no longer in play"));
+        }
+        if held.card.kind == CardKind::Challenge {
+            let lock = open_lock(self.tx, self.game, self.team).await?;
+            if lock == Some(Lock::Picked(id)) || lock == Some(Lock::Pending) {
+                // Find a replacement before discarding, so removal can't instantly
+                // re-deal the same card. An exhausted deck can't block a claim.
+                let next = self.next_lock(Some(id)).await?;
+                let picked = match next {
+                    Some(Lock::Picked(id)) => Some(id),
+                    _ => None,
+                };
+                sqlx::query(
+                    "UPDATE team_challenge_locks SET instance_id = ?, cleared_at = ?
+                    WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL",
+                )
+                .bind(picked)
+                .bind(next.is_none().then_some(self.now))
+                .bind(self.game)
+                .bind(self.team)
+                .execute(&mut **self.tx)
+                .await?;
+            }
+        }
+        self.close(&held, "removed").await?;
+        self.changes.effects = sqlx::query(
+            "UPDATE timed_effects SET status = 'cancelled', ended_at = ?, started_at = NULL
+            WHERE card_instance_id = ? AND status = 'active'",
+        )
+        .bind(self.now)
+        .bind(id)
+        .execute(&mut **self.tx)
+        .await?
+        .rows_affected()
+            > 0;
+        Ok(())
+    }
+
+    /// Finishing the mandatory challenge clears the lock. While the pick is still
+    /// open, finishing any challenge counts as picking it.
+    pub(super) async fn complete_lock(&mut self, id: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE team_challenge_locks SET cleared_at = ? WHERE game_id = ? AND team_id = ?
+            AND cleared_at IS NULL AND (instance_id = ? OR instance_id IS NULL)",
+        )
+        .bind(self.now)
+        .bind(self.game)
+        .bind(self.team)
+        .bind(id)
+        .execute(&mut **self.tx)
+        .await?;
+        Ok(())
+    }
+}

@@ -126,6 +126,8 @@ pub fn asset_content_type(rel_path: &str) -> Option<&'static str> {
         "woff" => Some("font/woff"),
         "ttf" => Some("font/ttf"),
         "otf" => Some("font/otf"),
+        // Licence and attribution notes, such as a bundled font's OFL text.
+        "txt" => Some("text/plain; charset=utf-8"),
         _ => None,
     }
 }
@@ -165,7 +167,7 @@ pub fn sanitize_asset_rel_path(raw: &str, expect_assets_prefix: bool) -> Result<
     let rel = format!("assets/{}", clean_parts.join("/"));
     if asset_content_type(&rel).is_none() {
         return Err(format!(
-            "Unsupported asset file type '{rel}' (allowed: png, jpg, webp, svg, woff2, woff, ttf, otf)"
+            "Unsupported asset file type '{rel}' (allowed: png, jpg, webp, svg, woff2, woff, ttf, otf, txt)"
         ));
     }
     Ok(rel)
@@ -2205,9 +2207,10 @@ reject = true
 
     #[test]
     fn shipped_packs_validate() {
-        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut checked = 0;
-        for entry in fs::read_dir(&packs).expect("packs dir").flatten() {
+        let dirs = ["packs", "artwork"].map(|d| fs::read_dir(root.join(d)).expect("pack dir"));
+        for entry in dirs.into_iter().flatten().flatten() {
             if !entry.path().join("pack.toml").is_file() {
                 continue;
             }
@@ -2224,6 +2227,28 @@ reject = true
             checked += 1;
         }
         assert!(checked > 0);
+    }
+
+    /// Bundled fonts and their licence texts travel together in a shared pack.
+    #[test]
+    fn exported_pack_keeps_fonts_with_their_licences() {
+        let packs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../packs");
+        let zip = export_pack_zip(packs.to_str().unwrap(), "cairns-city").expect("export");
+        let archive = ZipArchive::new(Cursor::new(zip)).expect("zip");
+        let names: BTreeSet<&str> = archive.file_names().collect();
+        for file in [
+            "Inter-ExtraBold.woff2",
+            "Inter-OFL.txt",
+            "JetBrainsMono-Regular.woff2",
+            "JetBrainsMono-OFL.txt",
+        ] {
+            let entry = format!("cairns-city/assets/fonts/{file}");
+            assert!(names.contains(entry.as_str()), "missing {entry}");
+        }
+        assert_eq!(
+            asset_content_type("assets/fonts/Inter-OFL.txt"),
+            Some("text/plain; charset=utf-8")
+        );
     }
 
     /// Every full `[[cards]]` example in docs/CARD_PACKS.md parses and validates.
@@ -2261,6 +2286,32 @@ reject = true
             .flat_map(|t| [t.front_image.clone(), t.back_image.clone()])
             .collect();
         validate_pack(&manifest, &parsed.cards, &assets)
+    }
+
+    #[test]
+    fn validator_checks_var_patterns_can_generate() {
+        let card = |vars: &str| {
+            format!(
+                r#"
+[[cards]]
+id = "plate"
+kind = "challenge"
+template = "challenge_default"
+title = "Plate"
+body = "Find plate {{{{plate}}}}."
+
+[cards.vars]
+{vars}
+"#
+            )
+        };
+        let errors = |vars: &str| validate_toml(&card(vars)).errors;
+        assert!(errors(r#"plate = { pattern = "[A-Z]{2}[0-9]{2}" }"#).is_empty());
+        assert!(errors(r#"plate = { pick = ["AB12"] }"#).is_empty());
+        let broken = errors(r#"plate = { pattern = "[A-Z]{99}" }"#);
+        assert!(broken.iter().any(|e| e.contains("var 'plate'") && e.contains("{99}")), "{broken:?}");
+        let empty = errors("plate = {}");
+        assert!(empty.iter().any(|e| e.contains("non-empty `pick`")), "{empty:?}");
     }
 
     #[test]

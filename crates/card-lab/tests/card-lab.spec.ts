@@ -29,6 +29,8 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
   await dialog.locator(".hand-pick").tap();
   await expect(dialog.locator(".card-extra")).toHaveAttribute("aria-hidden", "false");
   await expect(dialog.locator(".card-extra")).toContainText("Footbridge");
+  await expect(dialog.getByRole("button", { name: "Footbridge, Video · 3–10 s", exact: true })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Public clock, done", exact: true })).toBeDisabled();
   await expect(dialog.getByText("Finish to unlock claims")).toBeVisible();
   await controls(page, "Toggle claim lock");
   await expect(dialog.getByText("Finish to unlock claims")).toHaveCount(0);
@@ -44,6 +46,34 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
   await expect(triangle.locator(".done")).toHaveCount(1);
   await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
 });
+
+for (const [width, height] of [[375, 812], [320, 568]]) {
+  test(`checkpoints fit between the title and the reward at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await page.locator(".card-slot").nth(1).locator("button").tap();
+    const dialog = page.getByRole("dialog");
+    await dialog.locator(".hand-pick").tap();
+    const extra = dialog.locator(".card-extra");
+    await expect(extra).toHaveCSS("opacity", "1");
+    const fit = await extra.evaluate(el => {
+      const face = el.closest(".inspection-face")!;
+      const title = face.querySelector('[data-region="title"]')!.getBoundingClientRect();
+      const badge = face.querySelector('[data-region="badge"]')!.getBoundingClientRect();
+      const rows = [...el.children].map(c => c.getBoundingClientRect());
+      return {
+        overflow: el.scrollHeight - el.clientHeight,
+        top: Math.min(...rows.map(r => r.top)) - title.bottom,
+        bottom: badge.top - Math.max(...rows.map(r => r.bottom)),
+        open: [...el.querySelectorAll("button:not(:disabled)")].map(b => b.getBoundingClientRect().height),
+      };
+    });
+    expect(fit.overflow).toBeLessThanOrEqual(0);
+    expect(fit.top).toBeGreaterThanOrEqual(0);
+    expect(fit.bottom).toBeGreaterThanOrEqual(0);
+    expect(fit.open.length).toBeGreaterThan(0);
+    for (const h of fit.open) expect(h).toBeGreaterThanOrEqual(24);
+  });
+}
 
 test("draws focus the new card, preserve both rolls and enforce challenge capacity", async ({ page }) => {
   const draw = page.locator(".pile-action").first();
@@ -242,6 +272,38 @@ test("approval pays once, frees a challenge slot and leaves the next draw intact
   await expect(draw).toContainText("2/5");
 });
 
+test("a removed card's space closes and the focused card ends centred", async ({ page }) => {
+  const slots = page.locator(".card-slot");
+  const dots = page.locator(".fan-dots i");
+  const offCentre = (i: number) => slots.nth(i).locator(".card-leaf").evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return Math.abs(rect.left + rect.width / 2 - innerWidth / 2);
+  });
+  const settled = page.locator(".fan-track.settling, .fan-track.lead, .card-slot.closing, .card-flight");
+  // Completing the focused card brings its right-hand neighbour to the centre.
+  await slots.nth(1).locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".hand-pick").tap();
+  await dialog.getByRole("button", { name: /Footbridge/ }).tap();
+  await expect(slots).toHaveCount(2);
+  await expect(settled).toHaveCount(0);
+  await expect(slots.nth(1)).toContainText("Public Gym");
+  await expect.poll(() => offCentre(1)).toBeLessThan(2);
+  await expect(dots.nth(1)).toHaveClass(/current/);
+  // An expiry left of the focused card closes towards it without moving it.
+  await controls(page, "Not It curse");
+  await controls(page, "Incoming curse");
+  await expect(slots).toHaveCount(4);
+  await expect(settled).toHaveCount(0);
+  await expect(dots.last()).toHaveClass(/current/);
+  for (let i = 0; i < 3; i++) await controls(page, "+1 minute");
+  await expect(slots).toHaveCount(3);
+  await expect(settled).toHaveCount(0);
+  await expect(slots.last()).toContainText("Slow Down");
+  await expect.poll(() => offCentre(2)).toBeLessThan(2);
+  await expect(dots.last()).toHaveClass(/current/);
+});
+
 test("Public Gym awards time with no acceptance deadline", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.getByLabel("Next card").tap();
@@ -390,7 +452,13 @@ test("a WebView top inset does not push the wallet down again", async ({ page })
   expect(await page.locator(".lab-top").evaluate(el => el.getBoundingClientRect().top)).toBe(0);
 });
 
-test("a fresh hand is centered and usable before the app finishes loading", async ({ page }) => {
+// Rotation in degrees of an element's computed transform.
+const turn = (el: Element) => {
+  const m = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+  return Math.atan2(m.b, m.a) * 180 / Math.PI;
+};
+
+test("a fresh hand is posed and swipeable before the app finishes loading", async ({ page }) => {
   let resume!: () => void;
   const hold = new Promise<void>(resolve => { resume = resolve; });
   await page.route("**/*.wasm", async route => {
@@ -399,16 +467,21 @@ test("a fresh hand is centered and usable before the app finishes loading", asyn
   });
   await page.reload({ waitUntil: "domcontentloaded" });
   const dots = page.locator(".fan-dots i");
+  const leaves = page.locator(".card-slot .card-leaf");
   try {
     await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "false");
-    await expect(dots.nth(1)).toHaveClass(/current/);
-    const center = page.locator(".card-slot").nth(1).locator(".card-leaf");
-    await expect.poll(() => center.evaluate(el => {
-      const rect = el.getBoundingClientRect();
-      return Math.abs(rect.left + rect.width / 2 - innerWidth / 2);
-    })).toBeLessThan(2);
-    await page.getByLabel("Next card").tap();
-    await expect(dots.last()).toHaveClass(/current/);
+    // The pose is CSS tied to the scroll position, so it needs no script.
+    if (await page.evaluate(() => CSS.supports("scroll-initial-target: nearest"))) {
+      await expect.poll(() => leaves.nth(1).evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        return Math.abs(rect.left + rect.width / 2 - innerWidth / 2);
+      })).toBeLessThan(2);
+      expect(Math.abs(await leaves.first().evaluate(turn))).toBeGreaterThan(10);
+    }
+    // A native swipe brings the last card upright before the app arrives.
+    await page.locator(".fan-track").evaluate(el => el.scrollTo({ left: el.scrollWidth }));
+    await expect.poll(() => leaves.last().evaluate(turn)).toBeCloseTo(0, 1);
+    expect(Math.abs(await leaves.nth(1).evaluate(turn))).toBeGreaterThan(10);
   } finally {
     resume();
   }

@@ -161,7 +161,7 @@ pub async fn resume_game_effects_tx(
     let res = sqlx::query(
         "UPDATE timed_effects
          SET started_at = ?
-         WHERE game_id = ? AND status = 'active' AND started_at IS NULL",
+         WHERE game_id = ? AND status = 'active' AND started_at IS NULL AND duration_secs > 0",
     )
     .bind(now)
     .bind(game_id)
@@ -214,6 +214,7 @@ pub struct TimedEffectRow {
     pub status: TimedEffectStatus,
     pub created_at: i64,
     pub ended_at: Option<i64>,
+    pub card_instance_id: Option<i64>,
 }
 
 /// Who is viewing the active effects / game log.
@@ -315,6 +316,7 @@ pub fn project_effect_view(
         ended_at: row.ended_at,
         is_identity_redacted: redact_identity,
         is_caster_redacted: redact_caster,
+        on_card: row.card_instance_id.is_some(),
     }
 }
 
@@ -341,6 +343,7 @@ mod tests {
             status,
             created_at: 950,
             ended_at: (status != TimedEffectStatus::Active).then_some(1250),
+            card_instance_id: None,
         }
     }
 

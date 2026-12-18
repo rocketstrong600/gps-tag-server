@@ -1,0 +1,456 @@
+//! The live card table. A game's catalog is fetched once and provided to the
+//! tables below it; [`LiveTable`] keeps one team's table in step with the
+//! server; [`PlayerHand`] is the player's Hand pane. The Gamemaster's panel
+//! reuses the first two with its own actions.
+use std::{future::Future, time::Duration};
+
+use card_studio::card_table::{
+    CardCatalog, CatalogFonts, HandTable, InstanceId, TableActions, TableCard, TableSelection,
+    TableState,
+};
+use card_studio::schema::CardKind;
+use leptos::prelude::*;
+
+use crate::{
+    api::hand::{
+        buy_curse, buy_power_up, discard_challenge, draw_challenge, get_card_catalog,
+        get_team_table, pick_mandatory_challenge, preview_curse_odds, GmTable,
+    },
+    models::ServerEvent,
+    ui::{
+        error_text,
+        events::{use_live_events, Feed, LiveEvents},
+        ClientOnly,
+    },
+};
+
+/// The page a link to a team's hand opens: the Hand tab, and the card if given.
+pub fn hand_link(card: Option<InstanceId>) -> String {
+    match card {
+        Some(id) => format!("/?hand={id}"),
+        None => "/?hand".into(),
+    }
+}
+
+/// Fetches a started game's card catalog once, then renders `children` with
+/// it in context, as `HandTable` expects. The table is client-only: the server
+/// renders the page around it and the browser deals it after hydrating.
+#[component]
+pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
+    let stored = StoredValue::new(CardCatalog::default());
+    provide_context(stored);
+    let catalog = LocalResource::new(move || get_card_catalog(game_id));
+    let dealing = || view! { <p class="loading-text">"Dealing…"</p> };
+    view! {
+        <ClientOnly fallback=dealing>
+            {
+                let children = children.clone();
+                move || match catalog.get() {
+                    None => dealing().into_any(),
+                    Some(Ok(catalog)) => {
+                        stored.set_value(catalog);
+                        view! { <CatalogFonts /> {children()} }.into_any()
+                    }
+                    Some(Err(e)) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+                }
+            }
+        </ClientOnly>
+    }
+}
+
+/// A table as one viewer receives it: the player's [`TableState`], or the
+/// Gamemaster's [`GmTable`] with the definitions behind it.
+pub trait TableView: Clone + Send + Sync + 'static {
+    fn table(&self) -> &TableState;
+}
+
+impl TableView for TableState {
+    fn table(&self) -> &TableState {
+        self
+    }
+}
+
+impl TableView for GmTable {
+    fn table(&self) -> &TableState {
+        &self.table
+    }
+}
+
+/// One team's table as the server last confirmed it. It refetches when that
+/// team's hand or the game's decks change, and takes an action's reply at
+/// once. A refetch under a new resync generation becomes a new `baseline`,
+/// so the table shows its cards at rest instead of replaying their arrival.
+pub struct LiveTable<T: 'static> {
+    pub view: RwSignal<Option<T>>,
+    pub baseline: RwSignal<u64>,
+    pub error: RwSignal<String>,
+    /// A request is in flight; the table's controls wait for it.
+    pub busy: RwSignal<bool>,
+    /// Bumped to fetch the table again after a failure.
+    reload: RwSignal<u64>,
+    live: LiveEvents,
+}
+
+impl<T> Clone for LiveTable<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for LiveTable<T> {}
+
+impl<T: TableView> LiveTable<T> {
+    pub fn new<Fut>(game_id: i64, team_id: i64, fetch: impl Fn() -> Fut + 'static) -> Self
+    where
+        Fut: Future<Output = Result<Option<T>, ServerFnError>> + 'static,
+    {
+        let live = use_live_events();
+        let this = Self {
+            view: RwSignal::new(None),
+            baseline: RwSignal::new(0),
+            error: RwSignal::new(String::new()),
+            busy: RwSignal::new(false),
+            reload: RwSignal::new(0),
+            live,
+        };
+        let fetched = LocalResource::new(move || {
+            this.reload.track();
+            live.version(Feed::Hand { game_id, team_id });
+            live.version(Feed::Decks(game_id));
+            let generation = live.resync_generation();
+            let request = fetch();
+            async move { (generation, request.await) }
+        });
+        Effect::new(move |_| match fetched.get() {
+            Some((generation, Ok(next))) => this.show(generation, next),
+            Some((_, Err(e))) => this.error.set(error_text(&e)),
+            None => {}
+        });
+        this
+    }
+
+    fn show(self, generation: u64, next: Option<T>) {
+        let Some(next) = next else {
+            return self.view.set(None);
+        };
+        if self.view.with_untracked(Option::is_none) || self.baseline.get_untracked() != generation
+        {
+            self.baseline.set(generation);
+            self.view.set(Some(next));
+        } else {
+            self.accept(next);
+        }
+    }
+
+    /// Keep `next` unless a newer state has already arrived.
+    fn accept(self, next: T) {
+        self.view.update(|view| match view {
+            Some(current) if !next.table().supersedes(current.table()) => {}
+            _ => *view = Some(next),
+        });
+    }
+
+    /// Fetch the table again, as after a failed first load.
+    pub fn retry(self) {
+        self.error.set(String::new());
+        self.reload.update(|n| *n += 1);
+    }
+
+    /// What stands in for the table until its first state lands: `loading`,
+    /// or why the fetch failed, with a way to try again.
+    pub fn placeholder(self, loading: &'static str) -> impl IntoView {
+        move || {
+            let error = self.error.get();
+            if error.is_empty() {
+                return view! { <p class="loading-text">{loading}</p> }.into_any();
+            }
+            view! {
+                <div class="table-failed" role="alert">
+                    <p>{format!("Couldn't load the cards. {error}")}</p>
+                    <button type="button" class="btn-secondary" on:click=move |_| self.retry()>
+                        "Retry"
+                    </button>
+                </div>
+            }
+            .into_any()
+        }
+    }
+
+    /// The table's state, or an empty one until the first fetch lands.
+    pub fn state(self) -> Memo<TableState> {
+        Memo::new(move |_| {
+            self.view
+                .with(|v| v.as_ref().map(|v| v.table().clone()))
+                .unwrap_or_default()
+        })
+    }
+
+    /// Send one request and show the table it returns, or its refusal in
+    /// `error`. `events` describe the write, so the rest of the page refreshes
+    /// even while the live stream is down.
+    pub fn run<R: 'static>(
+        self,
+        request: impl Future<Output = Result<R, ServerFnError>> + 'static,
+        reply: impl FnOnce(R) -> T + 'static,
+        events: Vec<ServerEvent>,
+    ) {
+        self.busy.set(true);
+        self.error.set(String::new());
+        leptos::task::spawn_local(async move {
+            let result = request.await;
+            self.busy.set(false);
+            match result {
+                Ok(value) => {
+                    self.accept(reply(value));
+                    for event in events {
+                        self.live.written(event);
+                    }
+                }
+                Err(e) => self.error.set(error_text(&e)),
+            }
+        });
+    }
+}
+
+/// `value`, once it has stopped changing for `delay`.
+fn debounced<T: Clone + Send + Sync + 'static>(value: Signal<T>, delay: Duration) -> Signal<T> {
+    let settled = RwSignal::new(value.get_untracked());
+    let pending = StoredValue::new_local(None::<TimeoutHandle>);
+    Effect::new(move |_| {
+        let next = value.get();
+        pending.update_value(|handle| {
+            if let Some(handle) = handle.take() {
+                handle.clear();
+            }
+            *handle = set_timeout_with_handle(move || settled.set(next), delay).ok();
+        });
+    });
+    settled.into()
+}
+
+/// The calling player's team table.
+pub fn player_table(game_id: i64, team_id: i64) -> LiveTable<TableState> {
+    LiveTable::new(game_id, team_id, get_team_table)
+}
+
+/// The player's Hand pane: piles, fan and shops, with discards and the
+/// mandatory pick as card buttons. Until M5's camera, checkpoints and finished
+/// cards go to the Gamemaster, so the inspector says so.
+#[component]
+pub fn PlayerHand(
+    game_id: i64,
+    team_id: i64,
+    table: LiveTable<TableState>,
+    #[prop(into)] paused: Signal<bool>,
+    #[prop(into)] now: Signal<i64>,
+    /// Set to open a held card, as the claim page's link does.
+    reveal: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let ready = move || table.view.with(Option::is_some);
+    view! {
+        <div class="hand-pane">
+            <CatalogScope game_id=game_id>
+                <Show when=ready fallback=move || table.placeholder("Dealing…")>
+                    <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now
+                        reveal=reveal />
+                </Show>
+            </CatalogScope>
+        </div>
+    }
+}
+
+#[component]
+fn PlayerTable(
+    game_id: i64,
+    team_id: i64,
+    table: LiveTable<TableState>,
+    paused: Signal<bool>,
+    now: Signal<i64>,
+    reveal: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let state = table.state();
+    let selection = RwSignal::new(None::<TableSelection>);
+    let hand = ServerEvent::HandChanged { game_id, team_id };
+    let decks = ServerEvent::DecksChanged { game_id };
+    let scores = ServerEvent::ScoresChanged { game_id };
+    let close = move |table: TableState| {
+        selection.set(None);
+        table
+    };
+    let actions = TableActions {
+        draw: Some(Callback::new({
+            let events = vec![hand.clone(), decks.clone()];
+            move |()| table.run(draw_challenge(), |t| t, events.clone())
+        })),
+        buy_curse: Some(Callback::new({
+            let events = vec![hand.clone(), decks.clone(), scores.clone()];
+            move |spend| table.run(buy_curse(spend), close, events.clone())
+        })),
+        buy_power: Some(Callback::new({
+            let events = vec![hand.clone(), scores.clone()];
+            move |card_id| table.run(buy_power_up(card_id), close, events.clone())
+        })),
+        checkpoint: Callback::new(move |_| {
+            table
+                .error
+                .set("Show the Gamemaster to have this checkpoint approved.".into())
+        }),
+    };
+
+    // The shop's odds come from the live deck, quoted once the spend settles
+    // and again whenever the table moves on; the shop shows only a quote that
+    // matches both.
+    let spend = RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost));
+    let settled = debounced(spend.into(), Duration::from_millis(250));
+    let shop_open = move || matches!(selection.get(), Some(TableSelection::CurseShop(_)));
+    let preview = LocalResource::new(move || {
+        state.with(|s| s.revision);
+        let spend = shop_open().then(|| settled.get());
+        async move {
+            match spend {
+                Some(spend) => Some(preview_curse_odds(spend).await),
+                None => None,
+            }
+        }
+    });
+    let quote = RwSignal::new(None);
+    Effect::new(move |_| match preview.get().flatten() {
+        Some(Ok(next)) => quote.set(Some(next)),
+        Some(Err(e)) => table.error.set(format!("Couldn't check the odds. {}", error_text(&e))),
+        None => {}
+    });
+
+    let confirm_discard = RwSignal::new(None::<InstanceId>);
+    let card_actions = Callback::new(move |id: InstanceId| {
+        let pick = move || {
+            state.with(|s| {
+                s.pick_pending()
+                    && s.card(id)
+                        .is_some_and(|c| c.face.card().kind == CardKind::Challenge)
+            })
+        };
+        let price = move || state.with(|s| s.discard_price(id));
+        let events = vec![
+            ServerEvent::HandChanged { game_id, team_id },
+            ServerEvent::DecksChanged { game_id },
+            ServerEvent::ScoresChanged { game_id },
+        ];
+        view! {
+            <Show when=pick>
+                <button disabled=move || paused.get() || table.busy.get() on:click=move |_| {
+                    table.run(pick_mandatory_challenge(id), |t| t,
+                        vec![ServerEvent::HandChanged { game_id, team_id }]);
+                }>"Make mandatory"</button>
+            </Show>
+            {move || price().map(|fee| {
+                let events = events.clone();
+                let confirming = move || confirm_discard.get() == Some(id);
+                view! {
+                    <button class:confirm=confirming
+                        disabled=move || paused.get() || table.busy.get()
+                        on:click=move |_| if confirming() {
+                            confirm_discard.set(None);
+                            table.run(discard_challenge(id), close, events.clone());
+                        } else {
+                            confirm_discard.set(Some(id));
+                        }>
+                        {move || match (confirming(), fee) {
+                            (true, 0) => "Confirm discard".to_string(),
+                            (true, fee) => format!("Pay ${fee} to discard"),
+                            (false, 0) => "Discard".to_string(),
+                            (false, fee) => format!("Discard · ${fee}"),
+                        }}
+                    </button>
+                }
+            })}
+        }
+        .into_any()
+    });
+    let hint = move || {
+        let Some(TableSelection::Card(id, _)) = selection.get() else {
+            return None;
+        };
+        state.with(|s| s.card(id).map(|card| card_hint(s, card)))
+    };
+    let inspector_extra = move || {
+        view! {
+            <p class="inspect-hint">{hint}</p>
+            <p class="inspect-error" role="alert">{move || table.error.get()}</p>
+        }
+    };
+
+    view! {
+        <ClaimLockNotice state=state on_show=Callback::new(move |card| reveal.set(Some(card))) />
+        <HandTable state=state actions=actions selection=selection error=table.error
+            paused=Signal::derive(move || paused.get() || table.busy.get())
+            now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
+            card_actions=card_actions inspector_extra=inspector_extra
+            on_close=Callback::new(move |()| confirm_discard.set(None)) />
+        <p class="table-error" role="alert"
+            hidden=move || selection.with(Option::is_some) || table.error.with(String::is_empty)>
+            {move || table.error.get()}
+        </p>
+    }
+}
+
+/// How a card gets done before M5 and M6 automate it.
+fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
+    let active = card.status.seal.is_some();
+    match card.face.card().kind {
+        CardKind::Challenge if state.pick_pending() => {
+            "Choose the challenge you'll finish before you can claim The Box."
+        }
+        CardKind::Challenge if card.face.card().checkpoints.is_empty() => {
+            "Show the Gamemaster when it's done to collect the reward."
+        }
+        CardKind::Challenge => "Show the Gamemaster each checkpoint as you finish it.",
+        CardKind::Curse if active => "This curse is on your team. The Gamemaster enforces it.",
+        CardKind::Curse => "Tell the Gamemaster who to play this curse on.",
+        CardKind::Powerup if active => "This power-up is in use.",
+        CardKind::Powerup => "Tell the Gamemaster when you use this power-up.",
+    }
+}
+
+/// Why the team can't claim The Box, with a button to the card that unlocks
+/// it, or to the first challenge while the team still has to choose one.
+/// Shown above the table.
+#[component]
+fn ClaimLockNotice(
+    #[prop(into)] state: Signal<TableState>,
+    /// Opens a held card.
+    on_show: Callback<InstanceId>,
+) -> impl IntoView {
+    let lock = Memo::new(move |_| {
+        state.with(|s| {
+            let lock = s.claim_lock.as_ref()?;
+            let locked = lock.instance_id.and_then(|id| s.card(id));
+            let first = s
+                .cards
+                .iter()
+                .find(|c| c.face.card().kind == CardKind::Challenge);
+            let text = match locked {
+                Some(card) => format!("Finish {} to claim The Box again.", card.face.card().title),
+                None => "Choose a challenge to finish before you can claim The Box.".into(),
+            };
+            Some((
+                text,
+                locked.is_some(),
+                locked.or(first).map(|c| c.instance_id),
+            ))
+        })
+    });
+    move || {
+        lock.get().map(|(text, picked, card)| {
+            view! {
+                <div class="claim-lock-notice" role="status">
+                    <p>{text}</p>
+                    {card.map(|card| view! {
+                        <button class="btn-secondary" on:click=move |_| on_show.run(card)>
+                            {if picked { "Show card" } else { "Choose" }}
+                        </button>
+                    })}
+                </div>
+            }
+        })
+    }
+}

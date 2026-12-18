@@ -13,18 +13,18 @@ reward_cash = 120
 
 [[cards.checkpoints]]
 id = "clock"
-label = "Public clock · Photo"
+label = "Public clock"
 verify = { capture = "photo", reviewer = "gm_only" }
 
 [[cards.checkpoints]]
 id = "library"
-label = "Library entrance · Photo"
+label = "Library entrance"
 verify = { capture = "photo", reviewer = "gm_only" }
 
 [[cards.checkpoints]]
 id = "footbridge"
-label = "Footbridge · 3–10s video"
-verify = { capture = "video", reviewer = "gm_only" }
+label = "Footbridge"
+verify = { capture = "video", min_secs = 3, max_secs = 10, reviewer = "gm_only" }
 
 [[cards]]
 id = "scavenger-find"

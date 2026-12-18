@@ -3,13 +3,14 @@ pub mod card_motion;
 pub mod card_view;
 pub mod claim;
 pub mod dev_bar;
+pub mod drawer;
 pub mod events;
 pub mod game_log;
+pub mod hand;
 pub mod live_game;
 pub mod player;
 pub mod scoreboard;
 pub mod spectator;
-pub mod swipe_tabs;
 pub mod teams;
 
 use leptos::prelude::*;
@@ -19,6 +20,30 @@ use crate::{
     models::{GameSession, GameStatus, Player},
     ui::events::{use_live_events, ConnectionState},
 };
+
+/// A server function's refusal as the server worded it, or plain words for a
+/// request that never reached it.
+pub fn error_text(error: &ServerFnError) -> String {
+    match error {
+        ServerFnError::ServerError(message) => message.clone(),
+        ServerFnError::Request(_) => "Couldn't reach the server. Check your connection.".into(),
+        other => other.to_string(),
+    }
+}
+
+/// Renders `children` only in the browser, once the page has hydrated, and
+/// `fallback` until then. For views that read a `LocalResource`: one never
+/// resolves on the server, so reading it there would make the nearest
+/// `Suspense` fall back over the whole page.
+#[component]
+pub fn ClientOnly(#[prop(optional, into)] fallback: ViewFn, children: ChildrenFn) -> impl IntoView {
+    let mounted = RwSignal::new(false);
+    Effect::new(move |_| mounted.set(true));
+    move || match mounted.get() {
+        true => children().into_any(),
+        false => fallback.run(),
+    }
+}
 
 #[component]
 pub fn ConnectionWarning() -> impl IntoView {

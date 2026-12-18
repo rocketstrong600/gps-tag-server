@@ -483,30 +483,41 @@ impl CardDef {
             CardKind::Powerup => econ.cost_cash.filter(|c| *c > 0).map(|c| format!("${c}")),
             CardKind::Curse => self.rarity.map(|r| format!("R{r}")),
             CardKind::Challenge => {
-                let base = econ.reward_cash
+                let base_cash = econ.reward_cash
                     + self.checkpoints.iter().filter_map(|cp| cp.reward_cash).sum::<i64>()
                     + action_cash(&self.on_complete);
-                let option_cash: Vec<i64> = self
+                let base_secs = econ.reward_time_secs + action_time_secs(&self.on_complete);
+                let (mut cash, mut secs) = ((base_cash, base_cash), (base_secs, base_secs));
+                // Each choice (the card's and any checkpoint's) adds its cheapest to
+                // the low end and its richest to the high end.
+                let choices = self
                     .verify
-                    .as_ref()
-                    .and_then(|v| v.choice.as_ref())
-                    .map(|ch| {
-                        ch.options
-                            .iter()
-                            .filter(|o| !o.reject)
-                            .map(|o| action_cash(&o.on_choose))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let (lo, hi) = match (option_cash.iter().min(), option_cash.iter().max()) {
-                    (Some(lo), Some(hi)) => (base + lo, base + hi),
-                    _ => (base, base),
-                };
-                if hi > 0 {
-                    return Some(if lo == hi { format!("${hi}") } else { format!("${lo}–${hi}") });
+                    .iter()
+                    .chain(self.checkpoints.iter().map(|cp| &cp.verify))
+                    .filter_map(|v| v.choice.as_ref());
+                for choice in choices {
+                    let options = || choice.options.iter().filter(|o| !o.reject);
+                    let range = |f: fn(&[CardActionSpec]) -> i64| {
+                        let values = options().map(|o| f(&o.on_choose));
+                        (values.clone().min().unwrap_or(0), values.max().unwrap_or(0))
+                    };
+                    let (c, s) = (range(action_cash), range(action_time_secs));
+                    cash = (cash.0 + c.0, cash.1 + c.1);
+                    secs = (secs.0 + s.0, secs.1 + s.1);
                 }
-                let secs = econ.reward_time_secs + action_time_secs(&self.on_complete);
-                (secs > 0).then(|| format!("+{} min", (secs + 59) / 60))
+                let span = |(lo, hi): (i64, i64), unit: fn(i64) -> String| {
+                    if lo == hi {
+                        unit(hi)
+                    } else {
+                        format!("{}–{}", unit(lo), unit(hi))
+                    }
+                };
+                if cash.1 > 0 {
+                    return Some(span(cash, |c| format!("${c}")));
+                }
+                let minutes = |s: i64| (s + 59) / 60;
+                let minutes = (minutes(secs.0), minutes(secs.1));
+                (secs.1 > 0).then(|| format!("+{} min", span(minutes, |m| m.to_string())))
             }
         }
     }
@@ -725,6 +736,30 @@ pub struct VerifySpec {
     pub gm_notes: Option<String>,
 }
 
+impl VerifySpec {
+    /// The evidence a player must bring, for checklists: "Photo", "Video · 3–10 s".
+    pub fn evidence_summary(&self) -> Option<String> {
+        let kind = match self.capture {
+            CaptureMode::Photo => "Photo",
+            CaptureMode::Video => "Video",
+            CaptureMode::Audio => "Audio",
+            CaptureMode::Gps => "Location",
+            CaptureMode::Text => "Text",
+            CaptureMode::None => return None,
+        };
+        let timed = matches!(self.capture, CaptureMode::Video | CaptureMode::Audio);
+        let length = match (self.min_secs, self.max_secs) {
+            _ if !timed => String::new(),
+            (Some(a), Some(b)) if a < b => format!(" · {a}–{b} s"),
+            (Some(a), _) if self.max_secs.is_some() => format!(" · {a} s"),
+            (Some(a), None) => format!(" · {a} s+"),
+            (None, Some(b)) => format!(" · up to {b} s"),
+            _ => String::new(),
+        };
+        Some(format!("{kind}{length}"))
+    }
+}
+
 impl Default for VerifySpec {
     /// Matches the serde defaults: an AI-reviewed live photo with anti-spoof and appeals on.
     fn default() -> Self {
@@ -801,6 +836,18 @@ pub enum Recipient {
     Hunted,
     /// Every Hunter team when the action runs.
     AllHunters,
+}
+
+impl Recipient {
+    /// The team in words, as in "Pay $50 to the Hunted".
+    pub fn describe(self) -> &'static str {
+        match self {
+            Self::SelfTeam => "the team",
+            Self::Target => "the target",
+            Self::Hunted => "the Hunted",
+            Self::AllHunters => "every Hunter",
+        }
+    }
 }
 
 /// When an action list runs.
@@ -1068,6 +1115,38 @@ fn default_draw_count() -> u16 {
 }
 
 impl CardActionSpec {
+    /// What the action does, in words for a Gamemaster running it by hand. An
+    /// unset `to` is the team that completed the card, as for rewards.
+    pub fn describe(&self) -> String {
+        let to = |to: Option<Recipient>| to.unwrap_or(Recipient::SelfTeam).describe();
+        match self {
+            Self::AddCash { to: who, delta, .. } if *delta < 0 => {
+                format!("Take ${} from {}", -delta, to(*who))
+            }
+            Self::AddCash { to: who, delta, .. } => format!("Pay ${delta} to {}", to(*who)),
+            Self::AddTimeSecs { to: who, delta, .. } => {
+                let (mins, secs) = (delta.unsigned_abs() / 60, delta.unsigned_abs() % 60);
+                let amount = format!("{mins}:{secs:02}");
+                match *delta < 0 {
+                    true => format!("Take {amount} from {}", to(*who)),
+                    false => format!("Give {amount} to {}", to(*who)),
+                }
+            }
+            Self::DrawCards { deck, count } => {
+                let deck = match deck {
+                    CardKind::Challenge => "challenge",
+                    CardKind::Curse => "curse",
+                    CardKind::Powerup => "power-up",
+                };
+                format!("{} draws {count} {deck} card(s)", to(None))
+            }
+            Self::GrantCurseCard { .. } => format!("Give {} a curse card", to(None)),
+            Self::PlaceCall { to: who, clip, .. } => format!("Call {} with \"{clip}\"", to(*who)),
+            Self::SendSms { to: who, body } => format!("Text {}: \"{body}\"", to(*who)),
+            Self::Custom { handler, .. } => format!("Run \"{handler}\""),
+        }
+    }
+
     /// The explicit `to` of actions that pay, penalise or message a team.
     pub fn recipient(&self) -> Option<Recipient> {
         match self {
@@ -1485,15 +1564,16 @@ pub fn validate_pack(
         // Vars check
         for (vkey, vspec) in &card.vars {
             let has_pick = vspec.pick.as_ref().is_some_and(|p| !p.is_empty());
-            let has_pat = vspec
-                .pattern
-                .as_deref()
-                .is_some_and(|p| !p.trim().is_empty());
-            if !has_pick && !has_pat {
-                report.errors.push(format!(
-                    "Card '{}' var '{}' must specify non-empty `pick` or `pattern`",
-                    card.id, vkey
-                ));
+            let pattern = vspec.pattern.as_deref().map(str::trim).filter(|p| !p.is_empty());
+            let problem = match (has_pick, pattern) {
+                (false, None) => Some(crate::rules::PatternError::Empty),
+                (_, Some(p)) => crate::rules::Pattern::parse(p).err(),
+                (true, None) => None,
+            };
+            if let Some(problem) = problem {
+                report
+                    .errors
+                    .push(format!("Card '{}' var '{}' {problem}", card.id, vkey));
             }
         }
 
@@ -2199,5 +2279,33 @@ pub fn parse_aspect_ratio(raw: &str) -> Option<(f32, f32)> {
         Some((w, h))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evidence_summary_names_the_capture_and_its_length() {
+        use CaptureMode::{Audio, Gps, Photo, Video};
+        let cases = [
+            (Photo, Some(3), None, Some("Photo")),
+            (Video, Some(3), Some(10), Some("Video · 3–10 s")),
+            (Video, Some(5), Some(5), Some("Video · 5 s")),
+            (Audio, Some(4), None, Some("Audio · 4 s+")),
+            (Video, None, Some(8), Some("Video · up to 8 s")),
+            (Gps, None, None, Some("Location")),
+            (CaptureMode::None, None, None, None),
+        ];
+        for (capture, min_secs, max_secs, expected) in cases {
+            let spec = VerifySpec {
+                capture,
+                min_secs,
+                max_secs,
+                ..VerifySpec::default()
+            };
+            assert_eq!(spec.evidence_summary().as_deref(), expected);
+        }
     }
 }

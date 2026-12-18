@@ -118,6 +118,29 @@ pub fn resolve_font_family(
     }
 }
 
+/// `--{region}-font` and `--{region}-color` custom properties for UI drawn over a
+/// card's print, such as the checkpoint list that stands in for the body, so it
+/// keeps the pack's typography and stays legible on light and dark cards.
+pub fn region_font_vars(
+    pack_id: &str,
+    template: &CardTemplateDef,
+    fonts: &BTreeMap<String, PackFontDef>,
+) -> String {
+    template
+        .regions
+        .iter()
+        .map(|(key, reg)| {
+            let key = safe_css_ident(key);
+            format!(
+                "--{key}-font: {}; --{key}-color: {};",
+                resolve_font_family(pack_id, &reg.font, fonts),
+                safe_css_val(&reg.color, "#f8fafc")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn font_format_hint(path: &str) -> &'static str {
     let lower = path.to_ascii_lowercase();
     if lower.ends_with(".woff2") {

@@ -1,8 +1,10 @@
 pub mod api;
 pub mod card_motion;
+pub mod card_table;
 pub mod card_view;
 pub mod decision;
 pub mod registry;
+pub mod rules;
 pub mod schema;
 #[cfg(feature = "ssr")]
 pub mod storage;

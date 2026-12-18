@@ -3,6 +3,8 @@ use leptos::prelude::*;
 use crate::models::{ClaimPageState, LedgerAdjustment, LedgerCurrency, Scoreboard, ViewerMode};
 
 #[cfg(feature = "ssr")]
+use rand::{rngs::StdRng, SeedableRng};
+#[cfg(feature = "ssr")]
 use std::collections::HashMap;
 
 #[cfg(feature = "ssr")]
@@ -535,6 +537,14 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
     if game.hunted_team_id == Some(team_id) {
         return Ok(ClaimPageState::AlreadyHunted { team_name });
     }
+    if let Some(lock) = crate::server::cards::open_lock(&mut tx, game.id, team_id).await? {
+        return Ok(ClaimPageState::ChallengeLocked {
+            card: match lock {
+                crate::server::cards::Lock::Pending => None,
+                crate::server::cards::Lock::Picked(id) => Some(id),
+            },
+        });
+    }
 
     let server_now = unix_now();
     let remaining =
@@ -636,7 +646,7 @@ async fn claim_for_session(
     let remaining = remaining_immunity_secs(&mut *tx, game_id, tag_immunity_secs, now).await?;
     if remaining > 0 {
         return Err(ServerFnError::new(format!(
-            "Post-tag immunity active ({remaining}s remaining)"
+            "Tag immunity active ({remaining}s remaining)"
         )));
     }
 
@@ -659,6 +669,14 @@ async fn claim_for_session(
         ));
     }
 
+    if crate::server::cards::open_lock(&mut tx, game_id, team_id)
+        .await?
+        .is_some()
+    {
+        return Err(ServerFnError::new(
+            "Complete your mandatory challenge before claiming The Box",
+        ));
+    }
     open_hold_tx(
         &mut tx,
         game_id,
@@ -669,6 +687,8 @@ async fn claim_for_session(
     )
     .await?;
 
+    let mut rng = StdRng::from_os_rng();
+    crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "claim", &mut rng).await?;
     tx.commit().await?;
     Ok((game_id, team_name, new_code))
 }
@@ -736,6 +756,9 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
     }
 
     crate::api::teams::ensure_holder_tx(&mut tx, game_id).await?;
+    let mut rng = StdRng::from_os_rng();
+    crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "admin_override", &mut rng)
+        .await?;
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
         .bind(game_id)
@@ -897,5 +920,53 @@ mod tests {
         assert_ne!(current.1, "CLAIM");
         pool.close().await;
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_locked_team_cannot_claim_and_a_claim_locks_the_old_holder() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue'), (3,1,'Green');
+             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (1,1,1,'Alex','1','hash',1,''), (2,1,2,'Sam','2','hash',1,''), (3,1,3,'Jo','3','hash',1,'');
+             INSERT INTO auth_sessions (token, player_id) VALUES ('blue',2), ('green',3);
+             UPDATE game_sessions SET hunted_team_id = 1;
+             INSERT INTO box_holds (game_id,team_id,start_reason) VALUES (1,1,'game_start');
+             -- Red holds a challenge. Green is still doing an earlier mandatory one.
+             INSERT INTO game_cards (id, game_id, pack_id, card_key, kind, category, template_key, definition_json)
+             VALUES (1,1,'test','walk','challenge','Test','t','{}');
+             INSERT INTO game_card_copies (id, game_id, game_card_id, kind, location)
+             VALUES (1,1,1,'challenge','held'), (2,1,1,'challenge','held');
+             INSERT INTO game_card_instances (id, game_id, copy_id, team_id, acquired_via)
+             VALUES (1,1,1,1,'deal'), (2,1,2,3,'deal');
+             INSERT INTO team_challenge_locks (game_id, team_id, instance_id, reason) VALUES (1,3,2,'claim');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let refused = claim_for_session(&pool, "green", "CLAIM")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("mandatory challenge"),
+            "{refused}"
+        );
+
+        claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        let locks: Vec<(i64, Option<i64>)> = sqlx::query_as(
+            "SELECT team_id, instance_id FROM team_challenge_locks WHERE cleared_at IS NULL ORDER BY team_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        // Red lost The Box and has to pick a challenge; Green keeps its lock.
+        assert_eq!(locks, [(1, None), (3, Some(2))]);
     }
 }

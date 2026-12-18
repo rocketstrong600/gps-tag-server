@@ -28,6 +28,7 @@ packs/
       front_curse.png
       fonts/
         Cinzel-Bold.woff2  # Optional pack-bundled webfont (.woff2 / .ttf)
+        Cinzel-OFL.txt     # The font's licence, if it requires one to travel with it
 ```
 
 - **Pack ID:** The directory name (`[a-z0-9_-]+`, e.g. `melbourne-base`).
@@ -54,6 +55,8 @@ enabled_by_default = true
 [fonts]
 display = { file = "assets/fonts/Cinzel-Bold.woff2", weight = "700" }
 body    = { file = "assets/fonts/Inter-Regular.woff2", weight = "400" }
+# The built-in "sans", "serif" and "mono" keys use whatever the device has, so
+# lines wrap differently on each phone. Bundle fonts for a consistent card.
 
 # Curse channels: group mutually exclusive curses and apply per-channel cooldowns.
 # Only curses have a channel.
@@ -433,7 +436,9 @@ copies   = 3
 #   {{current_time}}, {{team_name}}, {{hunted_team_name}}, {{game_name}}
 [cards.vars]
 item = { pick = ["red postbox", "yellow umbrella", "street-art bird", "wooden bench plaque"] }
-# pattern = "[A-Z]{2}[0-9]{2}"       # optional regex-lite generator (e.g. number plates)
+# plate = { pattern = "[A-Z]{2}[0-9]{2}" }   # generates text instead, e.g. a number plate
+#   Patterns support literal characters, `\` escapes, classes with ranges such as
+#   `[A-Z0-9-]`, and repeats `{n}` or `{min,max}` up to 32. `pick` wins when both are set.
 
 [cards.verify]
 capture  = "photo"

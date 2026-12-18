@@ -367,61 +367,77 @@ pub async fn snapshot_game_packs_tx(
     Ok(())
 }
 
+/// A `game_curse_channels` row.
+#[derive(sqlx::FromRow)]
+struct ChannelRow {
+    channel_key: String,
+    name: String,
+    description: String,
+    icon: Option<String>,
+    color: String,
+    applies_to: String,
+    max_active: i64,
+    cooldown_secs: i64,
+    clears_on_handoff: bool,
+}
+
+/// A started game's Curse Channels, after overrides and merges, by key.
+pub(crate) async fn game_channel_defs<'e>(
+    conn: impl sqlx::Executor<'e, Database = Sqlite>,
+    game_id: i64,
+) -> Result<BTreeMap<String, CurseChannelDef>, String> {
+    let rows: Vec<ChannelRow> = sqlx::query_as(
+        "SELECT channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs,
+                clears_on_handoff
+         FROM game_curse_channels
+         WHERE game_id = ?
+         ORDER BY channel_key ASC",
+    )
+    .bind(game_id)
+    .fetch_all(conn)
+    .await
+    .map_err(|e| format!("Read game_curse_channels failed: {e}"))?;
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let def = CurseChannelDef {
+                name: row.name,
+                description: row.description,
+                icon: row.icon,
+                color: row.color,
+                applies_to: scope_from_db(&row.applies_to),
+                max_active: row.max_active.clamp(0, u8::MAX as i64) as u8,
+                cooldown_secs: row.cooldown_secs.max(0) as u32,
+                clears_on_handoff: row.clears_on_handoff,
+            };
+            (row.channel_key, def)
+        })
+        .collect())
+}
+
 /// Load the frozen snapshot of channels, templates, fonts, and cards for a started game.
 pub async fn load_game_pack_snapshot(
     pool: &SqlitePool,
     game_id: i64,
 ) -> Result<GamePackSnapshot, String> {
-    #[allow(clippy::type_complexity)]
-    let channel_rows: Vec<(String, String, String, Option<String>, String, String, i64, i64, bool)> =
-        sqlx::query_as(
-            "SELECT channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs,
-                    clears_on_handoff
-             FROM game_curse_channels
-             WHERE game_id = ?
-             ORDER BY channel_key ASC",
-        )
-        .bind(game_id)
-        .fetch_all(pool)
-        .await
-        .map_err(|e| format!("Read game_curse_channels failed: {e}"))?;
-
-    let mut channels = Vec::with_capacity(channel_rows.len());
-    let mut channel_map: BTreeMap<String, CurseChannelDef> = BTreeMap::new();
-    for (key, name, description, icon, color, applies_to, max_active, cooldown_secs, clears) in
-        channel_rows
-    {
-        let scope = scope_from_db(&applies_to);
-        let max_a = max_active.clamp(0, u8::MAX as i64) as u8;
-        let cd = cooldown_secs.max(0) as u32;
-        channel_map.insert(
-            key.clone(),
-            CurseChannelDef {
-                name: name.clone(),
-                description: description.clone(),
-                icon: icon.clone(),
-                color: color.clone(),
-                applies_to: scope,
-                max_active: max_a,
-                cooldown_secs: cd,
-                clears_on_handoff: clears,
-            },
-        );
-        channels.push(GameChannelConfig {
-            channel_key: key,
-            name,
-            description,
-            icon,
-            color,
-            applies_to: scope,
-            max_active: max_a,
-            cooldown_secs: cd,
-            clears_on_handoff: clears,
+    let channel_map = game_channel_defs(pool, game_id).await?;
+    let channels = channel_map
+        .iter()
+        .map(|(key, def)| GameChannelConfig {
+            channel_key: key.clone(),
+            name: def.name.clone(),
+            description: def.description.clone(),
+            icon: def.icon.clone(),
+            color: def.color.clone(),
+            applies_to: def.applies_to,
+            max_active: def.max_active,
+            cooldown_secs: def.cooldown_secs,
+            clears_on_handoff: def.clears_on_handoff,
             merge_into: None,
             source_packs: Vec::new(),
             is_overridden: false,
-        });
-    }
+        })
+        .collect();
 
     let tpl_rows: Vec<(String, String, String, String)> = sqlx::query_as(
         "SELECT pack_id, template_key, layout_json, fonts_json

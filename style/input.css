@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./card-motion.css";
+@import "./game-table.css";
 
 @layer base {
     html {
@@ -75,12 +76,6 @@
     /* Role & gameplay cards */
     .card-hunted {
         @apply rounded-2xl border border-amber-500/40 bg-amber-500/5 p-5 shadow-xl shadow-amber-950/20 backdrop-blur;
-    }
-    .card-hunter {
-        @apply rounded-2xl border border-cyan-500/40 bg-cyan-500/5 p-5 shadow-xl shadow-cyan-950/20 backdrop-blur;
-    }
-    .card-curse {
-        @apply rounded-2xl border border-violet-500/40 bg-violet-500/5 p-5 shadow-xl shadow-violet-950/20 backdrop-blur;
     }
     .card-danger {
         @apply rounded-2xl border border-rose-500/40 bg-rose-500/5 p-5 shadow-xl shadow-rose-950/20 backdrop-blur;
@@ -270,19 +265,6 @@
     .tab-active {
         @apply cursor-pointer rounded-lg bg-slate-800 px-3 py-2 text-center text-xs font-semibold text-cyan-300 shadow-sm;
     }
-    .bottom-nav {
-        @apply fixed inset-x-0 bottom-0 z-40 border-t border-slate-800/90 bg-slate-950/95 backdrop-blur;
-        padding-bottom: env(safe-area-inset-bottom);
-    }
-    .bottom-nav-inner {
-        @apply mx-auto flex max-w-md items-center justify-around px-2 py-2;
-    }
-    .bottom-nav-item {
-        @apply flex flex-col items-center justify-center gap-0.5 rounded-lg px-3 py-2 text-xs font-medium text-slate-300 transition hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60;
-    }
-    .bottom-nav-item-active {
-        @apply flex flex-col items-center justify-center gap-0.5 rounded-lg bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60;
-    }
 
     /* =====================================================================
      * Telemetry, Stats, Timers & Progress bars
@@ -384,38 +366,6 @@
         transform: rotateY(180deg);
     }
 
-    /* =====================================================================
-     * Swipeable Tabs (native CSS Scroll-Snap track + panes)
-     * NOTE: Do NOT set `scroll-behavior: smooth` on `.swipe-tabs-track` so
-     * initial mount positioning snaps instantly without a slide glitch (U6);
-     * user-triggered tab jumps pass `ScrollBehavior::Smooth` explicitly.
-     * ===================================================================== */
-    .swipe-tabs-track {
-        display: flex;
-        width: 100%;
-        overflow-x: auto;
-        scroll-snap-type: x mandatory;
-        -webkit-overflow-scrolling: touch;
-        overscroll-behavior-x: contain;
-        scrollbar-width: none;
-    }
-    .swipe-tabs-track::-webkit-scrollbar {
-        display: none;
-    }
-    /* Let the selected panel determine the height, even when the feed is long. */
-    .swipe-tabs-pane[inert] {
-        contain: size;
-        overflow: hidden;
-    }
-    .swipe-tabs-pane {
-        flex: 0 0 100%;
-        width: 100%;
-        min-width: 100%;
-        scroll-snap-align: start;
-        scroll-snap-stop: always;
-        box-sizing: border-box;
-    }
-
     @media (pointer: coarse) {
         .studio :is(button, a, input[type="range"]),
         .btn-primary,
@@ -429,8 +379,6 @@
         .btn-danger-sm,
         .tab,
         .tab-active,
-        .bottom-nav-item,
-        .bottom-nav-item-active,
         .input {
             min-height: 44px;
         }

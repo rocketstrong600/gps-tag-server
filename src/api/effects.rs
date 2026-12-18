@@ -50,6 +50,7 @@ fn source_type_badge(src: LedgerSourceType) -> &'static str {
         LedgerSourceType::Powerup => "Power-Up",
         LedgerSourceType::Radar => "Radar",
         LedgerSourceType::Shop => "Shop",
+        LedgerSourceType::Discard => "Discard",
         LedgerSourceType::Admin => "GM",
     }
 }
@@ -204,7 +205,7 @@ pub async fn get_game_log(
     let active_effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, instructions, consequence, channel_key,
                 target_team_id, source_team_id, duration_secs, remaining_secs,
-                started_at, status, created_at, ended_at
+                started_at, status, created_at, ended_at, card_instance_id
          FROM timed_effects
          WHERE game_id = ? AND status = 'active'
          ORDER BY created_at DESC, id DESC",
@@ -221,7 +222,7 @@ pub async fn get_game_log(
     let effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, instructions, consequence, channel_key,
                 target_team_id, source_team_id, duration_secs, remaining_secs,
-                started_at, status, created_at, ended_at
+                started_at, status, created_at, ended_at, card_instance_id
          FROM timed_effects
          WHERE game_id = ?
          ORDER BY COALESCE(ended_at, created_at) DESC, id DESC
@@ -337,7 +338,11 @@ pub async fn get_game_log(
             title: format!("{} on {target_label}", eff.label),
             detail: format!(
                 "{}{}{}",
-                format_secs_short(eff.duration_secs),
+                if eff.duration_secs == 0 {
+                    "Until cleared".into()
+                } else {
+                    format_secs_short(eff.duration_secs)
+                },
                 channel_suffix,
                 caster_suffix
             ),

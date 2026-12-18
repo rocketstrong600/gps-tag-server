@@ -1,0 +1,735 @@
+//! The card table: the draw piles, the hand fan, the two shops and the card
+//! inspector. It renders a [`TableState`] and reports taps through
+//! [`TableActions`]. It never calls the server or keeps game state, so the
+//! game, the GM view and the Card Lab drive the same UI from their own data.
+//!
+//! Later features plug in rather than adding flags here: per-card buttons go
+//! in `card_actions`, extra inspector content in `inspector_extra`, and new
+//! checkpoint or seal states in the [model](model).
+pub mod model;
+
+pub use model::*;
+
+use leptos::prelude::*;
+use std::collections::BTreeSet;
+
+use crate::{
+    card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot},
+    card_view::{build_pack_fonts_css, interpolate_vars, region_font_vars, CardView},
+    rules::CurseOdds,
+    schema::{CaptureMode, CardKind, CheckpointDef},
+};
+
+/// What the inspector is showing.
+#[derive(Clone, Copy)]
+pub enum TableSelection {
+    Card(InstanceId, CardAnchor),
+    CurseShop(CardAnchor),
+    PowerShop(CardAnchor),
+}
+
+/// What the table's viewer can ask for. The caller runs each request and
+/// answers with a new [`TableState`] or a message in the table's `error`
+/// signal. A pile without its action only shows its count, and the power-up
+/// shop only opens with `buy_power`, so the Gamemaster's view of a team
+/// leaves them out.
+#[derive(Clone, Copy)]
+pub struct TableActions {
+    pub draw: Option<Callback<()>>,
+    /// The spend the player chose.
+    pub buy_curse: Option<Callback<i64>>,
+    /// The `card_id` of a [`PowerOffer`].
+    pub buy_power: Option<Callback<String>>,
+    /// A checkpoint's ID on a held card.
+    pub checkpoint: Callback<(InstanceId, String)>,
+}
+
+/// Renders a card face from the catalog, or nothing while `face` is `None`.
+#[component]
+pub fn CardFaceView(
+    #[prop(into)] face: Signal<Option<CardFace>>,
+    #[prop(default = None)] back: Option<Signal<bool>>,
+) -> impl IntoView {
+    let catalog = expect_context::<StoredValue<CardCatalog>>();
+    move || face.get().map(|face| render_face(catalog, face, back))
+}
+
+fn render_face(
+    catalog: StoredValue<CardCatalog>,
+    face: CardFace,
+    back: Option<Signal<bool>>,
+) -> AnyView {
+    let CardFace {
+        pack_id,
+        card,
+        vars,
+    } = face;
+    catalog.with_value(|catalog| {
+        let Some(style) = catalog.style(&pack_id) else {
+            return ().into_any();
+        };
+        let Some(template) = style.templates.get(&card.template).cloned() else {
+            return ().into_any();
+        };
+        let channel = card
+            .channel
+            .as_ref()
+            .and_then(|key| style.channels.get(key).cloned());
+        view! {
+            <CardView pack_id=pack_id card=card template=template fonts=style.fonts.clone()
+                channel=channel asset_base_url=style.asset_base_url.clone()
+                resolved_vars=vars show_back=back />
+        }
+        .into_any()
+    })
+}
+
+/// The `@font-face` rules for every pack in the catalog.
+#[component]
+pub fn CatalogFonts() -> impl IntoView {
+    let catalog = expect_context::<StoredValue<CardCatalog>>();
+    let css = catalog.with_value(|catalog| {
+        catalog
+            .packs
+            .iter()
+            .map(|(id, style)| {
+                build_pack_fonts_css(id, &style.fonts, style.asset_base_url.as_deref())
+            })
+            .collect::<String>()
+    });
+    (!css.is_empty()).then(move || view! { <style>{css}</style> })
+}
+
+/// Everything the table's parts share. Cheap to copy.
+#[derive(Clone, Copy)]
+struct Table {
+    catalog: StoredValue<CardCatalog>,
+    state: Signal<TableState>,
+    actions: TableActions,
+    selection: RwSignal<Option<TableSelection>>,
+    error: RwSignal<String>,
+    paused: Signal<bool>,
+    now: Signal<i64>,
+    spend: RwSignal<i64>,
+    quote: Option<Signal<Option<OddsQuote>>>,
+    reveal: Option<RwSignal<Option<InstanceId>>>,
+    on_close: Option<Callback<()>>,
+}
+
+impl Table {
+    fn open(self, selection: TableSelection) {
+        self.error.set(String::new());
+        self.selection.set(Some(selection));
+    }
+
+    fn close(self) {
+        self.selection.set(None);
+        if let Some(on_close) = self.on_close {
+            on_close.run(());
+        }
+    }
+
+    fn face(self, id: InstanceId) -> Memo<Option<CardFace>> {
+        Memo::new(move |_| self.state.with(|s| s.card(id).map(|c| c.face.clone())))
+    }
+
+    fn status(self, id: InstanceId) -> Memo<CardStatus> {
+        Memo::new(move |_| {
+            self.state
+                .with(|s| s.card(id).map(|c| c.status.clone()))
+                .unwrap_or_default()
+        })
+    }
+
+    fn claim_lock(self, id: InstanceId) -> Memo<bool> {
+        Memo::new(move |_| self.state.with(|s| s.is_claim_lock(id)))
+    }
+}
+
+/// A team's table. `selection` and `error` belong to the caller so it can
+/// close a shop after a purchase or report a refused request. `now` is the
+/// game clock in server seconds. Provide one `StoredValue<CardCatalog>` in
+/// the parent and render [CatalogFonts] once alongside the table.
+#[component]
+pub fn HandTable(
+    #[prop(into)] state: Signal<TableState>,
+    actions: TableActions,
+    selection: RwSignal<Option<TableSelection>>,
+    error: RwSignal<String>,
+    #[prop(into)] paused: Signal<bool>,
+    #[prop(into)] now: Signal<i64>,
+    /// Buttons for a held card, shown under it in the inspector.
+    #[prop(optional)]
+    card_actions: Option<Callback<InstanceId, AnyView>>,
+    /// Content after a card's buttons in the inspector.
+    #[prop(optional, into)]
+    inspector_extra: ViewFn,
+    /// Runs after the inspector closes, however it closed.
+    #[prop(optional)]
+    on_close: Option<Callback<()>>,
+    /// The card the fan opens on.
+    #[prop(optional)]
+    initial: usize,
+    /// The resync generation `state` was fetched under. When it changes, the
+    /// cards in that state are taken as already in hand instead of arriving,
+    /// so a reconnect or resync doesn't replay them. Change it no later than
+    /// the state it describes.
+    #[prop(optional, into)]
+    baseline: Signal<u64>,
+    /// The Curse Shop's spend, for a host that previews it against the live
+    /// deck. Starts at the minimum when the table owns it.
+    #[prop(optional)]
+    spend: Option<RwSignal<i64>>,
+    /// The host's latest quote of the shop's odds against the live deck. The
+    /// shop shows a quote, and sells, only while it matches the spend and the
+    /// table's revision. Without a quoting host it shows the formula's bands.
+    #[prop(optional)]
+    curse_odds: Option<Signal<Option<OddsQuote>>>,
+    /// Set to a held card to open it in the inspector, as a link to it would.
+    /// The table clears it once the card is open.
+    #[prop(optional)]
+    reveal: Option<RwSignal<Option<InstanceId>>>,
+) -> impl IntoView {
+    let catalog = expect_context::<StoredValue<CardCatalog>>();
+    let spend =
+        spend.unwrap_or_else(|| RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost)));
+    let table = Table {
+        catalog,
+        state,
+        actions,
+        selection,
+        error,
+        paused,
+        now,
+        spend,
+        quote: curse_odds,
+        reveal,
+        on_close,
+    };
+    // Cards on the first render, or in the first state of a new baseline, are
+    // already in hand; only later ones arrive.
+    let in_hand = move || state.with_untracked(|s| s.ids().into_iter().collect::<BTreeSet<_>>());
+    let seen = StoredValue::new(in_hand());
+    let generation = StoredValue::new(baseline.get_untracked());
+    let rebaseline = move || {
+        let current = baseline.get_untracked();
+        if generation.get_value() != current {
+            generation.set_value(current);
+            seen.set_value(in_hand());
+        }
+    };
+    // Eagerly, for a new baseline that brings no new cards, and from `arrival`,
+    // which can run first when it does.
+    Effect::new(move |_| {
+        baseline.track();
+        rebaseline();
+    });
+    let arrival = move |id: InstanceId| {
+        rebaseline();
+        if !seen
+            .try_update_value(|seen| seen.insert(id))
+            .unwrap_or(false)
+        {
+            return Arrival::Resting;
+        }
+        state.with_untracked(|s| s.card(id).map_or(Arrival::Resting, TableCard::arrival))
+    };
+    // A card that leaves the hand takes its inspector with it.
+    Effect::new(move |_| {
+        if let Some(TableSelection::Card(id, _)) = selection.get() {
+            if state.with(|s| s.card(id).is_none()) {
+                table.close();
+            }
+        }
+    });
+    let offers = Memo::new(move |_| state.with(|s| s.power_offers.clone()));
+    let market = CardAnchor::new();
+    let power_limit =
+        Memo::new(move |_| state.with(|s| s.power_limit.map(|limit| (s.power_count(), limit))));
+    let power_full = move || power_limit.get().is_some_and(|(held, limit)| held >= limit);
+    view! {
+        <section class="table-piles" aria-label="Decks and shop">
+            <Pile table=table kind=CardKind::Challenge />
+            <Pile table=table kind=CardKind::Curse />
+            <Show when=move || actions.buy_power.is_some() && offers.with(|o| !o.is_empty())>
+                <div class="pile market-pile">
+                    <div node_ref=market id="power-shop" aria-hidden="true">
+                        {move || offers.get().into_iter().take(3).rev().map(|offer| {
+                            render_face(catalog, offer.face, None)
+                        }).collect_view()}
+                    </div>
+                    <button class="pile-action" aria-label=move || match power_limit.get() {
+                        Some((held, limit)) => format!("Shop for power-ups · {held} of {limit}"),
+                        None => "Shop for power-ups".into(),
+                    }
+                        disabled=move || power_full() || table.paused.get()
+                        on:click=move |_| table.open(TableSelection::PowerShop(market))>
+                        <span>{move || if power_full() { "Full" } else { "Power-ups" }}</span>
+                        {move || power_limit.get().map(|(held, limit)| view! {
+                            <span class="pile-value">{format!("{held}/{limit}")}</span>
+                        })}
+                    </button>
+                </div>
+            </Show>
+        </section>
+        <CardFan initial=initial>
+            <For each=move || state.with(TableState::ids) key=|id| *id
+                children=move |id| view! { <HandCard table=table id=id arrival=arrival(id) /> } />
+        </CardFan>
+        {move || selection.get().map(|selected| match selected {
+            TableSelection::Card(id, origin) => view! {
+                <CardInspector table=table id=id origin=origin card_actions=card_actions
+                    extra=inspector_extra.clone() />
+            }.into_any(),
+            TableSelection::CurseShop(origin) => view! {
+                <CardInspection label="Mystery curse".to_string() origin=Some(origin)
+                    on_close=Callback::new(move |()| table.close())>
+                    <CursePurchase table=table />
+                </CardInspection>
+            }.into_any(),
+            TableSelection::PowerShop(origin) => view! {
+                <CardInspection label="Power-ups".to_string() origin=Some(origin)
+                    on_close=Callback::new(move |()| table.close())>
+                    <PowerShop table=table />
+                </CardInspection>
+            }.into_any(),
+        })}
+    }
+}
+
+#[component]
+fn LockIcon() -> impl IntoView {
+    view! { <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4">
+        <rect x="4" y="10" width="16" height="12" rx="3"/>
+        <path d="M7 10V7a5 5 0 0 1 10 0v3"/>
+    </svg> }
+}
+
+/// The capture a checkpoint asks for.
+#[component]
+fn CaptureIcon(capture: CaptureMode) -> impl IntoView {
+    let path = match capture {
+        CaptureMode::Photo => "M3 7h4l2-3h6l2 3h4v13H3ZM15.5 13a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0",
+        CaptureMode::Video => "M3 6h12v12H3ZM15 10l6-3v10l-6-3",
+        CaptureMode::Audio => "M9 3h6v11H9ZM5 11a7 7 0 0 0 14 0M12 18v3",
+        CaptureMode::Gps => "M12 21s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12ZM14.5 9a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
+        CaptureMode::Text | CaptureMode::None => "M4 20h4L19 9l-4-4L4 16ZM13 7l4 4",
+    };
+    view! { <svg class="capture" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+    stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d=path/></svg> }
+}
+
+/// The seal and checkpoint ticks laid over a card.
+#[component]
+fn Markers(table: Table, id: InstanceId) -> impl IntoView {
+    let status = table.status(id);
+    let locked = table.claim_lock(id);
+    let steps = checkpoint_ids(table, id);
+    let multi = !steps.is_empty();
+    let seal = Memo::new(move |_| status.with(|s| s.seal.clone()));
+    view! {
+        {move || seal.get().map(|seal| {
+            let countdown = seal.countdown;
+            view! {
+                <span class="active-seal" class:benefit=seal.kind == SealKind::Benefit
+                    class:deadline=seal.kind == SealKind::Deadline>
+                    {matches!(seal.kind, SealKind::Assigned { .. }).then(|| view! { <LockIcon /> })}
+                    {seal.kind.label()}" "
+                    <span role="timer">{move || countdown.text(table.now.get())}</span>
+                </span>
+            }
+        })}
+        <span class="card-lock" hidden=move || seal.with(Option::is_some) || (!multi && !locked.get())
+            aria-hidden="true">
+            <Show when=move || locked.get()>
+                <LockIcon />
+            </Show>
+            {steps.into_iter().map(|step| {
+                let done = Memo::new(move |_| status.with(|s| s.checkpoint(&step) == CheckpointState::Approved));
+                view! { <span class:done=move || done.get()>{move || if done.get() { "✓" } else { "" }}</span> }
+            }).collect_view()}
+        </span>
+    }
+}
+
+fn checkpoint_ids(table: Table, id: InstanceId) -> Vec<String> {
+    table.state.with_untracked(|s| {
+        s.card(id)
+            .map(|c| {
+                c.face
+                    .card
+                    .checkpoints
+                    .iter()
+                    .map(|c| c.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+fn is_curse(status: Memo<CardStatus>) -> impl Fn() -> bool + Copy {
+    move || status.with(|s| s.seal.as_ref().is_some_and(|seal| seal.kind.is_curse()))
+}
+
+#[component]
+fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
+    let anchor = CardAnchor::new();
+    if let Some(reveal) = table.reveal {
+        Effect::new(move |_| {
+            if reveal.get() == Some(id) {
+                reveal.set(None);
+                table.open(TableSelection::Card(id, anchor));
+            }
+        });
+    }
+    let face = table.face(id);
+    let status = table.status(id);
+    let locked = table.claim_lock(id);
+    let total = checkpoint_ids(table, id).len();
+    let label = Memo::new(move |_| {
+        face.with(|face| {
+            face.as_ref().map_or_else(String::new, |f| {
+                format!(
+                    "{}. {} {}",
+                    f.card.title,
+                    interpolate_vars(&f.card.body, &f.vars),
+                    f.card.display_badge().unwrap_or_default()
+                )
+            })
+        })
+    });
+    let spoken = move || {
+        let mut text = label.get();
+        status.with(|s| {
+            if let Some(seal) = &s.seal {
+                let left = match seal.countdown.remaining(table.now.get()) {
+                    Some(secs) => format!("{} remaining", format_duration(secs)),
+                    None => "Until cleared".into(),
+                };
+                text.push_str(&format!(". {}. {left}", seal.kind.spoken()));
+            }
+            if locked.get() {
+                text.push_str(". Mandatory");
+            }
+            if total > 0 {
+                let done = s
+                    .checkpoints
+                    .values()
+                    .filter(|&&state| state == CheckpointState::Approved)
+                    .count();
+                text.push_str(&format!(". {done} of {total} checkpoints"));
+            }
+        });
+        text
+    };
+    view! {
+        <CardSlot anchor=anchor arrival=arrival>
+            <div aria-hidden="true" class:active-curse=is_curse(status)>
+                <CardFaceView face=face />
+                <Markers table=table id=id />
+            </div>
+            <button class="hand-pick" aria-label=spoken
+                on:click=move |_| table.open(TableSelection::Card(id, anchor))></button>
+        </CardSlot>
+    }
+}
+
+#[component]
+fn Pile(table: Table, kind: CardKind) -> impl IntoView {
+    let curse = kind == CardKind::Curse;
+    let anchor = CardAnchor::new();
+    let pile = Memo::new(move |_| {
+        table
+            .state
+            .with(|s| if curse { s.curses } else { s.challenges })
+    });
+    let min = Memo::new(move |_| table.state.with(|s| s.shop.min_curse_cost));
+    let left = move || pile.get().left;
+    let usable = if curse {
+        table.actions.buy_curse.is_some()
+    } else {
+        table.actions.draw.is_some()
+    };
+    let title = move || match (pile.get().state(), curse, usable) {
+        (PileState::Empty, ..) => "Empty",
+        (PileState::AtLimit, ..) => "Full",
+        (PileState::Ready, true, true) => "Curse",
+        (PileState::Ready, false, true) => "Draw",
+        (PileState::Ready, true, false) => "Curses",
+        (PileState::Ready, false, false) => "Challenges",
+    };
+    let label = move || {
+        let p = pile.get();
+        if curse {
+            match p.limit {
+                Some(limit) => format!(
+                    "{} · Mystery curse, {} of {limit} held, {} left",
+                    title(),
+                    p.held,
+                    p.left
+                ),
+                None => format!("{} · Mystery curse, {} left", title(), p.left),
+            }
+        } else {
+            let held = match p.limit {
+                Some(limit) => format!("{} of {limit}", p.held),
+                None => p.held.to_string(),
+            };
+            format!("{} · {held} challenges, {} left", title(), p.left)
+        }
+    };
+    let url = table.catalog.with_value(|c| {
+        if curse {
+            c.backs.curse.clone()
+        } else {
+            c.backs.challenge.clone()
+        }
+    });
+    view! {
+        <div class="pile" class:empty=move || left() == 0>
+            <div class="pile-art" node_ref=anchor id=if curse { "curse-stack" } else { "challenge-stack" }>
+                <div aria-hidden="true" class="pile-edges">
+                    {move || (1..left().min(5)).rev().map(|n| view! {
+                        <i style=format!("--layer:{n}")></i>
+                    }).collect_view()}
+                </div>
+                <img class="pile-back" src=url alt="" />
+            </div>
+            <button class="pile-action" aria-label=label
+                disabled=move || !usable || pile.get().state() != PileState::Ready || table.paused.get()
+                on:click=move |_| if curse {
+                    table.open(TableSelection::CurseShop(anchor));
+                } else {
+                    if let Some(draw) = table.actions.draw { draw.run(()); }
+                }>
+                <span>{title}</span>
+                <span class="pile-value">{move || if curse && pile.get().limit.is_none() {
+                    format!("${}+", min.get())
+                } else { pile.get().count() }}</span>
+            </button>
+        </div>
+    }
+}
+
+/// Only bands reach players; the draw itself uses the exact odds.
+#[component]
+fn CursePurchase(table: Table) -> impl IntoView {
+    let shop = Memo::new(move |_| table.state.with(|s| s.shop));
+    let spend = table.spend;
+    // The odds for this spend: `None` while a quote is on its way, then the
+    // odds (or `None` when no curse is left).
+    let quoted = Memo::new(move |_| match table.quote {
+        None => Some(Some(shop.get().odds(spend.get()))),
+        Some(quote) => quote
+            .get()
+            .filter(|q| q.spend == spend.get() && q.revision == table.state.with(|s| s.revision))
+            .map(|q| q.odds),
+    });
+    // While the next quote is on its way, the last odds stay up, dimmed.
+    let shown = Memo::new(move |last: Option<&Option<CurseOdds>>| match quoted.get() {
+        Some(odds) => odds,
+        None => last.copied().flatten(),
+    });
+    let checking = move || quoted.with(Option::is_none);
+    let min = move || shop.get().min_curse_cost;
+    let url = table.catalog.with_value(|c| c.backs.curse.clone());
+    view! {
+        <div class="inspection-face mystery">
+            <img class="pile-back" src=url alt="Curse deck" />
+        </div>
+        <div class="purchase wager">
+            <div class="odds" class:stale=checking aria-busy=move || checking().to_string()>
+                {move || match (shown.get(), checking()) {
+                    (Some(odds), _) => view! {
+                        <span>{odds.rarity.label()}</span>
+                        <span>{format!("{} backfire risk", odds.risk.label())}</span>
+                    }.into_any(),
+                    (None, true) => view! { <span>"Checking the odds…"</span> }.into_any(),
+                    (None, false) => view! { <span>"No curses left"</span> }.into_any(),
+                }}
+            </div>
+            <input aria-label="Spend" type="range" min=min max=move || shop.get().max_offered_spend() step="5"
+                aria-valuetext=move || format!("${}", spend.get())
+                prop:value=move || spend.get().to_string()
+                on:input=move |ev| {
+                    spend.set(event_target_value(&ev).parse().unwrap_or_else(|_| min()));
+                    table.error.set(String::new());
+                } />
+            <button disabled=move || table.paused.get() || quoted.with(|q| !matches!(q, Some(Some(_))))
+                    || table.state.with(|s| s.curses.state() != PileState::Ready)
+                on:click=move |_| if let Some(buy) = table.actions.buy_curse { buy.run(spend.get_untracked()); }>
+                {move || format!("Draw for ${}", spend.get())}
+            </button>
+            <p role="alert">{move || table.error.get()}</p>
+        </div>
+    }
+}
+
+#[component]
+fn PowerShop(table: Table) -> impl IntoView {
+    let chosen = RwSignal::new(None::<String>);
+    let cancel = move || {
+        chosen.set(None);
+        table.error.set(String::new());
+    };
+    let offers = Memo::new(move |_| table.state.with(|s| s.power_offers.clone()));
+    view! {
+        <div class="inspection-face power-market"
+            data-disarm=move || chosen.with(Option::is_some).then_some("")
+            on:click=move |_| if chosen.with_untracked(Option::is_some) { cancel(); }>
+            <div class="market-browse">
+                <CardFan label="Power-ups" locked=Some(Signal::derive(move || chosen.with(Option::is_some)))>
+                    {move || offers.get().into_iter().map(|offer| {
+                        let PowerOffer { card_id, face, price: _ } = offer;
+                        let card = &face.card;
+                        let label = format!("Buy {}. {} {}", card.title, card.body, card.display_badge().unwrap_or_default());
+                        let confirm = format!("Confirm purchase of {}", card.title);
+                        let picked = {
+                            let id = card_id.clone();
+                            move || chosen.with(|c| c.as_ref() == Some(&id))
+                        };
+                        let pick = card_id.clone();
+                        view! {
+                            <CardSlot anchor=CardAnchor::new()>
+                                {render_face(table.catalog, face, None)}
+                                <button class="hand-pick" aria-label=label data-center-on-pick
+                                    on:click=move |ev| {
+                                        ev.stop_propagation();
+                                        if chosen.with_untracked(Option::is_some) { cancel(); }
+                                        else { chosen.set(Some(pick.clone())); }
+                                    }></button>
+                                <Show when=picked>
+                                    <p class="power-error" role="alert" on:click=|ev| ev.stop_propagation()>{move || table.error.get()}</p>
+                                    <div class="purchase confirm-power" role="group" aria-label=confirm.clone()
+                                        on:click=|ev| ev.stop_propagation()>
+                                        <button disabled=move || table.paused.get() || table.state.with(TableState::power_full)
+                                            on:click={
+                                                let id = card_id.clone();
+                                                move |_| if let Some(buy) = table.actions.buy_power { buy.run(id.clone()); }
+                                            }>"Buy"</button>
+                                    </div>
+                                </Show>
+                            </CardSlot>
+                        }
+                    }).collect_view()}
+                </CardFan>
+            </div>
+        </div>
+    }
+}
+
+#[component]
+fn CardInspector(
+    table: Table,
+    id: InstanceId,
+    origin: CardAnchor,
+    card_actions: Option<Callback<InstanceId, AnyView>>,
+    extra: ViewFn,
+) -> impl IntoView {
+    let face = table.face(id);
+    let Some(CardFace { pack_id, card, .. }) = face.get_untracked() else {
+        return ().into_any();
+    };
+    let status = table.status(id);
+    let back = RwSignal::new(false);
+    let details = RwSignal::new(false);
+    let toggle = move || {
+        back.set(false);
+        details.update(|v| *v = !*v);
+    };
+    let has_steps = !card.checkpoints.is_empty();
+    let fonts = table.catalog.with_value(|c| {
+        c.style(&pack_id)
+            .and_then(|style| {
+                let template = style.templates.get(&card.template)?;
+                Some(region_font_vars(&pack_id, template, &style.fonts))
+            })
+            .unwrap_or_default()
+    });
+    let steps = card.checkpoints;
+    view! {
+        <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
+            <div class="inspection-face" class:show-details=move || details.get()
+                class:active-curse=is_curse(status)>
+                <CardFaceView face=face back=Some(back.into()) />
+                {has_steps.then(|| view! {
+                    <CheckpointList table=table id=id steps=steps fonts=fonts details=details />
+                    <button class="hand-pick" hidden=move || details.get() || back.get() aria-label="Checkpoints"
+                        aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
+                })}
+                <Show when=move || !back.get()><Markers table=table id=id /></Show>
+            </div>
+            <div class="inspect-actions">
+                {has_steps.then(|| view! {
+                    <button on:click=move |_| toggle()>
+                        {move || if details.get() { "Front" } else { "Checkpoints" }}
+                    </button>
+                })}
+                <Show when=move || !back.get()>
+                    {move || card_actions.map(|actions| actions.run(id))}
+                </Show>
+                <button aria-pressed=move || back.get().to_string() on:click=move |_| {
+                    details.set(false);
+                    back.update(|v| *v = !*v);
+                }>"Flip"</button>
+            </div>
+            {extra.run()}
+        </CardInspection>
+    }
+    .into_any()
+}
+
+/// The checkpoints on the back of a challenge, each a button that asks to
+/// complete it.
+#[component]
+fn CheckpointList(
+    table: Table,
+    id: InstanceId,
+    steps: Vec<CheckpointDef>,
+    fonts: String,
+    details: RwSignal<bool>,
+) -> impl IntoView {
+    let status = table.status(id);
+    let locked = table.claim_lock(id);
+    view! {
+        <div class="card-extra" style=fonts inert=move || !details.get()
+            aria-hidden=move || (!details.get()).to_string()>
+            <Show when=move || locked.get()>
+                <p class="checkpoint-lock"><LockIcon />"Finish to unlock claims"</p>
+            </Show>
+            <ol class="checkpoint-list">
+                {steps.into_iter().map(|step| {
+                    let CheckpointDef { id: key, label, verify, .. } = step;
+                    let state = {
+                        let key = key.clone();
+                        Memo::new(move |_| status.with(|s| s.checkpoint(&key)))
+                    };
+                    let evidence = verify.evidence_summary();
+                    let spoken = evidence.clone().unwrap_or_default();
+                    let name = label.clone();
+                    view! {
+                        <li class:complete=move || state.get() == CheckpointState::Approved
+                            class:locked=move || state.get() == CheckpointState::Locked>
+                            <button disabled=move || state.get() != CheckpointState::Open || table.paused.get()
+                                aria-label=move || format!("{name}, {}", match state.get() {
+                                    CheckpointState::Approved => "done",
+                                    CheckpointState::Locked => "after the one before",
+                                    CheckpointState::Open => spoken.as_str(),
+                                })
+                                on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>
+                                <span class="mark" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24"><path d="M6 12.5 10.2 16.5 18 8"/></svg>
+                                </span>
+                                <CaptureIcon capture=verify.capture />
+                                <span class="step">
+                                    <span class="name">{label}</span>
+                                    {evidence.map(|e| view! { <span class="evidence">{e}</span> })}
+                                </span>
+                            </button>
+                        </li>
+                    }
+                }).collect_view()}
+            </ol>
+        </div>
+    }
+}

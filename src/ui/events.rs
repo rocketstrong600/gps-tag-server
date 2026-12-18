@@ -3,7 +3,8 @@ use crate::models::ServerEvent;
 use changes::Changes;
 pub use changes::Feed;
 use leptos::prelude::*;
-use leptos::reactive::signal::MappedSignal;
+use leptos::reactive::{owner::Owner, signal::MappedSignal};
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -27,6 +28,12 @@ impl ConnectionState {
 #[derive(Clone, Copy)]
 pub struct LiveEvents {
     changes: RwSignal<Changes>,
+    /// One memo per feed read so far, so a reader reruns only when its own
+    /// feed moves rather than on every event. Owned by the app root, not by
+    /// whichever reader asked first.
+    feeds: StoredValue<BTreeMap<Feed, Memo<u64>>>,
+    generation: Memo<u64>,
+    owner: StoredValue<Owner>,
     pub connection: RwSignal<ConnectionState>,
     // Lightweight client-side SSE diagnostics (read by dev-mode bar / panel)
     pub connect_ms: RwSignal<Option<u32>>,
@@ -53,8 +60,29 @@ impl LiveEvents {
         });
     }
 
+    /// The feed's version, tracking only that feed.
     pub fn version(self, feed: Feed) -> u64 {
-        self.changes.with(|changes| changes.version(feed))
+        self.feed(feed).get()
+    }
+
+    fn feed(self, feed: Feed) -> Memo<u64> {
+        if let Some(memo) = self.feeds.with_value(|feeds| feeds.get(&feed).copied()) {
+            return memo;
+        }
+        let changes = self.changes;
+        let memo = self.owner.with_value(|owner| {
+            owner.with(|| Memo::new(move |_| changes.with(|c| c.version(feed))))
+        });
+        self.feeds.update_value(|feeds| {
+            feeds.insert(feed, memo);
+        });
+        memo
+    }
+
+    /// Changes whenever the stream reopens or lags, so a card table shows the
+    /// next state as a new baseline instead of replaying arrivals.
+    pub fn resync_generation(self) -> u64 {
+        self.generation.get()
     }
 
     pub fn is_connected(self) -> bool {
@@ -103,8 +131,12 @@ pub fn use_live_events() -> LiveEvents {
 /// Provide a single app-wide SSE connection in Leptos context.
 /// No-op on SSR; connects via `EventSource("/api/events")` on WASM hydration.
 pub fn provide_live_events() -> LiveEvents {
+    let changes = RwSignal::new(Changes::default());
     let live = LiveEvents {
-        changes: RwSignal::new(Changes::default()),
+        changes,
+        feeds: StoredValue::new(BTreeMap::new()),
+        generation: Memo::new(move |_| changes.with(Changes::resync_generation)),
+        owner: StoredValue::new(Owner::current().expect("live events are provided under the app's owner")),
         connection: RwSignal::new(ConnectionState::Connecting),
         connect_ms: RwSignal::new(None),
         events_received: RwSignal::new(0),

@@ -16,7 +16,7 @@ The team with the most time at the end of the game wins. You can be on the other
 
 Sign up on the website with your name, phone number and PIN. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
 
-The Gamemaster picks the card packs, starting cash, hand limits, Curse Shop prices and odds, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
+The Gamemaster picks the card packs, starting cash, the starting hand, hand limits, the throw-away fee, Curse Shop prices and odds, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
 
 One team with a verified player is randomly selected to start with The Box.
 
@@ -70,6 +70,8 @@ If Green get their photo approved straight away, they still have to wait for Blu
 
 It might be worth hanging onto an easy challenge even if you could do it now for the cash.
 
+Every Hunter except the team that made the claim gets a mandatory challenge. That includes the team that just lost The Box. If your hand is empty, you draw a challenge and it becomes your mandatory one. If there’s nothing left to draw, you aren’t locked. If The Box changes hands again before you finish, you keep the challenge you already picked. You don’t get a second one. If you finish a challenge before you’ve picked one, that challenge counts as your pick.
+
 # Challenges
 
 Your team has a hand of challenges and an inventory of curses and power-ups. Each challenge tells you what to do, what proof you need and what you get for doing it.
@@ -78,11 +80,15 @@ You can hold up to X challenges and X curses. For the test game that’s 5 chall
 
 Rewards and other cards can give you cards even when you’re at your limit, so you can end up holding more. You keep them, but you can’t draw or buy another card of that type until you’re back below the limit.
 
-A challenge might pay cash, give you bonus time, let you draw two more challenges or give you a curse without the risk of cursing yourself. A hard challenge can give you more than one reward.
+Every team is dealt X challenges when the game starts. For the test game that’s 3. After that, tap the deck to draw a free challenge whenever you’re below your limit. The Hunted hold and complete challenges too. They need cash to curse back, and a curse like *Not It* can hand them one anyway.
+
+Don’t want a challenge? Throw it away for a fee and it goes on the discard pile. For the test game that’s $20. The Gamemaster sets the fee and can turn throwing away off for a game. You can’t throw away a challenge you have to do, such as your mandatory challenge or one a curse gave you. While you still have to pick a mandatory challenge, you can’t throw any challenges away.
+
+A challenge might pay cash, give you bonus time, let you draw two more challenges or give you a curse without the risk of cursing yourself. A hard challenge can give you more than one reward. If a reward gives you cards and the deck runs short, you get what’s left and the Gamemaster is told. You still keep everything else the challenge paid.
 
 There can be several copies of a card in the deck. There are only as many challenges and curses as there are copies in the pack, so you can’t draw a card another team is holding. Once a challenge is completed or a curse is used, it goes on the discard pile. When the deck runs out, the discard pile is shuffled to make a new deck.
 
-Some details are picked when you draw the card. If you draw *Find a red postbox*, it stays a red postbox for you. Someone else drawing the same card might get a yellow umbrella.
+Some details are picked when you draw the card. If you draw *Find a red postbox*, it stays a red postbox for you. Someone else drawing the same card might get a yellow umbrella. When a card comes back from the discard pile, its details are picked again and any progress on it is gone.
 
 ## Proving you did it
 
@@ -374,13 +380,7 @@ When the Gamemaster ends the game, scoring stops and any active effects end. You
 
 # Things to Work Out in the Test Game
 
-- How many challenges does each team start with? How do you get more: draw one whenever you’re under the limit, or something else?
-- Can you throw away a challenge you don’t want? What does it cost?
-- Can the Hunted do challenges too, or only Hunters?
-- When Blue take The Box off Red, should Red have to do a mandatory challenge as well as Green?
-- What happens if a team has no challenges left when they need to pick one? Do they draw one automatically?
-- What happens if every challenge is in someone’s hand and there’s nothing left to draw?
-- If The Box changes hands again while you’re still doing a mandatory challenge, do you keep it, replace it or have to do both?
+- Is a starting hand of 3 challenges and a $20 throw-away fee about right?
 - How long should immunity and a photo tag last? Can you walk over and claim The Box before the freeze wears off?
 - How much starting cash do teams need? Which rewards, prices and cooldowns leave everyone wanting to do another challenge?
 - How sensitive should The Box be? Try carrying it normally, putting it down and walking with it in a backpack.

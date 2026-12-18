@@ -1,0 +1,666 @@
+//! The data a card table renders. The server builds these from the database
+//! and sends them to the client as they are; the Card Lab builds them from its
+//! local samples. Fields added later take `#[serde(default)]`, so older
+//! payloads keep deserializing.
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    card_motion::Arrival,
+    card_view::resolve_asset_url,
+    rules::{CurseOdds, ShopSettings},
+    schema::{
+        CardDef, CardKind, CardTemplateDef, CheckpointMode, CurseChannelDef, LoadedPack,
+        PackFontDef,
+    },
+};
+
+/// The Curse Shop's odds for one spend, quoted against the live deck at one
+/// table revision. The shop shows a quote, and lets the team buy, only while
+/// both still match, so a slider move or a deck change never shows old odds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OddsQuote {
+    pub spend: i64,
+    pub revision: u64,
+    /// `None` when no curse is left to draw.
+    pub odds: Option<CurseOdds>,
+}
+
+/// One draw of a card. A copy reshuffled into the deck comes back as a new
+/// instance, with fresh vars and no progress.
+pub type InstanceId = i64;
+
+/// Everything needed to draw a game's faces. A game's packs never change once
+/// it starts, so a client fetches this once per game.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardCatalog {
+    pub packs: BTreeMap<String, PackStyle>,
+    pub backs: PileBacks,
+}
+
+impl CardCatalog {
+    /// Prefer a pile's named template, then a template in use by that kind.
+    pub fn from_pack(pack: &LoadedPack, asset_base_url: Option<String>) -> Self {
+        let id = pack.manifest.pack.id.clone();
+        let style = PackStyle {
+            asset_base_url,
+            fonts: pack.manifest.fonts.clone(),
+            channels: pack.manifest.effective_channels(),
+            templates: pack.manifest.templates.clone(),
+        };
+        let back = |kind, template: &str| {
+            style
+                .back_url(&id, template)
+                .or_else(|| {
+                    pack.cards
+                        .iter()
+                        .filter(|c| c.kind == kind)
+                        .find_map(|c| style.back_url(&id, &c.template))
+                })
+                .or_else(|| style.back_url(&id, &format!("{template}_default")))
+                .unwrap_or_default()
+        };
+        let backs = PileBacks {
+            challenge: back(CardKind::Challenge, "challenge"),
+            curse: back(CardKind::Curse, "curse"),
+        };
+        Self {
+            packs: BTreeMap::from([(id, style)]),
+            backs,
+        }
+    }
+
+    pub fn style(&self, pack_id: &str) -> Option<&PackStyle> {
+        self.packs.get(pack_id)
+    }
+}
+
+/// How one pack's cards are drawn.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PackStyle {
+    /// Where the pack's `assets/` folder is served; `None` uses the Card
+    /// Studio's pack asset route.
+    pub asset_base_url: Option<String>,
+    pub fonts: BTreeMap<String, PackFontDef>,
+    /// Built-in channels merged with the pack's own.
+    pub channels: BTreeMap<String, CurseChannelDef>,
+    pub templates: BTreeMap<String, CardTemplateDef>,
+}
+
+impl PackStyle {
+    pub fn back_url(&self, pack_id: &str, template: &str) -> Option<String> {
+        let template = self.templates.get(template)?;
+        Some(resolve_asset_url(
+            pack_id,
+            &template.back_image,
+            self.asset_base_url.as_deref(),
+        ))
+    }
+}
+
+/// The artwork on top of each draw pile.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PileBacks {
+    pub challenge: String,
+    pub curse: String,
+}
+
+/// A card as its holder sees it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardFace {
+    pub pack_id: String,
+    #[serde(deserialize_with = "deserialize_player_card")]
+    pub(super) card: CardDef,
+    /// The values rolled for `[cards.vars]` when the card was drawn.
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+}
+
+impl CardFace {
+    /// The caller supplies the visible task text and rolled values. Never send
+    /// the raw pack to a player, even when the card is displayed face down.
+    pub fn new(pack_id: String, card: CardDef, vars: BTreeMap<String, String>) -> Self {
+        Self {
+            pack_id,
+            card: player_card(card),
+            vars,
+        }
+    }
+
+    pub fn card(&self) -> &CardDef {
+        &self.card
+    }
+}
+
+fn player_card(mut card: CardDef) -> CardDef {
+    if let Some(verify) = &mut card.verify {
+        verify.gm_notes = None;
+    }
+    for checkpoint in &mut card.checkpoints {
+        checkpoint.verify.gm_notes = None;
+    }
+    card
+}
+
+fn deserialize_player_card<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CardDef, D::Error> {
+    CardDef::deserialize(d).map(player_card)
+}
+
+/// One team's cards, piles and shops.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TableState {
+    /// Bumped by every write to the team's table. A client ignores a response
+    /// older than the state it shows.
+    #[serde(default)]
+    pub revision: u64,
+    pub cards: Vec<TableCard>,
+    pub challenges: DeckPile,
+    pub curses: DeckPile,
+    pub shop: ShopSettings,
+    #[serde(default)]
+    pub power_offers: Vec<PowerOffer>,
+    /// Unlimited shop stock, optionally limited space for unused power-ups.
+    #[serde(default)]
+    pub power_limit: Option<u32>,
+    /// A mandatory challenge blocking the team's claims.
+    #[serde(default)]
+    pub claim_lock: Option<ClaimLock>,
+    /// What throwing a held challenge away costs, or `None` when the game
+    /// turns discarding off.
+    #[serde(default)]
+    pub discard_fee: Option<i64>,
+}
+
+impl TableState {
+    /// Whether this state may replace `current`. An action's reply and a
+    /// refresh can each arrive after a newer state, which they must not undo.
+    pub fn supersedes(&self, current: &Self) -> bool {
+        self.revision >= current.revision
+    }
+
+    pub fn power_count(&self) -> u32 {
+        self.cards
+            .iter()
+            .filter(|c| c.face.card.kind == CardKind::Powerup && c.status.seal.is_none())
+            .count() as u32
+    }
+
+    pub fn power_full(&self) -> bool {
+        self.power_limit
+            .is_some_and(|limit| self.power_count() >= limit)
+    }
+
+    pub fn card(&self, id: InstanceId) -> Option<&TableCard> {
+        self.cards.iter().find(|c| c.instance_id == id)
+    }
+
+    pub fn ids(&self) -> Vec<InstanceId> {
+        self.cards.iter().map(|c| c.instance_id).collect()
+    }
+
+    /// Whether this card is the one the team has to finish before claiming.
+    pub fn is_claim_lock(&self, id: InstanceId) -> bool {
+        self.claim_lock
+            .as_ref()
+            .is_some_and(|lock| lock.instance_id == Some(id))
+    }
+
+    /// The team must choose a mandatory challenge before it can claim again.
+    pub fn pick_pending(&self) -> bool {
+        matches!(self.claim_lock, Some(ClaimLock { instance_id: None }))
+    }
+
+    /// What throwing this card away costs now, or `None` if it can't go: only
+    /// a held challenge the team doesn't have to do, and never while a
+    /// mandatory pick is pending.
+    pub fn discard_price(&self, id: InstanceId) -> Option<i64> {
+        let card = self.card(id)?;
+        let assigned = card
+            .status
+            .seal
+            .as_ref()
+            .is_some_and(|seal| matches!(seal.kind, SealKind::Assigned { .. }));
+        let free = card.face.card.kind == CardKind::Challenge
+            && !assigned
+            && !self.is_claim_lock(id)
+            && !self.pick_pending();
+        free.then_some(self.discard_fee?)
+    }
+}
+
+/// A held card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableCard {
+    pub instance_id: InstanceId,
+    pub face: CardFace,
+    pub acquired_via: AcquiredVia,
+    #[serde(default)]
+    pub status: CardStatus,
+}
+
+impl TableCard {
+    /// How the card enters the hand the first time the table sees it.
+    pub fn arrival(&self) -> Arrival {
+        use AcquiredVia::*;
+        match (self.acquired_via, self.face.card.kind) {
+            (Backfire, _) => Arrival::Lottery { backfire: true },
+            (Incoming, _) => Arrival::Incoming,
+            (Shop, CardKind::Curse) => Arrival::Lottery { backfire: false },
+            (_, CardKind::Challenge) => Arrival::Deal("challenge-stack"),
+            (_, CardKind::Curse) => Arrival::Reveal("curse-stack"),
+            (_, CardKind::Powerup) => Arrival::FaceUp("power-shop"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AcquiredVia {
+    /// Part of the starting hand.
+    Deal,
+    Draw,
+    /// Granted by a completed challenge.
+    Reward,
+    Shop,
+    /// A curse bought from the shop that landed on the buyer.
+    Backfire,
+    /// Granted by the gamemaster.
+    Gm,
+    /// Played on the team by another team.
+    Incoming,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CardStatus {
+    /// A running effect or deadline.
+    #[serde(default)]
+    pub seal: Option<Seal>,
+    /// Checkpoints by ID. A missing entry is open.
+    #[serde(default)]
+    pub checkpoints: BTreeMap<String, CheckpointState>,
+}
+
+impl CardStatus {
+    /// Sequential challenges expose only the first unfinished checkpoint.
+    pub fn for_card(card: &CardDef, seal: Option<Seal>, approved: impl Fn(&str) -> bool) -> Self {
+        let mut locked = false;
+        let checkpoints = card
+            .checkpoints
+            .iter()
+            .map(|step| {
+                let state = if approved(&step.id) {
+                    CheckpointState::Approved
+                } else if locked {
+                    CheckpointState::Locked
+                } else {
+                    locked = card.checkpoint_mode == CheckpointMode::Sequential;
+                    CheckpointState::Open
+                };
+                (step.id.clone(), state)
+            })
+            .collect();
+        Self { seal, checkpoints }
+    }
+
+    pub fn checkpoint(&self, id: &str) -> CheckpointState {
+        self.checkpoints.get(id).copied().unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckpointState {
+    #[default]
+    Open,
+    /// Waiting for an earlier checkpoint of a sequential card.
+    Locked,
+    Approved,
+}
+
+/// The countdown badge on a card in play or on the clock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Seal {
+    pub kind: SealKind,
+    pub countdown: Countdown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SealKind {
+    /// A curse in effect on the holder.
+    Curse,
+    /// A power-up the holder is using.
+    Benefit,
+    /// A challenge the holder accepted against the clock.
+    Deadline,
+    /// A challenge a curse forced on the holder.
+    Assigned { by: String },
+}
+
+impl SealKind {
+    /// The short label on the seal.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Curse => "ϟ Active".into(),
+            Self::Benefit => "Active".into(),
+            Self::Deadline => "Due in".into(),
+            Self::Assigned { by } => format!("ϟ {by}"),
+        }
+    }
+
+    /// What the seal means, for a screen reader.
+    pub fn spoken(&self) -> String {
+        match self {
+            Self::Curse => "Active curse".into(),
+            Self::Benefit => "Active power-up".into(),
+            Self::Deadline => "Deadline".into(),
+            Self::Assigned { by } => format!("{by}. Mandatory challenge"),
+        }
+    }
+
+    /// Curses glow on the table, whether in effect or forcing a challenge.
+    pub fn is_curse(&self) -> bool {
+        matches!(self, Self::Curse | Self::Assigned { .. })
+    }
+}
+
+/// Times are server seconds; read them through the game clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Countdown {
+    Running {
+        ends_at: i64,
+    },
+    /// Frozen while the game is paused.
+    Paused {
+        remaining_secs: i64,
+    },
+    /// No clock: the effect lasts until the Gamemaster ends it.
+    UntilCleared,
+}
+
+impl Countdown {
+    /// Seconds left, or `None` when the effect has no clock.
+    pub fn remaining(self, now: i64) -> Option<i64> {
+        match self {
+            Self::Running { ends_at } => Some((ends_at - now).max(0)),
+            Self::Paused { remaining_secs } => Some(remaining_secs.max(0)),
+            Self::UntilCleared => None,
+        }
+    }
+
+    /// The time left as the seal shows it.
+    pub fn text(self, now: i64) -> String {
+        self.remaining(now)
+            .map_or_else(|| "until cleared".into(), format_duration)
+    }
+}
+
+/// A draw pile: what's left in it and how many of its kind the team holds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeckPile {
+    pub left: u32,
+    pub held: u32,
+    /// `None` means no hand limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
+}
+
+impl DeckPile {
+    pub fn state(self) -> PileState {
+        if self.left == 0 {
+            PileState::Empty
+        } else if self.limit.is_some_and(|limit| self.held >= limit) {
+            PileState::AtLimit
+        } else {
+            PileState::Ready
+        }
+    }
+
+    /// The count against the limit, such as `3/5`.
+    pub fn count(self) -> String {
+        match self.limit {
+            Some(limit) => format!("{}/{limit}", self.held),
+            None => self.held.to_string(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PileState {
+    Ready,
+    AtLimit,
+    Empty,
+}
+
+/// A power-up for sale. Power-ups never run out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PowerOffer {
+    pub card_id: String,
+    pub face: CardFace,
+    pub price: i64,
+}
+
+/// A team that has to finish a challenge before it can claim The Box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimLock {
+    /// `None` until the team picks the challenge.
+    pub instance_id: Option<InstanceId>,
+}
+
+/// `m:ss`, or `h:mm:ss` from an hour.
+pub fn format_duration(total_secs: i64) -> String {
+    let s = total_secs.max(0);
+    let (hours, mins, secs) = (s / 3600, (s % 3600) / 60, s % 60);
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::test_card;
+    use serde_json::json;
+
+    #[test]
+    fn faces_omit_private_notes_on_the_card_and_every_checkpoint() {
+        let card = test_card(json!({
+            "verify": {"gm_notes": "private"},
+            "checkpoints": [
+                {"id": "a", "label": "Photo", "verify": {"capture": "photo", "gm_notes": "one"}},
+                {"id": "b", "label": "Video", "verify": {"capture": "video", "gm_notes": "two"}}
+            ]
+        }));
+        let face = CardFace::new("p".into(), card.clone(), BTreeMap::new());
+        let json = serde_json::to_string(&face).unwrap();
+        assert!(!json.contains("gm_notes"));
+        assert_eq!(
+            face.card().checkpoints[1]
+                .verify
+                .evidence_summary()
+                .as_deref(),
+            Some("Video")
+        );
+        let from_wire: CardFace =
+            serde_json::from_value(json!({"pack_id": "p", "card": card})).unwrap();
+        assert_eq!(from_wire, face);
+    }
+
+    #[test]
+    fn sequential_cards_open_the_next_unfinished_checkpoint() {
+        use CheckpointState::*;
+        let mut card = test_card(json!({
+            "checkpoint_mode": "sequential",
+            "checkpoints": [
+                {"id": "a", "label": "First", "verify": {}},
+                {"id": "b", "label": "Second", "verify": {}},
+                {"id": "c", "label": "Third", "verify": {}}
+            ]
+        }));
+        let status = CardStatus::for_card(&card, None, |id| id == "a");
+        assert_eq!(status.checkpoint("a"), Approved);
+        assert_eq!(status.checkpoint("b"), Open);
+        assert_eq!(status.checkpoint("c"), Locked);
+        let next = CardStatus::for_card(&card, None, |id| id != "c");
+        assert_eq!(next.checkpoint("c"), Open);
+        card.checkpoint_mode = CheckpointMode::AnyOrder;
+        assert_eq!(
+            CardStatus::for_card(&card, None, |_| false).checkpoint("c"),
+            Open
+        );
+    }
+
+    #[test]
+    fn a_delayed_response_cannot_restore_an_old_hand() {
+        let current = TableState {
+            revision: 2,
+            ..TableState::default()
+        };
+        let late = TableState {
+            revision: 1,
+            ..TableState::default()
+        };
+        assert!(!late.supersedes(&current));
+        assert!(current.clone().supersedes(&current), "a refetch of the same revision is kept");
+    }
+
+    #[test]
+    fn catalog_resolves_custom_templates_and_unused_deck_defaults() {
+        let pack = LoadedPack {
+            manifest: serde_json::from_value(json!({
+                "pack": {"id": "p", "name": "Example"},
+                "templates": {
+                    "tour": {"front_image": "front.svg", "back_image": "assets/tour.svg"},
+                    "curse_default": {"front_image": "other.svg", "back_image": "curse.svg"}
+                }
+            }))
+            .unwrap(),
+            cards: vec![test_card(json!({"template": "tour"}))],
+            assets: vec![],
+            validation: Default::default(),
+            revision: String::new(),
+        };
+        let catalog = CardCatalog::from_pack(&pack, Some("/game/assets/".into()));
+        assert_eq!(catalog.backs.challenge, "/game/assets/tour.svg");
+        assert_eq!(catalog.backs.curse, "/game/assets/curse.svg");
+        let json = serde_json::to_string(&catalog).unwrap();
+        assert_eq!(serde_json::from_str::<CardCatalog>(&json).unwrap(), catalog);
+    }
+
+    #[test]
+    fn piles_report_empty_before_full() {
+        let pile = |left, held, limit| DeckPile { left, held, limit }.state();
+        assert_eq!(pile(0, 5, Some(5)), PileState::Empty);
+        assert_eq!(pile(3, 5, Some(5)), PileState::AtLimit);
+        assert_eq!(pile(3, 6, Some(5)), PileState::AtLimit);
+        assert_eq!(pile(3, 9, None), PileState::Ready);
+        assert_eq!(
+            DeckPile {
+                left: 1,
+                held: 2,
+                limit: None
+            }
+            .count(),
+            "2"
+        );
+    }
+
+    #[test]
+    fn countdowns_freeze_while_paused_and_stop_at_zero() {
+        assert_eq!(Countdown::Running { ends_at: 100 }.remaining(40), Some(60));
+        assert_eq!(Countdown::Running { ends_at: 100 }.remaining(140), Some(0));
+        assert_eq!(
+            Countdown::Paused { remaining_secs: 30 }.remaining(999),
+            Some(30)
+        );
+        assert_eq!(Countdown::UntilCleared.remaining(0), None);
+        assert_eq!(Countdown::UntilCleared.text(0), "until cleared");
+        assert_eq!(Countdown::Paused { remaining_secs: 65 }.text(0), "01:05");
+        assert_eq!(format_duration(65), "01:05");
+        assert_eq!(format_duration(3725), "1:02:05");
+    }
+
+    #[test]
+    fn a_state_round_trips_and_older_payloads_still_parse() {
+        let card = crate::rules::test_card(serde_json::json!({ "kind": "curse" }));
+        let state = TableState {
+            revision: 4,
+            cards: vec![TableCard {
+                instance_id: 7,
+                face: CardFace {
+                    pack_id: "p".into(),
+                    card,
+                    vars: BTreeMap::new(),
+                },
+                acquired_via: AcquiredVia::Backfire,
+                status: CardStatus {
+                    seal: Some(Seal {
+                        kind: SealKind::Assigned {
+                            by: "Not It".into(),
+                        },
+                        countdown: Countdown::Running { ends_at: 9 },
+                    }),
+                    checkpoints: BTreeMap::from([("a".into(), CheckpointState::Approved)]),
+                },
+            }],
+            claim_lock: Some(ClaimLock {
+                instance_id: Some(7),
+            }),
+            ..TableState::default()
+        };
+        let json = serde_json::to_value(&state).unwrap();
+        assert_eq!(
+            serde_json::from_value::<TableState>(json.clone()).unwrap(),
+            state
+        );
+        assert_eq!(state.cards[0].arrival_name(), "backfire");
+
+        let mut old = json;
+        let fields = old.as_object_mut().unwrap();
+        for added in ["revision", "power_offers", "power_limit", "claim_lock"] {
+            fields.remove(added);
+        }
+        fields["cards"][0].as_object_mut().unwrap().remove("status");
+        let parsed: TableState = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.cards[0].status, CardStatus::default());
+        assert!(!parsed.is_claim_lock(7));
+    }
+
+    #[test]
+    fn arrivals_follow_how_a_card_was_acquired() {
+        let held = |kind: &str, via| TableCard {
+            instance_id: 1,
+            face: CardFace {
+                pack_id: "p".into(),
+                card: crate::rules::test_card(serde_json::json!({ "kind": kind })),
+                vars: BTreeMap::new(),
+            },
+            acquired_via: via,
+            status: CardStatus::default(),
+        };
+        use AcquiredVia::*;
+        let cases = [
+            ("challenge", Draw, "deal"),
+            ("challenge", Reward, "deal"),
+            ("challenge", Incoming, "incoming"),
+            ("curse", Shop, "lottery"),
+            ("curse", Backfire, "backfire"),
+            ("curse", Reward, "reveal"),
+            ("curse", Incoming, "incoming"),
+            ("powerup", Shop, "face-up"),
+        ];
+        for (kind, via, motion) in cases {
+            assert_eq!(held(kind, via).arrival_name(), motion, "{kind} via {via:?}");
+        }
+    }
+
+    impl TableCard {
+        fn arrival_name(&self) -> &'static str {
+            self.arrival().motion().0
+        }
+    }
+}

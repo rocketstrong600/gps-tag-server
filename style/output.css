@@ -386,6 +386,9 @@
   .min-h-14 {
     min-height: calc(var(--spacing) * 14);
   }
+  .min-h-16 {
+    min-height: calc(var(--spacing) * 16);
+  }
   .min-h-20 {
     min-height: calc(var(--spacing) * 20);
   }
@@ -463,6 +466,9 @@
   }
   .resize {
     resize: both;
+  }
+  .list-disc {
+    list-style-type: disc;
   }
   .grid-cols-1 {
     grid-template-columns: repeat(1, minmax(0, 1fr));
@@ -788,6 +794,9 @@
   }
   .pb-24 {
     padding-bottom: calc(var(--spacing) * 24);
+  }
+  .pl-5 {
+    padding-left: calc(var(--spacing) * 5);
   }
   .text-center {
     text-align: center;
@@ -1136,7 +1145,7 @@
   }
   .fan-track {
     --leaf: min(64vw, 20rem, calc((100cqh - 66px) / 1.68));
-    --step: calc(var(--leaf) * .74);
+    --step: calc(var(--leaf) + .5rem);
     display: flex;
     align-items: center;
     overflow-x: auto;
@@ -1161,6 +1170,16 @@
     content: "";
     flex: 0 0 calc((100% - var(--step)) / 2);
   }
+  .fan-track::before {
+    flex-basis: calc((100% - var(--step)) / 2 + var(--lead));
+  }
+  .fan-track.lead {
+    --lead: var(--step);
+    transition: --lead calc(345ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+  }
+  .fan-track.settling {
+    scroll-snap-type: none;
+  }
   .card-slot.in-flight {
     opacity: 0;
   }
@@ -1170,12 +1189,42 @@
     scroll-snap-align: center;
     position: relative;
   }
+  .card-slot.gap-before {
+    margin-left: var(--step);
+  }
+  .card-slot.gap-after {
+    margin-right: var(--step);
+  }
+  .card-slot.closing {
+    transition: margin calc(345ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+  }
+  :is(.card-fan[data-initial="1"] .card-slot:nth-child(2), .card-fan[data-initial="2"] .card-slot:nth-child(3), .card-fan[data-initial="3"] .card-slot:nth-child(4)) {
+    scroll-initial-target: nearest;
+  }
   .card-leaf {
     position: relative;
     width: var(--leaf);
     margin-left: calc((var(--step) - var(--leaf)) / 2);
     border-radius: 14px;
     box-shadow: 0 14px 24px #0005, 0 0 0 1px #fff3;
+  }
+  @supports (animation-timeline: view()) {
+    @media (prefers-reduced-motion: no-preference) {
+      .fan-track {
+        --step: calc(var(--leaf) * .74);
+      }
+      .card-slot {
+        view-timeline: --slot inline;
+        animation: fan-depth linear both;
+        animation-timeline: --slot;
+        animation-range: cover calc(50% - 1.6 * var(--step)) cover calc(50% + 1.6 * var(--step));
+      }
+      .card-leaf {
+        animation: fan-pose linear both;
+        animation-timeline: --slot;
+        animation-range: cover calc(50% - 1.6 * var(--step)) cover calc(50% + 1.6 * var(--step));
+      }
+    }
   }
   .fan-nav, .fan-dots {
     display: flex;
@@ -1215,6 +1264,95 @@
     z-index: 100;
     pointer-events: none;
     border-radius: 14px;
+    animation: card-deal calc(460ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1) var(--delay, 0ms) both;
+  }
+  .game-card-stage.card-flight.reveal {
+    animation: card-reveal calc(1150ms * var(--card-tempo, 1)) linear var(--delay, 0ms) both;
+  }
+  .game-card-stage.card-flight.lottery {
+    animation-name: card-lottery;
+  }
+  .card-flight.turn .game-card-flip {
+    animation: card-turn calc(350ms * var(--card-tempo, 1)) cubic-bezier(.45,.02,.22,1) calc(var(--delay, 0ms) + 65ms * var(--card-tempo, 1)) both;
+  }
+  .card-flight.turn .game-card-face {
+    animation: card-face-in calc(350ms * var(--card-tempo, 1)) linear calc(var(--delay, 0ms) + 65ms * var(--card-tempo, 1)) both;
+  }
+  .card-flight.turn .game-card-back {
+    animation-name: card-face-out;
+  }
+  .card-flight.turn.reveal :is(.game-card-flip, .game-card-face) {
+    animation-duration: calc(400ms * var(--card-tempo, 1));
+    animation-delay: calc(var(--delay, 0ms) + 125ms * var(--card-tempo, 1));
+  }
+  @keyframes card-deal {
+    from {
+      transform: var(--from);
+    }
+    52% {
+      transform: var(--mid);
+    }
+    to {
+      transform: var(--to);
+    }
+  }
+  @keyframes card-reveal {
+    from {
+      transform: var(--from);
+      animation-timing-function: cubic-bezier(.28,.08,.2,1);
+    }
+    36% {
+      transform: var(--centre);
+    }
+    72% {
+      transform: var(--centre);
+      animation-timing-function: cubic-bezier(.28,.08,.2,1);
+    }
+    to {
+      transform: var(--to);
+    }
+  }
+  @keyframes card-lottery {
+    from {
+      transform: var(--from);
+      opacity: 0;
+      animation-timing-function: cubic-bezier(.28,.08,.2,1);
+    }
+    23% {
+      transform: var(--centre);
+      opacity: 1;
+    }
+    72% {
+      transform: var(--centre);
+      animation-timing-function: cubic-bezier(.28,.08,.2,1);
+    }
+    to {
+      transform: var(--to);
+    }
+  }
+  @keyframes card-turn {
+    from {
+      transform: rotateY(180deg);
+    }
+    to {
+      transform: rotateY(0);
+    }
+  }
+  @keyframes card-face-in {
+    0%, 37.33% {
+      opacity: 0;
+    }
+    37.34%, 100% {
+      opacity: 1;
+    }
+  }
+  @keyframes card-face-out {
+    0%, 37.33% {
+      opacity: 1;
+    }
+    37.34%, 100% {
+      opacity: 0;
+    }
   }
   .lottery-back {
     position: fixed;
@@ -1222,6 +1360,29 @@
     border-radius: 14px;
     pointer-events: none;
     box-shadow: 0 12px 28px #000a;
+    animation: lottery-sweep calc(335ms * var(--card-tempo, 1)) linear var(--delay, 0ms) both;
+  }
+  @keyframes lottery-sweep {
+    from {
+      transform: var(--centre) translateX(135%) rotate(13deg) scale(.7);
+      opacity: 0;
+    }
+    14% {
+      transform: var(--centre) translateX(85%) rotate(8deg) scale(.84);
+      opacity: 1;
+    }
+    45% {
+      transform: var(--centre);
+      opacity: 1;
+    }
+    81% {
+      transform: var(--centre) translateX(-90%) rotate(-8deg) scale(.84);
+      opacity: 1;
+    }
+    to {
+      transform: var(--centre) translateX(-135%) rotate(-13deg) scale(.7);
+      opacity: 0;
+    }
   }
   .hand-pick, .pile-action {
     position: absolute;
@@ -1331,6 +1492,17 @@
   }
   .pile-back {
     box-shadow: 0 0 0 1px #ffffff40;
+  }
+  #power-shop {
+    position: relative;
+  }
+  #power-shop .game-card-stage:not(:last-child) {
+    position: absolute;
+    inset: 0;
+    transform: rotate(-8deg);
+  }
+  #power-shop .game-card-stage:nth-last-child(2) {
+    transform: rotate(7deg);
   }
   .pile-action {
     display: flex;
@@ -1447,40 +1619,166 @@
     position: relative;
     container-type: inline-size;
   }
+  .inspection-face.lifting {
+    animation: inspect-lift calc(220ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+  }
+  .inspection-face.returning {
+    animation: inspect-return calc(180ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1) forwards;
+  }
+  @keyframes inspect-lift {
+    from {
+      transform: var(--origin);
+    }
+  }
+  @keyframes inspect-return {
+    from {
+      transform: var(--start);
+    }
+    to {
+      transform: var(--origin);
+    }
+  }
   .card-extra {
+    --ink: #14110f;
+    --tick: #12805a;
     position: absolute;
     inset: 50% 17% 25%;
     display: flex;
     flex-direction: column;
-    justify-content: center;
-    gap: .4em;
+    align-items: center;
+    justify-content: safe center;
+    overflow-y: auto;
+    scrollbar-width: none;
+    gap: .45em;
     opacity: 0;
     transform: translateY(6px);
-    color: black;
-    font: 500 4.55cqw/1.16 system-ui;
-    text-align: center;
+    color: var(--ink);
+    font: 400 3.8cqw/1.2 var(--body-font, system-ui);
     pointer-events: none;
   }
-  .card-extra .complete {
-    color: #126c4b;
+  .checkpoint-lock {
+    display: flex;
+    align-items: center;
+    gap: .4em;
+    margin: 0;
+    font: 700 .7em/1 var(--category-font, ui-monospace, monospace);
+    letter-spacing: .08em;
+    text-transform: uppercase;
   }
-  .card-extra button:not(:disabled) {
-    text-decoration: underline;
-    text-underline-offset: .15em;
-    font-weight: 700;
+  .checkpoint-lock svg {
+    width: 1.15em;
+    height: 1.15em;
   }
-  .card-extra button.complete {
+  .checkpoint-list {
+    --mark: 1.2em;
+    --inset: .4em;
+    --row-gap: .2em;
+    --icon: 1.25em;
+    --col-gap: .5em;
+    display: flex;
+    flex-direction: column;
+    gap: var(--row-gap);
+    width: max-content;
+    max-width: 100%;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .checkpoint-list li {
+    position: relative;
+  }
+  .checkpoint-list li:not(:last-child)::before {
+    content: "";
+    position: absolute;
+    left: calc(var(--inset) + var(--mark) / 2 - .06em);
+    top: calc(50% + var(--mark) / 2);
+    height: calc(100% - var(--mark) + var(--row-gap));
+    width: .12em;
+    background: var(--ink);
+    @supports (color: color-mix(in lab, red, red)) {
+      background: color-mix(in srgb, var(--ink) 30%, transparent);
+    }
+  }
+  .checkpoint-list li.complete:not(:last-child)::before {
+    background: var(--tick);
+  }
+  .card-inspection .checkpoint-list button {
+    display: grid;
+    grid-template-columns: var(--mark) var(--icon) 1fr;
+    align-items: center;
+    column-gap: var(--col-gap);
+    width: 100%;
     min-height: 0;
+    padding: .2em var(--inset);
+    border-radius: .55em;
+    color: inherit;
+    font: inherit;
+    text-align: left;
   }
-  .card-extra:has(button:nth-of-type(2):not(:disabled)), .card-extra:has(button:first-of-type:not(:disabled)) {
-    gap: .1em;
-    font-size: 4.1cqw;
+  .card-inspection .checkpoint-list button:not(:disabled) {
+    min-height: 24px;
+  }
+  .checkpoint-list button:not(:disabled):active {
+    background: var(--ink);
+    @supports (color: color-mix(in lab, red, red)) {
+      background: color-mix(in srgb, var(--ink) 8%, transparent);
+    }
+  }
+  .checkpoint-list .mark {
+    display: grid;
+    place-items: center;
+    width: var(--mark);
+    height: var(--mark);
+    border: .13em solid var(--ink);
+    border-radius: 50%;
+    background: white;
+  }
+  .checkpoint-list .mark svg {
+    width: 80%;
+    fill: none;
+    stroke: white;
+    stroke-width: 3.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    visibility: hidden;
+  }
+  .checkpoint-list .complete .mark {
+    background: var(--tick);
+    border-color: var(--tick);
+  }
+  .checkpoint-list .complete .mark svg {
+    visibility: visible;
+  }
+  .checkpoint-list .step {
+    min-width: 0;
+  }
+  .checkpoint-list .name {
+    display: block;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+  }
+  .checkpoint-list .evidence {
+    display: block;
+    margin-top: .1em;
+    font: 400 .68em/1.15 var(--category-font, ui-monospace, monospace);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    white-space: nowrap;
+    opacity: .72;
+  }
+  .checkpoint-list .capture {
+    width: var(--icon);
+    height: var(--icon);
+  }
+  .checkpoint-list .complete :is(.name, .capture) {
+    font-weight: 400;
+    opacity: .55;
+  }
+  .checkpoint-list .complete .evidence {
+    display: none;
   }
   .show-details .card-extra {
     pointer-events: auto;
-  }
-  .card-extra strong {
-    font-size: .93em;
   }
   .inspection-face [data-region="body"], .card-extra {
     transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
@@ -1551,17 +1849,12 @@
   :is(.card-fan, .card-inspection) .game-card-face {
     transition: opacity calc(310ms * var(--card-tempo, 1)) steps(2, jump-none);
   }
-  :is(.card-fan, .card-inspection, .card-flight) .game-card-face[aria-hidden="true"] {
+  :is(.pile, .card-fan, .card-inspection, .card-flight) .game-card-face[aria-hidden="true"] {
     opacity: 0;
   }
   .card-fan:has(.card-slot[data-arrival="backfire"].in-flight) .fan-dots .lit.current {
     background: var(--color-cyan-300);
     box-shadow: none;
-  }
-  @media (max-height: 560px) {
-    .card-extra button:not(:disabled) {
-      min-height: 0;
-    }
   }
   @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
     .card-inspection, .card-inspection:has(.mystery) {
@@ -1607,9 +1900,6 @@
       bottom: 0;
       width: 7rem;
     }
-    .card-extra button {
-      min-height: 0;
-    }
   }
   @media (prefers-reduced-motion: reduce) {
     :is(.card-fan, .card-inspection) .game-card-flip, :is(.card-fan, .card-inspection) .game-card-face, .card-extra, .inspection-face [data-region="body"] {
@@ -1618,6 +1908,90 @@
     .card-leaf {
       transform: none !important;
     }
+  }
+}
+@property --lead {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 0px;
+}
+@keyframes fan-pose {
+  0% {
+    transform: translate3d(0%, 16%, 0) rotate(17.6deg) scale(0.8608);
+  }
+  18.75% {
+    transform: translate3d(0%, 10%, 0) rotate(11deg) scale(0.913);
+  }
+  21.875% {
+    transform: translate3d(1.337%, 9%, 0) rotate(9.9deg) scale(0.9217);
+  }
+  25% {
+    transform: translate3d(4.837%, 8%, 0) rotate(8.8deg) scale(0.9304);
+  }
+  28.125% {
+    transform: translate3d(9.163%, 7%, 0) rotate(7.7deg) scale(0.9391);
+  }
+  31.25% {
+    transform: translate3d(12.663%, 6%, 0) rotate(6.6deg) scale(0.9478);
+  }
+  34.375% {
+    transform: translate3d(14%, 5%, 0) rotate(5.5deg) scale(0.9565);
+  }
+  37.5% {
+    transform: translate3d(12.663%, 4%, 0) rotate(4.4deg) scale(0.9652);
+  }
+  40.625% {
+    transform: translate3d(9.163%, 3%, 0) rotate(3.3deg) scale(0.9739);
+  }
+  43.75% {
+    transform: translate3d(4.837%, 2%, 0) rotate(2.2deg) scale(0.9826);
+  }
+  46.875% {
+    transform: translate3d(1.337%, 1%, 0) rotate(1.1deg) scale(0.9913);
+  }
+  50% {
+    transform: translate3d(0%, 0%, 0) rotate(0deg) scale(1);
+  }
+  53.125% {
+    transform: translate3d(-1.337%, 1%, 0) rotate(-1.1deg) scale(0.9913);
+  }
+  56.25% {
+    transform: translate3d(-4.837%, 2%, 0) rotate(-2.2deg) scale(0.9826);
+  }
+  59.375% {
+    transform: translate3d(-9.163%, 3%, 0) rotate(-3.3deg) scale(0.9739);
+  }
+  62.5% {
+    transform: translate3d(-12.663%, 4%, 0) rotate(-4.4deg) scale(0.9652);
+  }
+  65.625% {
+    transform: translate3d(-14%, 5%, 0) rotate(-5.5deg) scale(0.9565);
+  }
+  68.75% {
+    transform: translate3d(-12.663%, 6%, 0) rotate(-6.6deg) scale(0.9478);
+  }
+  71.875% {
+    transform: translate3d(-9.163%, 7%, 0) rotate(-7.7deg) scale(0.9391);
+  }
+  75% {
+    transform: translate3d(-4.837%, 8%, 0) rotate(-8.8deg) scale(0.9304);
+  }
+  78.125% {
+    transform: translate3d(-1.337%, 9%, 0) rotate(-9.9deg) scale(0.9217);
+  }
+  81.25% {
+    transform: translate3d(0%, 10%, 0) rotate(-11deg) scale(0.913);
+  }
+  100% {
+    transform: translate3d(0%, 16%, 0) rotate(-17.6deg) scale(0.8608);
+  }
+}
+@keyframes fan-depth {
+  0%, 100% {
+    z-index: 20;
+  }
+  50% {
+    z-index: 100;
   }
 }
 @layer base {
@@ -3593,6 +3967,9 @@
 }
 @layer properties {
   @supports ((-webkit-hyphens: none) and (not (margin-trim: block))) or ((-moz-orient: inline) and (not (color:rgb(from red r g b)))) {
+    :root, :host {
+      --lead: 0px;
+    }
     *, ::before, ::after, ::backdrop {
       --tw-rotate-x: initial;
       --tw-rotate-y: initial;
