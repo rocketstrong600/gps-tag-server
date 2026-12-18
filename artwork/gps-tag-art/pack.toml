@@ -1,0 +1,202 @@
+schema_version = 1
+
+[pack]
+id = "gps-tag-art"
+name = "GPS Tag · Artwork samples"
+version = "0.2.0"
+description = "Six challenge fronts, Stranded and Dowsing. Sample text for checking the artwork in Card Studio."
+enabled_by_default = false
+
+# The category symbol and CHALLENGE heading are part of each front.
+# Switch categories with the card's front_image override.
+[templates.challenge]
+front_image = "assets/front_tourist.svg"
+back_image = "assets/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# The illustrated examples hide both labels. Other challenges can show either.
+[templates.challenge.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.curse]
+front_image = "assets/front_curse.svg"
+back_image = "assets/back_curse.svg"
+aspect_ratio = "5:7"
+
+[templates.curse.regions.title]
+x = 18.0
+y = 46.0
+w = 64.0
+h = 4.4
+font = "sans"
+size_cqh = 3.6
+min_size_cqh = 2.2
+weight = 800
+transform = "uppercase"
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.category]
+x = 18.0
+y = 50.4
+w = 64.0
+h = 3.0
+font = "mono"
+size_cqh = 2.18
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.body]
+x = 21.0
+y = 55.0
+w = 58.0
+h = 18.0
+font = "mono"
+size_cqh = 3.5
+min_size_cqh = 2.0
+line_height = 1.4
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.powerup]
+front_image = "assets/front_powerup.svg"
+back_image = "assets/back_powerup.svg"
+aspect_ratio = "5:7"
+
+[templates.powerup.regions.title]
+x = 18.0
+y = 46.0
+w = 64.0
+h = 4.4
+font = "sans"
+size_cqh = 3.6
+min_size_cqh = 2.2
+weight = 800
+transform = "uppercase"
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.category]
+x = 18.0
+y = 50.4
+w = 64.0
+h = 3.0
+font = "mono"
+size_cqh = 2.18
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.body]
+x = 21.0
+y = 55.0
+w = 58.0
+h = 18.0
+font = "mono"
+size_cqh = 3.5
+min_size_cqh = 2.0
+line_height = 1.4
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"

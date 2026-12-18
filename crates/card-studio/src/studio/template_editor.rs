@@ -463,6 +463,18 @@ pub fn PackTemplateEditor(
                                 });
                             };
 
+                            // Bounds labels read live: the panel itself only rebuilds when the region changes.
+                            let (tk_live, rk_live) = (tk.clone(), rk.clone());
+                            let live = move |pick: fn(&TextRegionDef) -> f32| {
+                                let (tk, rk) = (tk_live.clone(), rk_live.clone());
+                                move || {
+                                    manifest_sig.with(|m| {
+                                        m.templates.get(&tk).and_then(|t| t.regions.get(&rk)).map(pick).unwrap_or_default()
+                                    })
+                                }
+                            };
+                            let (live_x, live_y, live_w, live_h) =
+                                (live(|r| r.x), live(|r| r.y), live(|r| r.w), live(|r| r.h));
                             let rk_del = rk.clone();
                             view! {
                                 <div class="card-subtle space-y-4">
@@ -488,7 +500,7 @@ pub fn PackTemplateEditor(
                                     // Bounds: X, Y, W, H (%)
                                     <div class="grid grid-cols-2 gap-3 xl:grid-cols-4">
                                         <label class="field-label">
-                                            {format!("Left ({:.1}%)", reg.x)}
+                                            {move || format!("Left ({:.1}%)", live_x())}
                                             <input form="studio-save"
                                                 type="range"
                                                 min="0"
@@ -504,7 +516,7 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("Top ({:.1}%)", reg.y)}
+                                            {move || format!("Top ({:.1}%)", live_y())}
                                             <input form="studio-save"
                                                 type="range"
                                                 min="0"
@@ -520,7 +532,7 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("Width ({:.1}%)", reg.w)}
+                                            {move || format!("Width ({:.1}%)", live_w())}
                                             <input form="studio-save"
                                                 type="range"
                                                 min="5"
@@ -536,7 +548,7 @@ pub fn PackTemplateEditor(
                                             />
                                         </label>
                                         <label class="field-label">
-                                            {format!("Height ({:.1}%)", reg.h)}
+                                            {move || format!("Height ({:.1}%)", live_h())}
                                             <input form="studio-save"
                                                 type="range"
                                                 min="4"

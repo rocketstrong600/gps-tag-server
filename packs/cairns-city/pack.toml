@@ -1,0 +1,786 @@
+schema_version = 1
+
+[pack]
+id = "cairns-city"
+name = "Cairns City Pack"
+version = "1.0.0"
+author = "Liam"
+description = "Cards for Cairns City"
+enabled_by_default = false
+
+[fonts]
+
+[channels.box_movement]
+name = "Box Movement"
+description = "Restricts how the Hunted team can move or handle The Box."
+icon = "box"
+color = "#ef4444"
+applies_to = "hunted"
+max_active = 1
+cooldown_secs = 180
+clears_on_handoff = true
+
+[channels.disruption]
+name = "Disruption"
+description = "Interferes with power-ups, cards, or team actions."
+icon = "bolt"
+color = "#a855f7"
+applies_to = "hunted"
+max_active = 1
+cooldown_secs = 90
+
+[channels.task_prompt]
+name = "Photo & Task"
+description = "Requires the target to complete a timed photo, video, or location prompt."
+icon = "camera"
+color = "#f59e0b"
+applies_to = "hunted"
+max_active = 1
+cooldown_secs = 120
+
+[templates.challenge_default]
+front_image = "assets/front_challenge.svg"
+back_image = "assets/back_challenge.svg"
+aspect_ratio = "5:7"
+
+[templates.challenge_default.regions.badge]
+x = 58.0
+y = 83.0
+w = 32.0
+h = 9.0
+font = "mono"
+size_cqh = 3.8
+min_size_cqh = 2.4
+weight = 700
+italic = false
+align = "right"
+valign = "middle"
+transform = "none"
+line_height = 1.0
+letter_spacing = "normal"
+color = "#34d399"
+overflow = "ellipsis"
+
+[templates.challenge_default.regions.body]
+x = 10.0
+y = 30.0
+w = 80.0
+h = 47.0
+font = "sans"
+size_cqh = 3.1
+min_size_cqh = 2.0
+weight = 400
+italic = false
+align = "left"
+valign = "top"
+transform = "none"
+line_height = 1.4
+letter_spacing = "normal"
+color = "#e2e8f0"
+overflow = "shrink"
+
+[templates.challenge_default.regions.category]
+x = 10.0
+y = 5.5
+w = 80.0
+h = 6.0
+font = "sans"
+size_cqh = 2.5
+min_size_cqh = 1.8
+weight = 700
+italic = false
+align = "center"
+valign = "middle"
+transform = "uppercase"
+line_height = 1.1
+letter_spacing = "0.1em"
+color = "#38bdf8"
+overflow = "ellipsis"
+
+[templates.challenge_default.regions.title]
+x = 9.0
+y = 13.0
+w = 82.0
+h = 13.0
+font = "sans"
+size_cqh = 4.6
+min_size_cqh = 2.8
+weight = 800
+italic = false
+align = "center"
+valign = "middle"
+transform = "none"
+line_height = 1.15
+letter_spacing = "normal"
+color = "#f8fafc"
+shadow = "0 1px 3px rgba(0,0,0,0.7)"
+overflow = "shrink"
+
+[templates.curse_default]
+front_image = "assets/front_curse.svg"
+back_image = "assets/back_curse.svg"
+aspect_ratio = "5:7"
+
+[templates.curse_default.regions.badge]
+x = 58.0
+y = 83.0
+w = 32.0
+h = 9.0
+font = "mono"
+size_cqh = 3.8
+min_size_cqh = 2.4
+weight = 700
+italic = false
+align = "right"
+valign = "middle"
+transform = "none"
+line_height = 1.0
+letter_spacing = "normal"
+color = "#fb7185"
+overflow = "ellipsis"
+
+[templates.curse_default.regions.body]
+x = 10.0
+y = 30.0
+w = 80.0
+h = 47.0
+font = "sans"
+size_cqh = 3.1
+min_size_cqh = 2.0
+weight = 400
+italic = false
+align = "left"
+valign = "top"
+transform = "none"
+line_height = 1.4
+letter_spacing = "normal"
+color = "#e2e8f0"
+overflow = "shrink"
+
+[templates.curse_default.regions.category]
+x = 10.0
+y = 5.5
+w = 80.0
+h = 6.0
+font = "sans"
+size_cqh = 2.5
+min_size_cqh = 1.8
+weight = 700
+italic = false
+align = "center"
+valign = "middle"
+transform = "uppercase"
+line_height = 1.1
+letter_spacing = "0.1em"
+color = "#fda4af"
+overflow = "ellipsis"
+
+[templates.curse_default.regions.title]
+x = 9.0
+y = 13.0
+w = 82.0
+h = 13.0
+font = "sans"
+size_cqh = 4.6
+min_size_cqh = 2.8
+weight = 800
+italic = false
+align = "center"
+valign = "middle"
+transform = "none"
+line_height = 1.15
+letter_spacing = "normal"
+color = "#f8fafc"
+shadow = "0 1px 3px rgba(0,0,0,0.7)"
+overflow = "shrink"
+
+[templates.powerup_default]
+front_image = "assets/front_powerup.svg"
+back_image = "assets/back_powerup.svg"
+aspect_ratio = "5:7"
+
+[templates.powerup_default.regions.badge]
+x = 58.0
+y = 83.0
+w = 32.0
+h = 9.0
+font = "mono"
+size_cqh = 3.8
+min_size_cqh = 2.4
+weight = 700
+italic = false
+align = "right"
+valign = "middle"
+transform = "none"
+line_height = 1.0
+letter_spacing = "normal"
+color = "#22d3ee"
+overflow = "ellipsis"
+
+[templates.powerup_default.regions.body]
+x = 10.0
+y = 30.0
+w = 80.0
+h = 47.0
+font = "sans"
+size_cqh = 3.1
+min_size_cqh = 2.0
+weight = 400
+italic = false
+align = "left"
+valign = "top"
+transform = "none"
+line_height = 1.4
+letter_spacing = "normal"
+color = "#e2e8f0"
+overflow = "shrink"
+
+[templates.powerup_default.regions.category]
+x = 10.0
+y = 5.5
+w = 80.0
+h = 6.0
+font = "sans"
+size_cqh = 2.5
+min_size_cqh = 1.8
+weight = 700
+italic = false
+align = "center"
+valign = "middle"
+transform = "uppercase"
+line_height = 1.1
+letter_spacing = "0.1em"
+color = "#fcd34d"
+overflow = "ellipsis"
+
+[templates.powerup_default.regions.title]
+x = 9.0
+y = 13.0
+w = 82.0
+h = 13.0
+font = "sans"
+size_cqh = 4.6
+min_size_cqh = 2.8
+weight = 800
+italic = false
+align = "center"
+valign = "middle"
+transform = "none"
+line_height = 1.15
+letter_spacing = "normal"
+color = "#f8fafc"
+shadow = "0 1px 3px rgba(0,0,0,0.7)"
+overflow = "shrink"
+
+# Each challenge category has a selectable front and the same face-down deck.
+[templates.challenge_tourist]
+front_image = "assets/illustrated/front_tourist.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_tourist.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_tourist.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_tourist.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_tourist.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.challenge_bridge_troll]
+front_image = "assets/illustrated/front_bridge_troll.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_bridge_troll.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_bridge_troll.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_bridge_troll.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_bridge_troll.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.challenge_do_i_know_you]
+front_image = "assets/illustrated/front_do_i_know_you.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_do_i_know_you.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_do_i_know_you.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_do_i_know_you.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_do_i_know_you.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.challenge_get_to_work]
+front_image = "assets/illustrated/front_get_to_work.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_get_to_work.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_get_to_work.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_get_to_work.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_get_to_work.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.challenge_new_me]
+front_image = "assets/illustrated/front_new_me.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_new_me.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_new_me.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_new_me.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_new_me.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.challenge_treasure_hunt]
+front_image = "assets/illustrated/front_treasure_hunt.svg"
+back_image = "assets/illustrated/back_challenge.svg"
+aspect_ratio = "5:7"
+
+# Use hide_regions on individual cards to hide the category or title.
+[templates.challenge_treasure_hunt.regions.category]
+x = 20.0
+y = 37.0
+w = 60.0
+h = 3.4
+font = "mono"
+size_cqh = 2.3
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_treasure_hunt.regions.title]
+x = 17.0
+y = 46.6
+w = 66.0
+h = 3.4
+font = "sans"
+size_cqh = 3.0
+min_size_cqh = 1.9
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_treasure_hunt.regions.body]
+x = 21.0
+y = 50.0
+w = 58.0
+h = 24.0
+font = "mono"
+size_cqh = 3.38
+min_size_cqh = 2.2
+line_height = 1.34
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.challenge_treasure_hunt.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.curse]
+front_image = "assets/illustrated/front_curse.svg"
+back_image = "assets/illustrated/back_curse.svg"
+aspect_ratio = "5:7"
+
+[templates.curse.regions.title]
+x = 18.0
+y = 46.0
+w = 64.0
+h = 4.4
+font = "sans"
+size_cqh = 3.6
+min_size_cqh = 2.2
+weight = 800
+transform = "uppercase"
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.category]
+x = 18.0
+y = 50.4
+w = 64.0
+h = 3.0
+font = "mono"
+size_cqh = 2.18
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.body]
+x = 21.0
+y = 55.0
+w = 58.0
+h = 18.0
+font = "mono"
+size_cqh = 3.5
+min_size_cqh = 2.0
+line_height = 1.4
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.curse.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"
+
+[templates.powerup]
+front_image = "assets/illustrated/front_powerup.svg"
+back_image = "assets/illustrated/back_powerup.svg"
+aspect_ratio = "5:7"
+
+[templates.powerup.regions.title]
+x = 18.0
+y = 46.0
+w = 64.0
+h = 4.4
+font = "sans"
+size_cqh = 3.6
+min_size_cqh = 2.2
+weight = 800
+transform = "uppercase"
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.category]
+x = 18.0
+y = 50.4
+w = 64.0
+h = 3.0
+font = "mono"
+size_cqh = 2.18
+min_size_cqh = 1.7
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.body]
+x = 21.0
+y = 55.0
+w = 58.0
+h = 18.0
+font = "mono"
+size_cqh = 3.5
+min_size_cqh = 2.0
+line_height = 1.4
+align = "center"
+valign = "middle"
+color = "#000000"
+overflow = "shrink"
+
+[templates.powerup.regions.badge]
+x = 55.75
+y = 77.2
+w = 40.0
+h = 6.0
+font = "mono"
+size_cqh = 4.2
+min_size_cqh = 2.4
+weight = 700
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#ffffff"
+overflow = "shrink"

@@ -1,0 +1,139 @@
+# Gallery examples. The printed type headings and symbols are in the SVGs.
+[[cards]]
+id = "monument"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+category = "Tourist"
+title = "Statue or Monument"
+body = "Take a photo of a statue or monument."
+
+[cards.economy]
+reward_cash = 50
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "dihydrogen-monoxide"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+front_image = "assets/front_bridge_troll.svg"
+category = "Bridge Troll"
+title = "Dihydrogen Monoxide"
+body = "Take a photo of dihydrogen monoxide."
+
+[cards.economy]
+reward_cash = 75
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "rock-paper-scissors"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+front_image = "assets/front_do_i_know_you.svg"
+category = "Do I Know You?"
+title = "Rock, Paper, Scissors"
+body = "Take a photo of your teammate winning a game of rock, paper, scissors with a stranger."
+
+[cards.economy]
+reward_cash = 100
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "public-gym"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+front_image = "assets/front_get_to_work.svg"
+category = "Get to Work"
+title = "Public Gym"
+body = "Film your teammate using a public gym."
+
+[cards.economy]
+reward_time_secs = 120
+
+[cards.verify]
+capture = "video"
+reviewer = "gm_only"
+
+[[cards]]
+id = "lasagne"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+front_image = "assets/front_treasure_hunt.svg"
+category = "Treasure Hunt"
+title = "Lasagne"
+badge = "$40 + Curse"
+body = "Take a photo of a menu with lasagne on it."
+
+[cards.economy]
+reward_cash = 40
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+
+[[cards]]
+id = "new-clothes"
+kind = "challenge"
+template = "challenge"
+hide_regions = ["category", "title"]
+front_image = "assets/front_new_me.svg"
+category = "New Me"
+title = "New Clothes"
+body = "Take a photo of your teammate trying on new clothes."
+
+[cards.economy]
+reward_cash = 50
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "stranded"
+kind = "curse"
+template = "curse"
+channel = "box_movement"
+category = "(For the hunted)"
+title = "Stranded"
+body = "You may not cross roads for 10 minutes."
+rarity = 50
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "stranded"
+duration_secs = 600
+
+[[cards]]
+id = "dowsing"
+kind = "powerup"
+template = "powerup"
+used_by = "hunter"
+category = "(For the hunters)"
+title = "Dowsing"
+body = "See the direction of The Box for 5 minutes."
+
+[cards.economy]
+cost_cash = 65
+
+[[cards.effects]]
+type = "bearing"
+duration_secs = 300

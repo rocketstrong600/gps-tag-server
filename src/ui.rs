@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod card_motion;
 pub mod card_view;
 pub mod claim;
 pub mod dev_bar;

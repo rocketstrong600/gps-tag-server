@@ -1,20 +1,44 @@
 use std::collections::BTreeMap;
 
 use super::controls::{sample_vars, EditorToolbar, FlipButton};
+use super::registry_editor::{blank_items, ListBinding, RegistryList};
 use leptos::prelude::*;
 
 use crate::{
     api::StudioSavePackCards,
     card_view::{CardView, PackFontsStyle},
     decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
+    registry,
     schema::{
-        CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
-        CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode, GpsRuleSpec, LoadedPack,
-        PlayInputSpec, PlayInputType, RelativeGpsKind, ReviewerMode, TargetKind,
-        TargetingSpec, UsedBy, VerifyCheckSpec,
-        VerifyChoiceOption, VerifyChoiceSpec, VerifySpec,
+        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
+        CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
+        GpsRuleSpec, LoadedPack, PlayInputType, Recipient, RelativeGpsKind, ReviewerMode,
+        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
+        VerifyChoiceSpec, VerifySpec,
     },
 };
+
+/// Deadline given to a curse or power-up when a change first makes it ask its target
+/// for proof, so the form never shows the required field empty.
+const DEFAULT_DEADLINE_SECS: u32 = 180;
+
+/// Call after changing `c`; `asked_before` is `c.asks_target_for_proof()` from before.
+fn default_deadline(c: &mut CardDef, asked_before: bool) {
+    if !asked_before && c.asks_target_for_proof() && c.deadline_secs().is_none() {
+        c.targeting
+            .get_or_insert_with(TargetingSpec::default)
+            .deadline_secs = Some(DEFAULT_DEADLINE_SECS);
+    }
+}
+
+fn recipient_label(r: Recipient) -> &'static str {
+    match r {
+        Recipient::SelfTeam => "your team",
+        Recipient::Target => "the target team",
+        Recipient::Hunted => "whoever holds The Box",
+        Recipient::AllHunters => "every Hunter team",
+    }
+}
 
 /// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing` (B9).
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
@@ -128,6 +152,22 @@ fn form_shape(card: &CardDef) -> CardDef {
         cp.id.clear();
         cp.label.clear();
         blank_verify(&mut cp.verify);
+    }
+    // Dragging the rarity slider must not rebuild the form: a rebuild rewrites the
+    // slider's value and the browser drops the drag.
+    if let Some(r) = &mut c.rarity {
+        *r = 0;
+    }
+    // These lists redraw themselves (see `registry_editor`); only their types matter here.
+    blank_items(registry::EFFECTS, &mut c.effects);
+    blank_items(registry::PLAY_INPUTS, &mut c.play_inputs);
+    for list in [
+        &mut c.on_play,
+        &mut c.on_complete,
+        &mut c.on_violation,
+        &mut c.on_expire,
+    ] {
+        blank_items(registry::ACTIONS, list);
     }
     c
 }
@@ -737,16 +777,19 @@ pub fn PackCardEditor(
                                         // Fields that only apply to some card types.
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
                                             {(card.kind == CardKind::Curse).then(|| {
-                                                let rarity = card.rarity.unwrap_or(25);
+                                                // Live reads: rarity is left out of `form_shape`.
+                                                let rarity = move || {
+                                                    cards_sig.with(|l| l.get(idx).and_then(|c| c.rarity)).unwrap_or(25)
+                                                };
                                                 view! {
                                                     <label class="field-label">
-                                                        {format!("Rarity ({rarity} / 100)")}
+                                                        {move || format!("Rarity ({} / 100)", rarity())}
                                                         <input form="studio-save"
                                                             type="range"
                                                             min="1"
                                                             max="100"
                                                             class="mt-2 w-full"
-                                                            prop:value=rarity.to_string()
+                                                            prop:value=move || rarity().to_string()
                                                             on:input=move |ev| {
                                                                 if let Ok(v) = event_target_value(&ev).parse::<u8>() {
                                                                     update_selected(Box::new(move |c| c.rarity = Some(v)));
@@ -1087,7 +1130,9 @@ pub fn PackCardEditor(
                                                                 aria-pressed=active.to_string()
                                                                 class=if active { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                                                 on:click=move |_| {
-                                                                    update_selected(Box::new(move |c| match m {
+                                                                    update_selected(Box::new(move |c| {
+                                                                    let asked = c.asks_target_for_proof();
+                                                                    match m {
                                                                         "none" => {
                                                                             c.verify = None;
                                                                             c.checkpoints.clear();
@@ -1113,6 +1158,8 @@ pub fn PackCardEditor(
                                                                             }
                                                                         }
                                                                         _ => {}
+                                                                    }
+                                                                    default_deadline(c, asked);
                                                                     }));
                                                                 }
                                                             >
@@ -1289,37 +1336,25 @@ pub fn PackCardEditor(
                                         }}
                                     </section>
 
+                                    // 4. Effects, play inputs, usage and actions, drawn from the registry.
+                                    {effects_and_actions(cards_sig, idx, &card)}
                                 </fieldset>
-                                // 4. Quick Presets & Full JSON Drawer for Effects / Actions / Vars / Play Inputs
+
+                                // 5. Recipes and the raw JSON escape hatch
                                 <section class="card space-y-3">
                                     <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p class="field-label">"Effects and advanced settings"</p>
+                                        <p class="field-label">"Advanced"</p>
                                         <button
                                             type="button"
                                             class="btn-ghost py-1 text-xs"
                                             disabled=editing_json
                                         on:click=move |_| show_advanced.update(|v| *v = !*v)
                                         >
-                                            {move || if show_advanced.get() { "Hide Raw JSON" } else { "Edit Full Card JSON" }}
+                                            {move || if show_advanced.get() { "Hide raw JSON" } else { "Edit raw JSON" }}
                                         </button>
                                     </div>
 
                                     <fieldset class="flex flex-wrap gap-1.5" disabled=editing_json>
-                                        <button
-                                            type="button"
-                                            class="badge-emerald cursor-pointer"
-                                            on:click=move |_| {
-                                                update_selected(Box::new(|c| {
-                                                    c.on_complete.push(CardActionSpec::GrantCurseCard {
-                                                        risk_free: true,
-                                                        rarity_min: Some(20),
-                                                        rarity_max: Some(80),
-                                                    });
-                                                }));
-                                            }
-                                        >
-                                            "+ Risk-Free Curse Reward"
-                                        </button>
                                         <button
                                             type="button"
                                             class="badge-rose cursor-pointer"
@@ -1365,21 +1400,6 @@ pub fn PackCardEditor(
                                         </button>
                                         <button
                                             type="button"
-                                            class="badge-amber cursor-pointer"
-                                            on:click=move |_| {
-                                                update_selected(Box::new(|c| {
-                                                    c.on_play.push(CardActionSpec::PlaceCall {
-                                                        to: None,
-                                                        clip: "alert_tone.wav".to_string(),
-                                                        fallback_sms: Some("CURSE ALERT!".to_string()),
-                                                    });
-                                                }));
-                                            }
-                                        >
-                                            "+ VoLTE Alert Call"
-                                        </button>
-                                        <button
-                                            type="button"
                                             class="badge-cyan cursor-pointer"
                                             on:click=move |_| {
                                                 update_selected(Box::new(|c| {
@@ -1392,35 +1412,12 @@ pub fn PackCardEditor(
                                         >
                                             "+ {{item}} Var Pool"
                                         </button>
-                                        <button
-                                            type="button"
-                                            class="badge-violet cursor-pointer"
-                                            on:click=move |_| {
-                                                update_selected(Box::new(|c| {
-                                                    c.play_inputs.push(PlayInputSpec {
-                                                        key: "bearing_deg".to_string(),
-                                                        label: "Direction".to_string(),
-                                                        input_type: PlayInputType::Direction,
-                                                        min: Some(0.0),
-                                                        max: Some(359.0),
-                                                    });
-                                                }));
-                                            }
-                                        >
-                                            "+ Direction Input"
-                                        </button>
                                     </fieldset>
 
-                                    <p class="meta-text">
+                                    <p class="text-xs text-slate-400">
                                         {format!(
-                                            "{} vars · {} play inputs · {} effects · {} on_play · {} on_complete · {} on_violation · {} on_expire",
-                                            card.vars.len(),
-                                            card.play_inputs.len(),
-                                            card.effects.len(),
-                                            card.on_play.len(),
-                                            card.on_complete.len(),
-                                            card.on_violation.len(),
-                                            card.on_expire.len(),
+                                            "Template variables ({{{{name}}}} in card text) are edited in the raw JSON for now. This card has {}.",
+                                            match card.vars.len() { 1 => "1 variable".to_string(), n => format!("{n} variables") },
                                         )}
                                     </p>
 
@@ -1456,10 +1453,18 @@ pub fn PackCardEditor(
                                                         let Some(raw) = json_draft.get_untracked() else { return };
                                                         match serde_json::from_str::<CardDef>(&raw) {
                                                             Ok(parsed) => {
+                                                                if let Some(problem) = registry::null_param(&parsed) {
+                                                                    adv_json_err.set(Some(problem));
+                                                                    return;
+                                                                }
                                                                 tags_draft.set(parsed.tags.join(", "));
                                                                 adv_json_err.set(None);
                                                                 json_draft.set(None);
-                                                                update_selected(Box::new(move |c| *c = parsed));
+                                                                update_selected(Box::new(move |c| {
+                                                                    let asked = c.asks_target_for_proof();
+                                                                    *c = parsed;
+                                                                    default_deadline(c, asked);
+                                                                }));
                                                                 form_refresh.update(|n| *n = n.wrapping_add(1));
                                                             }
                                                             Err(e) => adv_json_err.set(Some(format!("Invalid JSON: {e}"))),
@@ -1523,6 +1528,175 @@ pub fn PackCardEditor(
                 </aside>
             </div>
         </fieldset>
+    }
+}
+
+/// Effects, play inputs, usage charges and action lists for card `idx`. Which lists
+/// show depends on the card's type, target and effects, all part of `form_shape`.
+fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef) -> impl IntoView {
+    let kind = card.kind;
+    let played = kind != CardKind::Challenge;
+    let target = card.target();
+    let has_box_curse = card.effects.iter().any(CardEffectSpec::is_box_curse);
+    let asks_proof = card.asks_target_for_proof();
+
+    let play_inputs = Memo::new(move |_| {
+        cards.with(|l| l.get(idx).map(|c| c.play_inputs.clone()).unwrap_or_default())
+    });
+    let add_play_input = Callback::new(move |t: PlayInputType| {
+        let mut key = String::new();
+        cards.update(|l| {
+            if let Some(c) = l.get_mut(idx) {
+                let spec = registry::new_play_input(t, &c.play_inputs);
+                key = spec.key.clone();
+                c.play_inputs.push(spec);
+            }
+        });
+        key
+    });
+    let default_to = |hook: ActionHook| recipient_label(hook.default_recipient(target));
+
+    let effects = ListBinding::new(cards, idx, |c| &c.effects, |c, v| {
+        let asked = c.asks_target_for_proof();
+        c.effects = v;
+        default_deadline(c, asked);
+    });
+    let inputs = ListBinding::new(cards, idx, |c| &c.play_inputs, |c, v| c.play_inputs = v);
+
+    // (hook, title, help, shown)
+    let hooks: [(ActionHook, &'static str, &'static str, bool); 4] = [
+        (
+            ActionHook::OnPlay,
+            "When played",
+            "Runs as soon as the card is played.",
+            played || !card.on_play.is_empty(),
+        ),
+        (
+            ActionHook::OnComplete,
+            if played { "When the proof is approved" } else { "When completed" },
+            if played {
+                "Runs once the target's proof is approved."
+            } else {
+                "Rewards on top of the cash and time above."
+            },
+            !played || asks_proof || !card.on_complete.is_empty(),
+        ),
+        (
+            ActionHook::OnViolation,
+            "On each violation",
+            "Runs every time the target breaks the Box curse.",
+            has_box_curse || !card.on_violation.is_empty(),
+        ),
+        (
+            ActionHook::OnExpire,
+            "If the deadline passes",
+            "Runs once for each target team that misses its deadline.",
+            (played && (asks_proof || card.deadline_secs().is_some())) || !card.on_expire.is_empty(),
+        ),
+    ];
+    let action_lists = hooks
+        .into_iter()
+        .filter(|(_, _, _, shown)| *shown)
+        .map(|(hook, title, help, _)| {
+            let list = match hook {
+                ActionHook::OnPlay => ListBinding::new(cards, idx, |c| &c.on_play, |c, v| c.on_play = v),
+                ActionHook::OnComplete => {
+                    ListBinding::new(cards, idx, |c| &c.on_complete, |c, v| c.on_complete = v)
+                }
+                ActionHook::OnViolation => {
+                    ListBinding::new(cards, idx, |c| &c.on_violation, |c, v| c.on_violation = v)
+                }
+                _ => ListBinding::new(cards, idx, |c| &c.on_expire, |c, v| c.on_expire = v),
+            };
+            view! {
+                <RegistryList title help add_label="+ Add action" entries=registry::ACTIONS
+                    card_kind=kind list play_inputs add_play_input default_to=default_to(hook) />
+            }
+        })
+        .collect_view();
+
+    let usage = (kind == CardKind::Powerup).then(|| {
+        let usage = card.usage.clone();
+        let set_usage = move |f: Box<dyn FnOnce(&mut Option<CardUsageSpec>)>| {
+            cards.update(|l| {
+                if let Some(c) = l.get_mut(idx) {
+                    f(&mut c.usage);
+                }
+            })
+        };
+        let fields = usage.clone().map(|u| {
+            let num = move |raw: String| raw.trim().parse::<u32>().ok();
+            view! {
+                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <label class="field-label">
+                        "Charges"
+                        <input form="studio-save" type="number" min="1" max="65535" required
+                            class="input font-mono" prop:value=u.charges.to_string()
+                            on:input=move |ev| {
+                                if let Ok(n) = event_target_value(&ev).trim().parse::<u16>() {
+                                    set_usage(Box::new(move |u| if let Some(u) = u { u.charges = n.max(1) }));
+                                }
+                            } />
+                        <span class="field-hint">"Uses before the card is spent."</span>
+                    </label>
+                    <label class="field-label">
+                        "Wait between uses (s)"
+                        <input form="studio-save" type="number" min="0" class="input font-mono"
+                            prop:value=u.cooldown_secs.to_string()
+                            on:input=move |ev| {
+                                let n = num(event_target_value(&ev)).unwrap_or(0);
+                                set_usage(Box::new(move |u| if let Some(u) = u { u.cooldown_secs = n }));
+                            } />
+                    </label>
+                    <label class="field-label">
+                        "Expires after (s, optional)"
+                        <input form="studio-save" type="number" min="1" class="input font-mono"
+                            placeholder="Never"
+                            prop:value=u.expires_after_secs.map(|s| s.to_string()).unwrap_or_default()
+                            on:input=move |ev| {
+                                let n = num(event_target_value(&ev)).filter(|n| *n > 0);
+                                set_usage(Box::new(move |u| if let Some(u) = u { u.expires_after_secs = n }));
+                            } />
+                        <span class="field-hint">"Counted from the first use."</span>
+                    </label>
+                </div>
+            }
+        });
+        view! {
+            <div class="space-y-3">
+                <label class="inline-flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+                    <input form="studio-save" type="checkbox" prop:checked=usage.is_some()
+                        on:change=move |ev| {
+                            let on = event_target_checked(&ev);
+                            set_usage(Box::new(move |u| {
+                                *u = on.then(|| CardUsageSpec {
+                                    charges: 3,
+                                    cooldown_secs: 60,
+                                    expires_after_secs: None,
+                                });
+                            }));
+                        } />
+                    "Can be used more than once (charges)"
+                </label>
+                {fields}
+            </div>
+        }
+    });
+
+    view! {
+        <section class="card space-y-6">
+            <p class="field-label">{if played { "Effects and actions" } else { "Completion actions" }}</p>
+            {played.then(|| view! {
+                <RegistryList title="Effects" add_label="+ Add effect" entries=registry::EFFECTS
+                    help="What the card does while it is active."
+                    card_kind=kind list=effects play_inputs add_play_input />
+                <RegistryList title="Play inputs" add_label="+ Add input" entries=registry::PLAY_INPUTS
+                    help="What the player chooses when they play the card. Effects can use these values."
+                    card_kind=kind list=inputs play_inputs add_play_input />
+            })}
+            {usage}
+            {action_lists}
+        </section>
     }
 }
 

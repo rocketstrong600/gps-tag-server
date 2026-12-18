@@ -558,7 +558,7 @@ remove_cost_cash = 50                # team must pay $50 to discard this blocker
 
 ### Effect Reference (`[[cards.effects]]`)
 
-Only curses and power-ups have effects. Every `duration_secs` must be above 0 and is how long the effect lasts.
+Only curses and power-ups have effects. Every `duration_secs` must be above 0 and is how long the effect lasts. Card Studio builds its effect forms from `crates/card-studio/src/registry.rs`, so a new effect type also needs a row there (the registry tests fail until it has one).
 
 **The signature** is the location The Box reports to Hunters. *Decoy* and *Projection* move it, and every location power-up reads it rather than The Box's real position, so a well-timed *Projection* fools *Dowsing* too. The validator warns when a signature-reading effect is on anything but a power-up.
 
@@ -739,8 +739,9 @@ A `choice` question is answered alongside the checks but only applied once they 
 
 ### Multi-Checkpoint Progress & Mandatory Tag Lock
 - Single-step `[cards.verify]` is treated internally as a 1-checkpoint card (`checkpoint_id = "default"`), so the submission, AI Decision Model, and GM review tables stay completely uniform.
+- The pack provides each checkpoint’s ID, label and verification requirements. The team’s game state identifies the mandatory hand instance and its approved checkpoint IDs. Show the claim unlock instruction only on that instance.
 - Multi-checkpoint cards track per-team progress per `checkpoint_id` (displaying a live checklist like `2 / 3 done`). If `checkpoint_mode = "sequential"`, checkpoint `N + 1` unlocks as soon as checkpoint `N` is `Approved`.
-- When a team is under a **Tag-Triggered Mandatory Challenge Lock** (from `PLAN.md` M5), they choose a challenge card from their hand and lock it as their active mandatory challenge. Once **all** checkpoints on that card reach `Approved` (via AI Decision Model, deterministic GPS, or Gamemaster), the server atomically credits `team_ledger`, clears the team's claim lock, and emits `EventAudience::Team` SSE so they can immediately claim The Box again.
+- When a team is under a **Tag-Triggered Mandatory Challenge Lock** (from `PLAN.md` M4), they choose a challenge card from their hand and lock it as their active mandatory challenge. Once **all** checkpoints on that card reach `Approved` (via AI Decision Model, deterministic GPS, or Gamemaster), the server atomically credits `team_ledger`, clears the team's claim lock, and emits `EventAudience::Team` SSE so they can immediately claim The Box again.
 
 ---
 
@@ -750,7 +751,7 @@ Every curse has a numeric **`rarity`** (`1..=100`, required) instead of string t
 
 ### Buying Curses: Spend-to-Shift Distribution + Backfire Risk
 
-Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash `spend >= min_curse_cost`. Spending more shifts the probability distribution toward higher-`rarity` curses — **at the cost of increasing the chance that the purchase backfires and curses the buyer too**:
+Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash `spend >= min_curse_cost`. Spending more favours higher-`rarity` curses and increases the risk of a backfire.
 
 Let normalized overpay be:
 
@@ -779,9 +780,11 @@ overpay = max(0, spend - min_curse_cost) / curse_spend_scale
      - `curse_spend_scale = 100`
      - `curse_rarity_floor = 20.0`, `curse_rarity_sigma = 22.0`
      - `curse_backfire_base = 0.08` (8% at minimum spend), `curse_backfire_max = 0.70` (asymptotic cap), `curse_backfire_rate = 1.0`
-   - **What happens on a backfire:** The buyer still receives the drawn curse card in their hand (or casts it), **and** immediately gets hit by a self-curse drawn from the curses that can hit the buyer: `can_backfire = true` and a `target` that covers the buyer's role. A Hunter buyer can't be hit by a `"hunted"`-only curse such as *Fragile Box*, so the penalty always applies (e.g. *Lethargy*, *Paparazzi*, *Floor is Lava*, *Stranded*, or an inventory blocker).
+   - **A purchase uses one copy.** Roll for backfire before choosing a card. On success, draw one curse into inventory. On a backfire, charge the chosen spend and apply one curse immediately to the buyer. The buyer gets no playable card.
+     - For a backfire, restrict the live draw pile to cards with `can_backfire = true` and a `target` that covers the buyer's role. Apply the same `weight(c)` at the chosen spend. A Hunter cannot be hit by a `"hunted"`-only curse such as *Fragile Box*. Discard the active copy when it ends.
+     - If no eligible curse is left to draw, the purchase doesn't backfire.
    - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop.
-   - **Shop UI Transparency:** As the player drags the spend slider in the Curse Shop, the UI displays live computed odds (e.g., expected rarity range + current **Backfire Risk %**) without spoiling which specific curse will be drawn.
+   - **Shop preview.** As the player changes the spend, show the likely rarity and backfire risk in broad bands such as “Rare” and “High backfire risk”. Keep the price exact. The draw still uses the full probabilities above.
 
 ### Curse Channels & Per-Channel Cooldowns (Anti-Swamping)
 
@@ -791,7 +794,7 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 | :--- | :--- | :--- | :--- |
 | `name` | `string` | *required* | User-friendly channel label shown on cards, target status strips, and cast modals (e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`). |
 | `description` | `string` | `""` | Short plain-English explanation shown in tooltips / help drawers so players understand what shares a channel. |
-| `icon` | `string?` | `None` | Optional icon identifier rendered beside the channel badge. |
+| `icon` | `string?` | `None` | Optional icon identifier for the channel chip. The built-in keys are `box`, `camera` and `bolt`. An unknown or missing key shows a colour dot. |
 | `color` | `string` | `"#ef4444"` | Accent color for channel chips and status indicators. |
 | `applies_to` | `"hunted"` \| `"all"` \| `"none"` | `"hunted"` | Who the channel cap & cooldown protect. Defaults to **`"hunted"`** so the lone Hunted team isn't dogpiled in larger games while Hunters can still be stacked freely; set `"none"` (or lower `cooldown_secs`) for small games, or `"all"` to protect Hunters too. Overridable per game on Game Setup. |
 | `max_active` | `u8` | `1` | Max simultaneous active curses in this channel on a protected target. |
@@ -845,4 +848,4 @@ A dedicated Gamemaster authoring page integrated into `gps-tag-server`:
 - **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, `cooldown_secs` and `clears_on_handoff`, with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
 - **Asset & Font Manager:** Upload/preview shared front images, back images, and `.woff2`/`.ttf` fonts into `packs/<id>/assets/`.
 - **Template Editor:** Live side-by-side preview of `CardView` (front & back flip toggle) with sliders/numeric inputs for region `x/y/w/h` and font hints (`font`, `size_cqh`, `weight`, `align`, `color`, `shadow`, `overflow`).
-- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[[cards.play_inputs]]`, `[cards.usage]` charges/cooldowns, and declarative `effects` / `on_play` / `on_violation` / `on_expire` blocks — writing clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
+- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[cards.usage]` charges for power-ups, and form editors for `[[cards.effects]]`, `[[cards.play_inputs]]` and each action list (`on_play`, `on_complete`, `on_violation`, `on_expire`). Those forms are drawn from the registry in `crates/card-studio/src/registry.rs`: each effect, action and play input type has a label, a summary, the card types it belongs on and typed fields, so nobody has to write effect JSON. Number fields can switch to a play input, and picking "New … input" creates one. Adding something that asks the target for proof fills in a 3-minute deadline. A raw JSON drawer stays available for `[cards.vars]` and anything the forms don't cover. Card Studio writes clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.

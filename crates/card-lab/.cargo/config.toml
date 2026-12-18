@@ -1,0 +1,4 @@
+# Share Cargo's compiled dependency cache with the repository root while keeping
+# Leptos's generated site bundle isolated in crates/card-lab/target/site.
+[build]
+target-dir = "../../target"

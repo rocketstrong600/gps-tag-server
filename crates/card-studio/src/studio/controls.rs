@@ -38,12 +38,18 @@ pub(super) fn EditorToolbar(
     #[prop(default = false)] preview: bool,
 ) -> impl IntoView {
     let disabled = move || pending.get() || blocked.is_some_and(|b| b.get());
+    let form = NodeRef::<leptos::html::Form>::new();
+    // The browser refuses to submit while a field is invalid, and its message can sit
+    // off screen in a collapsed section, so list the fields here too.
+    let invalid = RwSignal::new(Vec::<String>::new());
     view! {
         <form
             id="studio-save"
             class="studio-toolbar"
+            node_ref=form
             on:submit=move |ev| {
                 ev.prevent_default();
+                invalid.set(Vec::new());
                 if !disabled() { save.run(()); }
             }
         >
@@ -65,15 +71,68 @@ pub(super) fn EditorToolbar(
                     {preview.then(|| view! {
                         <a href="#studio-preview" class="btn-ghost lg:hidden">"Preview"</a>
                     })}
-                    <button type="submit" class="btn-primary w-auto" disabled=disabled>{label}</button>
+                    <button type="submit" class="btn-primary w-auto" disabled=disabled
+                        on:click=move |_| invalid.set(invalid_fields(form))>{label}</button>
                 </div>
             </div>
+            {move || {
+                let fields = invalid.get();
+                (!fields.is_empty()).then(|| view! {
+                    <div role="alert" class="alert-warning text-xs">
+                        <p>"Can't save yet. Fix these fields:"</p>
+                        <ul class="list-disc pl-5">
+                            {fields.into_iter().map(|f| view! { <li>{f}</li> }).collect_view()}
+                        </ul>
+                    </div>
+                })
+            }}
             {move || result.with(|r| match r {
                 Some(Err(e)) => Some(view! { <p role="alert" class="alert-error">{e.to_string()}</p> }),
                 _ => None,
             })}
         </form>
     }
+}
+
+/// "Label: browser message" for each control of `form` that fails validation.
+#[cfg(feature = "hydrate")]
+fn invalid_fields(form: NodeRef<leptos::html::Form>) -> Vec<String> {
+    use wasm_bindgen::JsValue;
+    let Some(form) = form.get_untracked() else {
+        return Vec::new();
+    };
+    let prop = |target: &JsValue, name: &str| {
+        js_sys::Reflect::get(target, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
+    };
+    let controls = form.elements();
+    (0..controls.length())
+        .filter_map(|i| controls.item(i))
+        .filter(|el| {
+            prop(el, "willValidate").as_bool() == Some(true)
+                && prop(&prop(el, "validity"), "valid").as_bool() == Some(false)
+        })
+        .map(|el| {
+            let message = prop(&el, "validationMessage").as_string().unwrap_or_default();
+            let label = el
+                .get_attribute("aria-label")
+                .or_else(|| {
+                    el.closest("label, .field-label")
+                        .ok()
+                        .flatten()
+                        .and_then(|l| l.first_child())
+                        .and_then(|n| n.text_content())
+                })
+                .map(|t| t.trim().to_string())
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(|| "A field".to_string());
+            format!("{label}: {message}")
+        })
+        .collect()
+}
+
+#[cfg(not(feature = "hydrate"))]
+fn invalid_fields(_form: NodeRef<leptos::html::Form>) -> Vec<String> {
+    Vec::new()
 }
 
 #[component]

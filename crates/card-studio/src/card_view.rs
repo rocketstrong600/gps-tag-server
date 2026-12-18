@@ -280,6 +280,32 @@ fn build_region_style(
     )
 }
 
+/// The channel name carries the meaning. Unknown pack icon keys keep the colour dot.
+#[component]
+fn ChannelIcon(icon: Option<String>, color: String) -> impl IntoView {
+    let path = match icon.as_deref() {
+        Some("box") => "M12 2 3 7v10l9 5 9-5V7ZM3 7l9 5 9-5M12 12v10",
+        Some("camera") => "M3 6h4l2-3h6l2 3h4v14H3ZM16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+        Some("bolt") => "M14 2 4 14h7l-1 8 10-12h-7Z",
+        _ => {
+            return view! {
+                <span class="rounded-full shrink-0"
+                    style=format!("width: 1.4cqh; height: 1.4cqh; background-color: {color};")
+                ></span>
+            }
+            .into_any()
+        }
+    };
+    view! {
+        <svg aria-hidden="true" class="shrink-0" viewBox="0 0 24 24"
+            style="width: 2.6cqh; height: 2.6cqh;" fill="none"
+            stroke=color stroke-width="2.25" stroke-linejoin="round">
+            <path d=path />
+        </svg>
+    }
+    .into_any()
+}
+
 /// Reusable proportional game card renderer (front + back 3D flip).
 #[component]
 pub fn CardView(
@@ -382,6 +408,7 @@ pub fn CardView(
                         .into_iter()
                         .map(|(reg_key, style, text, hidden)| {
                             let rk_sel = reg_key.clone();
+                            let region = reg_key.clone();
                             let rk_label = if hidden {
                                 format!("{reg_key} (hidden)")
                             } else {
@@ -391,6 +418,7 @@ pub fn CardView(
                             view! {
                                 <div
                                     style=style
+                                    data-region=region
                                     class=move || {
                                         if !show_region_guides {
                                             ""
@@ -425,20 +453,16 @@ pub fn CardView(
 
                     // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
                     {floating_channel.map(|ch| {
-                        let dot_color = safe_css_color(&ch.color, "#ef4444");
+                        let color = safe_css_color(&ch.color, "#ef4444");
+                        let chip_style = format!(
+                            "left: 9%; bottom: 7.5%; gap: 1.2cqh; padding: 0.7cqh 1.8cqh; font-size: 2.1cqh; line-height: 1.1; border-color: {color}66;"
+                        );
                         view! {
                             <div
                                 class="pointer-events-none absolute inline-flex max-w-[47%] items-center rounded-full border border-slate-700/80 bg-slate-950/85 font-semibold text-slate-100 backdrop-blur-sm"
-                                style=format!(
-                                    "left: 9%; bottom: 7.5%; gap: 1.2cqh; padding: 0.7cqh 1.8cqh; font-size: 2.1cqh; line-height: 1.1; border-color: {dot_color}66;"
-                                )
+                                style=chip_style
                             >
-                                <span
-                                    class="rounded-full shrink-0"
-                                    style=format!(
-                                        "width: 1.4cqh; height: 1.4cqh; background-color: {dot_color};"
-                                    )
-                                ></span>
+                                <ChannelIcon icon=ch.icon color=color />
                                 <span class="truncate">{ch.name}</span>
                             </div>
                         }
@@ -461,6 +485,22 @@ pub fn CardView(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn channel_icons_use_builtin_shapes_and_fall_back_to_the_colour_dot() {
+        let render = |icon: Option<&str>| {
+            view! { <ChannelIcon icon=icon.map(str::to_owned) color="#ef4444".to_owned() /> }
+                .to_html()
+        };
+        for key in ["box", "camera", "bolt"] {
+            let html = render(Some(key));
+            assert!(html.contains("<svg") && html.contains("stroke=\"#ef4444\""));
+        }
+        for key in [None, Some("custom")] {
+            assert!(render(key).contains("background-color: #ef4444"));
+        }
+    }
 
     #[test]
     fn interpolates_vars_and_resolves_asset_urls() {

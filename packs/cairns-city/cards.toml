@@ -1,0 +1,1149 @@
+[[cards]]
+id = "monument"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Historian"
+body = "Take a photo of a statue or monument."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a statue or a monument?"
+yes_means = "A physical statue or monument in a public place."
+no_means = "no statue or monument, or one on a screen."
+required = true
+
+[[cards]]
+id = "pelican"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Bird Watcher"
+body = "Take a photo of a pelican."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a pelican?"
+yes_means = "A live pelican in a public place."
+no_means = "No pelican, or one on a screen."
+required = true
+
+[[cards]]
+id = "barbecue"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Someone's Cooking"
+body = "Take a photo of a public barbecue."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain an Australian public barbecue?"
+yes_means = "A physical public barbecue."
+no_means = "No public barbecue, or one on a phone."
+required = true
+
+[[cards]]
+id = "koala"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Zookeeper"
+body = "Take a photo of a stuffed koala."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a stuffed koala?"
+yes_means = "A  stuffed koala or koala plush."
+no_means = "no koala, or on a screen."
+required = true
+
+[[cards]]
+id = "infocentre"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "What's That?"
+body = "Take a photo of an information centre."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain an information centre?"
+yes_means = "An information centre for tourists."
+no_means = "No information centre, or on a screen."
+required = true
+
+[[cards]]
+id = "gym"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Gym Bro"
+body = "Take a photo of a public gym."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a public gym?"
+yes_means = "A public gym outside."
+no_means = "No public gym, indoors, or on a screen."
+required = true
+
+[[cards]]
+id = "graffiti"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Street Artist"
+body = "Take a photo of graffiti"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain graffiti?"
+yes_means = "Spray painted graffiti."
+no_means = "No graffiti, or on phone."
+required = true
+
+[[cards]]
+id = "traffic"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Pedestrian"
+body = "Take a video of the traffic light beeping sound. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "audio"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does this recording contain the beeping sound of an Australian pedestrian crossing signal?"
+yes_means = "The beeping sound of Australian pedestrian crossings at traffic lights."
+no_means = "No beeping sound, or a beeping sound that isn't the Australian traffic light pedestrian crossing sound."
+required = true
+
+[[cards]]
+id = "time"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Mr. Wolf"
+body = "Take a photo of a clock showing the current time."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "busker"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Performer"
+body = "Take a video of a busker doing a live performance. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the video show a busker performing live in a public place?"
+yes_means = "A live performer on the street."
+no_means = "No live performer, or on a screen."
+required = true
+
+[[cards]]
+id = "hat"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "How Does it Look?"
+body = "Take a photo of your teammate wearing a silly hat from a store."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "gm_only"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+gm_notes = "Is the photo of someone from this team wearing a hat they didn't have previously?"
+
+[[cards]]
+id = "example-riddle"
+kind = "challenge"
+category = "Bridge Troll"
+template = "challenge_bridge_troll"
+title = "The Holy Mouth"
+body = "Where do the father' the son and the holy Ghost go to a bar and share a drink."
+tags = ["travel"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "gps"
+camera_facing = "any"
+require_gps = true
+reviewer = "auto_gps"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[cards.verify.gps_rule]
+lat = -33.8688
+lon = 151.2093
+radius_m = 60.0
+
+[[cards]]
+id = "postbox"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "You've Got Mail"
+body = "Take a photo of a post box."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "fire"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Firefighter"
+body = "Take a photo of a fire hydrant."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "bus"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Traveller"
+body = "Take a photo of a bus stop."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "bike"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Cyclist"
+body = "Take a photo of a bike rack."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "playground"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Inner-Child"
+body = "Take a photo of a playground."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "memorial"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Veteran"
+body = "Take a photo of a memorial."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "map"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_bridge_troll"
+title = "Navigator"
+body = "Take a photo of a map."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "lounge"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Sunburnt"
+body = "Take a photo of a sun lounge."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "flag"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_tourist"
+title = "Aussie"
+body = "Take a photo of the Australian, Aboriginal or Torres Strait Island flag."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "workout"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Workout"
+body = "Take a video of your teammate using a public gym. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "balance"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Balance"
+body = "Take a video of your teammate standing on one leg next to a body of water."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+rarity_min = 20
+rarity_max = 80
+
+[[cards]]
+id = "bottle"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Trick Shot"
+body = "Take a video of your teammate landing a bottle flip. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "puppet"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Puppeteer"
+body = "Take a video of a recognisable shadow puppet. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "plane"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Pilot"
+body = "Take a video of your teammate throwing a paper plane 15 steps. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "sport"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_do_i_know_you"
+title = "Jock"
+body = "Take a video of your teammate playing a team sport with strangers. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 250
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "santa"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_do_i_know_you"
+title = "Ho Ho Ho!"
+body = "Take a selfie with a mall Santa."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 150
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "rps"
+kind = "challenge"
+category = "Do I Know you?"
+template = "challenge_do_i_know_you"
+title = "I Win!"
+body = "Take a video of your teammate winning a game of rock-paper-scissors with a stranger. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 150
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "highfive"
+kind = "challenge"
+category = "Do I Know you?"
+template = "challenge_do_i_know_you"
+title = "Give Me Five!"
+body = "Take a video of your teammate receiving a hi-five from a stranger. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "selfie"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_do_i_know_you"
+title = "Selfie!"
+body = "Take a selfie with a stranger."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "crowded"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_do_i_know_you"
+title = "Crowded"
+body = "Take a selfie with at least 10 strangers in the background."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "dog"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_do_i_know_you"
+title = "Cute!"
+body = "Take a video of your teammate petting a strangers dog. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "tipping"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_do_i_know_you"
+title = "Talented"
+body = "Take a video of your teammate tipping a busker. (minimum 5 seconds)"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 150
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 5
+max_secs = 60
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "barra"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "Barra"
+body = "Take a photo of a menu that contains barramundi."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 175
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "book"
+kind = "challenge"
+category = "Treasure hunt"
+template = "challenge_treasure_hunt"
+title = "Book Worm"
+body = "Take a photo of a book with a dragon on the cover."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 150
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "license"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "It's Personal"
+body = "Take a photo of a license plate that is personalised."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "sausage"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "What Dog?"
+body = "Take a photo of a dachshund (sausage dog)."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 175
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "basketball"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "Sports Fan"
+body = "Take a photo of basketball merch."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 100
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "address"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "What's Your Address?"
+body = "Take a photo of a street address with the number 28 on it."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 150
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "fragile-box"
+kind = "curse"
+category = "Hunted"
+channel = "box_movement"
+template = "curse"
+title = "Fragile Box"
+body = "Be careful with the box, do not break what is inside. Penalty is time."
+rarity = 75
+checkpoint_mode = "any_order"
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "box_fragile"
+warmup_secs = 15
+duration_secs = 300
+max_accel_mg = 1200
+max_gyro_dps = 0
+ends_on_violation = false
+
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Fragile Box shock violation"

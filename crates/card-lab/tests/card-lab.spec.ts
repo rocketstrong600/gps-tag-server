@@ -1,0 +1,439 @@
+import { expect, test, type Page } from "@playwright/test";
+
+test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
+
+const LAB_URL = process.env.CARD_LAB_URL ?? "http://127.0.0.1:3004/";
+
+test.beforeEach(async ({ page }) => {
+  await page.goto(LAB_URL);
+  await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "true");
+  await expect(page.locator(".card-slot")).toHaveCount(3);
+});
+
+async function controls(page: Page, action: string) {
+  const tools = page.locator("dialog[open]").locator(".lab-controls").or(
+    page.locator("body:not(:has(dialog[open])) .lab-top .lab-controls")
+  );
+  await tools.locator("summary").tap();
+  await tools.getByRole("button", { name: action, exact: true }).tap();
+}
+
+test("Studio labels, lock and checkpoint symbols stay on the card", async ({ page }) => {
+  const triangle = page.locator(".card-slot").nth(1);
+  await expect(triangle.locator('[data-region="title"]')).toHaveText("City Triangle");
+  await expect(triangle.locator('[data-region="category"]')).toHaveText("Treasure Hunt");
+  await expect(triangle.locator(".game-card-back")).toHaveCSS("opacity", "0");
+  await expect(triangle.locator(".done")).toHaveCount(2);
+  await triangle.locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".hand-pick").tap();
+  await expect(dialog.locator(".card-extra")).toHaveAttribute("aria-hidden", "false");
+  await expect(dialog.locator(".card-extra")).toContainText("Footbridge");
+  await expect(dialog.getByText("Finish to unlock claims")).toBeVisible();
+  await controls(page, "Toggle claim lock");
+  await expect(dialog.getByText("Finish to unlock claims")).toHaveCount(0);
+  await expect(dialog.locator(".card-lock svg")).toHaveCount(0);
+  await expect(dialog.locator(".done")).toHaveCount(2);
+  await controls(page, "Teammate update");
+  await expect(dialog.locator(".complete")).toHaveCount(1);
+  await expect(dialog.locator(".complete")).toContainText("Library");
+  await controls(page, "Incoming curse");
+  await expect(dialog).toHaveAccessibleName("City Triangle");
+  await dialog.getByText(/View incoming curse/).tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(triangle.locator(".done")).toHaveCount(1);
+  await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
+});
+
+test("draws focus the new card, preserve both rolls and enforce challenge capacity", async ({ page }) => {
+  const draw = page.locator(".pile-action").first();
+  await expect(draw).toContainText("3/5");
+  await expect(page.locator("#challenge-stack i")).toHaveCount(2);
+  await draw.tap();
+  await expect(page.locator(".fan-dots i").nth(3)).toHaveClass(/current/);
+  await expect(page.locator("#challenge-stack i")).toHaveCount(1);
+  await draw.tap();
+  await expect(draw).toBeDisabled();
+  await expect(draw).toContainText("5/5");
+  for (const item of ["yellow umbrella", "red postbox"]) {
+    const card = page.getByRole("button", { name: new RegExp(item) });
+    await card.focus();
+    await card.press("Enter");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator('[data-region="body"]')).toContainText(item);
+    await expect(dialog.locator(".card-extra")).toHaveCount(0);
+    await expect(dialog.getByText(/larger text/i)).toHaveCount(0);
+    await dialog.getByText("Flip", { exact: true }).tap();
+    await expect(dialog.locator(".game-card-flip")).toHaveClass(/is-flipped/);
+    await expect(dialog.locator(".game-card-back")).toHaveCSS("opacity", "1");
+    await expect(dialog.locator(".game-card-face").first()).toHaveCSS("opacity", "0");
+    await page.keyboard.press("Escape");
+    await expect(card).toBeFocused();
+  }
+  await controls(page, "Grant reward");
+  await expect(draw).toContainText("Empty");
+  await expect(draw).toContainText("6/5");
+  await expect(page.locator(".card-slot")).toHaveCount(6);
+});
+
+test("decline leaves stock intact, backfire only applies one active curse", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const settings = page.locator(".lab-top summary");
+  const curse = page.locator(".pile-action").nth(1);
+  for (const outcome of ["fail", "backfire"]) {
+    await settings.tap();
+    await page.getByLabel("Purchase result").selectOption(outcome);
+    await settings.tap();
+    await curse.tap();
+    await page.getByLabel("Spend").press("ArrowRight");
+    await page.locator(".purchase button").tap();
+    if (outcome === "fail") {
+      await expect(page.getByRole("alert")).toContainText("declined");
+      await expect(page.locator(".wallet")).toHaveText("$220");
+      await expect(page.locator("#curse-stack i")).toHaveCount(3);
+      await page.keyboard.press("Escape");
+    }
+  }
+  await expect(page.locator(".wallet")).toHaveText("$160");
+  await expect(page.locator("#curse-stack i")).toHaveCount(2);
+  await expect(page.locator(".card-slot")).toHaveCount(4);
+  await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
+  await expect(page.locator(".fan-track")).not.toContainText("Stranded");
+  await expect(page.locator(".fan-track")).toContainText("Slow Down");
+  await expect(page.locator(".pile-action").first()).toContainText("3/5");
+  await expect(page.locator(".card-flight")).toHaveCount(0);
+});
+
+test("a slow incoming reveal ends in the lit slot", async ({ page }) => {
+  await controls(page, "Incoming curse");
+  const flight = page.locator(".card-flight");
+  await expect(flight).toHaveCount(1);
+  await expect(flight).toHaveAttribute("aria-hidden", "true");
+  await expect(flight).toHaveCSS("box-shadow", "none");
+  for (const face of await flight.locator(".game-card-face").all()) {
+    await expect(face).toHaveCSS("box-shadow", /255, 115, 134/);
+  }
+  await expect.poll(() => flight.evaluateAll(cards => {
+    const rect = cards[0]?.getBoundingClientRect();
+    return !!rect && rect.width > innerWidth * .8 &&
+      Math.abs(rect.left + rect.width / 2 - innerWidth / 2) < 5 &&
+      Math.abs(rect.top + rect.height / 2 - innerHeight / 2) < 5;
+  }), { intervals: [100, 150, 200] }).toBe(true);
+  await expect(flight).toHaveCount(0);
+  await expect(page.locator(".fan-dots .lit.current")).toHaveCount(1);
+  await page.locator(".card-slot").last().locator("button").tap();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Slow Down");
+});
+
+test("a narrow hand survives a burst, rotation and reset mid-deal", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 740 });
+  await controls(page, "Replay pair");
+  await expect(page.locator(".card-slot")).toHaveCount(5);
+  await expect(page.locator(".card-flight")).toHaveCount(2);
+  await page.setViewportSize({ width: 740, height: 320 });
+  await expect(page.locator(".card-flight")).toHaveCount(0);
+  await page.setViewportSize({ width: 320, height: 740 });
+  await controls(page, "Reset");
+  await expect(page.locator(".card-slot")).toHaveCount(3);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.getByRole("button", { name: "Shop for power-ups" }).tap();
+  await page.getByRole("button", { name: /Buy Dowsing/ }).tap();
+  await page.getByRole("button", { name: "Buy", exact: true }).tap();
+  await expect(page.locator(".wallet")).toHaveText("$155");
+  await expect(page.locator(".card-slot").last()).toContainText("Dowsing");
+});
+
+test("scrolling the fan moves the focus marker without opening a card", async ({ page }) => {
+  const track = page.locator(".fan-track");
+  const current = page.locator(".fan-dots i");
+  await expect(current.nth(1)).toHaveClass(/current/);
+  await track.evaluate(el => el.scrollTo({ left: el.scrollWidth }));
+  await expect(current.last()).toHaveClass(/current/);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.getByRole("button", { name: "Previous card" }).tap();
+  await expect(current.nth(1)).toHaveClass(/current/);
+  await page.keyboard.press("ArrowLeft");
+  await expect(current.first()).toHaveClass(/current/);
+});
+
+test("a normal curse purchase gives a playable card", async ({ page }) => {
+  await page.locator(".pile-action").nth(1).tap();
+  await page.locator(".purchase button").tap();
+  await expect(page.locator(".wallet")).toHaveText("$170");
+  await expect(page.locator(".card-slot")).toHaveCount(4);
+  await expect(page.locator(".card-slot").last()).toContainText("Stranded");
+  await expect(page.locator(".card-slot .active-curse")).toHaveCount(0);
+  await expect(page.locator("#curse-stack i")).toHaveCount(2);
+});
+
+test("the hand fits the visible viewport as phone height and orientation change", async ({ page }) => {
+  for (const [width, height] of [[320, 480], [320, 568], [375, 630], [393, 690], [430, 740], [568, 320], [740, 320], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    const geometry = await page.evaluate(() => {
+      const root = document.documentElement;
+      const nav = document.querySelector(".fan-nav")!.getBoundingClientRect();
+      const pile = document.querySelector(".table-piles")!.getBoundingClientRect();
+      const track = document.querySelector(".fan-track")!;
+      return {
+        header: document.querySelector(".lab-top")!.getBoundingClientRect().top,
+        overflow: root.scrollHeight - innerHeight,
+        bottom: Math.ceil(nav.bottom),
+        pileBottom: Math.ceil(pile.bottom),
+        trackOverflow: track.scrollHeight - track.clientHeight,
+      };
+    });
+    expect(geometry.overflow, `${width}×${height}`).toBeLessThanOrEqual(0);
+    expect(geometry.header).toBe(0);
+    expect(geometry.bottom).toBeLessThanOrEqual(height);
+    expect(geometry.bottom).toBeGreaterThan(height - 20);
+    expect(geometry.pileBottom).toBeLessThanOrEqual(height);
+    expect(geometry.trackOverflow).toBeLessThanOrEqual(1);
+  }
+});
+
+test("power-ups share a shop fan, require confirmation and keep independent timers", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const shop = page.getByRole("button", { name: "Shop for power-ups" });
+  const dialog = page.getByRole("dialog");
+  await shop.tap();
+  await expect(dialog.locator(".card-slot")).toHaveCount(3);
+  await dialog.getByLabel("Next card").tap();
+  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
+  await expect(dialog.getByRole("button", { name: "Buy", exact: true })).toBeVisible();
+  await page.touchscreen.tap(4, 15);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Buy", exact: true })).toHaveCount(0);
+  await expect(page.locator(".wallet")).toHaveText("$220");
+  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
+  await dialog.getByRole("button", { name: "Buy", exact: true }).tap();
+  await expect(page.locator(".wallet")).toHaveText("$175");
+  await expect(page.locator(".card-slot").last()).toContainText("Echo");
+  for (let i = 0; i < 2; i++) {
+    await shop.tap();
+    await dialog.getByRole("button", { name: /Buy Dowsing/ }).tap();
+    await dialog.getByRole("button", { name: "Buy", exact: true }).tap();
+  }
+  await expect(page.locator(".wallet")).toHaveText("$45");
+  await page.locator(".card-slot").last().locator("button").tap();
+  await dialog.getByText("Use power-up").tap();
+  await expect(dialog.getByRole("timer")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".fan-track .benefit")).toHaveCount(1);
+  await expect(page.locator(".card-slot").filter({ hasText: "Dowsing" })).toHaveCount(2);
+});
+
+test("approval pays once, frees a challenge slot and leaves the next draw intact", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.locator(".card-slot").nth(1).locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.locator(".hand-pick").tap();
+  await expect(dialog.getByRole("button", { name: /Library/ })).toBeDisabled();
+  await dialog.getByRole("button", { name: /Footbridge/ }).tap();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".wallet")).toHaveText("$340");
+  const draw = page.locator(".pile-action").first();
+  await expect(draw).toContainText("2/5");
+  await draw.tap();
+  await expect(page.locator(".card-slot").last()).toContainText("red postbox");
+  await page.locator(".card-slot").last().locator("button").tap();
+  await dialog.getByText("Submit photo").tap();
+  await expect(page.locator(".wallet")).toHaveText("$380");
+  await expect(page.locator(".card-slot").last()).toContainText("Stranded");
+  await expect(draw).toContainText("2/5");
+});
+
+test("Public Gym awards time with no acceptance deadline", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByLabel("Next card").tap();
+  await page.locator(".card-slot").last().locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("timer")).toHaveCount(0);
+  await expect(dialog.getByText(/Accept/)).toHaveCount(0);
+  await dialog.getByText("Submit video").tap();
+  await expect(page.locator(".time-bonus")).toHaveText("+02:00");
+  await expect(page.locator(".card-slot")).toHaveCount(2);
+});
+
+test("accepting Quick Snap starts a timer independent of its cash reward", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await controls(page, "Timed challenge");
+  await page.locator(".card-slot").last().locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("Quick Snap");
+  await expect(dialog.getByRole("timer")).toHaveCount(0);
+  const slot = page.locator(".card-slot").last();
+  await expect(slot.locator(".hand-pick")).not.toHaveAccessibleName(/street sign/i);
+  await expect(dialog.locator('[data-region="body"]')).toContainText("3 minutes");
+  await expect(dialog.locator('[data-region="badge"]')).toHaveText("$60");
+  await expect(page.locator(".card-lab")).not.toContainText("street sign");
+  await dialog.getByRole("button", { name: "Accept", exact: true }).tap();
+  await expect(dialog.locator('[data-region="body"]')).toHaveText("Photograph a street sign.");
+  await expect(slot.locator(".hand-pick")).toHaveAccessibleName(/street sign/i);
+  await expect(dialog.getByRole("timer")).toHaveText(/03:00|02:59/);
+  await controls(page, "Pause");
+  await expect(dialog.getByText("Submit photo")).toBeDisabled();
+  await controls(page, "Resume");
+  await controls(page, "+1 minute");
+  await expect(dialog.getByRole("timer")).toHaveText(/02:00|01:5\d/);
+  await dialog.getByText("Submit photo").tap();
+  await expect(page.locator(".wallet")).toHaveText("$280");
+  await expect(page.locator(".time-bonus")).toHaveCount(0);
+});
+
+test("assigned deadline and incoming curse expire independently during inspection", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await controls(page, "Incoming curse");
+  await controls(page, "Not It curse");
+  await expect(page.locator(".fan-track .active-seal")).toHaveCount(2);
+  await page.locator(".card-slot").last().locator("button").tap();
+  await expect(page.locator("dialog .active-seal")).toContainText("Not It");
+  for (let i = 0; i < 3; i++) await controls(page, "+1 minute");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".lab-toast")).toContainText("deadline missed");
+  await expect(page.locator(".fan-track .active-seal")).toHaveCount(1);
+  await expect(page.locator(".fan-dots .lit.current")).toHaveCount(1);
+  await controls(page, "+1 minute");
+  await controls(page, "+1 minute");
+  await expect(page.locator(".fan-track .active-seal")).toHaveCount(0);
+  await expect(page.locator(".card-slot")).toHaveCount(3);
+  await expect(page.locator("#curse-stack i")).toHaveCount(3);
+});
+
+test("the wager clears the art and the draw shuffles only backs", async ({ page }) => {
+  await page.locator(".pile-action").nth(1).tap();
+  const odds = page.locator(".odds");
+  await expect(odds).toContainText("Common");
+  await page.getByLabel("Spend").press("End");
+  await expect(odds).toContainText("Very rare");
+  await expect(odds).not.toContainText(/%|R\d/);
+  for (const [width, height] of [[320, 480], [568, 320], [375, 630]]) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => {
+      const back = document.querySelector(".mystery")!.getBoundingClientRect();
+      const wager = document.querySelector(".wager")!.getBoundingClientRect();
+      return (back.bottom <= wager.top || back.right <= wager.left) &&
+        wager.bottom <= innerHeight && wager.right <= innerWidth && back.top >= 0;
+    })).toBe(true);
+  }
+  await page.locator(".purchase button").tap();
+  await expect(page.locator("img.lottery-back").first()).toBeAttached();
+  await expect(page.locator(".wallet")).toHaveText("$20");
+  await page.keyboard.press("Space");
+  await expect(page.locator(".lottery-back, .card-flight")).toHaveCount(0);
+});
+
+test("animated shop follows each snap and shows a bottom Buy pill until cancelled", async ({ page }) => {
+  await page.getByLabel("Shop for power-ups").tap();
+  const dialog = page.getByRole("dialog");
+  const dots = dialog.locator(".fan-dots i");
+  await dialog.getByLabel("Next card").tap();
+  await expect(dots.nth(1)).toHaveClass(/current/);
+  const track = dialog.locator(".fan-track");
+  await track.evaluate(el => el.scrollTo({ left: el.scrollWidth }));
+  await expect(dots.last()).toHaveClass(/current/);
+  await dialog.getByLabel("Previous card").tap();
+  await expect(dots.nth(1)).toHaveClass(/current/);
+  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
+  const echo = dialog.locator(".card-leaf").filter({ hasText: "Echo" });
+  const buy = echo.getByRole("button", { name: "Buy", exact: true });
+  await expect(buy).toBeVisible();
+  await expect(echo.locator('[data-region="body"]')).toHaveCSS("opacity", "1");
+  await expect(echo.locator('[data-region="badge"]')).toHaveText("$45");
+  await expect.poll(() => echo.evaluate(el => {
+    const card = el.getBoundingClientRect();
+    const action = el.querySelector(".confirm-power button")!.getBoundingClientRect();
+    const price = el.querySelector('[data-region="badge"]')!.getBoundingClientRect();
+    const trackRect = el.closest(".fan-track")!.getBoundingClientRect();
+    return Math.abs(card.left + card.width / 2 - innerWidth / 2) < 2 &&
+      Math.abs(action.left + action.width / 2 - (card.left + card.width / 2)) < 2 &&
+      Math.abs(action.top + action.height / 2 - card.bottom) < 2 &&
+      action.top >= price.bottom &&
+      action.bottom <= trackRect.bottom;
+  })).toBe(true);
+  // Tapping off cancels without closing the shop or shifting the selected card.
+  await page.touchscreen.tap(10, 400);
+  await expect(dialog).toBeVisible();
+  await expect(buy).toHaveCount(0);
+  await expect(dots.nth(1)).toHaveClass(/current/);
+  await dialog.getByLabel("Previous card").tap();
+  await expect(dots.first()).toHaveClass(/current/);
+  // Tapping the backdrop with nothing armed closes the shop.
+  await page.touchscreen.tap(4, 15);
+  await expect(dialog).toHaveCount(0);
+});
+
+test("tapping the backdrop returns the inspected card to its slot", async ({ page }) => {
+  const pick = page.locator(".card-slot").nth(1).locator("button");
+  await pick.tap();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.evaluate(el => Promise.all(el.querySelector(".inspection-face")!.getAnimations().map(a => a.finished)));
+  await page.touchscreen.tap(4, 15);
+  await expect.poll(() => page.locator(".inspection-face").evaluateAll(els =>
+    els.some(el => el.getAnimations().some(a => a.playState === "running"))
+  ), { intervals: [20, 40] }).toBe(true);
+  await expect(dialog).toHaveCount(0);
+  await expect(pick).toBeFocused();
+});
+
+test("a WebView top inset does not push the wallet down again", async ({ page }) => {
+  // Supply the same inset values to both engines, including WebKit without CDP.
+  await page.route("**/*.css", async route => {
+    const response = await route.fetch();
+    const body = (await response.text())
+      .replace(/env\(safe-area-inset-top\)/g, "64px")
+      .replace(/env\(safe-area-inset-bottom\)/g, "32px");
+    await route.fulfill({ response, body });
+  });
+  await page.reload();
+  await expect(page.locator(".card-lab")).toHaveCSS("padding-bottom", "32px");
+  expect(await page.locator(".lab-top").evaluate(el => el.getBoundingClientRect().top)).toBe(0);
+});
+
+test("a fresh hand is centered and usable before the app finishes loading", async ({ page }) => {
+  let resume!: () => void;
+  const hold = new Promise<void>(resolve => { resume = resolve; });
+  await page.route("**/*.wasm", async route => {
+    await hold;
+    await route.continue();
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const dots = page.locator(".fan-dots i");
+  try {
+    await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "false");
+    await expect(dots.nth(1)).toHaveClass(/current/);
+    const center = page.locator(".card-slot").nth(1).locator(".card-leaf");
+    await expect.poll(() => center.evaluate(el => {
+      const rect = el.getBoundingClientRect();
+      return Math.abs(rect.left + rect.width / 2 - innerWidth / 2);
+    })).toBeLessThan(2);
+    await page.getByLabel("Next card").tap();
+    await expect(dots.last()).toHaveClass(/current/);
+  } finally {
+    resume();
+  }
+  await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "true");
+  await expect(dots).toHaveCount(3);
+  await expect(dots.last()).toHaveClass(/current/);
+  await page.locator(".card-slot").last().locator("button").tap();
+  await expect(page.getByRole("dialog")).toHaveAccessibleName("Public Gym");
+});
+
+test("a timed deal and duplicate copies only reveal the accepted task", async ({ page }) => {
+  await controls(page, "Timed challenge");
+  await expect(page.locator(".card-flight [data-region=body]")).toContainText("Accept to reveal");
+  const copies = page.locator(".card-slot").filter({ hasText: "Quick Snap" });
+  await controls(page, "Timed challenge");
+  await expect(copies).toHaveCount(2);
+  await copies.last().locator("button").tap();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByRole("button", { name: "Accept", exact: true }).tap();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(copies.first()).not.toContainText("street sign");
+  await expect(copies.first().locator(".hand-pick")).not.toHaveAccessibleName(/street sign/i);
+  await expect(copies.last()).toContainText("street sign");
+  await copies.last().locator("button").tap();
+  await expect(dialog.getByRole("timer")).toBeVisible();
+  await expect(dialog.getByText("Submit photo")).toBeVisible();
+});

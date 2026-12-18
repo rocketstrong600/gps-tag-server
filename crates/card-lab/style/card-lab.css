@@ -1,0 +1,109 @@
+/* Standalone Card Lab tabletop, wallet, test controls and toast styles. */
+main:has(.card-lab) {
+    display: flex;
+    flex-direction: column;
+    height: 100dvh;
+}
+.card-lab {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    color: var(--color-slate-100);
+    margin-inline: auto;
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    max-width: 42rem;
+    /* The browser already positions this viewport below its top chrome. */
+    padding-bottom: max(.5rem, env(safe-area-inset-bottom));
+}
+.card-lab :is(button, summary, select) { cursor: pointer; min-height: 44px; }
+.card-lab :disabled { cursor: default; }
+.card-lab :focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 3px; }
+.lab-top, .wallet { display: flex; align-items: center; }
+.lab-top {
+    justify-content: space-between;
+    padding-inline: 1.4rem .9rem;
+    margin-bottom: .35rem;
+}
+.wallet { font-size: 1.1rem; font-variant-numeric: tabular-nums; gap: .5rem; }
+.wallet svg { color: var(--color-amber-300); }
+.time-bonus { color: var(--color-emerald-300); }
+#power-shop { position: relative; }
+#power-shop .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
+#power-shop .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
+.lab-results { position: absolute; inset: 0; pointer-events: none; z-index: 10; }
+.lab-toast {
+    position: absolute;
+    z-index: 10;
+    pointer-events: none;
+    bottom: max(1rem, env(safe-area-inset-bottom));
+    left: 50%;
+    translate: -50% 0;
+    width: max-content;
+    max-width: 95%;
+    background: var(--color-slate-800);
+    border: 1px solid var(--color-slate-600);
+    padding: .55rem 1rem;
+    font-size: .9rem;
+    border-radius: 2rem;
+    animation: lab-result 3s forwards;
+}
+@keyframes lab-result {
+    0%, 80% { opacity: 1; }
+    100% { opacity: 0; visibility: hidden; }
+}
+.lab-controls { position: relative; z-index: 20; }
+.lab-controls summary { display: grid; place-items: center; width: 44px; color: var(--color-slate-300); }
+.lab-controls summary::-webkit-details-marker { display: none; }
+.card-inspection .lab-controls { position: absolute; left: 0; top: 0; }
+.lab-options {
+    display: grid;
+    position: absolute;
+    top: 100%;
+    right: 0;
+    width: min(88vw, 21rem);
+    max-height: calc(100dvh - 60px);
+    overflow-y: auto;
+    grid-template-columns: 1fr 1fr;
+    gap: .4rem;
+    padding: .7rem;
+    border: 1px solid var(--color-slate-700);
+    border-radius: 1rem;
+    background: var(--color-slate-900);
+    box-shadow: 0 12px 32px #0007;
+}
+.card-inspection .lab-options { left: 0; right: auto; }
+.lab-options :is(select, button) {
+    min-width: 0;
+    border-radius: .55rem;
+    font-size: .8rem;
+    background: var(--color-slate-800);
+    padding: .4rem;
+}
+@media (max-height: 700px) {
+    .card-lab { padding-bottom: max(.25rem, env(safe-area-inset-bottom)); }
+    .lab-top { margin-bottom: .4rem; }
+    .table-piles { margin-bottom: .25rem; }
+}
+@media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+    .card-lab {
+        display: grid;
+        grid-template-columns: minmax(15rem, 43%) minmax(0, 1fr);
+        grid-template-rows: auto 1fr;
+        max-width: 60rem;
+        padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    }
+    .lab-top { grid-column: 1; grid-row: 1; margin: 0; }
+    .table-piles { grid-column: 1; grid-row: 2; align-self: center; }
+    .pile { width: min(11vw, 22dvh); }
+    .pile-action { font-size: .72rem; gap: .2rem; }
+    .card-fan {
+        grid-column: 2;
+        grid-row: 1/3;
+        min-width: 0;
+    }
+    .fan-track { --leaf: min(62cqw, calc((100cqh - 66px) / 1.68)); }
+    .card-inspection .lab-controls { left: -4rem; }
+    .card-inspection .lab-options { max-height: 70dvh; }
+}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
+  <rect width="500" height="700" rx="28" fill="#0c1929"/>
+  <rect x="18" y="18" width="464" height="664" rx="20" fill="none" stroke="#0284c7" stroke-width="4" stroke-opacity="0.8"/>
+  <rect x="36" y="36" width="428" height="628" rx="14" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-dasharray="10 8" stroke-opacity="0.45"/>
+  <circle cx="250" cy="315" r="92" fill="none" stroke="#0284c7" stroke-width="3" stroke-opacity="0.5"/>
+  <circle cx="250" cy="315" r="64" fill="none" stroke="#0284c7" stroke-width="1.5" stroke-opacity="0.35"/>
+  <text x="250" y="326" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="28" font-weight="800" letter-spacing="4">GPS TAG</text>
+  <text x="250" y="458" text-anchor="middle" fill="#0284c7" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="6">CHALLENGE</text>
+</svg>

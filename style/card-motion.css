@@ -1,0 +1,334 @@
+@layer components {
+    /* One native scroll surface. Each untransformed slot is a snap point. */
+    .card-fan {
+        container-type: size;
+        flex: 1;
+        min-height: 0;
+        min-width: 0;
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) 44px;
+        width: 100%;
+    }
+    .fan-track {
+        /* Reserve room for navigation, the seal and the sweep of the side cards. */
+        --leaf: min(64vw, 20rem, calc((100cqh - 66px) / 1.68));
+        --step: calc(var(--leaf) * .74);
+        display: flex;
+        align-items: center;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scroll-snap-type: x mandatory;
+        overscroll-behavior-x: contain;
+        isolation: isolate;
+        scrollbar-width: none;
+        padding-block: 20px calc(var(--leaf) * .27);
+    }
+    .card-fan.locked .fan-track { overflow-x: hidden; }
+    .card-fan.locked .fan-nav { pointer-events: none; opacity: .35; }
+    .fan-track::-webkit-scrollbar { display: none; }
+    .fan-track::before, .fan-track::after {
+        content: "";
+        flex: 0 0 calc((100% - var(--step)) / 2);
+    }
+    .card-slot.in-flight { opacity: 0; }
+    .card-slot {
+        flex: 0 0 var(--step);
+        min-width: 0;
+        scroll-snap-align: center;
+        position: relative;
+    }
+    .card-leaf {
+        position: relative;
+        width: var(--leaf);
+        margin-left: calc((var(--step) - var(--leaf)) / 2);
+        border-radius: 14px;
+        box-shadow: 0 14px 24px #0005, 0 0 0 1px #fff3;
+    }
+    .fan-nav, .fan-dots {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: .55rem;
+    }
+    .fan-nav button {
+        width: 44px;
+        height: 44px;
+        color: var(--color-slate-300);
+        font: 1.8rem/1 system-ui;
+    }
+    .fan-nav button:disabled { opacity: .25; }
+    .fan-dots { max-width: 60%; flex-wrap: wrap; }
+    .fan-dots i { width: 6px; height: 6px; border-radius: 10px; background: var(--color-slate-500); }
+    .fan-dots .current { width: 18px; background: var(--color-cyan-300); }
+    .fan-dots .lit { background: #ff677a; box-shadow: 0 0 8px #ff436e; }
+    .game-card-stage.card-flight {
+        position: fixed;
+        z-index: 100;
+        pointer-events: none;
+        border-radius: 14px;
+    }
+    .lottery-back {
+        position: fixed;
+        z-index: 99;
+        border-radius: 14px;
+        pointer-events: none;
+        box-shadow: 0 12px 28px #000a;
+    }
+    .hand-pick, .pile-action {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        cursor: pointer;
+        border-radius: 14px;
+    }
+    :is(.card-fan, .card-inspection, .pile) :is(button, select) { cursor: pointer; min-height: 44px; }
+    :is(.card-fan, .card-inspection, .pile) :disabled { cursor: default; }
+    :is(.card-fan, .card-inspection, .pile) :focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 3px; }
+    .card-lock, .active-seal {
+        position: absolute;
+        top: -.55rem;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--color-slate-900);
+        border: 1px solid #fff3;
+        color: var(--color-amber-300);
+        display: flex;
+        gap: .25rem;
+        align-items: center;
+        padding: .32rem .55rem;
+        border-radius: 2rem;
+        box-shadow: 0 3px 8px #0005;
+    }
+    .card-lock[hidden] { display: none; }
+    .card-lock svg { margin-right: .1rem; }
+    .card-lock span {
+        width: 1rem;
+        height: 1rem;
+        border: 1px solid var(--color-slate-500);
+        border-radius: 50%;
+        color: var(--color-slate-950);
+        font: bold .75rem/1rem system-ui;
+        text-align: center;
+    }
+    .card-lock .done { background: var(--color-emerald-300); border-color: var(--color-emerald-300); }
+    /* The rim belongs to both rotating faces, never the stationary perspective stage. */
+    :is(.active-curse, .card-flight.incoming) .game-card-face {
+        border-radius: 14px;
+        box-shadow: 0 0 0 3px #ff7386, 0 0 16px 5px #ff275bdd, 0 0 42px 7px #ff164655;
+    }
+    .active-seal {
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+        border-color: #ff8a96;
+        color: white;
+        background: var(--color-rose-700);
+        font-weight: 700;
+        font-size: .85rem;
+    }
+    .active-seal.benefit { background: var(--color-teal-800); border-color: var(--color-teal-300); }
+    .active-seal.deadline { background: var(--color-amber-950); border-color: var(--color-amber-300); }
+
+    /* Deck piles and shop stacks. */
+    .table-piles {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-evenly;
+        width: 100%;
+        margin-bottom: clamp(.2rem, 1.5dvh, 1rem);
+    }
+    .pile {
+        width: clamp(4.35rem, min(24vw, 13dvh), 7.8rem);
+        position: relative;
+        padding-bottom: 2.6rem;
+        isolation: isolate;
+    }
+    .pile-art, .pile-back, .pile-edges i, .pile .game-card-face {
+        border-radius: 9px;
+    }
+    .pile-art, .pile-back {
+        display: block;
+        position: relative;
+        width: 100%;
+        aspect-ratio: 5/7;
+    }
+    .pile-art { background: var(--color-slate-950); box-shadow: 0 9px 14px #0008; }
+    .pile-edges i {
+        position: absolute;
+        inset: 0;
+        background: var(--color-slate-800);
+        border: 1.5px solid var(--color-slate-300);
+        transform: translate(calc(var(--layer) * -1.2px), calc(var(--layer) * 3px))
+            rotate(calc(-1.7deg * var(--layer)));
+    }
+    .pile-back { box-shadow: 0 0 0 1px #ffffff40; }
+    .pile-action {
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        gap: .35rem;
+        padding-bottom: .2rem;
+        font-size: clamp(.75rem, 3.4vw, .88rem);
+        font-weight: 600;
+    }
+    :is(.card-fan, .card-inspection, .pile) .game-card-stage, .card-flight {
+        -webkit-text-size-adjust: none;
+        text-size-adjust: none;
+    }
+    .pile-value { color: var(--color-cyan-300); font-variant-numeric: tabular-nums; }
+    .pile.empty .pile-back { visibility: hidden; }
+    .pile.empty .pile-art { box-shadow: none; background: #0002; outline: 1px dashed #fff5; }
+    .pile-action:disabled { color: var(--color-slate-400); }
+    .pile-action:disabled .pile-value { color: var(--color-amber-300); }
+
+    /* The artwork itself is the inspection surface. */
+    .card-inspection {
+        width: min(90vw, 51dvh, 26rem);
+        max-height: 98dvh;
+        max-width: 95vw;
+        margin: auto;
+        color: inherit;
+        background: transparent;
+        overflow: visible;
+        padding-block: 3.3rem .5rem;
+    }
+    .card-inspection:has(.mystery) { width: min(90vw, calc((100dvh - 215px) / 1.4), 24rem); }
+    .card-inspection:has(.power-market) { width: min(95vw, 40rem); }
+    .market-browse { display: flex; height: min(100dvh - 74px, 124vw, 39rem); }
+    .market-browse .fan-track { --leaf: min(71cqw, calc((100cqh - 66px) / 1.68)); }
+    /* Keep the card readable. The Buy pill sits half off the bottom edge of the
+       chosen card, inside its transform. Tapping anywhere else cancels. */
+    .market-browse .card-leaf { container-type: inline-size; }
+    .market-browse .card-fan.locked .card-slot:not(:has(.confirm-power)) .hand-pick {
+        background: rgb(2 6 23 / 55%);
+    }
+    .confirm-power {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        transform: translate(-50%, 50%);
+        z-index: 2;
+        display: flex;
+        justify-content: center;
+    }
+    .confirm-power button {
+        width: auto;
+        min-width: 6.5rem;
+        padding: .55rem 1.75rem;
+        border: 2px solid var(--color-slate-950);
+        box-shadow: 0 8px 20px #000a;
+        white-space: nowrap;
+    }
+    .power-error:empty { display: none; }
+    .power-error {
+        position: absolute;
+        top: -.55rem;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2;
+        white-space: nowrap;
+        padding: .35rem .85rem;
+        background: var(--color-slate-900);
+        border: 1px solid var(--color-rose-400);
+        color: var(--color-rose-300);
+        font-size: .82rem;
+        font-weight: 600;
+        border-radius: 2rem;
+        box-shadow: 0 4px 12px #0008;
+    }
+    .card-inspection::backdrop { background: rgb(2 6 23 / 91%); }
+    body:has(.card-inspection[open]) { overflow: hidden; }
+    .card-inspection form { position: absolute; right: 0; top: 0; }
+    .card-inspection form button { width: 44px; font: 1.8rem/1 system-ui; }
+    .inspection-face { position: relative; container-type: inline-size; }
+    .card-extra {
+        position: absolute;
+        inset: 50% 17% 25%;
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        gap: .4em;
+        opacity: 0;
+        transform: translateY(6px);
+        color: black;
+        font: 500 4.55cqw/1.16 system-ui;
+        text-align: center;
+        pointer-events: none;
+    }
+    .card-extra .complete { color: #126c4b; }
+    .card-extra button:not(:disabled) {
+        text-decoration: underline;
+        text-underline-offset: .15em;
+        font-weight: 700;
+    }
+    .card-extra button.complete { min-height: 0; }
+    .card-extra:has(button:nth-of-type(2):not(:disabled)), .card-extra:has(button:first-of-type:not(:disabled)) { gap: .1em; font-size: 4.1cqw; }
+    .show-details .card-extra { pointer-events: auto; }
+    .card-extra strong { font-size: .93em; }
+    .inspection-face [data-region="body"], .card-extra {
+        transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
+    }
+    .show-details [data-region="body"] { opacity: 0; transform: translateY(-6px); }
+    .show-details .card-extra { opacity: 1; transform: none; transition-delay: calc(72ms * var(--card-tempo, 1)); }
+    .inspect-actions { display: flex; justify-content: center; gap: 2rem; margin-top: .8rem; }
+    .inspect-actions button { font-size: .93rem; color: var(--color-cyan-200); }
+    .purchase { text-align: center; }
+    /* Give the wager its own space directly below the card, clear of the print. */
+    .wager { margin: .8rem auto 0; width: min(90vw, 23rem); position: relative; left: 50%; translate: -50% 0; }
+    .odds { display: flex; justify-content: space-between; font-size: .88rem; }
+    .odds span:first-child { color: var(--color-cyan-200); }
+    .odds span:last-child { color: var(--color-rose-200); }
+    .purchase input { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
+    .purchase button, .pending-curse {
+        width: 100%;
+        font-weight: 700;
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+        border-radius: .8rem;
+    }
+    .pending-curse { background: var(--color-rose-400); }
+    .purchase [role="alert"]:not(:empty) { color: var(--color-rose-300); margin-top: .4rem; }
+    /* Some WebKit renderers paint both surfaces despite backface-visibility.
+       Switch opacity exactly when the symmetric rotation reaches its edge. */
+    :is(.card-fan, .card-inspection) .game-card-flip {
+        transition: transform calc(310ms * var(--card-tempo, 1)) ease-in-out;
+    }
+    :is(.card-fan, .card-inspection) .game-card-face {
+        transition: opacity calc(310ms * var(--card-tempo, 1)) steps(2, jump-none);
+    }
+    :is(.card-fan, .card-inspection, .card-flight) .game-card-face[aria-hidden="true"] { opacity: 0; }
+    .card-fan:has(.card-slot[data-arrival="backfire"].in-flight) .fan-dots .lit.current {
+        background: var(--color-cyan-300);
+        box-shadow: none;
+    }
+    @media (max-height: 560px) {
+        .card-extra button:not(:disabled) { min-height: 0; }
+    }
+    @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+        .card-inspection, .card-inspection:has(.mystery) {
+            padding: 0;
+            width: min(62dvh, 40vw);
+        }
+        .card-inspection form { right: -4rem; }
+        .inspect-actions { position: absolute; top: 27%; left: 106%; margin: 0; flex-direction: column; gap: .3rem; }
+        .card-inspection[open]:has(.mystery) {
+            display: grid;
+            grid-template-columns: min(55dvh, 34vw) minmax(12rem, 37vw);
+            width: max-content;
+            gap: 1rem;
+            align-items: center;
+        }
+        .wager { width: 100%; left: auto; translate: none; margin: 0; }
+        .odds { flex-direction: column; }
+        .card-inspection:has(.power-market) { width: min(72vw, 36rem); }
+        .market-browse { height: 96dvh; }
+        .pending-curse { position: absolute; left: 106%; bottom: 0; width: 7rem; }
+        .card-extra button { min-height: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        :is(.card-fan, .card-inspection) .game-card-flip,
+        :is(.card-fan, .card-inspection) .game-card-face,
+        .card-extra,
+        .inspection-face [data-region="body"] { transition: none; }
+        .card-leaf { transform: none !important; }
+    }
+}

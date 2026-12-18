@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./card-motion.css";
 
 @layer base {
     html {

@@ -517,6 +517,9 @@ pub fn save_pack_cards_checked(
         }
     }
 
+    if let Some(problem) = cards.iter().find_map(crate::registry::null_param) {
+        return Err(problem);
+    }
     let file = CardsFile {
         cards: cards.to_vec(),
     };

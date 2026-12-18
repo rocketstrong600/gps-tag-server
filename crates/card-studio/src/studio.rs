@@ -2,6 +2,7 @@ pub mod assets_editor;
 pub mod card_editor;
 pub mod channels_editor;
 mod controls;
+mod registry_editor;
 pub mod template_editor;
 pub mod upload;
 

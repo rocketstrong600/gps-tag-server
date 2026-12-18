@@ -1,0 +1,140 @@
+# Local scenarios that exercise the illustrated pack without editing its gallery.
+[[cards]]
+id = "city-triangle"
+kind = "challenge"
+template = "challenge"
+front_image = "assets/front_treasure_hunt.svg"
+category = "Treasure Hunt"
+title = "City Triangle"
+body = "Photograph a clock and a library and film a footbridge crossing, in any order."
+
+[cards.economy]
+reward_cash = 120
+
+[[cards.checkpoints]]
+id = "clock"
+label = "Public clock · Photo"
+verify = { capture = "photo", reviewer = "gm_only" }
+
+[[cards.checkpoints]]
+id = "library"
+label = "Library entrance · Photo"
+verify = { capture = "photo", reviewer = "gm_only" }
+
+[[cards.checkpoints]]
+id = "footbridge"
+label = "Footbridge · 3–10s video"
+verify = { capture = "video", reviewer = "gm_only" }
+
+[[cards]]
+id = "scavenger-find"
+kind = "challenge"
+template = "challenge"
+front_image = "assets/front_treasure_hunt.svg"
+category = "Treasure Hunt"
+title = "Scavenger Find"
+body = "Find a {{item}} and photograph it with a teammate."
+copies = 2
+badge = "$40 + Curse"
+
+[cards.vars.item]
+pick = ["red postbox", "yellow umbrella"]
+
+[cards.economy]
+reward_cash = 40
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+
+[[cards]]
+id = "slow-down"
+kind = "curse"
+template = "curse"
+channel = "disruption"
+category = "(For the hunters)"
+title = "Slow Down"
+body = "Walk only for the next 5 minutes. No running."
+rarity = 35
+
+[cards.targeting]
+target = "hunter"
+
+[[cards.effects]]
+type = "lethargy"
+duration_secs = 300
+
+[[cards]]
+id = "not-it"
+kind = "curse"
+template = "curse"
+channel = "task_prompt"
+category = "(For the hunters)"
+title = "Not It"
+body = "Complete the assigned challenge in 3 minutes."
+rarity = 78
+
+[cards.targeting]
+target = "hunter"
+deadline_secs = 180
+
+[[cards.play_inputs]]
+key = "challenge"
+type = "own_hand_card"
+label = "Challenge to pass on"
+
+[[cards.effects]]
+type = "assign_challenge"
+input = "challenge"
+
+[[cards]]
+id = "echo"
+kind = "powerup"
+template = "powerup"
+used_by = "hunter"
+category = "(For the hunters)"
+title = "Echo"
+body = "Find out which of the eight sectors contains The Box."
+
+[cards.economy]
+cost_cash = 45
+
+[[cards.effects]]
+type = "sector"
+sectors = 8
+
+[[cards]]
+id = "farsighted"
+kind = "powerup"
+template = "powerup"
+used_by = "hunter"
+category = "(For the hunters)"
+title = "Farsighted"
+body = "Find out if The Box is within 500 metres of you."
+
+[cards.economy]
+cost_cash = 35
+
+[[cards.effects]]
+type = "within_radius"
+radius_m = 500
+
+# This optional deadline belongs to the lab scenario. The badge is always the reward.
+[[cards]]
+id = "quick-snap"
+kind = "challenge"
+template = "challenge"
+category = "Tourist"
+title = "Quick Snap"
+body = "Photograph a street sign."
+
+[cards.economy]
+reward_cash = 60
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"

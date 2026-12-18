@@ -16,7 +16,7 @@ The team with the most time at the end of the game wins. You can be on the other
 
 Sign up on the website with your name, phone number and PIN. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
 
-The Gamemaster picks the card packs, starting cash, hand limits, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
+The Gamemaster picks the card packs, starting cash, hand limits, Curse Shop prices and odds, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
 
 One team with a verified player is randomly selected to start with The Box.
 
@@ -202,7 +202,7 @@ The catch is that the more you spend, the more likely it is to **backfire**. The
 
 For example, with a $50 minimum you might have an 8% chance of a backfire at $50 and about a 47% chance at $150.
 
-If it backfires you keep the curse you bought and immediately get hit with another curse that can affect your team. You could be a Hunter, draw *Fragile Box* to use on the Hunted and get hit with *Lethargy* yourself.
+If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. The more you spent, the nastier the backfire is likely to be. If there’s no curse left in the deck that could hit your team, it can’t backfire.
 
 A risk-free curse from a challenge skips the backfire roll altogether.
 
@@ -374,9 +374,13 @@ When the Gamemaster ends the game, scoring stops and any active effects end. You
 
 # Things to Work Out in the Test Game
 
+- How many challenges does each team start with? How do you get more: draw one whenever you’re under the limit, or something else?
+- Can you throw away a challenge you don’t want? What does it cost?
+- Can the Hunted do challenges too, or only Hunters?
 - When Blue take The Box off Red, should Red have to do a mandatory challenge as well as Green?
 - What happens if a team has no challenges left when they need to pick one? Do they draw one automatically?
-- What happens if every challenge is in someone’s hand and there’s nothing left to draw?- If The Box changes hands again while you’re still doing a mandatory challenge, do you keep it, replace it or have to do both?
+- What happens if every challenge is in someone’s hand and there’s nothing left to draw?
+- If The Box changes hands again while you’re still doing a mandatory challenge, do you keep it, replace it or have to do both?
 - How long should immunity and a photo tag last? Can you walk over and claim The Box before the freeze wears off?
 - How much starting cash do teams need? Which rewards, prices and cooldowns leave everyone wanting to do another challenge?
 - How sensitive should The Box be? Try carrying it normally, putting it down and walking with it in a backpack.
