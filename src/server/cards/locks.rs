@@ -27,8 +27,15 @@ pub(crate) async fn handoff_tx(
     reason: &str,
     rng: &mut StdRng,
 ) -> Result<()> {
+    // Settling the last active effect also returns its copy to discard.
+    sqlx::query("UPDATE timed_effects SET status = 'cancelled', ended_at = ?, started_at = NULL
+        WHERE game_id = ? AND status = 'active' AND kind IN ('curse', 'channel_cooldown')
+        AND channel_key IN (SELECT channel_key FROM game_curse_channels WHERE game_id = ? AND clears_on_handoff)")
+        .bind(now).bind(game).bind(game).execute(&mut **tx).await?;
     let mut teams: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM teams t WHERE game_id = ? AND id <> ? AND NOT EXISTS (
+        "SELECT id FROM teams t WHERE game_id = ? AND id <> ? AND EXISTS (
+            SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id AND p.number_confirmed = 1
+        ) AND NOT EXISTS (
             SELECT 1 FROM team_challenge_locks WHERE game_id = t.game_id AND team_id = t.id AND cleared_at IS NULL)"
     ).bind(game).bind(holder).fetch_all(&mut **tx).await?;
     teams.shuffle(rng);

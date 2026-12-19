@@ -157,7 +157,7 @@ fn CardLab(pack: LoadedPack) -> impl IntoView {
                 let result = lab.result.get();
                 (!result.is_empty()).then(|| view! { <span class="lab-toast">{result}</span> })
             }}</div>
-            <HandTable state=state actions=lab.actions() selection=lab.selected
+            <HandTable balance=Signal::derive(move || Some(lab.balance.get())) state=state actions=lab.actions() selection=lab.selected
                 error=lab.error paused=Signal::derive(move || lab.paused.get().is_some())
                 now=Signal::derive(move || lab.now()) card_actions=card_actions
                 inspector_extra=inspector_extra on_close=Callback::new(move |()| lab.after_close())

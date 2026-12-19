@@ -94,11 +94,6 @@ impl ShopSettings {
         scaled.into_iter().map(|(e, w)| (e, w / total)).collect()
     }
 
-    /// The formula's bands for `spend` alone, before the deck is known. Use
-    /// [`Self::preview`] when it is.
-    /// The top of the shop's spend slider: one and a half spend scales over the
-    /// minimum, by which point the rarity centre has covered nearly four
-    /// fifths of its range and further cash buys little.
     /// The same draw with no chance of backfiring, for risk-free curse rewards.
     pub fn risk_free(self) -> Self {
         Self {
@@ -108,10 +103,8 @@ impl ShopSettings {
         }
     }
 
-    pub fn max_offered_spend(&self) -> i64 {
-        self.min_curse_cost + self.curse_spend_scale.max(1) * 3 / 2
-    }
-
+    /// The formula's bands for `spend` alone, before the deck is known. Use
+    /// [`Self::preview`] when it is.
     pub fn odds(&self, spend: i64) -> CurseOdds {
         CurseOdds {
             rarity: RarityBand::of(self.rarity_centre(spend)),

@@ -1,6 +1,6 @@
 //! One pair of authorized reads per game view. Status, rankings and the feed
 //! share their snapshots and a single clock, including after a tab wakes up.
-use leptos::prelude::*;
+use leptos::{prelude::*, reactive::owner::Owner};
 
 use crate::{
     api::{effects::get_game_log, ledger::get_scoreboard},
@@ -14,6 +14,7 @@ pub fn same_game_page(a: &GameSession, b: &GameSession) -> bool {
     a.id == b.id && a.game_name == b.game_name && a.is_active == b.is_active && a.status == b.status
 }
 
+#[derive(Clone, PartialEq)]
 pub enum Viewer {
     Admin,
     Player,
@@ -68,6 +69,66 @@ impl LiveGame {
             log,
             now: now.seconds,
         }
+    }
+}
+
+/// A page's `LiveGame`, made once per game the page shows.
+///
+/// On the server, Leptos renders a `Suspense`'s children more than once: it
+/// walks them to find nested reads, then renders them for real. A view that
+/// called `LiveGame::new` inside one would fetch twice. The browser would then
+/// hydrate the second render's HTML with the first fetch's data, which panics
+/// whenever the two differ, for example when tag immunity runs out between them.
+/// So the page makes this outside its `Transition`, and every render of the
+/// game gets the same reads from it.
+#[derive(Clone, Copy)]
+pub struct LiveGames {
+    page: StoredValue<Owner>,
+    current: StoredValue<Option<Shown>>,
+    /// The game shown before, kept until the next change so that the view
+    /// being replaced never reads disposed reads.
+    previous: StoredValue<Option<Owner>>,
+}
+
+/// The game a page shows, to whom, and the owner of its reads.
+struct Shown {
+    game: (i64, Viewer),
+    owner: Owner,
+    live: LiveGame,
+}
+
+impl LiveGames {
+    /// Call in the page component's body, outside any `Suspense`.
+    pub fn for_page() -> Self {
+        Self {
+            page: StoredValue::new(Owner::current().expect("a page has a reactive owner")),
+            current: StoredValue::new(None),
+            previous: StoredValue::new(None),
+        }
+    }
+
+    /// The reads for game `id`, made the first time the page shows that game
+    /// to this viewer.
+    pub fn get(self, id: i64, viewer: Viewer) -> LiveGame {
+        let game = (id, viewer);
+        let kept = self.current.with_value(|current| {
+            current
+                .as_ref()
+                .and_then(|shown| (shown.game == game).then_some(shown.live))
+        });
+        if let Some(live) = kept {
+            return live;
+        }
+        let owner = self.page.with_value(Owner::child);
+        let live = owner.with(|| LiveGame::new(id, game.1.clone()));
+        let shown = Shown { game, owner, live };
+        let replaced = self
+            .current
+            .try_update_value(|current| current.replace(shown))
+            .flatten();
+        // Dropping an owner disposes its reads and clock.
+        self.previous.set_value(replaced.map(|shown| shown.owner));
+        live
     }
 }
 

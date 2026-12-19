@@ -215,7 +215,8 @@ reward_cash = 50
 reward_time_secs = 0
 
 [cards.verify]
-capture = "audio"
+capture = "video"
+audio = true
 camera_facing = "any"
 min_secs = 5
 max_secs = 60
@@ -249,15 +250,11 @@ reward_time_secs = 0
 capture = "photo"
 camera_facing = "any"
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-
-[[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
-required = true
+gm_notes = "Is there a clock with the current time in the photo?"
 
 [[cards]]
 id = "busker"
@@ -274,6 +271,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "video"
+audio = true
 camera_facing = "any"
 min_secs = 5
 max_secs = 60
@@ -319,7 +317,7 @@ kind = "challenge"
 category = "Bridge Troll"
 template = "challenge_bridge_troll"
 title = "The Holy Mouth"
-body = "Where do the father' the son and the holy Ghost go to a bar and share a drink."
+body = "Where do the Father, the Son and the Holy Ghost go to share a drink? Tell the GM your answer."
 tags = ["travel"]
 checkpoint_mode = "any_order"
 
@@ -328,18 +326,9 @@ reward_cash = 50
 reward_time_secs = 0
 
 [cards.verify]
-capture = "gps"
-camera_facing = "any"
-require_gps = true
-reviewer = "auto_gps"
-anti_spoof = true
-allow_appeal = true
-share_evidence_with = "none"
-
-[cards.verify.gps_rule]
-lat = -33.8688
-lon = 151.2093
-radius_m = 60.0
+capture = "text"
+reviewer = "gm_only"
+gm_notes = "Check the proposed Cairns venue by hand. No GPS target is configured."
 
 [[cards]]
 id = "postbox"
@@ -365,7 +354,9 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the photo contain a post box?"
+yes_means = "A physical post box in a public place."
+no_means = "No post box, or one on a screen."
 required = true
 
 [[cards]]
@@ -392,7 +383,9 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the photo contain a fire hydrant?"
+yes_means = "A physical fire hydrant in a public place"
+no_means = "No fire hydrant, or one on a screen."
 required = true
 
 [[cards]]
@@ -419,7 +412,9 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the photo contain a bus stop?"
+yes_means = "A physical bus stop or bus station."
+no_means = "No bus stop or bus station, or one on a screen."
 required = true
 
 [[cards]]
@@ -446,7 +441,9 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the photo contain a bike rack?"
+yes_means = "A physical bike rack."
+no_means = "No bike rack, or one on a screen."
 required = true
 
 [[cards]]
@@ -473,7 +470,9 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the photo contain a playground?"
+yes_means = "A physical playground people can play on."
+no_means = "No playground, or one on a screen."
 required = true
 
 [[cards]]
@@ -610,7 +609,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate using a public gym?"
 required = true
 
 [[cards]]
@@ -627,7 +626,8 @@ reward_cash = 75
 reward_time_secs = 0
 
 [cards.verify]
-capture = "photo"
+capture = "video"
+max_secs = 60
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
@@ -637,7 +637,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate standing on one leg next to a body of water?"
 required = true
 
 [[cards.on_complete]]
@@ -672,7 +672,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate landing a bottle flip?"
 required = true
 
 [[cards]]
@@ -690,6 +690,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "video"
+label_prompt = "What is your shadow puppet?"
 camera_facing = "any"
 min_secs = 5
 max_secs = 60
@@ -701,7 +702,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a shadow puppet that recognisably looks like what the team says it is?"
 required = true
 
 [[cards]]
@@ -730,7 +731,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate throwing a paper plane 15 steps?"
 required = true
 
 [[cards]]
@@ -759,7 +760,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate playing a team sport with strangers?"
 required = true
 
 [[cards]]
@@ -815,7 +816,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate winning a game of rock-paper-scissors with a stranger?"
 required = true
 
 [[cards]]
@@ -844,7 +845,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate receiving a hi-five from a stranger?"
 required = true
 
 [[cards]]
@@ -927,7 +928,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate petting a stranger’s dog?"
 required = true
 
 [[cards]]
@@ -956,7 +957,7 @@ share_evidence_with = "none"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+question = "Does the video show a teammate tipping a busker?"
 required = true
 
 [[cards]]
@@ -1128,8 +1129,8 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Fragile Box"
-body = "Be careful with the box, do not break what is inside. Penalty is time."
-rarity = 75
+body = "Carry The Box carefully. Each sharp bump costs 2 minutes."
+rarity = 60
 checkpoint_mode = "any_order"
 
 [cards.targeting]
@@ -1147,3 +1148,714 @@ ends_on_violation = false
 type = "add_time_secs"
 delta = -120
 reason = "Fragile Box shock violation"
+
+[[cards]]
+id = "dont-move"
+kind = "curse"
+category = "Hunted"
+channel = "box_movement"
+template = "curse"
+title = "Don't Move"
+body = "Put The Box down within 15 seconds. Leave it still for 1 minute."
+rarity = 75
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "box_dont_move"
+warmup_secs = 15
+duration_secs = 60
+max_accel_mg = 250
+max_gyro_dps = 0
+ends_on_violation = true
+
+[[cards]]
+id = "speed-limit"
+kind = "curse"
+category = "Hunted"
+channel = "box_movement"
+template = "curse"
+title = "Speed Limit"
+body = "Keep The Box below 2 m/s averaged over 5 seconds."
+rarity = 25
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "box_speed_limit"
+warmup_secs = 15
+duration_secs = 600
+max_speed_mps = 2.0
+window_secs = 5
+ends_on_violation = false
+
+[[cards]]
+id = "stranded"
+kind = "curse"
+category = "Hunted"
+channel = "box_movement"
+template = "curse"
+title = "Stranded"
+body = "Do not cross a road for 5 minutes."
+rarity = 50
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "stranded"
+duration_secs = 300
+
+[[cards]]
+id = "lethargy"
+kind = "curse"
+category = "Hunter"
+channel = "disruption"
+template = "curse"
+title = "Lethargy"
+body = "You cannot use power-ups for 5 minutes."
+rarity = 50
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.targeting]
+target = "hunter"
+
+[[cards.effects]]
+type = "lethargy"
+duration_secs = 300
+
+[[cards]]
+id = "not-it"
+kind = "curse"
+category = "Mixed"
+channel = "disruption"
+template = "curse"
+title = "Not It"
+body = "Choose a challenge from your hand for the target team to complete."
+rarity = 60
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+
+[cards.targeting]
+target = "any_team"
+deadline_secs = 180
+
+[[cards.play_inputs]]
+key = "challenge"
+label = "Challenge to assign"
+type = "own_hand_card"
+
+[[cards.effects]]
+type = "assign_challenge"
+input = "challenge"
+
+[[cards]]
+id = "paparazzi"
+kind = "curse"
+category = "Mixed"
+channel = "task_prompt"
+template = "curse"
+title = "Paparazzi"
+body = "Take a photo of another Hunter."
+rarity = 60
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[cards.targeting]
+target = "any_team"
+deadline_secs = 300
+
+[[cards]]
+id = "floor-is-lava"
+kind = "curse"
+category = "Mixed"
+channel = "task_prompt"
+template = "curse"
+title = "The Floor is Lava"
+body = "Take a photo of your team off the ground within 2 minutes or lose 5 minutes."
+rarity = 25
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[cards.targeting]
+target = "any_team"
+deadline_secs = 120
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -300
+
+[[cards]]
+id = "take-this"
+kind = "curse"
+category = "Mixed"
+channel = "disruption"
+template = "curse"
+title = "Take This"
+body = "A blocker replaces a challenge. Pay $200 to remove it."
+rarity = 25
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+
+[cards.targeting]
+target = "any_team"
+
+[[cards.effects]]
+type = "replace_hand_card_blocker"
+remove_cost_cash = 200
+
+[[cards]]
+id = "pictionary"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Pictionary"
+body = "Take a photo of a recognisable drawing using the objects around you (write in sand, with sticks)."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 175
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+label_prompt = "What did you draw?"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo show a drawing made from things around the team (such as lines in sand or arranged sticks) that recognisably shows what the team says it does?"
+required = true
+
+[[cards]]
+id = "sand-castle"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Architect"
+body = "Take a photo of a sand castle."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a sand castle?"
+yes_means = "A physical, man-made sand castle."
+no_means = "No sand castle, or one on a screen."
+required = true
+
+[[cards]]
+id = "charades"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Charades"
+body = "Take a video of your teammate recognisably acting out a movie or tv show."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+label_prompt = "Which movie or TV show are you acting out?"
+max_secs = 60
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the video show someone acting out the movie or TV show the team names, recognisably enough that someone who knows it could guess it?"
+required = true
+
+[[cards]]
+id = "you-rock"
+kind = "challenge"
+category = "Get to work"
+template = "challenge_get_to_work"
+title = "You Rock"
+body = "Take a photo of a cairn."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Is the requirement clearly visible in the photo?"
+required = true
+
+[[cards]]
+id = "balanced"
+kind = "challenge"
+category = "Get to Work"
+template = "challenge_get_to_work"
+title = "Balanced"
+body = "Take a video of your teamate balancing an object on their head for 15 seconds."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 75
+reward_time_secs = 0
+
+[cards.verify]
+capture = "video"
+camera_facing = "any"
+min_secs = 15
+max_secs = 60
+require_gps = false
+reviewer = "gm_only"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards]]
+id = "heart"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "In the Name of Love"
+body = "Take a photo of a natural object that is shaped like a heart."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 125
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+pass_confidence = 0.95
+fail_confidence = 0.51
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo contain a natural object that is shaped like a heart?"
+required = true
+
+[[cards]]
+id = "rainbows"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "Rainbows"
+body = "Take a photo of a different object for each colour of the rainbow flag in order."
+checkpoint_mode = "sequential"
+
+[cards.economy]
+reward_cash = 175
+reward_time_secs = 0
+
+[[cards.checkpoints]]
+id = "red"
+label = "Red"
+reward_cash = 0
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+pass_confidence = 0.85
+fail_confidence = 0.9
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-1"
+question = "Is the object in the photo red?"
+required = true
+
+[[cards.checkpoints]]
+id = "orange"
+label = "Orange"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-1"
+question = "Is the object in the photo Orange?"
+required = true
+
+[[cards.checkpoints]]
+id = "yellow"
+label = "Yellow"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-2"
+question = "Is the object in the photo yellow?"
+required = true
+
+[[cards.checkpoints]]
+id = "green"
+label = "Green"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-1"
+question = "Is the object in the photo green?"
+required = true
+
+[[cards.checkpoints]]
+id = "blue"
+label = "Blue"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-1"
+question = "Is the object in the photo blue?"
+required = true
+
+[[cards.checkpoints]]
+id = "purple"
+label = "Purple"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "check-1"
+question = "Is the object in the photo purple?"
+required = true
+
+[[cards]]
+id = "dowsing"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Dowsing"
+body = "See what direction the hunted is in for 1 minute."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 250
+
+[cards.targeting]
+target = "hunted"
+
+[[cards]]
+id = "echo"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Echo"
+body = "Figure out which sector the hunted is in."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[cards.targeting]
+target = "hunted"
+
+[[cards]]
+id = "scrying"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Scrying"
+body = "The Hunted must send you a photo of a nearby man-made object."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 250
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "caster"
+
+[[cards.verify.checks]]
+id = "check-1"
+question = "Does the photo show a man-made object nearby?"
+required = true
+
+[cards.targeting]
+target = "hunted"
+deadline_secs = 90
+
+[[cards]]
+id = "farsighted"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Farsighted"
+body = "Find out if the hunted is within 1km of you."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[cards.targeting]
+target = "hunted"
+
+[[cards]]
+id = "nearsighted"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Nearsighted"
+body = "Find out if the hunted is within 100m of you."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 200
+
+[cards.targeting]
+target = "hunted"
+
+[[cards]]
+id = "thermometer"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Thermometer"
+body = "A button appears for 120 seconds, press it after moving to see if you are hotter or colder to the direction of the Hunted."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[[cards]]
+id = "take-out"
+kind = "powerup"
+category = "Hunter"
+template = "powerup"
+title = "Take-Out"
+body = "Find out the name of the restaurant nearest The Box."
+used_by = "hunter"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 300
+
+[[cards.effects]]
+type = "nearest_place"
+place_type = "restaurant"
+
+[[cards]]
+id = "decoy"
+kind = "powerup"
+category = "Hunted"
+template = "powerup"
+title = "Decoy"
+body = "Your signature travels in a specific direction at walking speed for 30 seconds."
+used_by = "hunted"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[[cards]]
+id = "projection"
+kind = "powerup"
+category = "Hunted"
+template = "powerup"
+title = "Projection"
+body = "You offset your signature by 100m in a selected direction for 60 seconds."
+used_by = "hunted"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 200
+
+[[cards]]
+id = "radar"
+kind = "powerup"
+category = "Hunted"
+template = "powerup"
+title = "Radar"
+body = "Force the hunters to open the website, you can see their locations for 60 seconds."
+used_by = "hunted"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[cards.targeting]
+target = "all_hunters"
+
+[[cards]]
+id = "change-of-plans"
+kind = "powerup"
+category = "Mixed"
+template = "powerup"
+title = "Change of Plans"
+body = "Swap challenge cards with another team of your choice."
+used_by = "any"
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 150
+
+[cards.targeting]
+target = "any_team"

@@ -30,8 +30,13 @@
         packages.default = my-crate;
         
         devShells.default = with pkgs; mkShell {
-          buildInputs = [ cargo rustc rustfmt pre-commit rustPackages.clippy rust-analyzer nodejs dart-sass cargo-leptos sqlx-cli pkg-config openssl lld wasm-bindgen-cli ];
+          buildInputs = [ cargo rustc rustfmt pre-commit rustPackages.clippy rust-analyzer nodejs dart-sass cargo-leptos sqlx-cli pkg-config openssl lld wasm-bindgen-cli binaryen ];
           RUST_SRC_PATH = rustPlatform.rustLibSrc;
+          # Nix-built browsers for Playwright. Keep end2end/package.json's
+          # @playwright/test at playwright-driver.version, or it looks for a
+          # different browser revision.
+          PLAYWRIGHT_BROWSERS_PATH = playwright-driver.browsers;
+          PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
         };
       }
     );

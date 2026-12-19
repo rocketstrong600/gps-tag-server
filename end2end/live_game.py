@@ -29,40 +29,66 @@ def free_port():
         return sock.getsockname()[1]
 
 
+class TestServer:
+    """A throwaway server in its own folder. `extra_config` is added to its
+    Config.toml. It can be stopped and started again on the same address and
+    database, to test what survives a restart."""
+
+    def __init__(self, extra_config=""):
+        self._folder = tempfile.TemporaryDirectory(prefix="gps-tag-test-")
+        self.work = Path(self._folder.name)
+        self.http_port = free_port()
+        mqtt_port = free_port()
+        while mqtt_port == self.http_port:
+            mqtt_port = free_port()
+        self.addr = f"127.0.0.1:{self.http_port}"
+        self.url = f"http://{self.addr}"
+        self.password = secrets.token_hex(16)
+        self.db = self.work / "game.db"
+        (self.work / "Config.toml").write_text(
+            f'dev_mode = true\nadmin_password = "{self.password}"\n'
+            f'mqtt_bind = "127.0.0.1:{mqtt_port}"\nmqtt_password = "{secrets.token_hex(16)}"\n'
+            f'public_base_url = "{self.url}"\ndev_log_conf_codes = false\n' + extra_config
+        )
+        shutil.copytree(ROOT / "packs/starter-pack", self.work / "packs/starter-pack")
+        self.proc = None
+
+    def start(self):
+        env = dict(os.environ, LEPTOS_SITE_ADDR=self.addr, LEPTOS_SITE_ROOT=str(SITE),
+                   LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg")
+        self.proc = subprocess.Popen([BINARY], cwd=self.work, env=env)
+        for _ in range(100):
+            if self.proc.poll() is not None:
+                raise RuntimeError("Test server exited during startup")
+            try:
+                with socket.create_connection(("127.0.0.1", self.http_port), timeout=1):
+                    return
+            except OSError:
+                time.sleep(0.1)
+        self.stop()
+        raise TimeoutError("Test server did not start")
+
+    def stop(self):
+        if self.proc is not None:
+            self.proc.terminate()
+            self.proc.wait(timeout=10)
+            self.proc = None
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            self.stop()
+        finally:
+            self._folder.cleanup()
+
+
 @contextlib.contextmanager
 def server():
-    with tempfile.TemporaryDirectory(prefix="gps-tag-test-") as folder:
-        work = Path(folder)
-        http_port = free_port()
-        mqtt_port = free_port()
-        while mqtt_port == http_port:
-            mqtt_port = free_port()
-        addr = f"127.0.0.1:{http_port}"
-        password = secrets.token_hex(16)
-        (work / "Config.toml").write_text(
-            f'dev_mode = true\nadmin_password = "{password}"\n'
-            f'mqtt_bind = "127.0.0.1:{mqtt_port}"\nmqtt_password = "{secrets.token_hex(16)}"\n'
-            f'public_base_url = "http://{addr}"\ndev_log_conf_codes = false\n'
-        )
-        shutil.copytree(ROOT / "packs/starter-pack", work / "packs/starter-pack")
-        env = dict(os.environ, LEPTOS_SITE_ADDR=addr, LEPTOS_SITE_ROOT=str(SITE),
-                   LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg")
-        with subprocess.Popen([BINARY], cwd=work, env=env) as proc:
-            try:
-                for _ in range(100):
-                    if proc.poll() is not None:
-                        raise RuntimeError("Test server exited during startup")
-                    try:
-                        with socket.create_connection(("127.0.0.1", http_port), timeout=1):
-                            break
-                    except OSError:
-                        time.sleep(0.1)
-                else:
-                    raise TimeoutError("Test server did not start")
-                yield f"http://{addr}", password, work / "game.db"
-            finally:
-                proc.terminate()
-                proc.wait(timeout=10)
+    with TestServer() as test:
+        yield test.url, test.password, test.db
 
 
 class Session:
@@ -96,10 +122,16 @@ class Session:
 def client_routes():
     # Leptos adds a build-specific hash to each server function's route. Read the
     # same endpoints that the just-built browser client will use.
+    # The string can run straight into other digits in the wasm, so a match is
+    # trimmed to the route the server binary serves.
     routes = {}
     wasm = (SITE / "pkg/gps-tag-server.wasm").read_bytes()
+    served = BINARY.read_bytes()
     for match in re.finditer(rb"/api/([a-z_]+)[0-9]{5,20}", wasm):
-        name, path = match[1].decode(), match[0].decode()
+        name, path = match[1].decode(), match[0]
+        while len(path) > len(name) + 10 and path not in served:
+            path = path[:-1]
+        path = path.decode()
         if name not in routes or len(path) < len(routes[name]):
             routes[name] = path
 

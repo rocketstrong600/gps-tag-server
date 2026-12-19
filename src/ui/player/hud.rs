@@ -26,6 +26,7 @@ enum ClaimState {
 
 #[component]
 pub fn GameHud(
+    locked: Signal<bool>,
     game: GameSession,
     player: Player,
     live: LiveGame,
@@ -35,7 +36,7 @@ pub fn GameHud(
     let summary = move || {
         live.scores.get().map(|result| match result {
             Ok(scores) => {
-                view! { <TeamSummary scores=scores team_id=team_id now=live.now /> }
+                view! { <TeamSummary locked=locked scores=scores team_id=team_id now=live.now /> }
                     .into_any()
             }
             Err(_) => {
@@ -68,6 +69,7 @@ pub fn GameHud(
 
 #[component]
 fn TeamSummary(
+    locked: Signal<bool>,
     scores: Scoreboard,
     team_id: Option<i64>,
     now: RwSignal<i64>,
@@ -141,6 +143,7 @@ fn TeamSummary(
                 </svg>
                 <span class="hud-holder">{title}</span>
                 <span class=move || match state() {
+                    ClaimState::Open if !hunted && locked.get() => "hud-claim",
                     ClaimState::Open => "hud-claim open",
                     ClaimState::Paused(_) | ClaimState::Immune(_) => "hud-claim",
                 }>
@@ -149,11 +152,12 @@ fn TeamSummary(
                         (ClaimState::Paused(secs), _) => format!("Immunity paused · {}", format_duration(secs)),
                         (ClaimState::Immune(secs), _) => format!("Tag immunity · {}", format_duration(secs)),
                         (ClaimState::Open, true) => "Can be claimed".to_string(),
+                        (ClaimState::Open, false) if locked.get() => "No tag immunity".to_string(),
                         (ClaimState::Open, false) => "Open to claims".to_string(),
                     }}
                 </span>
             </summary>
-            <p>{how}</p>
+            <p>{move || if !paused && !hunted && locked.get() { "Complete the mandatory challenge before attempting a claim." } else { how }}</p>
         </details>
     }
     .into_any()
@@ -194,19 +198,19 @@ fn AccountMenu(
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
     view! {
-        <details class="hud-menu">
-            <summary aria-label="Account">
+        <div class="hud-menu">
+            <button type="button" aria-label="Account" popovertarget="account-panel">
                 <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                     <circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
                 </svg>
-            </summary>
-            <div class="hud-menu-panel">
+            </button>
+            <div id="account-panel" popover="auto" class="hud-menu-panel">
                 <p class="font-semibold text-slate-100">{player.player_name}</p>
                 <p class="meta-text">{game.game_name}</p>
                 <ActionForm action=logout>
                     <button type="submit" disabled=logout.pending() class="btn-danger-ghost w-full">"Log out"</button>
                 </ActionForm>
             </div>
-        </details>
+        </div>
     }
 }

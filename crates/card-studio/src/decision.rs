@@ -11,8 +11,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    capture::{media_options, MediaKind, MediaResolution},
     card_view::interpolate_vars,
-    schema::{CaptureMode, VerifyCheckSpec, VerifySpec},
+    schema::{CaptureMode, CardDef, VerifyCheckSpec, VerifySpec},
 };
 
 /// Question key of the built-in live-capture (anti-spoof) check.
@@ -60,6 +61,87 @@ pub enum DecisionAnswer {
         probabilities: BTreeMap<String, f32>,
         confidence: f32,
     },
+}
+
+/// Where an evidence block's bytes come from.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MediaSource {
+    /// Base64 bytes inline in the request.
+    Data(String),
+    /// A Files API URI, for requests too large to send inline.
+    Uri(String),
+}
+
+/// One block of a Decisions API request's shared `input`.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InputBlock {
+    Text {
+        text: String,
+    },
+    Image {
+        #[serde(flatten)]
+        source: MediaSource,
+        mime_type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resolution: Option<MediaResolution>,
+    },
+    Video {
+        #[serde(flatten)]
+        source: MediaSource,
+        mime_type: &'static str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        resolution: Option<MediaResolution>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        processing: Option<VideoProcessing>,
+    },
+    Audio {
+        #[serde(flatten)]
+        source: MediaSource,
+        mime_type: &'static str,
+    },
+}
+
+/// A video block's sampling. Custom frame rates need `static` processing.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct VideoProcessing {
+    #[serde(rename = "type")]
+    pub mode: &'static str,
+    pub fps: f32,
+}
+
+/// The shared input for one submission: the evidence, read as
+/// [`media_options`] says, then the card's context. `mime_type` comes from
+/// [`crate::capture::decision_mime`] and `secs` is the clip's recorded length.
+///
+/// The Gemini guides disagree on whether text goes before or after a single
+/// image; the evidence goes first here.
+pub fn input(
+    kind: MediaKind,
+    mime_type: &'static str,
+    source: MediaSource,
+    secs: f32,
+    notes: Vec<String>,
+) -> Vec<InputBlock> {
+    let options = media_options(kind, secs);
+    let evidence = match kind {
+        MediaKind::Image => InputBlock::Image {
+            source,
+            mime_type,
+            resolution: options.resolution,
+        },
+        MediaKind::Video => InputBlock::Video {
+            source,
+            mime_type,
+            resolution: options.resolution,
+            processing: options.fps.map(|fps| VideoProcessing { mode: "static", fps }),
+        },
+        MediaKind::Audio => InputBlock::Audio { source, mime_type },
+    };
+    std::iter::once(evidence)
+        .chain(notes.into_iter().map(|text| InputBlock::Text { text }))
+        .collect()
 }
 
 /// Whether the model's answer to one check is confident enough either way.
@@ -153,13 +235,38 @@ pub fn fail_confidence(v: &VerifySpec, check: &VerifyCheckSpec) -> f32 {
         .unwrap_or(DEFAULT_FAIL_CONFIDENCE)
 }
 
-/// Optional text sent with the evidence as part of the shared input.
-pub fn context(v: &VerifySpec, vars: &BTreeMap<String, String>) -> Option<String> {
-    v.context
+/// The text sent with the evidence, one block each: the challenge as the team
+/// was given it (so a check can ask about "the task"), the team's label for a
+/// recording, marked as their claim, and the card's own `context`.
+pub fn notes(
+    card: &CardDef,
+    checkpoint: &str,
+    v: &VerifySpec,
+    label: Option<&str>,
+    vars: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let fill = |s: &str| interpolate_vars(s, vars);
+    let body = fill(&card.body);
+    let mut task = format!("The team's challenge: {}", fill(&card.title));
+    if !body.trim().is_empty() {
+        task.push_str(&format!("\n{body}"));
+    }
+    if let Some(step) = card.checkpoints.iter().find(|c| c.id == checkpoint) {
+        task.push_str(&format!("\nThis step: {}", fill(&step.label)));
+    }
+    let label = label.map(|label| {
+        format!(
+            "The team says this recording shows the following. They typed it themselves, \
+             so judge it against the recording rather than taking it as true:\n{label}"
+        )
+    });
+    let context = v
+        .context
         .as_deref()
         .map(str::trim)
         .filter(|c| !c.is_empty())
-        .map(|c| interpolate_vars(c, vars))
+        .map(fill);
+    std::iter::once(task).chain(label).chain(context).collect()
 }
 
 /// The request's `questions` map for an AI-reviewed verify spec.
@@ -283,10 +390,128 @@ fn checks_outcome(v: &VerifySpec, results: &[CheckResult]) -> CheckOutcome {
     }
 }
 
+/// A Decisions API request body.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct DecisionRequest<'a> {
+    pub model: &'a str,
+    pub input: Vec<InputBlock>,
+    pub questions: BTreeMap<String, DecisionQuestion>,
+}
+
+/// The parts of a Decisions API response the game reads.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct DecisionResponse {
+    /// Kept as raw JSON so one answer of an unexpected shape can't sink the rest.
+    #[serde(default)]
+    pub answers: BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    pub usage: Option<DecisionUsage>,
+    #[serde(default)]
+    pub prompt_feedback: Option<PromptFeedback>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct DecisionUsage {
+    #[serde(default)]
+    pub total_input_tokens: Option<u64>,
+}
+
+/// Set when the API refused the input. No questions are answered then.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+pub struct PromptFeedback {
+    #[serde(default)]
+    pub block_reason: Option<String>,
+    #[serde(default)]
+    pub block_reason_message: Option<String>,
+}
+
+impl DecisionResponse {
+    /// The answers this module understands. Anything else is left out, and
+    /// [`evaluate`] counts a missing answer as unsure.
+    pub fn answers(&self) -> BTreeMap<String, DecisionAnswer> {
+        self.answers
+            .iter()
+            .filter_map(|(key, value)| {
+                let answer = serde_json::from_value::<DecisionAnswer>(value.clone()).ok()?;
+                let probability = |p: f32| (0.0..=1.0).contains(&p);
+                let sane = match &answer {
+                    DecisionAnswer::Noul { noul, confidence } => {
+                        probability(*noul) && probability(*confidence)
+                    }
+                    DecisionAnswer::Choice { confidence, .. } => probability(*confidence),
+                };
+                sane.then(|| (key.clone(), answer))
+            })
+            .collect()
+    }
+
+    /// Why the API refused the input, if it did.
+    pub fn blocked(&self) -> Option<String> {
+        let feedback = self.prompt_feedback.as_ref()?;
+        let reason = feedback.block_reason.as_deref()?;
+        Some(match feedback.block_reason_message.as_deref() {
+            Some(message) => format!("{reason}: {message}"),
+            None => reason.to_string(),
+        })
+    }
+}
+
+/// The shared input for a typed answer, then the [`notes`].
+pub fn text_input(answer: &str, notes: Vec<String>) -> Vec<InputBlock> {
+    let answer = InputBlock::Text {
+        text: format!("The team's typed answer:\n{answer}"),
+    };
+    std::iter::once(answer)
+        .chain(notes.into_iter().map(|text| InputBlock::Text { text }))
+        .collect()
+}
+
+/// The short reason a team sees with an automatic rejection. It names the
+/// first check that failed, the way the card asks it, so the team knows what
+/// to fix on the next attempt. A typed answer's checks stay hidden: they
+/// often contain the answer itself.
+pub fn rejection_reason(
+    v: &VerifySpec,
+    evaluation: &Evaluation,
+    vars: &BTreeMap<String, String>,
+) -> String {
+    // A typed answer is only ever told it's wrong, so a reason can't give away
+    // the right one.
+    if v.capture == CaptureMode::Text {
+        return WRONG_ANSWER.to_string();
+    }
+    if let Verdict::Reject { option: Some(id) } = &evaluation.verdict {
+        if let Some(option) = v.choice.iter().flat_map(|c| &c.options).find(|o| &o.id == id) {
+            return format!("Not accepted: {}", option.label);
+        }
+    }
+    let failed = |required: bool| {
+        evaluation
+            .checks
+            .iter()
+            .find(|c| c.outcome == CheckOutcome::Fail && c.required == required)
+    };
+    match failed(true).or_else(|| failed(false)) {
+        Some(c) if c.id == LIVE_CAPTURE_CHECK_ID => {
+            "This looks like a screen, a printout or another photo. Capture the real scene."
+                .to_string()
+        }
+        Some(c) => match decision_checks(v).iter().find(|check| check.id == c.id) {
+            Some(check) => format!("Not convinced: {}", interpolate_vars(&check.question, vars)),
+            None => DEFAULT_REJECTION.to_string(),
+        },
+        None => DEFAULT_REJECTION.to_string(),
+    }
+}
+
+const DEFAULT_REJECTION: &str = "The evidence didn't pass this card's checks.";
+const WRONG_ANSWER: &str = "That answer wasn't accepted.";
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schema::{VerifyChoiceOption, VerifyChoiceSpec};
+    use serde_json::json;
 
     fn check(id: &str, required: bool) -> VerifyCheckSpec {
         VerifyCheckSpec {
@@ -306,6 +531,37 @@ mod tests {
             checks,
             ..VerifySpec::default()
         }
+    }
+
+    #[test]
+    fn input_blocks_match_the_decisions_api() {
+        let photo = input(
+            MediaKind::Image,
+            "image/jpeg",
+            MediaSource::Data("AAAA".into()),
+            0.0,
+            vec!["In Cairns.".into()],
+        );
+        assert_eq!(
+            serde_json::to_value(&photo).unwrap(),
+            serde_json::json!([
+                {"type": "image", "data": "AAAA", "mime_type": "image/jpeg", "resolution": "ultra_high"},
+                {"type": "text", "text": "In Cairns."},
+            ])
+        );
+        let clip = input(MediaKind::Video, "video/webm", MediaSource::Uri("files/abc".into()), 12.0, vec![]);
+        assert_eq!(
+            serde_json::to_value(&clip).unwrap(),
+            serde_json::json!([{
+                "type": "video", "uri": "files/abc", "mime_type": "video/webm", "resolution": "high",
+                "processing": {"type": "static", "fps": 4.0},
+            }])
+        );
+        let sound = input(MediaKind::Audio, "audio/m4a", MediaSource::Data("BBBB".into()), 5.0, vec![]);
+        assert_eq!(
+            serde_json::to_value(&sound).unwrap(),
+            serde_json::json!([{"type": "audio", "data": "BBBB", "mime_type": "audio/m4a"}])
+        );
     }
 
     fn noul(p: f32) -> DecisionAnswer {
@@ -472,5 +728,74 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(parsed, noul(0.99));
+    }
+
+    #[test]
+    fn responses_keep_good_answers_and_report_blocks() {
+        let body = json!({
+            "answers": {
+                "statue": { "type": "noul", "noul": 0.97, "confidence": 0.95 },
+                "odd": { "type": "score", "score": 1.8 },
+                "broken": { "type": "noul", "noul": 7.0, "confidence": 0.5 },
+            },
+            "usage": { "total_input_tokens": 2304, "total_tokens": 2310 },
+        });
+        let response: DecisionResponse = serde_json::from_value(body).unwrap();
+        assert_eq!(response.answers().len(), 1);
+        assert_eq!(response.usage.as_ref().unwrap().total_input_tokens, Some(2304));
+        assert_eq!(response.blocked(), None);
+
+        let blocked: DecisionResponse = serde_json::from_value(json!({
+            "answers": {},
+            "prompt_feedback": { "block_reason": "image_safety" },
+        }))
+        .unwrap();
+        assert_eq!(blocked.blocked().as_deref(), Some("image_safety"));
+    }
+
+    #[test]
+    fn rejections_name_what_to_fix() {
+        let vars = BTreeMap::from([("colour".to_string(), "red".to_string())]);
+        let mut v = spec(vec![VerifyCheckSpec {
+            question: "Is the {{colour}} object visible?".into(),
+            ..check("object", true)
+        }]);
+        v.capture = CaptureMode::Photo;
+        v.anti_spoof = true;
+        let judged = |answers| evaluate(&v, &answers);
+        let spoof = judged(answers(&[("live-capture", noul(0.02)), ("object", noul(0.99))]));
+        assert!(rejection_reason(&v, &spoof, &vars).starts_with("This looks like a screen"));
+        let missing = judged(answers(&[("live-capture", noul(0.99)), ("object", noul(0.01))]));
+        assert_eq!(
+            rejection_reason(&v, &missing, &vars),
+            "Not convinced: Is the red object visible?"
+        );
+        // A riddle's check names the answer, so a wrong answer isn't told it.
+        v.capture = CaptureMode::Text;
+        let typed = evaluate(&v, &answers(&[("object", noul(0.01))]));
+        assert_eq!(rejection_reason(&v, &typed, &vars), "That answer wasn't accepted.");
+
+        let mut transport = spec(vec![]);
+        transport.choice = Some(transport_choice());
+        let walked = evaluate(&transport, &answers(&[("choice", choice("other", 0.9))]));
+        assert!(matches!(walked.verdict, Verdict::Reject { .. }));
+        assert_eq!(rejection_reason(&transport, &walked, &vars), "Not accepted: other");
+    }
+
+    #[test]
+    fn requests_serialize_for_the_api() {
+        let request = DecisionRequest {
+            model: "gemini-decision-2",
+            input: text_input("Esplanade", vec![]),
+            questions: BTreeMap::new(),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            json!({
+                "model": "gemini-decision-2",
+                "input": [{ "type": "text", "text": "The team's typed answer:\nEsplanade" }],
+                "questions": {},
+            })
+        );
     }
 }

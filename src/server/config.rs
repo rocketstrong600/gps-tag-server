@@ -24,6 +24,16 @@ pub struct ServerConfig {
     pub audio_dir: String,
     /// Directory containing self-contained card packs (`<packs_dir>/<pack_id>/{pack.toml, cards.toml, assets/}`).
     pub packs_dir: String,
+    /// Directory for challenge evidence (`<uploads_dir>/<game_id>/<uuid>.<ext>`).
+    /// Served only through `/api/media/{id}`, never as static files.
+    pub uploads_dir: String,
+    /// The Decisions API model that judges AI-reviewed evidence.
+    pub decision_model: String,
+    /// Gemini API key for the Decision Model. Without one, AI-reviewed evidence
+    /// goes to the Gamemaster's queue. Keep it in the git-ignored `Config.toml`.
+    pub decision_api_key: Option<String>,
+    /// Base URL of the Gemini API. Tests point it at a stub server.
+    pub decision_api_base: String,
     /// Set `true` behind HTTPS so session cookies include `Secure` (forced `true` when `dev_mode = false`).
     pub secure_cookies: bool,
     /// Development-only fallback: print 6-digit confirmation codes to stderr (forced `false` when `dev_mode = false`).
@@ -47,6 +57,10 @@ impl Default for ServerConfig {
             box_base_url: None,
             audio_dir: "audio".to_string(),
             packs_dir: "packs".to_string(),
+            uploads_dir: "uploads".to_string(),
+            decision_model: "gemini-decision-2".to_string(),
+            decision_api_key: None,
+            decision_api_base: "https://generativelanguage.googleapis.com".to_string(),
             secure_cookies: false,
             dev_log_conf_codes: true,
             time_zone: "UTC".to_string(),
@@ -61,6 +75,14 @@ impl ServerConfig {
 
     pub fn effective_log_conf_codes(&self) -> bool {
         self.dev_mode && self.dev_log_conf_codes
+    }
+
+    /// The Decision Model's API key, if one is set.
+    pub fn decision_key(&self) -> Option<&str> {
+        self.decision_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
     }
 
     /// Base URL sent to hardware boxes for `/api/box/logic.wasm` and `/api/box/audio/{name}`.

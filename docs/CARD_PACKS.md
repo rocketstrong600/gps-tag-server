@@ -267,7 +267,7 @@ deadline_secs = 180        # only when the target must send proof (see below)
 
 **Backfire.** A curse bought in the Curse Shop can backfire on the buyer only when `can_backfire` is on and its `target` could hit the buyer's role. A Hunter buying a `"hunted"`-only curse such as *Fragile Box* is never cursed with it.
 
-**Deadlines.** A curse or power-up that asks its target for proof (it has `[cards.verify]`, `[[cards.checkpoints]]` or an `assign_challenge` effect) needs a target and `deadline_secs`. That is how long the target has to get the proof approved. The countdown starts once there is evidence the team has seen the card: a text gets through, a call is answered, or someone on the team has the app open. With `all_hunters`, each team's countdown starts separately. A deadline on a card with nothing to prove is an error. Effects keep their own `duration_secs`, which is how long the effect lasts.
+**Deadlines.** A curse or power-up that asks its target for proof (it has `[cards.verify]`, `[[cards.checkpoints]]` or an `assign_challenge` effect) needs a target and `deadline_secs`. That is how long the target has to send proof. Proof sent in time counts even if it's approved after the deadline (a rejection then misses it, unless an appeal of that attempt wins); proof sent later doesn't count. The countdown starts once there is evidence the team has seen the card: a text gets through, a call is answered, or someone on the team has the app open. With `all_hunters`, each team's countdown starts separately. A deadline on a card with nothing to prove is an error. Effects keep their own `duration_secs`, which is how long the effect lasts.
 
 **Who actions affect.** Actions (`add_cash`, `add_time_secs`, `place_call`, `send_sms`) take an optional `to`:
 
@@ -431,9 +431,9 @@ badge    = "$40 + Curse"              # override: the derived badge would only s
 copies   = 3
 
 # Rolled once when the card is drawn into a team's hand and frozen on the card instance.
-# Built-in runtime vars also available in card text and in verify context, questions,
-# yes_means / no_means and choice prompts & criteria:
-#   {{current_time}}, {{team_name}}, {{hunted_team_name}}, {{game_name}}
+# Rolled vars fill card text and the verify context, questions, yes_means / no_means
+# and choice prompts & criteria. The verify fields also get {{current_time}}: when
+# the team sent the evidence, on the game's clock.
 [cards.vars]
 item = { pick = ["red postbox", "yellow umbrella", "street-art bird", "wooden bench plaque"] }
 # plate = { pattern = "[A-Z]{2}[0-9]{2}" }   # generates text instead, e.g. a number plate
@@ -506,7 +506,7 @@ type         = "place_call"           # to the target (the default)
 clip         = "scrying_alert.wav"
 fallback_sms = "SCRYING: Submit a live surroundings photo in the app within 3 minutes or lose 2 minutes of hold time!"
 
-[[cards.on_expire]]                  # runs only if the deadline passes without an approved submission
+[[cards.on_expire]]                  # runs only if nothing sent before the deadline is approved
 type   = "add_time_secs"             # to the team that was asked, even if The Box has changed hands since
 delta  = -120
 reason = "Failed to answer Scrying prompt in time"
@@ -680,7 +680,7 @@ flowchart TD
 
 ### How the Decisions API Works
 
-The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** (here, the evidence plus optional `context` text) and returns **calibrated probabilities**. Each question is answered on its own: questions never see each other, the card, or their own keys. The API applies no thresholds and never combines answers, so the server does both in `card_studio::decision` (`questions` builds the request, `evaluate` judges the response).
+The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** and returns **calibrated probabilities**. The shared input is the evidence, then the card's title and body (with the checkpoint's label, for a checkpoint), then the team's label when the card has a `label_prompt`, marked as the team's own claim, then the optional `context` text. So a question can refer to "the task" or "what the team says it shows". Each question is answered on its own: questions never see each other or their own keys. The API applies no thresholds and never combines answers, so the server does both in `card_studio::decision` (`questions` builds the request, `evaluate` judges the response).
 
 | Card field | Decisions API |
 | :--- | :--- |
@@ -694,6 +694,8 @@ The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evalu
 | `pass_confidence`, `fail_confidence`, `min_checks_pass`, `required`, `min_confidence` | applied by the server to the answers; never sent |
 
 `live-capture` and `choice` are reserved question keys. Template variables are filled in before sending.
+
+The evidence is recorded and sent with fixed settings, so pack authors don't tune image quality. Photos are scaled to a 1600 px long edge and sent at `ultra_high`, which keeps the fine texture the `live-capture` check needs to spot screens and prints. Video is recorded at 720p and sampled at four frames a second, so a short action like a bottle flip isn't missed between frames. The settings and the reasons for them are in [`PLAN.md`](../PLAN.md#m5-capture-settings-decided) and [`capture.rs`](../crates/card-studio/src/capture.rs).
 
 ### Judging Checks
 
@@ -727,10 +729,11 @@ A `choice` question is answered alongside the checks but only applied once they 
 | `capture` | `"none"` \| `"photo"` \| `"video"` \| `"audio"` \| `"gps"` \| `"text"` | Controls which live-capture widget opens on the player's phone (never a gallery picker for photo/video). |
 | `camera_facing` | `"environment"` \| `"user"` \| `"any"` | Preferred `getUserMedia` camera (`facingMode`). |
 | `audio` | `bool` (default `false` for video, `true` for audio) | Whether `MediaRecorder` captures microphone audio. |
-| `min_secs` / `max_secs` | `u16?` | Enforced client-side and server-side on video/audio clips. |
+| `min_secs` / `max_secs` | `u16?` | Video/audio clip length. The phone's recorder stops at `max_secs` and won't stop before `min_secs`; the server refuses a clip whose reported length is outside them (with 1.5 s of slack). `max_secs` defaults to 60 and may be at most 120. |
 | `require_gps` | `bool` (default `false`) | Requires attaching a fresh `navigator.geolocation` fix with the submission. |
-| `gps_rule` | Optional table (`{ lat, lon, radius_m }` or `{ kind = "within_box_m", radius_m }`) | Used when `reviewer = "auto_gps"` (and shown to GM on map). |
+| `gps_rule` | Optional table (`{ lat, lon, radius_m }` or `{ kind = "within_box_m", radius_m }`) | Used when `reviewer = "auto_gps"` (and shown to GM on map). A fix passes when it is inside the radius and its accuracy is no wider than the radius, fails when even its nearest edge is outside, and goes to the Gamemaster otherwise. For `within_box_m`, The Box's own accuracy counts too, and a rejection never says how far away The Box is. With no `gps_rule`, any fresh fix passes. |
 | `reviewer` | `"ai_with_gm_fallback"` \| `"gm_only"` \| `"auto_gps"` \| `"honor"` | Chooses the Decision Model vs. **GM-only** (skips AI entirely) vs. deterministic GPS vs. honor auto-approve. `ai_with_gm_fallback` needs at least one check or a choice. |
+| `label_prompt` | `string?` | Photo, video or audio only. Asks the team to type what their recording shows before sending, e.g. `"What did you draw?"`. The answer (up to 500 characters) is stored with the submission and sent to the model as the team's claim, so a check can ask whether the recording matches it. Use it when the team chooses the subject, as in *Pictionary* or *Charades*; when the card assigns the subject, roll it into a `{{var}}` instead. |
 | `context` | `string?` | Trusted background sent with the evidence to every question (supports `{{var}}`). AI reviewer only. |
 | `anti_spoof` | `bool` (default `true`) | Adds the required `live-capture` check for photo and video: rejects screens, printouts and photos of photos. |
 | `pass_confidence` | `f32?` (`0.5 < x <= 1.0`, default `0.85`) | Card default: how sure of yes the model must be for a check to pass. |
@@ -741,6 +744,14 @@ A `choice` question is answered alongside the checks but only applied once they 
 | `allow_appeal` | `bool` (default `true`) | Allows a player whose submission was auto-rejected by AI to escalate it to the Gamemaster review queue. |
 | `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Optionally grants read access to the approved evidence via `GET /api/media/:id` and pushes an SSE notification (used by *Scrying*). |
 | `gm_notes` | `string?` | Private reviewer guidance displayed **only** to Gamemasters in the review queue (stripped from player DTOs). |
+
+### Live hands and approvals
+
+At game start, deal one round at a time to teams with confirmed players. Empty placeholders receive no hand or automatic handoff draw. A team that later gains a confirmed player can draw normally, subject to remaining stock and the hand limit.
+
+The inspector resolves rolled text and lists public proof, checkpoint and completion payouts, timing and penalties. A custom badge only changes the print. Each reward grant runs separately, even if two grants are identical. Players never receive raw verifier definitions, GPS targets, variable pools, custom handlers or message contents. The GM confirms the payout before each approval. Missing grants and manual actions stay in the game until a GM acknowledges them.
+
+In M4 the GM times proof requests from delivery. Buying a backfired card does not start that deadline. Timed movement effects use their own clocks, and a handoff ends curses and cooldowns in channels marked `clears_on_handoff`.
 
 ### Multi-Checkpoint Progress & Mandatory Tag Lock
 - Single-step `[cards.verify]` is treated internally as a 1-checkpoint card (`checkpoint_id = "default"`), so the submission, AI Decision Model, and GM review tables stay completely uniform.
@@ -757,6 +768,8 @@ Every curse has a numeric **`rarity`** (`1..=100`, required) instead of string t
 ### Buying Curses: Spend-to-Shift Distribution + Backfire Risk
 
 Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash `spend >= min_curse_cost`. Spending more favours higher-`rarity` curses and increases the risk of a backfire.
+
+Hunters and the Hunted use the same backfire probability for a given spend. Only the absence of an eligible curse reduces the risk to zero. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
 
 Let normalized overpay be:
 

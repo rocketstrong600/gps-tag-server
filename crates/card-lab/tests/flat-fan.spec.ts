@@ -23,6 +23,6 @@ test("reduced motion keeps the whole hand card and shop price visible", async ({
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Next card").tap();
   await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
-  await expect(dialog.getByRole("button", { name: "Buy", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Buy · \$/ })).toBeVisible();
   await expectSeparateFaces(dialog);
 });

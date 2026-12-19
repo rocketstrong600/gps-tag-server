@@ -205,7 +205,9 @@ pub async fn get_game_log(
     let active_effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, instructions, consequence, channel_key,
                 target_team_id, source_team_id, duration_secs, remaining_secs,
-                started_at, status, created_at, ended_at, card_instance_id
+                started_at, status, created_at, ended_at,
+                (SELECT i.team_id FROM game_card_instances i WHERE i.id = timed_effects.card_instance_id
+                 AND i.closed_at IS NULL) AS card_team_id
          FROM timed_effects
          WHERE game_id = ? AND status = 'active'
          ORDER BY created_at DESC, id DESC",
@@ -222,7 +224,9 @@ pub async fn get_game_log(
     let effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, instructions, consequence, channel_key,
                 target_team_id, source_team_id, duration_secs, remaining_secs,
-                started_at, status, created_at, ended_at, card_instance_id
+                started_at, status, created_at, ended_at,
+                (SELECT i.team_id FROM game_card_instances i WHERE i.id = timed_effects.card_instance_id
+                 AND i.closed_at IS NULL) AS card_team_id
          FROM timed_effects
          WHERE game_id = ?
          ORDER BY COALESCE(ended_at, created_at) DESC, id DESC

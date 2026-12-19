@@ -639,6 +639,7 @@ impl Lab {
             .collect();
         TableState {
             revision: 0,
+            shop_revision: 0,
             cards,
             challenges: DeckPile {
                 left: (DEALS.len() - self.drawn.get()) as u32,
@@ -669,9 +670,12 @@ impl Lab {
             })),
             checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {
                 if let Some(item) = self.held(id) {
-                    self.approve(item, Some(&key));
+                    // The lab has no camera: sending proof completes the step.
+                    let single = key == card_studio::schema::SINGLE_STEP_CHECKPOINT;
+                    self.approve(item, (!single).then_some(key.as_str()));
                 }
             }),
+            appeal: None,
         }
     }
 }

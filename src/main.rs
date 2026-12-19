@@ -1,9 +1,13 @@
+// Release builds monomorphise the large Leptos view types deeply enough to pass the default limit of 128.
+#![recursion_limit = "256"]
+
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
 use gps_tag_server::server::{
-    audio, box_ota, comms::CommsQueue, config, cookies,
+    ai, audio, box_ota, comms::CommsQueue, config, cookies,
     effects::EffectsManager,
     events::{self, EventBus},
+    media,
     mqtt::BoxManager,
     pack_snapshot, packs,
     state::AppState,
@@ -43,6 +47,7 @@ async fn main() {
     }
     audio::ensure_default_audio(&server_config.audio_dir);
     packs::ensure_starter_pack(&server_config.packs_dir);
+    media::sweep_partials(&server_config.uploads_dir);
 
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
@@ -60,6 +65,15 @@ async fn main() {
             .await
             {
                 eprintln!("Session cleanup failed: {e}");
+            }
+            // Spent tokens have done their job; expired ones never will.
+            if let Err(e) = sqlx::query(
+                "DELETE FROM capture_tokens WHERE used_at IS NOT NULL OR expires_at < unixepoch()",
+            )
+            .execute(&cleanup_pool)
+            .await
+            {
+                eprintln!("Capture token cleanup failed: {e}");
             }
         }
     });
@@ -90,7 +104,9 @@ async fn main() {
         boxes: box_mgr,
         comms: comms_queue,
         effects: effects_mgr,
+        decisions: ai::Decisions::new(),
     };
+    app_state.decisions.start(app_state.clone());
 
     let app = Router::<AppState>::new()
         .route("/api/events", get(events::sse_handler))
@@ -99,6 +115,7 @@ async fn main() {
         .route("/api/box/audio", get(audio::manifest_handler))
         .route("/api/box/audio/{name}", get(audio::clip_handler))
         .merge(packs::routes())
+        .merge(media::routes())
         .route(
             "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
             get(pack_snapshot::snapshot_asset_handler),

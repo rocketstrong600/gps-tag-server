@@ -21,7 +21,7 @@ use crate::{
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         hand::{player_table, PlayerHand},
-        live_game::{same_game_page, LiveGame, Viewer},
+        live_game::{same_game_page, LiveGames, Viewer},
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             hud::GameHud,
@@ -41,6 +41,7 @@ pub fn HomePage() -> impl IntoView {
     let confirm_phone = ServerAction::<ConfirmPlayerPhone>::new();
     let change_num = ServerAction::<ChangeNumber>::new();
     let live = use_live_events();
+    let games = LiveGames::for_page();
 
     // Re-open SSE with updated player_session cookie after auth transitions.
     live.watch_auth(login.value(), |success| *success);
@@ -122,6 +123,7 @@ pub fn HomePage() -> impl IntoView {
                                 Ok(SessionState::GameRunning { game, player }) => {
                                     view! {
                                         <GameRunningUI
+                                            games=games
                                             game=game
                                             player=player
                                             logout=logout
@@ -131,7 +133,7 @@ pub fn HomePage() -> impl IntoView {
                                 }
                                 Ok(SessionState::GameCompleted { game, player }) => {
                                     view! {
-                                        <GameCompletedUI game=game player=player logout=logout />
+                                        <GameCompletedUI games=games game=game player=player logout=logout />
                                     }
                                         .into_any()
                                 }
@@ -174,11 +176,12 @@ fn NoActiveGameUI() -> impl IntoView {
 /// and the leaderboard and history in side drawers.
 #[component]
 fn GameRunningUI(
+    games: LiveGames,
     game: GameSession,
     player: Player,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
-    let live = LiveGame::new(game.id, Viewer::Player);
+    let live = games.get(game.id, Viewer::Player);
     let is_paused = game.status == GameStatus::Paused;
     let my_team_id = player.team_id;
     let table = my_team_id.map(|team| player_table(game.id, team));
@@ -201,16 +204,46 @@ fn GameRunningUI(
         );
     });
 
+    let locked = Signal::derive(move || {
+        table.is_some_and(|t| {
+            t.view
+                .with(|v| v.as_ref().is_some_and(|s| s.claim_lock.is_some()))
+        })
+    });
+    let balance = Signal::derive(move || {
+        live.scores.with(|scores| {
+            scores
+                .as_ref()?
+                .as_ref()
+                .ok()?
+                .teams
+                .iter()
+                .find(|t| Some(t.team_id) == my_team_id)?
+                .cash
+        })
+    });
+    let hunted = Signal::derive(move || {
+        live.scores.with(|scores| {
+            scores
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .is_some_and(|s| {
+                    s.teams
+                        .iter()
+                        .any(|t| Some(t.team_id) == my_team_id && t.is_hunted)
+                })
+        })
+    });
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
-            <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused
+            <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
                 now=live.now reveal=reveal />
         }
     });
 
     view! {
         <div class="game-screen">
-            <GameHud game=game player=player live=live logout=logout />
+            <GameHud locked=locked game=game player=player live=live logout=logout />
             {hand}
             <SideDrawer side=Side::Left label="Leaderboard">
                 <ScoreboardUI game=live my_team_id=my_team_id />
@@ -224,11 +257,12 @@ fn GameRunningUI(
 
 #[component]
 fn GameCompletedUI(
+    games: LiveGames,
     game: GameSession,
     player: Option<Player>,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
-    let live = LiveGame::new(game.id, Viewer::Player);
+    let live = games.get(game.id, Viewer::Player);
     let my_team_id = player.as_ref().and_then(|p| p.team_id);
 
     view! {

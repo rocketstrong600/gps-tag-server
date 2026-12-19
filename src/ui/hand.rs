@@ -8,16 +8,20 @@ use card_studio::card_table::{
     CardCatalog, CatalogFonts, HandTable, InstanceId, TableActions, TableCard, TableSelection,
     TableState,
 };
-use card_studio::schema::CardKind;
+use card_studio::schema::{CardKind, SINGLE_STEP_CHECKPOINT};
 use leptos::prelude::*;
 
 use crate::{
-    api::hand::{
-        buy_curse, buy_power_up, discard_challenge, draw_challenge, get_card_catalog,
-        get_team_table, pick_mandatory_challenge, preview_curse_odds, GmTable,
+    api::{
+        hand::{
+            buy_curse, buy_power_up, discard_challenge, draw_challenge, get_card_catalog,
+            get_team_table, pick_mandatory_challenge, preview_curse_odds, GmTable,
+        },
+        submissions::appeal_submission,
     },
     models::ServerEvent,
     ui::{
+        camera::{EvidenceRequest, EvidenceSheet},
         error_text,
         events::{use_live_events, Feed, LiveEvents},
         ClientOnly,
@@ -150,6 +154,18 @@ impl<T: TableView> LiveTable<T> {
         });
     }
 
+    /// Refetch after a write that doesn't return the table, such as an upload.
+    pub fn wrote(self, events: Vec<ServerEvent>) {
+        for event in events {
+            self.live.written(event);
+        }
+    }
+
+    /// Take a table a request returned, unless a newer one has arrived.
+    pub fn take(self, next: T) {
+        self.accept(next);
+    }
+
     /// Fetch the table again, as after a failed first load.
     pub fn retry(self) {
         self.error.set(String::new());
@@ -206,7 +222,10 @@ impl<T: TableView> LiveTable<T> {
                         self.live.written(event);
                     }
                 }
-                Err(e) => self.error.set(error_text(&e)),
+                Err(e) => {
+                    self.error.set(error_text(&e));
+                    self.reload.update(|n| *n += 1);
+                }
             }
         });
     }
@@ -234,13 +253,16 @@ pub fn player_table(game_id: i64, team_id: i64) -> LiveTable<TableState> {
 }
 
 /// The player's Hand pane: piles, fan and shops, with discards and the
-/// mandatory pick as card buttons. Until M5's camera, checkpoints and finished
-/// cards go to the Gamemaster, so the inspector says so.
+/// mandatory pick as card buttons. A challenge's checkpoints, or its single
+/// proof, open the [camera](crate::ui::camera); curses and power-ups still go
+/// through the Gamemaster until M6.
 #[component]
 pub fn PlayerHand(
     game_id: i64,
     team_id: i64,
     table: LiveTable<TableState>,
+    balance: Signal<Option<i64>>,
+    hunted: Signal<bool>,
     #[prop(into)] paused: Signal<bool>,
     #[prop(into)] now: Signal<i64>,
     /// Set to open a held card, as the claim page's link does.
@@ -251,7 +273,7 @@ pub fn PlayerHand(
         <div class="hand-pane">
             <CatalogScope game_id=game_id>
                 <Show when=ready fallback=move || table.placeholder("Dealing…")>
-                    <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now
+                    <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now balance=balance hunted=hunted
                         reveal=reveal />
                 </Show>
             </CatalogScope>
@@ -264,6 +286,8 @@ fn PlayerTable(
     game_id: i64,
     team_id: i64,
     table: LiveTable<TableState>,
+    balance: Signal<Option<i64>>,
+    hunted: Signal<bool>,
     paused: Signal<bool>,
     now: Signal<i64>,
     reveal: RwSignal<Option<InstanceId>>,
@@ -277,6 +301,8 @@ fn PlayerTable(
         selection.set(None);
         table
     };
+    let quote = RwSignal::new(None::<card_studio::card_table::OddsQuote>);
+    let evidence = RwSignal::new(None::<EvidenceRequest>);
     let actions = TableActions {
         draw: Some(Callback::new({
             let events = vec![hand.clone(), decks.clone()];
@@ -284,17 +310,28 @@ fn PlayerTable(
         })),
         buy_curse: Some(Callback::new({
             let events = vec![hand.clone(), decks.clone(), scores.clone()];
-            move |spend| table.run(buy_curse(spend), close, events.clone())
+            move |spend| {
+                if let Some(current) = quote.get_untracked().filter(|q| q.spend == spend) {
+                    table.run(buy_curse(current), close, events.clone());
+                }
+            }
         })),
         buy_power: Some(Callback::new({
             let events = vec![hand.clone(), scores.clone()];
             move |card_id| table.run(buy_power_up(card_id), close, events.clone())
         })),
-        checkpoint: Callback::new(move |_| {
-            table
-                .error
-                .set("Show the Gamemaster to have this checkpoint approved.".into())
+        checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {
+            match state.with_untracked(|s| evidence_for(s, id, &key)) {
+                Some(request) => evidence.set(Some(request)),
+                None => table
+                    .error
+                    .set("That step is no longer on the card.".into()),
+            }
         }),
+        appeal: Some(Callback::new({
+            let events = vec![hand.clone()];
+            move |submission| table.run(appeal_submission(submission), |t| t, events.clone())
+        })),
     };
 
     // The shop's odds come from the live deck, quoted once the spend settles
@@ -303,9 +340,12 @@ fn PlayerTable(
     let spend = RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost));
     let settled = debounced(spend.into(), Duration::from_millis(250));
     let shop_open = move || matches!(selection.get(), Some(TableSelection::CurseShop(_)));
+    let shop_revision = Memo::new(move |_| state.with(|s| s.shop_revision));
     let preview = LocalResource::new(move || {
-        state.with(|s| s.revision);
-        let spend = shop_open().then(|| settled.get());
+        shop_revision.track();
+        let spend = shop_open()
+            .then(|| settled.get())
+            .filter(|&amount| amount >= state.with_untracked(|s| s.shop.min_curse_cost));
         async move {
             match spend {
                 Some(spend) => Some(preview_curse_odds(spend).await),
@@ -313,10 +353,20 @@ fn PlayerTable(
             }
         }
     });
-    let quote = RwSignal::new(None);
     Effect::new(move |_| match preview.get().flatten() {
-        Some(Ok(next)) => quote.set(Some(next)),
-        Some(Err(e)) => table.error.set(format!("Couldn't check the odds. {}", error_text(&e))),
+        Some(Ok(next)) => {
+            if next.revision > shop_revision.get_untracked() {
+                table.reload.update(|n| *n += 1);
+            }
+            quote.set(Some(next));
+        }
+        Some(Err(e)) => {
+            quote.set(None);
+            table.error.set(format!(
+                "Couldn't check the odds. Change the amount or reopen the shop to retry. {}",
+                error_text(&e)
+            ));
+        }
         None => {}
     });
 
@@ -347,7 +397,7 @@ fn PlayerTable(
                 let confirming = move || confirm_discard.get() == Some(id);
                 view! {
                     <button class:confirm=confirming
-                        disabled=move || paused.get() || table.busy.get()
+                        disabled=move || paused.get() || table.busy.get() || balance.get().is_none_or(|cash| cash < fee)
                         on:click=move |_| if confirming() {
                             confirm_discard.set(None);
                             table.run(discard_challenge(id), close, events.clone());
@@ -380,8 +430,8 @@ fn PlayerTable(
     };
 
     view! {
-        <ClaimLockNotice state=state on_show=Callback::new(move |card| reveal.set(Some(card))) />
-        <HandTable state=state actions=actions selection=selection error=table.error
+        <ClaimLockNotice hunted=hunted state=state on_show=Callback::new(move |card| reveal.set(Some(card))) />
+        <HandTable balance=balance state=state actions=actions selection=selection error=table.error
             paused=Signal::derive(move || paused.get() || table.busy.get())
             now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
             card_actions=card_actions inspector_extra=inspector_extra
@@ -390,20 +440,42 @@ fn PlayerTable(
             hidden=move || selection.with(Option::is_some) || table.error.with(String::is_empty)>
             {move || table.error.get()}
         </p>
+        <EvidenceSheet request=evidence table=table game_id=game_id team_id=team_id />
     }
 }
 
-/// How a card gets done before M5 and M6 automate it.
+/// The step a row's tap names: one of the card's checkpoints, or else its
+/// single proof for [`SINGLE_STEP_CHECKPOINT`].
+fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<EvidenceRequest> {
+    let card = state.card(id)?.face.card();
+    let step = card
+        .checkpoints
+        .iter()
+        .find(|step| step.id == key)
+        .or(card.proof.as_ref().filter(|_| key == SINGLE_STEP_CHECKPOINT))
+        .cloned()?;
+    Some(EvidenceRequest {
+        instance: id,
+        step,
+        title: card.title.clone(),
+    })
+}
+
+/// How a card gets done. Curses and power-ups go through the Gamemaster until
+/// M6 plays them from the table.
 fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     let active = card.status.seal.is_some();
     match card.face.card().kind {
         CardKind::Challenge if state.pick_pending() => {
             "Choose the challenge you'll finish before you can claim The Box."
         }
-        CardKind::Challenge if card.face.card().checkpoints.is_empty() => {
-            "Show the Gamemaster when it's done to collect the reward."
+        CardKind::Challenge if !card.face.card().checkpoints.is_empty() => {
+            "Send each checkpoint's proof as you finish it."
         }
-        CardKind::Challenge => "Show the Gamemaster each checkpoint as you finish it.",
+        CardKind::Challenge if card.face.card().proof.is_some() => {
+            "Send your proof when it's done to collect the reward."
+        }
+        CardKind::Challenge => "Show the Gamemaster when it's done to collect the reward.",
         CardKind::Curse if active => "This curse is on your team. The Gamemaster enforces it.",
         CardKind::Curse => "Tell the Gamemaster who to play this curse on.",
         CardKind::Powerup if active => "This power-up is in use.",
@@ -416,6 +488,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
 /// Shown above the table.
 #[component]
 fn ClaimLockNotice(
+    hunted: Signal<bool>,
     #[prop(into)] state: Signal<TableState>,
     /// Opens a held card.
     on_show: Callback<InstanceId>,
@@ -429,6 +502,10 @@ fn ClaimLockNotice(
                 .iter()
                 .find(|c| c.face.card().kind == CardKind::Challenge);
             let text = match locked {
+                Some(card) if hunted.get() => {
+                    format!("Mandatory for your next claim · {}", card.face.card().title)
+                }
+                None if hunted.get() => "Choose a mandatory challenge for your next claim.".into(),
                 Some(card) => format!("Finish {} to claim The Box again.", card.face.card().title),
                 None => "Choose a challenge to finish before you can claim The Box.".into(),
             };

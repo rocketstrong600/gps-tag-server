@@ -14,8 +14,10 @@ macro_rules! in_draw_pile {
     };
 }
 
+mod evidence;
 mod locks;
 mod rewards;
+mod settle;
 mod stock;
 mod table;
 #[cfg(test)]
@@ -38,6 +40,8 @@ use crate::{
     models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent},
 };
 
+pub(crate) use evidence::open_checkpoint;
+pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
 pub(crate) use locks::{handoff_tx, open_lock, Lock};
 pub(crate) use stock::deal_tx;
 pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
@@ -49,9 +53,7 @@ type Result<T> = std::result::Result<T, ServerFnError>;
 #[derive(Debug)]
 pub enum Action {
     Draw,
-    BuyCurse {
-        spend: i64,
-    },
+    BuyCurse(card_studio::card_table::OddsQuote),
     BuyPower {
         game_card_id: i64,
     },
@@ -75,6 +77,22 @@ pub enum Action {
     },
 }
 
+/// Who approved a checkpoint, and the submission that earned it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Approver {
+    /// `gm`, `ai`, `gps` or `honor`, as `submissions.decided_by` names them.
+    pub by: &'static str,
+    pub submission: Option<i64>,
+}
+
+impl Approver {
+    /// The Gamemaster's Mark complete, with no submission behind it.
+    pub const GM: Self = Self {
+        by: "gm",
+        submission: None,
+    };
+}
+
 /// Internal receipt for post-commit invalidation and GM feedback. Never forward
 /// it to players: deferred actions may contain private pack instructions.
 #[derive(Default, Debug)]
@@ -83,6 +101,8 @@ pub struct Changes {
     pub stock: bool,
     pub scores: bool,
     pub effects: bool,
+    /// The Gamemasters' review queue gained or lost an entry.
+    pub queue: bool,
     pub backfires: Vec<i64>,
     pub shortfalls: Vec<(CardGrant, u16)>,
     pub deferred: Vec<CardActionSpec>,
@@ -121,6 +141,12 @@ pub async fn execute(
         &mut StdRng::from_os_rng(),
     )
     .await?;
+    publish(state, game, team, &changes);
+    Ok(changes)
+}
+
+/// Tell every viewer what a committed card change touched.
+pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
     if changes.scores {
         state
             .events
@@ -132,6 +158,16 @@ pub async fn execute(
             team_id: team,
         };
         state.events.emit_team_and_admins(game, team, event);
+    }
+    if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
+        state
+            .events
+            .emit_admins(ServerEvent::CardNoticesChanged { game_id: game });
+    }
+    if changes.queue {
+        state
+            .events
+            .emit_admins(ServerEvent::ReviewQueueChanged { game_id: game });
     }
     if changes.stock {
         state
@@ -146,7 +182,6 @@ pub async fn execute(
             .events
             .emit_game(game, ServerEvent::EffectsChanged { game_id: game });
     }
-    Ok(changes)
 }
 
 async fn execute_with_rng(
@@ -203,7 +238,16 @@ async fn execute_with_rng(
                 .await?
                 .ok_or_else(|| ServerFnError::new("No challenges left to draw"))?;
         }
-        BuyCurse { spend } => {
+        BuyCurse(quote) => {
+            let spend = quote.spend;
+            // The writer lock covers validation, draw and debit. Compare the
+            // whole quote, including the team and shop revision, even when
+            // two different decks happen to have the same displayed bands.
+            if quote != curse_preview(turn.tx, &session, team, spend).await? {
+                return Err(ServerFnError::new(
+                    "The shop changed. Check the new odds and tap Draw again.",
+                ));
+            }
             turn.capacity("curse", Some(settings.curse_hand_limit))
                 .await?;
             if spend < settings.shop.min_curse_cost {
@@ -253,6 +297,7 @@ async fn execute_with_rng(
                 checkpoint.as_deref(),
                 checkpoint_option.as_deref(),
                 completion_option.as_deref(),
+                Approver::GM,
                 settings.shop,
                 role,
             )
@@ -267,10 +312,12 @@ async fn execute_with_rng(
     Ok(changes)
 }
 
-async fn bump(tx: &mut Tx<'_>, game: i64) -> Result<()> {
+/// Mark every team's table as changed, so a reply read before this write can't
+/// replace one read after it.
+pub(crate) async fn bump(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<()> {
     sqlx::query("UPDATE game_sessions SET card_revision = card_revision + 1 WHERE id = ?")
         .bind(game)
-        .execute(&mut **tx)
+        .execute(conn)
         .await?;
     Ok(())
 }
@@ -288,25 +335,7 @@ impl<'a, 'db> Turn<'a, 'db> {
     }
 
     async fn held(&mut self, id: i64) -> Result<Held> {
-        let (copy, location, json, closed): (i64, String, String, Option<String>) = sqlx::query_as(
-            "SELECT c.id, c.location, d.definition_json, i.closed_reason
-             FROM game_card_instances i JOIN game_card_copies c ON i.copy_id = c.id
-             JOIN game_cards d ON c.game_card_id = d.id
-             WHERE i.game_id = ? AND i.team_id = ? AND i.id = ?",
-        )
-        .bind(self.game)
-        .bind(self.team)
-        .bind(id)
-        .fetch_optional(&mut **self.tx)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Card not found in this hand"))?;
-        Ok(Held {
-            id,
-            copy,
-            location,
-            card: serde_json::from_str(&json)?,
-            closed,
-        })
+        Held::load(self.tx, self.game, self.team, id).await
     }
 
     async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
@@ -315,6 +344,16 @@ impl<'a, 'db> Turn<'a, 'db> {
         } else {
             "discard"
         };
+        // Closing cancels the card's open attempts (`close_card_submissions`),
+        // so the queue loses any it holds.
+        let queued: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM submissions
+             WHERE instance_id = ? AND status IN ('needs_review', 'appealed'))",
+        )
+        .bind(held.id)
+        .fetch_one(&mut **self.tx)
+        .await?;
+        self.changes.queue |= queued;
         let rows = sqlx::query(
             "UPDATE game_card_instances SET closed_at = ?, closed_reason = ?
             WHERE id = ? AND game_id = ? AND team_id = ? AND closed_at IS NULL",
@@ -389,6 +428,33 @@ impl<'a, 'db> Turn<'a, 'db> {
 }
 
 impl Held {
+    async fn load(
+        conn: &mut sqlx::SqliteConnection,
+        game: i64,
+        team: i64,
+        id: i64,
+    ) -> Result<Self> {
+        let (copy, location, json, closed): (i64, String, String, Option<String>) = sqlx::query_as(
+            "SELECT c.id, c.location, d.definition_json, i.closed_reason
+             FROM game_card_instances i JOIN game_card_copies c ON i.copy_id = c.id
+             JOIN game_cards d ON c.game_card_id = d.id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.id = ?",
+        )
+        .bind(game)
+        .bind(team)
+        .bind(id)
+        .fetch_optional(conn)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Card not found in this hand"))?;
+        Ok(Self {
+            id,
+            copy,
+            location,
+            card: serde_json::from_str(&json)?,
+            closed,
+        })
+    }
+
     fn require_challenge(&self) -> Result<()> {
         if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Challenge
         {

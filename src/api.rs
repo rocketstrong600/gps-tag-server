@@ -7,7 +7,9 @@ pub mod games;
 pub mod hand;
 pub mod ledger;
 pub mod packs;
+pub mod review;
 pub mod spectator;
+pub mod submissions;
 pub mod teams;
 
 #[cfg(feature = "ssr")]

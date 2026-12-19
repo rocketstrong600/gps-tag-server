@@ -361,8 +361,7 @@ pub struct TimedEffectView {
     pub is_identity_redacted: bool,
     /// True when the caster was redacted for this viewer (active curse).
     pub is_caster_redacted: bool,
-    /// The effect belongs to a card, which shows it as a seal in the target
-    /// team's hand.
+    /// This viewer already sees the effect as a seal in their hand.
     #[serde(default)]
     pub on_card: bool,
 }
@@ -451,6 +450,14 @@ pub enum ServerEvent {
     HandChanged {
         game_id: i64,
         team_id: i64,
+    },
+    /// Pending manual work for the Gamemasters only.
+    CardNoticesChanged {
+        game_id: i64,
+    },
+    /// Evidence entered or left the Gamemasters' review queue. Gamemasters only.
+    ReviewQueueChanged {
+        game_id: i64,
     },
     /// Cards left or rejoined the shared draw piles, so every team's pile counts
     /// and shop odds may have moved.

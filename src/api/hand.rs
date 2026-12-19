@@ -72,14 +72,14 @@ pub struct BackfireAlert {
 
 /// The caller's seat at the table: the session that acts and where it sits.
 #[cfg(feature = "ssr")]
-struct Seat {
-    token: String,
-    game: i64,
-    team: i64,
+pub(crate) struct Seat {
+    pub token: String,
+    pub game: i64,
+    pub team: i64,
 }
 
 #[cfg(feature = "ssr")]
-async fn seat() -> Result<Seat, ServerFnError> {
+pub(crate) async fn seat() -> Result<Seat, ServerFnError> {
     let unauthorized = || ServerFnError::new("Unauthorized");
     let token = cookies::get_cookie(cookies::PLAYER_COOKIE)
         .await?
@@ -107,7 +107,7 @@ async fn admin_token() -> Result<String, ServerFnError> {
 
 /// A team's table in one read transaction, or `None` before the game starts.
 #[cfg(feature = "ssr")]
-async fn read_table(game: i64, team: i64) -> Result<Option<TableState>, ServerFnError> {
+pub(crate) async fn read_table(game: i64, team: i64) -> Result<Option<TableState>, ServerFnError> {
     let mut tx = db()?.begin().await?;
     match game_on(&mut *tx, game).await? {
         Some(session) if session.status != GameStatus::Setup => {
@@ -190,9 +190,9 @@ pub async fn draw_challenge() -> Result<TableState, ServerFnError> {
 }
 
 /// Spend `spend` on a mystery curse from the Curse Shop.
-#[server]
-pub async fn buy_curse(spend: i64) -> Result<TableState, ServerFnError> {
-    act(Action::BuyCurse { spend }).await
+#[server(input = leptos::server_fn::codec::Json)]
+pub async fn buy_curse(quote: OddsQuote) -> Result<TableState, ServerFnError> {
+    act(Action::BuyCurse(quote)).await
 }
 
 /// Buy a power-up. `card_id` is a `PowerOffer::card_id` from the team's table.
@@ -220,7 +220,7 @@ pub async fn pick_mandatory_challenge(
 
 /// The Curse Shop's rarity and backfire bands for `spend` against the live
 /// deck, pricing anything below the minimum at the minimum, quoted with the
-/// spend and the card revision they hold for.
+/// spend and the shop revision they hold for.
 #[server]
 pub async fn preview_curse_odds(spend: i64) -> Result<OddsQuote, ServerFnError> {
     let seat = seat().await?;
@@ -240,6 +240,42 @@ pub async fn admin_get_team_table(
 ) -> Result<Option<GmTable>, ServerFnError> {
     require_admin().await?;
     read_gm_table(game_id, team_id).await
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct CardNotice {
+    pub id: i64,
+    pub team_id: i64,
+    pub reason: String,
+    pub message: String,
+}
+
+#[server]
+pub async fn admin_card_notices(game_id: i64) -> Result<Vec<CardNotice>, ServerFnError> {
+    require_admin().await?;
+    Ok(sqlx::query_as(
+        "SELECT id, team_id, reason, message FROM game_card_notices
+        WHERE game_id = ? AND acknowledged_at IS NULL ORDER BY id",
+    )
+    .bind(game_id)
+    .fetch_all(&db()?)
+    .await?)
+}
+
+#[server]
+pub async fn admin_acknowledge_card_notice(game_id: i64, id: i64) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    sqlx::query(
+        "UPDATE game_card_notices SET acknowledged_at = unixepoch()
+        WHERE game_id = ? AND id = ? AND acknowledged_at IS NULL",
+    )
+    .bind(game_id)
+    .bind(id)
+    .execute(&db()?)
+    .await?;
+    crate::api::events()?.emit_admins(crate::models::ServerEvent::CardNoticesChanged { game_id });
+    Ok(())
 }
 
 /// Backfire curses still in effect on any team.

@@ -22,6 +22,9 @@ pub enum Feed {
     /// Anything every table in a game reads: the shared piles, roles, locks,
     /// card-backed effects and the game phase.
     Decks(i64),
+    CardNotices(i64),
+    /// Evidence waiting for the Gamemaster.
+    ReviewQueue(i64),
     Boxes,
     Comms,
 }
@@ -122,6 +125,14 @@ impl Changes {
                 // Finishing or picking a mandatory challenge can unblock a claim.
                 changed(&[Hand { game_id, team_id }, Claim]);
                 "hand_changed"
+            }
+            ServerEvent::CardNoticesChanged { game_id } => {
+                changed(&[CardNotices(game_id)]);
+                "card_notices_changed"
+            }
+            ServerEvent::ReviewQueueChanged { game_id } => {
+                changed(&[ReviewQueue(game_id)]);
+                "review_queue_changed"
             }
             ServerEvent::DecksChanged { game_id } => {
                 changed(&[Decks(game_id)]);

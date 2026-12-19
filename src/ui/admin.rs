@@ -7,6 +7,7 @@ pub mod game_packs;
 pub mod game_settings;
 pub mod hands;
 pub mod packs;
+pub mod review;
 pub mod teams;
 
 use leptos::prelude::*;

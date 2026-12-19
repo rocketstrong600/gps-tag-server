@@ -17,11 +17,11 @@ use crate::{
     ui::{
         admin::{
             game_packs::AdminGamePacksPanel, game_settings::AdminGameSettingsPanel,
-            hands::AdminHandsPanel, teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
+            hands::AdminHandsPanel, review::AdminReviewPanel, teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
         events::{use_live_events, Feed},
         game_log::GameLogUI,
-        live_game::{LiveGame, Viewer},
+        live_game::{LiveGames, Viewer},
         scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
         GameStatusBadge,
@@ -489,6 +489,7 @@ pub fn AdminGamePage() -> impl IntoView {
 
 #[component]
 fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> impl IntoView {
+    let games = LiveGames::for_page();
     // Rolling codes and box ownership change during play. Only replace the
     // panels when their game, setup mode or team settings actually change.
     let panels = Memo::new(move |_| {
@@ -516,9 +517,10 @@ fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> im
         {move || panels.get().map(|(id, setup, rule, limit)| view! {
             <div class="space-y-6">
                 {(!setup).then(|| {
-                    let game = LiveGame::new(id, Viewer::Admin);
+                    let game = games.get(id, Viewer::Admin);
                     view! {
                         <ScoreboardUI game=game my_team_id=None />
+                        <AdminReviewPanel game=game />
                         <AdminHandsPanel game=game />
                         <GameLogUI game=game />
                     }

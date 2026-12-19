@@ -164,6 +164,8 @@ pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
         .bind(id)
         .execute(&pool)
         .await?;
+    let uploads = crate::api::app_state()?.server_config.uploads_dir.clone();
+    crate::server::media::remove_game_uploads(&uploads, id).await;
     events()?.emit_all(ServerEvent::GameChanged { game_id: id });
     Ok(())
 }
@@ -570,6 +572,8 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     tx.commit().await?;
 
     effects_mgr()?.notify();
+    // Evidence waits while a game is paused.
+    crate::api::app_state()?.decisions.notify();
     emit_game_changed(updated.id, updated.is_active)?;
     Ok(updated)
 }

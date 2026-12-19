@@ -3,8 +3,8 @@ use leptos::config::LeptosOptions;
 use sqlx::SqlitePool;
 
 use crate::server::{
-    comms::CommsQueue, config::ServerConfig, effects::EffectsManager, events::EventBus,
-    mqtt::BoxManager,
+    ai::Decisions, comms::CommsQueue, config::ServerConfig, effects::EffectsManager,
+    events::EventBus, mqtt::BoxManager,
 };
 
 /// Derive FromRef to allow multiple items in state, using Axum's
@@ -18,4 +18,5 @@ pub struct AppState {
     pub boxes: BoxManager,
     pub comms: CommsQueue,
     pub effects: EffectsManager,
+    pub decisions: Decisions,
 }

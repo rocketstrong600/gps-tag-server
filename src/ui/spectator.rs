@@ -14,7 +14,7 @@ use crate::{
     ui::{
         events::{use_live_events, Feed},
         game_log::GameLogUI,
-        live_game::{same_game_page, LiveGame, Viewer},
+        live_game::{same_game_page, LiveGame, LiveGames, Viewer},
         scoreboard::ScoreboardUI,
         teams::TeamMembers,
         GameStatusBadge,
@@ -83,6 +83,8 @@ pub fn SpectatorPage() -> impl IntoView {
         }
     });
 
+    let games = LiveGames::for_page();
+
     // Only tracks auth & game lifecycle transitions — box telemetry and roster updates
     // live in their own child resources so 5 s telemetry ticks never remount the page.
     let state = Resource::new(
@@ -150,7 +152,7 @@ pub fn SpectatorPage() -> impl IntoView {
                                 let status = game.status;
                                 let is_active = game.is_active;
                                 let live_game = (status != GameStatus::Setup)
-                                    .then(|| LiveGame::new(game_id, Viewer::Spectator(code.clone())));
+                                    .then(|| games.get(game_id, Viewer::Spectator(code.clone())));
                                 let box_code = code.clone();
                                 let roster_code = code;
 

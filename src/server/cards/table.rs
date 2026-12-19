@@ -4,7 +4,7 @@
 use super::*;
 use card_studio::{
     card_table::{
-        AcquiredVia, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InstanceId,
+        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InstanceId,
         OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
     },
     rules::DeckEntry,
@@ -78,6 +78,17 @@ async fn pile_back(
         .unwrap_or_default())
 }
 
+/// The latest attempt at one step of a held card.
+#[derive(sqlx::FromRow)]
+struct AttemptRow {
+    id: i64,
+    instance_id: i64,
+    checkpoint_id: String,
+    status: String,
+    reason: Option<String>,
+    decided_by: Option<String>,
+}
+
 /// One team's table. Read it in one transaction so the piles, hand and lock
 /// agree with the revision.
 pub async fn table(
@@ -85,7 +96,7 @@ pub async fn table(
     game: &GameSession,
     team: i64,
 ) -> Result<TableState> {
-    let (revision, settings) = settings(conn, game).await?;
+    let (revision, shop_revision, settings) = settings(conn, game).await?;
     let role = role(game, team);
     let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
         "SELECT i.id, i.acquired_via, i.vars_json, d.pack_id, d.definition_json, c.location
@@ -101,6 +112,19 @@ pub async fn table(
         "SELECT a.instance_id, a.checkpoint_id FROM checkpoint_approvals a
          JOIN game_card_instances i ON i.id = a.instance_id
          WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game.id)
+    .bind(team)
+    .fetch_all(&mut *conn)
+    .await?;
+    // The latest attempt at each step of a card in the hand, ignoring
+    // attempts cancelled by a Mark complete.
+    let attempts: Vec<AttemptRow> = sqlx::query_as(
+        "SELECT s.id, s.instance_id, s.checkpoint_id, s.status, s.reason, s.decided_by
+         FROM submissions s JOIN game_card_instances i ON i.id = s.instance_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+         AND s.id = (SELECT MAX(l.id) FROM submissions l WHERE l.instance_id = s.instance_id
+                     AND l.checkpoint_id = s.checkpoint_id AND l.status <> 'cancelled')",
     )
     .bind(game.id)
     .bind(team)
@@ -141,9 +165,32 @@ pub async fn table(
                 },
             },
         );
-        let status = CardStatus::for_card(&card, seal, |checkpoint| {
+        let mut status = CardStatus::for_card(&card, seal, |checkpoint| {
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
+        for attempt in attempts.iter().filter(|a| a.instance_id == id) {
+            let stage = match attempt.status.as_str() {
+                "pending" => AttemptStage::Checking,
+                "needs_review" => AttemptStage::WithGamemaster,
+                "appealed" => AttemptStage::Appealed,
+                "rejected" => AttemptStage::Rejected {
+                    reason: attempt.reason.clone(),
+                    // Only an automatic rejection can go to the Gamemaster.
+                    appeal: matches!(attempt.decided_by.as_deref(), Some("ai" | "gps"))
+                        && card
+                            .verify_step(&attempt.checkpoint_id)
+                            .is_some_and(|v| v.allow_appeal),
+                },
+                _ => continue,
+            };
+            status.attempts.insert(
+                attempt.checkpoint_id.clone(),
+                Attempt {
+                    submission_id: attempt.id,
+                    stage,
+                },
+            );
+        }
         cards.push(TableCard {
             instance_id: id,
             face: CardFace::new(pack_id, card, serde_json::from_str(&vars)?),
@@ -166,6 +213,7 @@ pub async fn table(
 
     Ok(TableState {
         revision,
+        shop_revision,
         cards,
         challenges: DeckPile {
             left: left("challenge"),
@@ -199,7 +247,7 @@ pub async fn curse_preview(
     team: i64,
     spend: i64,
 ) -> Result<OddsQuote> {
-    let (revision, settings) = settings(conn, game).await?;
+    let (_, shop_revision, settings) = settings(conn, game).await?;
     // A draw reshuffles the discard pile only once the deck is empty.
     let rows: Vec<(String, u32)> = sqlx::query_as(concat!(
         "SELECT d.definition_json, count(*) FROM game_card_copies c
@@ -224,8 +272,9 @@ pub async fn curse_preview(
         })
         .collect::<Vec<_>>();
     Ok(OddsQuote {
+        team_id: team,
         spend,
-        revision,
+        revision: shop_revision,
         odds: settings.shop.preview(spend, role(game, team), &deck),
     })
 }
@@ -242,13 +291,14 @@ fn role(game: &GameSession, team: i64) -> TeamRole {
 async fn settings(
     conn: &mut SqliteConnection,
     game: &GameSession,
-) -> Result<(u64, crate::models::GameSettings)> {
-    let revision: i64 = sqlx::query_scalar("SELECT card_revision FROM game_sessions WHERE id = ?")
-        .bind(game.id)
-        .fetch_one(&mut *conn)
-        .await?;
+) -> Result<(u64, u64, crate::models::GameSettings)> {
+    let (revision, shop_revision): (i64, i64) =
+        sqlx::query_as("SELECT card_revision, shop_revision FROM game_sessions WHERE id = ?")
+            .bind(game.id)
+            .fetch_one(&mut *conn)
+            .await?;
     let (settings, ..) = games::settings::load(conn, game).await?;
-    Ok((revision as u64, settings))
+    Ok((revision as u64, shop_revision as u64, settings))
 }
 
 /// Power-ups the team's current role can buy, by snapshot row ID.

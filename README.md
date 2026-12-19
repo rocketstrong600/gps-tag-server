@@ -20,10 +20,10 @@ cargo leptos watch
 
 ## Compiling for Release
 ```bash
-cargo leptos build --release
+cargo leptos build --release --precompress
 ```
 
-Will generate your server binary in target/release and your site package in target/site
+Will generate your server binary in target/release and your site package in target/site. `--precompress` writes `.br` and `.gz` copies of the site files, which the server sends to browsers that accept them; it cuts the WASM from about 6 MB to 1.5 MB. The release build runs `wasm-opt`, which the Nix dev shell provides through `binaryen`.
 
 ## Testing Your Project
 ```bash
@@ -37,10 +37,10 @@ cargo leptos end-to-end --release
 ```
 
 Cargo-leptos uses Playwright as the end-to-end test tool.
-Tests are located in end2end/tests directory.
+Tests are located in end2end/tests directory. Run `npm install` in `end2end` once. The Nix dev shell sets `PLAYWRIGHT_BROWSERS_PATH` to the Chromium, Firefox and WebKit builds from nixpkgs, so `playwright install` isn't needed. Keep `@playwright/test` in `end2end/package.json` at the same version as nixpkgs' `playwright-driver`, because each Playwright release expects specific browser builds.
 
 ## Executing a Server on a Remote Machine Without the Toolchain
-After running a `cargo leptos build --release` the minimum files needed are:
+After running a `cargo leptos build --release --precompress` the minimum files needed are:
 
 1. The server binary located in `target/server/release`
 2. The `site` directory and all files within located in `target/site`

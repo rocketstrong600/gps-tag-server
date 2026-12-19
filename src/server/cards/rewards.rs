@@ -3,12 +3,14 @@ use card_studio::card_table::{CardStatus, CheckpointState};
 use std::collections::BTreeSet;
 
 impl Turn<'_, '_> {
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn approve(
         &mut self,
         id: i64,
         checkpoint: Option<&str>,
         checkpoint_option: Option<&str>,
         completion_option: Option<&str>,
+        approver: Approver,
         shop: ShopSettings,
         role: TeamRole,
     ) -> Result<()> {
@@ -41,8 +43,18 @@ impl Turn<'_, '_> {
                 .iter()
                 .find(|c| c.id == key)
                 .map_or(key, |c| &c.label);
-            sqlx::query("INSERT INTO checkpoint_approvals(instance_id,checkpoint_id,approved_by,approved_at)
-                VALUES (?,?,'gm',?)").bind(id).bind(key).bind(self.now).execute(&mut **self.tx).await?;
+            sqlx::query("INSERT INTO checkpoint_approvals(instance_id,checkpoint_id,approved_by,approved_at,submission_id)
+                VALUES (?,?,?,?,?)").bind(id).bind(key).bind(approver.by).bind(self.now).bind(approver.submission)
+                .execute(&mut **self.tx).await?;
+            // A Mark complete settles any attempt still waiting at this step.
+            // A settled submission is already approved, so this never touches it.
+            let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM submissions
+                WHERE instance_id = ? AND checkpoint_id = ? AND status IN ('needs_review', 'appealed'))")
+                .bind(id).bind(key).fetch_one(&mut **self.tx).await?;
+            self.changes.queue |= queued;
+            sqlx::query("UPDATE submissions SET status = 'cancelled', next_attempt_at = NULL
+                WHERE instance_id = ? AND checkpoint_id = ? AND status IN ('pending', 'needs_review', 'appealed')")
+                .bind(id).bind(key).execute(&mut **self.tx).await?;
             approved.insert(key.to_owned());
             self.changes.changed = true;
             self.pay(id, &format!("{} · {label}", card.title), payout, shop, role)
@@ -105,6 +117,12 @@ impl Turn<'_, '_> {
             .await?;
             self.changes.scores = true;
         }
+        let before = self.changes.shortfalls.len();
+        let mut messages: Vec<_> = payout
+            .deferred
+            .iter()
+            .map(|action| format!("Run by hand · {}", action.describe()))
+            .collect();
         self.changes.deferred.extend(payout.deferred);
         for grant in payout.grants {
             match grant {
@@ -139,6 +157,26 @@ impl Turn<'_, '_> {
                     }
                 }
             }
+        }
+        for (grant, missing) in &self.changes.shortfalls[before..] {
+            let kind = match grant {
+                CardGrant::Draw {
+                    deck: CardKind::Challenge,
+                    ..
+                } => "challenge",
+                CardGrant::Draw {
+                    deck: CardKind::Powerup,
+                    ..
+                } => "power-up",
+                _ => "curse",
+            };
+            messages.push(format!(
+                "Could not draw {missing} {kind} reward card(s). No eligible stock remains."
+            ));
+        }
+        for message in messages {
+            sqlx::query("INSERT INTO game_card_notices(game_id, team_id, reason, message) VALUES (?, ?, ?, ?)")
+                .bind(self.game).bind(self.team).bind(reason).bind(message).execute(&mut **self.tx).await?;
         }
         Ok(())
     }

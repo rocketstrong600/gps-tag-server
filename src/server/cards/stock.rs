@@ -35,7 +35,9 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
             .fetch_one(&mut **tx)
             .await?;
     let mut teams: Vec<i64> =
-        sqlx::query_scalar("SELECT id FROM teams WHERE game_id = ? ORDER BY id")
+        sqlx::query_scalar("SELECT id FROM teams t WHERE game_id = ? AND EXISTS (
+                SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id AND p.number_confirmed = 1
+            ) ORDER BY id")
             .bind(game)
             .fetch_all(&mut **tx)
             .await?;
@@ -186,12 +188,19 @@ impl Turn<'_, '_> {
             .bind(via).bind(self.now).execute(&mut **self.tx).await?.last_insert_rowid();
         if backfire {
             let duration = duration(card);
+            let mut terms = card_studio::card_table::effect_details(card);
+            if let Some(secs) = card.deadline_secs() {
+                terms.push(format!(
+                    "GM to time {secs} s from delivery of the proof request."
+                ));
+            }
+            let consequence = (!terms.is_empty()).then(|| terms.join(". "));
             sqlx::query(
                 "INSERT INTO timed_effects(game_id,card_instance_id,kind,effect_type,label,instructions,
-                 channel_key,target_team_id,duration_secs,remaining_secs,started_at,created_at)
-                 VALUES (?,?,'curse','backfire',?,?,?,?,?,?,?,?)"
+                 consequence,channel_key,target_team_id,duration_secs,remaining_secs,started_at,created_at)
+                 VALUES (?,?,'curse','backfire',?,?,?,?,?,?,?,?,?)"
             ).bind(self.game).bind(id).bind(&card.title).bind(interpolate_vars(&card.body,&vars))
-                .bind(&card.channel).bind(self.team).bind(duration).bind(duration)
+                .bind(consequence).bind(&card.channel).bind(self.team).bind(duration).bind(duration)
                 .bind((duration > 0).then_some(self.now)).bind(self.now).execute(&mut **self.tx).await?;
             self.changes.effects = true;
             self.changes.backfires.push(id);
@@ -230,7 +239,7 @@ fn duration(card: &CardDef) -> i64 {
             | Stranded { duration_secs } => Some(i64::from(duration_secs)),
             _ => None,
         })
-        .chain(card.deadline_secs().map(i64::from))
+        // Proof deadlines start on delivery, which M4 cannot yet observe.
         .max()
         .unwrap_or(0)
 }

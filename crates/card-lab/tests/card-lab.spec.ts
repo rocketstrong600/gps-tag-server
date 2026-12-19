@@ -35,7 +35,7 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
   await controls(page, "Toggle claim lock");
   await expect(dialog.getByText("Finish to unlock claims")).toHaveCount(0);
   await expect(dialog.locator(".card-lock svg")).toHaveCount(0);
-  await expect(dialog.locator(".done")).toHaveCount(2);
+  await expect(dialog.locator(".checkpoint-list .complete")).toHaveCount(2);
   await controls(page, "Teammate update");
   await expect(dialog.locator(".complete")).toHaveCount(1);
   await expect(dialog.locator(".complete")).toContainText("Library");
@@ -48,7 +48,7 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
 });
 
 for (const [width, height] of [[375, 812], [320, 568]]) {
-  test(`checkpoints fit between the title and the reward at ${width}px`, async ({ page }) => {
+  test(`checkpoints fit the reading surface at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await page.locator(".card-slot").nth(1).locator("button").tap();
     const dialog = page.getByRole("dialog");
@@ -57,21 +57,18 @@ for (const [width, height] of [[375, 812], [320, 568]]) {
     await expect(extra).toHaveCSS("opacity", "1");
     const fit = await extra.evaluate(el => {
       const face = el.closest(".inspection-face")!;
-      const title = face.querySelector('[data-region="title"]')!.getBoundingClientRect();
-      const badge = face.querySelector('[data-region="badge"]')!.getBoundingClientRect();
-      const rows = [...el.children].map(c => c.getBoundingClientRect());
+      const bounds = face.getBoundingClientRect();
+      const sheet = el.getBoundingClientRect();
       return {
-        overflow: el.scrollHeight - el.clientHeight,
-        top: Math.min(...rows.map(r => r.top)) - title.bottom,
-        bottom: badge.top - Math.max(...rows.map(r => r.bottom)),
+        top: sheet.top - bounds.top,
+        bottom: bounds.bottom - sheet.bottom,
         open: [...el.querySelectorAll("button:not(:disabled)")].map(b => b.getBoundingClientRect().height),
       };
     });
-    expect(fit.overflow).toBeLessThanOrEqual(0);
     expect(fit.top).toBeGreaterThanOrEqual(0);
     expect(fit.bottom).toBeGreaterThanOrEqual(0);
     expect(fit.open.length).toBeGreaterThan(0);
-    for (const h of fit.open) expect(h).toBeGreaterThanOrEqual(24);
+    for (const h of fit.open) expect(h).toBeGreaterThanOrEqual(44);
   });
 }
 
@@ -124,7 +121,7 @@ test("decline leaves stock intact, backfire only applies one active curse", asyn
       await page.keyboard.press("Escape");
     }
   }
-  await expect(page.locator(".wallet")).toHaveText("$160");
+  await expect(page.locator(".wallet")).toHaveText("$168");
   await expect(page.locator("#curse-stack i")).toHaveCount(2);
   await expect(page.locator(".card-slot")).toHaveCount(4);
   await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
@@ -168,7 +165,7 @@ test("a narrow hand survives a burst, rotation and reset mid-deal", async ({ pag
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.getByRole("button", { name: "Shop for power-ups" }).tap();
   await page.getByRole("button", { name: /Buy Dowsing/ }).tap();
-  await page.getByRole("button", { name: "Buy", exact: true }).tap();
+  await page.getByRole("button", { name: /^Buy · \$/ }).tap();
   await expect(page.locator(".wallet")).toHaveText("$155");
   await expect(page.locator(".card-slot").last()).toContainText("Dowsing");
 });
@@ -229,19 +226,19 @@ test("power-ups share a shop fan, require confirmation and keep independent time
   await expect(dialog.locator(".card-slot")).toHaveCount(3);
   await dialog.getByLabel("Next card").tap();
   await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
-  await expect(dialog.getByRole("button", { name: "Buy", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /^Buy · \$/ })).toBeVisible();
   await page.touchscreen.tap(4, 15);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Buy", exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole("button", { name: /^Buy · \$/ })).toHaveCount(0);
   await expect(page.locator(".wallet")).toHaveText("$220");
   await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
-  await dialog.getByRole("button", { name: "Buy", exact: true }).tap();
+  await dialog.getByRole("button", { name: /^Buy · \$/ }).tap();
   await expect(page.locator(".wallet")).toHaveText("$175");
   await expect(page.locator(".card-slot").last()).toContainText("Echo");
   for (let i = 0; i < 2; i++) {
     await shop.tap();
     await dialog.getByRole("button", { name: /Buy Dowsing/ }).tap();
-    await dialog.getByRole("button", { name: "Buy", exact: true }).tap();
+    await dialog.getByRole("button", { name: /^Buy · \$/ }).tap();
   }
   await expect(page.locator(".wallet")).toHaveText("$45");
   await page.locator(".card-slot").last().locator("button").tap();
@@ -379,7 +376,7 @@ test("the wager clears the art and the draw shuffles only backs", async ({ page 
   }
   await page.locator(".purchase button").tap();
   await expect(page.locator("img.lottery-back").first()).toBeAttached();
-  await expect(page.locator(".wallet")).toHaveText("$20");
+  await expect(page.locator(".wallet")).toHaveText("$0");
   await page.keyboard.press("Space");
   await expect(page.locator(".lottery-back, .card-flight")).toHaveCount(0);
 });
@@ -397,7 +394,7 @@ test("animated shop follows each snap and shows a bottom Buy pill until cancelle
   await expect(dots.nth(1)).toHaveClass(/current/);
   await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
   const echo = dialog.locator(".card-leaf").filter({ hasText: "Echo" });
-  const buy = echo.getByRole("button", { name: "Buy", exact: true });
+  const buy = echo.getByRole("button", { name: /^Buy · \$/ });
   await expect(buy).toBeVisible();
   await expect(echo.locator('[data-region="body"]')).toHaveCSS("opacity", "1");
   await expect(echo.locator('[data-region="badge"]')).toHaveText("$45");

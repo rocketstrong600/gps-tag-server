@@ -116,6 +116,16 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
 }
 
 impl Game {
+    async fn buy(&self, team: i64, spend: i64) -> Action {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        Action::BuyCurse(
+            curse_preview(&mut conn, &session, team, spend)
+                .await
+                .unwrap(),
+        )
+    }
+
     async fn act(&self, token: &str, team: i64, action: Action) -> Result<Changes> {
         execute_with_rng(
             &self.pool,
@@ -433,6 +443,74 @@ async fn completing_a_challenge_pays_once_and_grants_what_the_deck_has() {
     // A late or repeated approval of a finished card changes nothing.
     game.approve(RED, id, Some("bridge")).await.unwrap();
     assert_eq!(game.cash(RED).await, 310);
+    let messages: Vec<String> = sqlx::query_scalar(
+        "SELECT message FROM game_card_notices
+        WHERE game_id = 1 AND team_id = 1 AND reason = 'triangle' AND acknowledged_at IS NULL",
+    )
+    .fetch_all(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        messages.len(),
+        2,
+        "repeated approvals cannot duplicate GM notices"
+    );
+    assert!(messages.iter().any(|m| m.contains("Nice work")));
+    assert!(messages.iter().any(|m| m.contains("1 challenge")));
+}
+
+#[tokio::test]
+async fn mark_complete_settles_attempts_still_waiting() {
+    let steps = json!({
+        "checkpoints": [
+            { "id": "clock", "label": "Clock", "verify": { "capture": "text" } },
+            { "id": "bridge", "label": "Bridge", "verify": { "capture": "text" } },
+        ],
+    });
+    let game = start(
+        &[challenge("steps", steps)],
+        "UPDATE game_sessions SET starting_challenges = 0",
+    )
+    .await;
+    let id = game.grant(RED, "steps").await;
+    for (step, status) in [("clock", "needs_review"), ("bridge", "pending")] {
+        sqlx::query(
+            "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, player_id,
+             capture, text_answer, status, next_attempt_at) VALUES (1, 1, ?, ?, 1, 'text', 'x', ?, 0)",
+        )
+        .bind(id)
+        .bind(step)
+        .bind(status)
+        .execute(&game.pool)
+        .await
+        .unwrap();
+    }
+    // The Gamemaster's queue loses the clock attempt.
+    assert!(game.approve(RED, id, Some("clock")).await.unwrap().queue);
+    let statuses: Vec<(String, String)> =
+        sqlx::query_as("SELECT checkpoint_id, status FROM submissions ORDER BY id")
+            .fetch_all(&game.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        statuses,
+        [
+            ("clock".into(), "cancelled".into()),
+            ("bridge".into(), "pending".into())
+        ]
+    );
+    let by: (String, Option<i64>) = sqlx::query_as(
+        "SELECT approved_by, submission_id FROM checkpoint_approvals WHERE checkpoint_id = 'clock'",
+    )
+    .fetch_one(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(by, ("gm".into(), None));
+    // Removing the card cancels the bridge attempt, and the queue loses it too.
+    game.sql("UPDATE submissions SET status = 'needs_review' WHERE checkpoint_id = 'bridge'")
+        .await;
+    let removed = game.act("gm", RED, Action::Remove { instance_id: id }).await.unwrap();
+    assert!(removed.queue);
 }
 
 #[tokio::test]
@@ -446,21 +524,13 @@ async fn curse_purchases_check_the_price_and_can_backfire() {
         "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1",
     )
     .await;
-    game.refused("red", RED, Action::BuyCurse { spend: 40 }, "minimum")
+    game.refused("red", RED, game.buy(RED, 40).await, "minimum")
         .await;
-    game.refused(
-        "red",
-        RED,
-        Action::BuyCurse { spend: 250 },
-        "Not enough cash",
-    )
-    .await;
+    game.refused("red", RED, game.buy(RED, 250).await, "Not enough cash")
+        .await;
 
     // Every purchase backfires, and only `slow` can hit a Hunter.
-    let changes = game
-        .act("red", RED, Action::BuyCurse { spend: 60 })
-        .await
-        .unwrap();
+    let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
     assert_eq!(game.cash(RED).await, 140);
     let (id, key, via, location) = game.hand(RED).await.remove(0);
     assert_eq!(
@@ -486,7 +556,7 @@ async fn curse_purchases_check_the_price_and_can_backfire() {
     // The Hunted can't be hit by `slow` and `safe` never backfires, so Blue's
     // purchases are ordinary draws.
     for _ in 0..2 {
-        game.act("blue", BLUE, Action::BuyCurse { spend: 50 })
+        game.act("blue", BLUE, game.buy(BLUE, 50).await)
             .await
             .unwrap();
     }
@@ -768,9 +838,7 @@ async fn a_table_shows_only_the_team_its_own_cards_without_gm_notes() {
     .await;
     let hunt = game.grant(RED, "hunt").await;
     game.approve(RED, hunt, Some("one")).await.unwrap();
-    game.act("red", RED, Action::BuyCurse { spend: 60 })
-        .await
-        .unwrap();
+    game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
 
     let red = game.table(RED).await;
     let blue = game.table(BLUE).await;
@@ -842,11 +910,9 @@ async fn the_shop_preview_reads_the_live_curse_pile() {
     assert_eq!(game.preview(BLUE).await.unwrap().risk, RiskBand::None);
 
     // Once `slow` is out of the deck, Red has nothing left to backfire with.
-    game.act("red", RED, Action::BuyCurse { spend: 60 })
-        .await
-        .unwrap();
+    game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
     assert_eq!(game.preview(RED).await.unwrap().risk, RiskBand::None);
-    game.act("blue", BLUE, Action::BuyCurse { spend: 60 })
+    game.act("blue", BLUE, game.buy(BLUE, 60).await)
         .await
         .unwrap();
     assert_eq!(game.preview(GREEN).await, None, "no curse left to draw");
@@ -878,10 +944,153 @@ async fn the_grant_picker_counts_only_what_a_grant_can_take() {
     // `a` is in the discard pile while `b` is still in the deck, so a grant
     // can't reach it yet.
     assert_eq!(available().await, [("a".into(), 0), ("b".into(), 1)]);
-    game.refused("gm", BLUE, Action::Grant { game_card_id: game.id_of("a").await }, "No copy")
-        .await;
+    game.refused(
+        "gm",
+        BLUE,
+        Action::Grant {
+            game_card_id: game.id_of("a").await,
+        },
+        "No copy",
+    )
+    .await;
     // Once the deck is out, the next grant reshuffles the discard pile.
     game.grant(BLUE, "b").await;
     assert_eq!(available().await, [("a".into(), 1), ("b".into(), 0)]);
     game.grant(BLUE, "a").await;
+}
+
+#[tokio::test]
+async fn only_occupied_teams_receive_deals_and_handoff_draws() {
+    let game = start(
+        &[challenge("a", json!({"copies": 7}))],
+        "INSERT INTO teams(id, game_id, team_name) VALUES (4, 1, 'Empty');
+         UPDATE players SET number_confirmed = 0 WHERE team_id = 3;
+         UPDATE game_sessions SET starting_challenges = 3",
+    )
+    .await;
+    assert_eq!(game.hand(RED).await.len(), 3);
+    assert_eq!(game.hand(BLUE).await.len(), 3);
+    game.handoff(RED).await;
+    for team in [GREEN, 4] {
+        assert!(game.hand(team).await.is_empty());
+        assert_eq!(game.lock(team).await, None);
+    }
+    game.sql("UPDATE players SET number_confirmed = 1 WHERE team_id = 3")
+        .await;
+    game.act("green", GREEN, Action::Draw).await.unwrap();
+    assert_eq!(game.hand(GREEN).await.len(), 1);
+}
+
+#[tokio::test]
+async fn quotes_survive_private_writes_but_never_a_stock_or_role_change() {
+    let game = start(
+        &[
+            curse(
+                "mixed",
+                30,
+                json!({"copies":3,"targeting":{"target":"any_team"}}),
+            ),
+            card(
+                "radar",
+                "powerup",
+                json!({"used_by":"hunter","economy":{"cost_cash":5}}),
+            ),
+        ],
+        "",
+    )
+    .await;
+    let red = game.buy(RED, 53).await;
+    let blue = game.buy(BLUE, 53).await;
+    assert_eq!(game.preview(RED).await, game.preview(BLUE).await);
+    game.act(
+        "green",
+        GREEN,
+        Action::BuyPower {
+            game_card_id: game.id_of("radar").await,
+        },
+    )
+    .await
+    .unwrap();
+    game.act("red", RED, red).await.unwrap();
+    assert_eq!(game.cash(RED).await, 147);
+    game.refused("blue", BLUE, blue, "shop changed").await;
+    let blue = game.buy(BLUE, 53).await;
+    game.sql("UPDATE game_sessions SET hunted_team_id = 1")
+        .await;
+    game.refused("blue", BLUE, blue, "shop changed").await;
+    game.refused("blue", BLUE, game.buy(RED, 53).await, "shop changed")
+        .await;
+    assert_eq!(game.cash(BLUE).await, 200);
+    assert!(game.hand(BLUE).await.is_empty());
+}
+
+#[tokio::test]
+async fn handoff_settles_box_movement_and_its_cooldown_but_not_proof_requests() {
+    let game = start(&[
+        curse("speed", 30, json!({"channel":"box_movement","targeting":{"target":"hunted"},
+            "effects":[{"type":"box_speed_limit","max_speed_mps":2,"duration_secs":120,"window_secs":5}]})),
+        curse("proof", 30, json!({"channel":"task_prompt","verify":{"capture":"photo"},
+            "targeting":{"target":"hunter","deadline_secs":90}})),
+    ],"UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;
+       INSERT INTO game_curse_channels(game_id,channel_key,name,description,color,applies_to,max_active,cooldown_secs,clears_on_handoff)
+       VALUES (1,'box_movement','Movement','','red','hunted',1,60,1);
+       INSERT INTO timed_effects(game_id,kind,effect_type,label,channel_key,duration_secs,remaining_secs)
+       VALUES(1,'channel_cooldown','cooldown','Cooldown','box_movement',60,60)").await;
+    game.act("blue", BLUE, game.buy(BLUE, 50).await)
+        .await
+        .unwrap();
+    game.act("red", RED, game.buy(RED, 50).await).await.unwrap();
+    let speed: String =
+        sqlx::query_scalar("SELECT consequence FROM timed_effects WHERE label='speed'")
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+    assert!(speed.contains("2 m/s over 5 s"));
+    game.handoff(RED).await;
+    let active: Vec<(String, i64)> =
+        sqlx::query_as("SELECT label,duration_secs FROM timed_effects WHERE status='active'")
+            .fetch_all(&game.pool)
+            .await
+            .unwrap();
+    assert_eq!(active, [("proof".to_owned(), 0)]);
+    assert!(game.hand(BLUE).await.is_empty());
+    assert_eq!(game.stock("curse").await, ["active:1", "discard:1"]);
+}
+
+#[tokio::test]
+async fn neither_draws_nor_offers_serialize_verification_or_script_data() {
+    let secret = json!({"verify":{"capture":"gps","gps_rule":{"lat":-33.8688,"lon":151.2093,"radius_m":60},
+        "context":"secret","checks":[{"id":"a","question":"secret?"}]},
+        "on_complete":[{"type":"send_sms","body":"secret"},{"type":"custom","handler":"secret"}],
+        "effects":[{"type":"custom","handler":"secret","params":{"secret":1}}],
+        "economy":{"cost_cash":5}});
+    let game = start(
+        &[
+            challenge("riddle", secret.clone()),
+            card("offer", "powerup", {
+                let mut offer = secret;
+                offer["used_by"] = "any".into();
+                offer
+            }),
+        ],
+        "UPDATE game_sessions SET starting_challenges = 0",
+    )
+    .await;
+    game.grant(RED, "riddle").await;
+    let table = game.table(RED).await;
+    assert_eq!(table.power_offers.len(), 1);
+    let wire = serde_json::to_string(&table).unwrap();
+    for private in [
+        "secret",
+        "33.8688",
+        "151.2093",
+        "gps_rule",
+        "checks",
+        "handler",
+        "on_complete",
+        "vars",
+    ] {
+        assert!(!wire.contains(private), "{private} leaked");
+    }
+    assert!(wire.contains("Location"));
 }

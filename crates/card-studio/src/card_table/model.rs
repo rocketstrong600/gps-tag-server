@@ -17,10 +17,11 @@ use crate::{
 };
 
 /// The Curse Shop's odds for one spend, quoted against the live deck at one
-/// table revision. The shop shows a quote, and lets the team buy, only while
+/// shop revision. The shop shows a quote, and lets the team buy, only while
 /// both still match, so a slider move or a deck change never shows old odds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OddsQuote {
+    pub team_id: i64,
     pub spend: i64,
     pub revision: u64,
     /// `None` when no curse is left to draw.
@@ -106,46 +107,7 @@ pub struct PileBacks {
     pub curse: String,
 }
 
-/// A card as its holder sees it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardFace {
-    pub pack_id: String,
-    #[serde(deserialize_with = "deserialize_player_card")]
-    pub(super) card: CardDef,
-    /// The values rolled for `[cards.vars]` when the card was drawn.
-    #[serde(default)]
-    pub vars: BTreeMap<String, String>,
-}
-
-impl CardFace {
-    /// The caller supplies the visible task text and rolled values. Never send
-    /// the raw pack to a player, even when the card is displayed face down.
-    pub fn new(pack_id: String, card: CardDef, vars: BTreeMap<String, String>) -> Self {
-        Self {
-            pack_id,
-            card: player_card(card),
-            vars,
-        }
-    }
-
-    pub fn card(&self) -> &CardDef {
-        &self.card
-    }
-}
-
-fn player_card(mut card: CardDef) -> CardDef {
-    if let Some(verify) = &mut card.verify {
-        verify.gm_notes = None;
-    }
-    for checkpoint in &mut card.checkpoints {
-        checkpoint.verify.gm_notes = None;
-    }
-    card
-}
-
-fn deserialize_player_card<'de, D: serde::Deserializer<'de>>(d: D) -> Result<CardDef, D::Error> {
-    CardDef::deserialize(d).map(player_card)
-}
+pub use super::face::*;
 
 /// One team's cards, piles and shops.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -154,6 +116,8 @@ pub struct TableState {
     /// older than the state it shows.
     #[serde(default)]
     pub revision: u64,
+    #[serde(default)]
+    pub shop_revision: u64,
     pub cards: Vec<TableCard>,
     pub challenges: DeckPile,
     pub curses: DeckPile,
@@ -279,6 +243,10 @@ pub struct CardStatus {
     /// Checkpoints by ID. A missing entry is open.
     #[serde(default)]
     pub checkpoints: BTreeMap<String, CheckpointState>,
+    /// The latest attempt at each step that isn't approved, by checkpoint ID
+    /// (`"default"` for a card's single proof).
+    #[serde(default)]
+    pub attempts: BTreeMap<String, Attempt>,
 }
 
 impl CardStatus {
@@ -300,11 +268,55 @@ impl CardStatus {
                 (step.id.clone(), state)
             })
             .collect();
-        Self { seal, checkpoints }
+        Self {
+            seal,
+            checkpoints,
+            attempts: BTreeMap::new(),
+        }
     }
 
     pub fn checkpoint(&self, id: &str) -> CheckpointState {
         self.checkpoints.get(id).copied().unwrap_or_default()
+    }
+
+    pub fn attempt(&self, id: &str) -> Option<&Attempt> {
+        self.attempts.get(id)
+    }
+}
+
+/// Evidence sent for a step, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attempt {
+    pub submission_id: i64,
+    pub stage: AttemptStage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum AttemptStage {
+    /// Waiting for the Decision Model, a GPS check or the honor system.
+    Checking,
+    /// In the Gamemaster's queue.
+    WithGamemaster,
+    /// The team appealed a rejection; in the Gamemaster's queue.
+    Appealed,
+    /// Turned down. The team can send new evidence, and appeal when `appeal`.
+    Rejected { reason: Option<String>, appeal: bool },
+}
+
+impl AttemptStage {
+    /// Waiting on someone else; nothing new can be sent for the step.
+    pub fn in_flight(&self) -> bool {
+        !matches!(self, Self::Rejected { .. })
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Checking => "Checking…",
+            Self::WithGamemaster => "With the Gamemaster",
+            Self::Appealed => "Appealed to the Gamemaster",
+            Self::Rejected { .. } => "Not accepted",
+        }
     }
 }
 
@@ -469,24 +481,31 @@ mod tests {
     #[test]
     fn faces_omit_private_notes_on_the_card_and_every_checkpoint() {
         let card = test_card(json!({
+            "body": "Find {{item}}",
+            "vars": { "item": { "pattern": "[A-Z]{6}" } },
             "verify": {"gm_notes": "private"},
             "checkpoints": [
                 {"id": "a", "label": "Photo", "verify": {"capture": "photo", "gm_notes": "one"}},
                 {"id": "b", "label": "Video", "verify": {"capture": "video", "gm_notes": "two"}}
             ]
         }));
-        let face = CardFace::new("p".into(), card.clone(), BTreeMap::new());
+        let face = CardFace::new(
+            "p".into(),
+            card,
+            BTreeMap::from([
+                ("item".into(), "a red bench".into()),
+                ("unused".into(), "hidden roll".into()),
+            ]),
+        );
+        assert_eq!(face.card().body, "Find a red bench");
         let json = serde_json::to_string(&face).unwrap();
         assert!(!json.contains("gm_notes"));
+        assert!(!json.contains("hidden roll") && !json.contains("pattern"));
         assert_eq!(
-            face.card().checkpoints[1]
-                .verify
-                .evidence_summary()
-                .as_deref(),
+            face.card().checkpoints[1].evidence.as_deref(),
             Some("Video")
         );
-        let from_wire: CardFace =
-            serde_json::from_value(json!({"pack_id": "p", "card": card})).unwrap();
+        let from_wire: CardFace = serde_json::from_str(&json).unwrap();
         assert_eq!(from_wire, face);
     }
 
@@ -525,7 +544,10 @@ mod tests {
             ..TableState::default()
         };
         assert!(!late.supersedes(&current));
-        assert!(current.clone().supersedes(&current), "a refetch of the same revision is kept");
+        assert!(
+            current.clone().supersedes(&current),
+            "a refetch of the same revision is kept"
+        );
     }
 
     #[test]
@@ -593,8 +615,7 @@ mod tests {
                 instance_id: 7,
                 face: CardFace {
                     pack_id: "p".into(),
-                    card,
-                    vars: BTreeMap::new(),
+                    card: card.into(),
                 },
                 acquired_via: AcquiredVia::Backfire,
                 status: CardStatus {
@@ -605,6 +626,16 @@ mod tests {
                         countdown: Countdown::Running { ends_at: 9 },
                     }),
                     checkpoints: BTreeMap::from([("a".into(), CheckpointState::Approved)]),
+                    attempts: BTreeMap::from([(
+                        "b".into(),
+                        Attempt {
+                            submission_id: 4,
+                            stage: AttemptStage::Rejected {
+                                reason: Some("Not convinced".into()),
+                                appeal: true,
+                            },
+                        },
+                    )]),
                 },
             }],
             claim_lock: Some(ClaimLock {
@@ -636,8 +667,7 @@ mod tests {
             instance_id: 1,
             face: CardFace {
                 pack_id: "p".into(),
-                card: crate::rules::test_card(serde_json::json!({ "kind": kind })),
-                vars: BTreeMap::new(),
+                card: crate::rules::test_card(serde_json::json!({ "kind": kind })).into(),
             },
             acquired_via: via,
             status: CardStatus::default(),

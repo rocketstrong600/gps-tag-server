@@ -214,7 +214,7 @@ pub struct TimedEffectRow {
     pub status: TimedEffectStatus,
     pub created_at: i64,
     pub ended_at: Option<i64>,
-    pub card_instance_id: Option<i64>,
+    pub card_team_id: Option<i64>,
 }
 
 /// Who is viewing the active effects / game log.
@@ -316,7 +316,7 @@ pub fn project_effect_view(
         ended_at: row.ended_at,
         is_identity_redacted: redact_identity,
         is_caster_redacted: redact_caster,
-        on_card: row.card_instance_id.is_some(),
+        on_card: matches!(viewer, EffectViewer::Player { team_id: Some(id) } if row.card_team_id == Some(id)),
     }
 }
 
@@ -324,6 +324,21 @@ pub fn project_effect_view(
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    #[test]
+    fn a_seal_only_replaces_the_hud_notice_for_the_card_holder() {
+        let mut row = sample_curse_row(TimedEffectStatus::Active);
+        row.card_team_id = Some(30);
+        let view = |id| {
+            project_effect_view(
+                &row,
+                &HashMap::new(),
+                EffectViewer::Player { team_id: Some(id) },
+            )
+        };
+        assert!(view(30).on_card);
+        assert!(!view(40).on_card);
+    }
 
     fn sample_curse_row(status: TimedEffectStatus) -> TimedEffectRow {
         TimedEffectRow {
@@ -343,7 +358,7 @@ mod tests {
             status,
             created_at: 950,
             ended_at: (status != TimedEffectStatus::Active).then_some(1250),
-            card_instance_id: None,
+            card_team_id: None,
         }
     }
 

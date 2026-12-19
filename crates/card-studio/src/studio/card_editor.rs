@@ -121,6 +121,7 @@ fn form_shape(card: &CardDef) -> CardDef {
     }
     fn blank_verify(v: &mut VerifySpec) {
         blank_opt(&mut v.context);
+        blank_opt(&mut v.label_prompt);
         blank_opt(&mut v.gm_notes);
         for chk in &mut v.checks {
             chk.id.clear();
@@ -614,6 +615,7 @@ pub fn PackCardEditor(
                         let imgs = image_assets.get_value();
 
                         let econ = card.economy.clone().unwrap_or_default();
+                        let tags: Vec<String> = card.vars.keys().cloned().collect();
                         let verify_mode = if !card.checkpoints.is_empty() {
                             "checkpoints"
                         } else if card.verify.is_some() {
@@ -1177,6 +1179,7 @@ pub fn PackCardEditor(
                                                 view! {
                                                     <VerifyEditor
                                                         verify=v
+                                                        tags=tags.clone()
                                                         update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                             update_selected(Box::new(move |c| {
                                                                 let ver = c.verify.get_or_insert_with(default_verify);
@@ -1313,6 +1316,7 @@ pub fn PackCardEditor(
                                                                         </div>
                                                                         <VerifyEditor
                                                                             verify=cp.verify
+                                                                            tags=tags.clone()
                                                                             update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                                                 update_selected(Box::new(move |c| {
                                                                                     if let Some(ch) = c.checkpoints.get_mut(ci) {
@@ -1700,9 +1704,28 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
     }
 }
 
+/// How tags fill in what the AI reads, naming the card's own.
+fn tags_hint(tags: &[String]) -> String {
+    let own = match tags {
+        [] => "This card has no variables of its own yet (add them in the card JSON under Advanced).".to_string(),
+        tags => format!(
+            "This card's: {}.",
+            tags.iter()
+                .map(|t| format!("{{{{{t}}}}}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!(
+        "Tags: write {{{{name}}}} in a question, its yes and no descriptions, the context, or the choice question and options, and the AI gets the value the team's draw rolled. {{{{current_time}}}} is when the team sent the evidence, on the game's clock (e.g. 14:35). {own} The label prompt and the card's text can use the card's variables too."
+    )
+}
+
 #[component]
 fn VerifyEditor(
     verify: VerifySpec,
+    /// The card's own variables, for the tags hint.
+    tags: Vec<String>,
     update_selected: Callback<Box<dyn FnOnce(&mut VerifySpec)>>,
 ) -> impl IntoView {
     let checks = verify.checks.clone();
@@ -1721,7 +1744,13 @@ fn VerifyEditor(
                         prop:value=capture_to_str(verify.capture)
                         on:change=move |ev| {
                             let c = capture_from_str(&event_target_value(&ev));
-                            update_selected.run(Box::new(move |v| v.capture = c));
+                            update_selected.run(Box::new(move |v| {
+                                v.capture = c;
+                                // Only a recording takes a label.
+                                if !matches!(c, CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio) {
+                                    v.label_prompt = None;
+                                }
+                            }));
                         }
                     >
                         <option value="photo">"Live Photo"</option>
@@ -1856,6 +1885,29 @@ fn VerifyEditor(
                             />
                         </label>
                     </div>
+                }
+            })}
+
+            // A typed label sent with the recording, e.g. what a drawing shows.
+            {matches!(verify.capture, CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio).then(|| {
+                let prompt = verify.label_prompt.clone().unwrap_or_default();
+                view! {
+                    <label class="field-label">
+                        "Ask the team to label it (optional)"
+                        <input form="studio-save"
+                            type="text"
+                            class="input"
+                            placeholder="e.g. What did you draw?"
+                            prop:value=prompt
+                            on:input=move |ev| {
+                                let opt = optional_text(event_target_value(&ev));
+                                update_selected.run(Box::new(move |v| v.label_prompt = opt));
+                            }
+                        />
+                        <span class="field-hint">
+                            "The team types an answer before sending, and the AI checks the recording against it. Ask about it in a question, e.g. Does the drawing show what the team says it does?"
+                        </span>
+                    </label>
                 }
             })}
 
@@ -2035,8 +2087,9 @@ fn VerifyEditor(
                         <div>
                             <p class="field-label">"AI decision"</p>
                             <p class="field-hint">
-                                "The AI answers each question on its own and reports how sure it is. Write every question in full and phrase it so yes means done: the AI never sees the card or the other questions."
+                                "The AI sees the evidence with the card's title and text (and the team's label, if the card asks for one), and answers each question on its own, reporting how sure it is. Phrase each question so yes means done, and name what it checks: it never sees the other questions."
                             </p>
+                            <p class="field-hint">{tags_hint(&tags)}</p>
                         </div>
                         <label class="field-label">
                             "Context (optional)"

@@ -412,7 +412,23 @@ impl UsedBy {
     }
 }
 
+/// The checkpoint ID of a card verified by a single `[cards.verify]`, so
+/// submissions and approvals treat every card as a list of checkpoints.
+pub const SINGLE_STEP_CHECKPOINT: &str = "default";
+
 impl CardDef {
+    /// What checkpoint `id` asks for: one of the card's `[[cards.checkpoints]]`,
+    /// or its own `[cards.verify]` as [`SINGLE_STEP_CHECKPOINT`] when it has none.
+    pub fn verify_step(&self, id: &str) -> Option<&VerifySpec> {
+        if self.checkpoints.is_empty() {
+            return self.verify.as_ref().filter(|_| id == SINGLE_STEP_CHECKPOINT);
+        }
+        self.checkpoints
+            .iter()
+            .find(|step| step.id == id)
+            .map(|step| &step.verify)
+    }
+
     /// The team the card is played on, if it targets one.
     pub fn target(&self) -> TargetKind {
         self.targeting.as_ref().map_or(TargetKind::None, |t| t.target)
@@ -701,6 +717,11 @@ pub struct VerifySpec {
     pub min_secs: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_secs: Option<u16>,
+    /// Asks the team to type what their photo or clip shows (e.g. "What did
+    /// you draw?"), sent with it. The model gets it marked as the team's
+    /// claim, for checks such as "Does the drawing show what the team says?".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label_prompt: Option<String>,
     #[serde(default)]
     pub require_gps: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -752,7 +773,8 @@ impl VerifySpec {
             _ if !timed => String::new(),
             (Some(a), Some(b)) if a < b => format!(" · {a}–{b} s"),
             (Some(a), _) if self.max_secs.is_some() => format!(" · {a} s"),
-            (Some(a), None) => format!(" · {a} s+"),
+            // Clips stop at the default length when the card sets none.
+            (Some(a), None) => format!(" · {a}–{} s", crate::capture::DEFAULT_MAX_SECS),
             (None, Some(b)) => format!(" · up to {b} s"),
             _ => String::new(),
         };
@@ -769,6 +791,7 @@ impl Default for VerifySpec {
             audio: None,
             min_secs: None,
             max_secs: None,
+            label_prompt: None,
             require_gps: false,
             gps_rule: None,
             reviewer: ReviewerMode::default(),
@@ -2198,13 +2221,39 @@ fn validate_verify(
             card_id
         ));
     }
-    if let (Some(min), Some(max)) = (v.min_secs, v.max_secs) {
+    if let Some(max) = v.max_secs.filter(|max| *max > crate::capture::MAX_CLIP_SECS) {
+        report.errors.push(format!(
+            "{ctx}: max_secs ({max}) is over the {} s limit for a clip",
+            crate::capture::MAX_CLIP_SECS
+        ));
+    }
+    // The phone stops a clip at max_secs, or the default when it's unset.
+    if let Some(min) = v.min_secs {
+        let max = v.max_secs.unwrap_or(crate::capture::DEFAULT_MAX_SECS);
         if min > max {
             report.errors.push(format!(
                 "Card '{}' {scope}: min_secs ({min}) > max_secs ({max})",
                 card_id
             ));
         }
+    }
+    if let Some(prompt) = &v.label_prompt {
+        if !matches!(v.capture, CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio) {
+            report.errors.push(format!(
+                "Card '{}' {scope}: label_prompt needs a photo, video or audio capture",
+                card_id
+            ));
+        }
+        if prompt.trim().is_empty() {
+            report.errors.push(format!("Card '{}' {scope}: label_prompt is empty", card_id));
+        }
+    }
+    // Only the Decision Model or the Gamemaster can pick an option.
+    if v.choice.is_some() && matches!(v.reviewer, ReviewerMode::Honor | ReviewerMode::AutoGps) {
+        report.errors.push(format!(
+            "Card '{}' {scope}: a choice needs reviewer = \"ai_with_gm_fallback\" or \"gm_only\"",
+            card_id
+        ));
     }
 }
 
@@ -2293,7 +2342,7 @@ mod tests {
             (Photo, Some(3), None, Some("Photo")),
             (Video, Some(3), Some(10), Some("Video · 3–10 s")),
             (Video, Some(5), Some(5), Some("Video · 5 s")),
-            (Audio, Some(4), None, Some("Audio · 4 s+")),
+            (Audio, Some(4), None, Some("Audio · 4–60 s")),
             (Video, None, Some(8), Some("Video · up to 8 s")),
             (Gps, None, None, Some("Location")),
             (CaptureMode::None, None, None, None),
@@ -2307,5 +2356,45 @@ mod tests {
             };
             assert_eq!(spec.evidence_summary().as_deref(), expected);
         }
+    }
+
+    #[test]
+    fn a_single_verify_is_the_default_checkpoint() {
+        let mut card: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "c", "kind": "challenge", "template": "t", "title": "C", "body": "",
+            "verify": { "capture": "video", "reviewer": "gm_only" },
+        }))
+        .unwrap();
+        assert_eq!(card.verify_step("default").map(|v| v.capture), Some(CaptureMode::Video));
+        assert_eq!(card.verify_step("other"), None);
+        card.checkpoints = vec![CheckpointDef {
+            id: "pier".into(),
+            label: "Pier".into(),
+            reward_cash: None,
+            verify: VerifySpec::default(),
+        }];
+        // With checkpoints, the card's own verify is not a step.
+        assert_eq!(card.verify_step("default"), None);
+        assert_eq!(card.verify_step("pier").map(|v| v.capture), Some(CaptureMode::Photo));
+    }
+
+    #[test]
+    fn clips_are_capped_at_two_minutes() {
+        let errors = |max_secs| {
+            let spec = VerifySpec {
+                capture: CaptureMode::Video,
+                reviewer: ReviewerMode::GmOnly,
+                max_secs: Some(max_secs),
+                ..VerifySpec::default()
+            };
+            let mut report = ValidationReport::default();
+            validate_verify("clip", "verify", &spec, &mut report);
+            report.errors
+        };
+        assert!(errors(120).is_empty());
+        assert_eq!(
+            errors(121),
+            ["Card 'clip' verify: max_secs (121) is over the 120 s limit for a clip"]
+        );
     }
 }

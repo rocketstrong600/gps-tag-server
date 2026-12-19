@@ -94,7 +94,7 @@ Some details are picked when you draw the card. If you draw *Find a red postbox*
 
 Open the challenge on the website and take the photo or record the clip there. You can’t pick an old photo from your gallery or reuse one submission for another challenge.
 
-Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. Others just check that you’re within X metres of a landmark, or work on the honour system.
+Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. A clip stops by itself when it reaches the card’s time limit. When you choose what to make, as in *Pictionary*, the card asks you to type what it shows before you send it, and the AI checks the photo against what you typed. Others just check that you’re within X metres of a landmark, or work on the honour system. If your phone’s location is too rough to tell whether you’re close enough, the Gamemaster checks it instead.
 
 A decision AI checks the evidence against the instructions on the card. For example, *Strike a Pose* pays $50 for a photo of at least two teammates copying a public statue.
 
@@ -104,7 +104,7 @@ A decision AI checks the evidence against the instructions on the card. For exam
 
 All three have to pass for this card. A different card might only need two out of three. A photo of a statue on someone’s phone or a printout doesn’t count.
 
-If the AI is confident, it approves or rejects the submission. If it’s unsure or unavailable, the Gamemaster gets the evidence to check. If you’re rejected you can try again, or appeal to the Gamemaster if the card allows it. Some challenges go straight to the Gamemaster.
+Once you’ve sent evidence, wait for the decision before sending more for the same challenge, or the same stop on a multi-stop one. If the AI is confident, it approves or rejects the submission. If it’s unsure or unavailable, the Gamemaster gets the evidence to check. If you’re rejected you can try again, or appeal to the Gamemaster if the card allows it. You can appeal a decision made by the AI or the location check, but not one the Gamemaster made. When the Gamemaster turns something down, they can say why, and you’ll see it with the decision. Some challenges go straight to the Gamemaster.
 
 The reward can also depend on what’s in the photo. A transport challenge could pay $40 for a tram, $60 for a train or $100 for a ferry.
 
@@ -354,7 +354,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ## Pausing
 
-The Gamemaster can pause the game. Nobody earns time while it’s paused. Curses, power-ups, immunity, deadlines and cooldowns all stop counting down. You can still look at your cards, the map and the scores, but you can’t make a claim or play a card.
+The Gamemaster can pause the game. Nobody earns time while it’s paused. Curses, power-ups, immunity, deadlines and cooldowns all stop counting down. You can still look at your cards, the map and the scores, but you can’t make a claim, play a card or send evidence. Evidence you sent before the pause is decided once the game resumes, including a clip that was still uploading when it paused.
 
 When the game resumes the same team carries on holding The Box unless the Gamemaster has reassigned it.
 
@@ -365,6 +365,8 @@ If The Box has no reception when the game is paused, it can’t hear the pause a
 When a curse or power-up gives your team a deadline, the countdown doesn’t start until you’ve had a chance to see it. That’s as soon as the text gets through or someone on your team has the website open and it shows the prompt, whichever comes first. If you’re out of reception you won’t be penalised for a message you couldn’t get.
 
 Each team gets its own countdown. If the Hunted play *Radar* and one Hunter team’s text is delayed, that team’s time starts later.
+
+What counts is when you send your evidence, not when it’s checked. If it starts sending before time runs out, it’s on time, even if a big clip is still uploading or the AI or the Gamemaster takes a while to decide. If it’s turned down after the deadline has passed, you’ve missed it, unless you appeal that attempt and win. A new attempt sent after the deadline is too late.
 
 ## The Gamemaster
 

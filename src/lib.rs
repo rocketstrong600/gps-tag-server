@@ -1,3 +1,6 @@
+// Release builds monomorphise the large Leptos view types deeply enough to pass the default limit of 128.
+#![recursion_limit = "256"]
+
 pub mod api;
 pub mod app;
 pub mod card_packs;

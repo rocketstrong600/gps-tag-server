@@ -10,8 +10,8 @@ use leptos::prelude::*;
 
 use crate::schema::{
     is_builtin_font, is_valid_css_color, is_valid_css_font_style, is_valid_css_font_weight,
-    is_valid_pack_id, parse_aspect_ratio, CardDef, CardTemplateDef, CurseChannelDef, PackFontDef,
-    TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
+    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, PackFontDef, TextAlign,
+    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
 };
 
 /// Build the HTTP URL for a pack-relative asset path (e.g. `"assets/front_challenge.svg"`).
@@ -235,7 +235,7 @@ pub fn PackFontsStyle(
 
 fn region_text_for_card(
     region_key: &str,
-    card: &CardDef,
+    card: &crate::card_table::PlayerCard,
     channel: Option<&CurseChannelDef>,
     vars: &BTreeMap<String, String>,
 ) -> String {
@@ -243,7 +243,7 @@ fn region_text_for_card(
         "category" => card.category.clone(),
         "title" => card.title.clone(),
         "body" => card.body.clone(),
-        "badge" => card.display_badge().unwrap_or_default(),
+        "badge" => card.badge.clone().unwrap_or_default(),
         "channel" => channel.map(|c| c.name.clone()).unwrap_or_default(),
         "rarity" => card.rarity.map(|r| format!("R{r}")).unwrap_or_default(),
         _ => String::new(),
@@ -333,7 +333,7 @@ fn ChannelIcon(icon: Option<String>, color: String) -> impl IntoView {
 #[component]
 pub fn CardView(
     pack_id: String,
-    card: CardDef,
+    #[prop(into)] card: crate::card_table::PlayerCard,
     template: CardTemplateDef,
     #[prop(optional)] fonts: BTreeMap<String, PackFontDef>,
     #[prop(default = None)] channel: Option<CurseChannelDef>,
