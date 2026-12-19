@@ -119,14 +119,14 @@ class Session:
         return json.loads(body)
 
 
-def client_routes():
+def client_routes(binary=BINARY):
     # Leptos adds a build-specific hash to each server function's route. Read the
     # same endpoints that the just-built browser client will use.
     # The string can run straight into other digits in the wasm, so a match is
     # trimmed to the route the server binary serves.
     routes = {}
     wasm = (SITE / "pkg/gps-tag-server.wasm").read_bytes()
-    served = BINARY.read_bytes()
+    served = Path(binary).read_bytes()
     for match in re.finditer(rb"/api/([a-z_]+)[0-9]{5,20}", wasm):
         name, path = match[1].decode(), match[0]
         while len(path) > len(name) + 10 and path not in served:
