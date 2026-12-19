@@ -1,6 +1,8 @@
 //! Shared wire protocol for `gps-tag-server` <-> EC21 Box (over MQTT) and
 //! Box Host <-> `wasmi` game-logic guest.
 
+#[cfg(feature = "auth")]
+pub mod auth;
 pub mod wasm_abi;
 
 use serde::{Deserialize, Serialize};

@@ -4,7 +4,8 @@ use leptos::prelude::*;
 use crate::{
     api::{
         boxes::{
-            admin_box_wasm_info, admin_list_boxes, AdminBeepBox, AdminPingBox, AdminSyncBoxNfc,
+            admin_box_wasm_info, admin_list_box_keys, admin_list_boxes, AdminBeepBox,
+            AdminPingBox, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
             AdminUpdateBoxWasm,
         },
         comms::AdminPrefetchBoxAudio,
@@ -71,7 +72,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                     <h2 class="section-title">"Hardware Boxes"</h2>
                     <p class="section-subtitle">"Live MQTT link to EC21 game boxes"</p>
                 </div>
-                <span class="meta-text">"MQTT :1883"</span>
+                <span class="meta-text">"MQTT, token login"</span>
             </div>
 
             {move || match ping.value().get() {
@@ -374,6 +375,100 @@ pub fn AdminBoxPanel() -> impl IntoView {
                     })
                 }}
             </Transition>
+
+            <RegisteredBoxes />
         </section>
+    }
+}
+
+/// The Boxes allowed to connect, by the public key each prints when it starts.
+#[component]
+fn RegisteredBoxes() -> impl IntoView {
+    let live = use_live_events();
+    let register = ServerAction::<AdminRegisterBoxKey>::new();
+    let remove = ServerAction::<AdminRemoveBoxKey>::new();
+    let keys = Resource::new(
+        move || (live.version(Feed::Boxes), register.version().get(), remove.version().get()),
+        |_| admin_list_box_keys(),
+    );
+
+    view! {
+        <div class="divider pt-4 space-y-3">
+            <div>
+                <p class="field-label">"Registered Boxes"</p>
+                <p class="meta-text">
+                    "A Box connects only with a registered key. It prints its key when it starts, or run "
+                    <code>"gps-tag-box public-key"</code>
+                    " on it. Removing a Box stops the server listening to it."
+                </p>
+            </div>
+
+            {move || register.value().get().and_then(Result::err).map(|e| view! {
+                <div class="alert-error">{e.to_string()}</div>
+            })}
+            {move || remove.value().get().and_then(Result::err).map(|e| view! {
+                <div class="alert-error">{e.to_string()}</div>
+            })}
+
+            <Transition fallback=|| view! { <p class="loading-text">"Loading registered boxes..."</p> }>
+                {move || keys.get().map(|res| match res {
+                    Ok(list) if list.is_empty() => view! {
+                        <p class="empty-state">"No boxes registered yet."</p>
+                    }
+                        .into_any(),
+                    Ok(list) => view! {
+                        <ul class="space-y-2">
+                            {list
+                                .into_iter()
+                                .map(|key| {
+                                    let box_id = key.box_id.clone();
+                                    view! {
+                                        <li class="card-subtle flex flex-wrap items-center justify-between gap-2">
+                                            <div class="min-w-0">
+                                                <p class="font-mono text-sm font-semibold text-slate-100">
+                                                    {key.box_id}
+                                                </p>
+                                                <p class="meta-text font-mono break-all">{key.public_key}</p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                class="btn-danger-sm"
+                                                disabled=remove.pending()
+                                                on:click=move |_| {
+                                                    remove.dispatch(AdminRemoveBoxKey { box_id: box_id.clone() });
+                                                }
+                                            >
+                                                "Remove"
+                                            </button>
+                                        </li>
+                                    }
+                                })
+                                .collect_view()}
+                        </ul>
+                    }
+                        .into_any(),
+                    Err(e) => view! {
+                        <div class="alert-error">{format!("Could not load registered boxes: {e}")}</div>
+                    }
+                        .into_any(),
+                })}
+            </Transition>
+
+            <ActionForm action=register attr:class="grid gap-2 sm:grid-cols-[10rem_1fr_auto] sm:items-end">
+                <label class="field-label">
+                    "Box id"
+                    <input class="input font-mono" name="box_id" required placeholder="box-1"
+                        pattern="[a-z0-9_-]{1,64}" autocomplete="off" />
+                </label>
+                <label class="field-label">
+                    "Public key"
+                    <input class="input font-mono" name="public_key" required minlength="43"
+                        maxlength="43" autocomplete="off" spellcheck="false" />
+                </label>
+                <button type="submit" class="btn-primary" disabled=register.pending()>
+                    "Register"
+                </button>
+            </ActionForm>
+        </div>
     }
 }

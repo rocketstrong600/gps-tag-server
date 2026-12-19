@@ -2,7 +2,8 @@
 gps-tag-box checkout, cargo --config .cargo/local-deps.toml build --example test_box
 (so the test peer speaks this checkout's box-proto).
 
-The test peer uses the real MQTT transport. No physical device is involved.
+The test peer uses the real MQTT transport and logs in with its own identity
+key, which the Gamemaster registers first. No physical device is involved.
 """
 
 import contextlib
@@ -13,18 +14,28 @@ import sqlite3
 import subprocess
 import threading
 import time
+import tempfile
 import tomllib
+import urllib.error
+import urllib.request
 
 from live_game import ROOT, Session, client_routes, server
 
 BOX = ROOT.parent / "gps-tag-box/target/debug/examples/test_box"
 
 
+def public_key(data_dir):
+    """Makes the test Box's identity key in data_dir and returns its public half."""
+    env = dict(os.environ, TEST_BOX_DATA_DIR=str(data_dir))
+    return subprocess.run([BOX, "public-key"], env=env, capture_output=True, text=True,
+                          check=True).stdout.strip()
+
+
 class TestBox:
-    def __init__(self, database):
+    def __init__(self, database, data_dir):
         cfg = tomllib.loads((database.parent / "Config.toml").read_text())
         env = dict(os.environ, TEST_MQTT_PORT=cfg["mqtt_bind"].split(":")[-1],
-                   TEST_MQTT_PASSWORD=cfg["mqtt_password"])
+                   TEST_BOX_DATA_DIR=str(data_dir))
         self.proc = subprocess.Popen(
             [BOX], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True
         )
@@ -35,6 +46,13 @@ class TestBox:
     def receive(self):
         for line in self.proc.stdout:
             self.messages.put(json.loads(line))
+
+    def expect_nothing(self, seconds):
+        try:
+            message = self.messages.get(timeout=seconds)
+        except queue.Empty:
+            return
+        raise AssertionError(f"Expected no command, received {list(message)}")
 
     def expect(self, kind):
         try:
@@ -94,9 +112,27 @@ def exercise(url, password, database):
     with contextlib.ExitStack() as stack:
         db = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
         stack.callback(db.close)
-        box = TestBox(database)
+        keys = stack.enter_context(tempfile.TemporaryDirectory(prefix="test-box-"))
+        key = public_key(keys)
+
+        # A Box with no registered key is refused, and downloads need a Box's token.
+        box = TestBox(database, keys)
         stack.callback(box.disconnect)
+        box.expect_nothing(3)
+        assert not gm.call("admin_list_boxes")
+        for headers in ({}, {"Authorization": "Bearer not-a-token"}):
+            request = urllib.request.Request(url + "/api/box/logic.sha256", headers=headers)
+            try:
+                urllib.request.urlopen(request)
+                raise AssertionError("A download without a Box token was served")
+            except urllib.error.HTTPError as refused:
+                assert refused.code == 401, refused.code
+
+        # Once registered, the waiting Box logs in on its next retry.
+        gm.call("admin_register_box_key", box_id="testbox", public_key=key)
+        assert gm.call("admin_list_box_keys")[0]["public_key"] == key
         assert box.expect("set_claim_nfc")["code"] == info()["claim_code"]
+        print("Unregistered Box refused, token-less downloads refused, registered Box connected")
         assert not public()
         teams = {}
         for idx in [1, 2]:
@@ -131,7 +167,7 @@ def exercise(url, password, database):
         box.disconnect()
         eventually(lambda: not gm.call("admin_list_boxes")[0]["online"])
         gm.call("admin_rotate_claim_code", game_id=gid)
-        box = TestBox(database)
+        box = TestBox(database, keys)
         stack.callback(box.disconnect)
         assert box.expect("set_claim_nfc")["code"] == info()["claim_code"]
         print("NFC sync at start, claim and reconnect after offline rotation passed")
@@ -177,6 +213,16 @@ def exercise(url, password, database):
         gm.call("admin_complete_game", game_id=gid)
         assert not public()
         print("Reactivation, deferred verification and completion privacy passed")
+
+        # Removing the key revokes the Box: the server forgets it and ignores what it sends.
+        gm.call("admin_remove_box_key", box_id="testbox")
+        assert not gm.call("admin_list_boxes")
+        now = int(time.time())
+        box.send("telemetry", dict(ts_unix=now, fix=dict(latitude=-33.88, longitude=151.2,
+                                                         utc_ms=now * 1000)))
+        time.sleep(0.5)
+        assert not gm.call("admin_list_boxes")
+        print("A removed Box is ignored")
 
 
 if __name__ == "__main__":

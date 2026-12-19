@@ -4,21 +4,22 @@ use std::{fs, io::ErrorKind, path::Path};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ServerConfig {
-    /// When `true`, allows local HTTP, default credentials, and optional stderr code logs.
-    /// Set to `false` for production deployments to enforce HTTPS, strong credentials,
-    /// `Secure` cookies, and private-interface MQTT binding.
+    /// When `true`, allows local HTTP, the default admin password, and optional stderr code logs.
+    /// Set to `false` for production deployments to enforce HTTPS, a strong admin password,
+    /// `Secure` cookies, and a loopback MQTT listener behind the MQTTS front.
     pub dev_mode: bool,
     pub admin_password: String,
     pub db_path: String,
+    /// Where the embedded MQTT broker listens. Boxes log in with tokens from their
+    /// registered keys (`box_keys`). In production TLS is terminated in front of it
+    /// (nginx `stream` on 8883), so it listens on loopback only.
     pub mqtt_bind: String,
-    pub mqtt_username: String,
-    pub mqtt_password: String,
     /// Path to the compiled `box_logic.wasm` served over `/api/box/logic.wasm`.
     pub box_wasm_path: String,
     /// Player-facing base URL written into rolling NFC claim tags (must be `https://` in prod).
     pub public_base_url: String,
-    /// Optional private/WireGuard HTTP base URL used by hardware boxes for WASM OTA & WAV downloads
-    /// (e.g. `http://10.66.0.1:3000`). Defaults to `public_base_url` when unset.
+    /// Base URL hardware boxes download WASM OTA and WAV clips from, with a `Bearer` token
+    /// (`https://` in prod). Defaults to `public_base_url` when unset.
     pub box_base_url: Option<String>,
     /// Directory containing `.wav` voice-call sound pack clips served over `/api/box/audio/{name}`.
     pub audio_dir: String,
@@ -49,8 +50,6 @@ impl Default for ServerConfig {
             admin_password: "AdminAdmin".to_string(),
             db_path: "game.db".to_string(),
             mqtt_bind: "0.0.0.0:1883".to_string(),
-            mqtt_username: "box".to_string(),
-            mqtt_password: "BoxPassword".to_string(),
             box_wasm_path: "crates/box-logic/target/wasm32-unknown-unknown/release/box_logic.wasm"
                 .to_string(),
             public_base_url: "http://10.42.0.1:3000".to_string(),
@@ -105,29 +104,25 @@ impl ServerConfig {
                 "admin_password must be changed from default and at least 12 characters".to_string(),
             );
         }
-        if self.mqtt_username.trim().is_empty() {
-            errors.push("mqtt_username must not be empty in production".to_string());
-        }
-        if self.mqtt_password == "BoxPassword" || self.mqtt_password.len() < 12 {
-            errors.push(
-                "mqtt_password must be changed from default and at least 12 characters".to_string(),
-            );
-        }
         if !self.public_base_url.starts_with("https://") {
             errors.push(
                 "public_base_url must use https:// in production (required for Secure cookies, Geolocation, and Camera)"
                     .to_string(),
             );
         }
-        if self.mqtt_bind.starts_with("0.0.0.0:") || self.mqtt_bind.starts_with("[::]:") {
+        let loopback = self
+            .mqtt_bind
+            .parse::<std::net::SocketAddr>()
+            .is_ok_and(|addr| addr.ip().is_loopback());
+        if !loopback {
             errors.push(
-                "mqtt_bind must bind to a private/WireGuard interface in production (not 0.0.0.0 / [::])"
+                "mqtt_bind must listen on loopback (e.g. 127.0.0.1:1883) in production, behind the MQTTS front"
                     .to_string(),
             );
         }
-        if !self.effective_box_base_url().starts_with("http://") {
+        if !self.effective_box_base_url().starts_with("https://") {
             errors.push(
-                "set box_base_url to a private/WireGuard http:// URL (e.g. http://10.66.0.1:3000) so the box can fetch WASM OTA and WAV packs"
+                "box_base_url must use https:// in production, so Box tokens are sent encrypted"
                     .to_string(),
             );
         }
@@ -187,22 +182,25 @@ mod tests {
         assert!(cfg.effective_log_conf_codes());
         assert!(cfg.validate().is_ok());
 
-        // Switching to production with defaults must fail with 4 clear errors
+        // Production with the defaults fails on the admin password, both URLs and the MQTT listener.
         cfg.dev_mode = false;
         assert!(cfg.effective_secure_cookies());
         assert!(!cfg.effective_log_conf_codes());
         let errs = cfg.validate().unwrap_err();
-        assert_eq!(errs.len(), 4);
+        assert_eq!(errs.len(), 4, "{errs:?}");
 
-        // Setting https public_base_url without box_base_url should require box_base_url
+        // An https public_base_url also serves the Box, once MQTT is on loopback.
         cfg.admin_password = "super-secret-gm-password".into();
-        cfg.mqtt_password = "super-secret-mqtt-password".into();
         cfg.public_base_url = "https://gpstag.example.com".into();
         cfg.mqtt_bind = "10.66.0.1:1883".into();
         assert_eq!(cfg.validate().unwrap_err().len(), 1);
+        cfg.mqtt_bind = "127.0.0.1:1883".into();
+        assert!(cfg.validate().is_ok());
 
-        // Adding private/WireGuard http box_base_url makes production config pass cleanly
+        // A plain-http box_base_url would send Box tokens in the clear.
         cfg.box_base_url = Some("http://10.66.0.1:3000".into());
+        assert_eq!(cfg.validate().unwrap_err().len(), 1);
+        cfg.box_base_url = Some("https://box.gpstag.example.com".into());
         assert!(cfg.validate().is_ok());
     }
 }

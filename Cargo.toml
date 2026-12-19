@@ -97,6 +97,7 @@ hydrate = [
 ]
 ssr = [
     "card-studio/ssr",
+    "box-proto/auth",
     "dep:rand",
     "dep:axum",
     "dep:axum-extra",

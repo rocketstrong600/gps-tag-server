@@ -8,8 +8,12 @@ description = "Shared MQTT and WASM-plugin protocol types for GPS Tag server and
 default = ["json"]
 json = ["dep:serde_json"]
 postcard = ["dep:postcard"]
+# Box identity tokens (`auth`): Ed25519-signed JWTs for MQTT and `/api/box/*`.
+auth = ["json", "dep:ring", "dep:base64"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", optional = true }
 postcard = { version = "1", features = ["use-std"], optional = true }
+ring = { version = "0.17", optional = true }
+base64 = { version = "0.22", optional = true }

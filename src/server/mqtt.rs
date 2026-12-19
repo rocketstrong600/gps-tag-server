@@ -7,7 +7,7 @@ use std::{
 };
 
 use box_proto::{
-    filter_for, parse_topic, topic_for, BoxChannel, BoxCommand, BoxEventEnvelope, BoxOnlineStatus,
+    auth::mqtt_client_id, filter_for, parse_topic, topic_for, BoxChannel, BoxCommand, BoxEventEnvelope, BoxOnlineStatus,
     BoxSnapshot, BoxTelemetry, CommandAck, CommandEnvelope,
 };
 use rumqttd::{
@@ -19,7 +19,7 @@ use tokio::sync::oneshot;
 
 use crate::{
     models::ServerEvent,
-    server::{config::ServerConfig, events::EventBus},
+    server::{box_keys::BoxKeys, config::ServerConfig, events::EventBus},
 };
 
 const MAX_RECENT_EVENTS: usize = 50;
@@ -84,6 +84,8 @@ struct BoxManagerInner {
     pending_acks: Mutex<HashMap<String, (String, oneshot::Sender<CommandAck>)>>,
     pool: SqlitePool,
     public_base_url: String,
+    keys: Arc<BoxKeys>,
+    events: EventBus,
 }
 
 #[derive(Clone)]
@@ -107,20 +109,22 @@ impl BoxManager {
         cfg: &ServerConfig,
         pool: SqlitePool,
         events: EventBus,
+        keys: Arc<BoxKeys>,
     ) -> Result<Self, String> {
         let listen: SocketAddr = cfg
             .mqtt_bind
             .parse()
             .map_err(|e| format!("Invalid mqtt_bind '{}': {e}", cfg.mqtt_bind))?;
 
-        let auth = if cfg.mqtt_username.is_empty() {
-            eprintln!("WARNING: MQTT broker running without authentication (mqtt_username is empty)");
-            None
-        } else {
-            let mut users = HashMap::new();
-            users.insert(cfg.mqtt_username.clone(), cfg.mqtt_password.clone());
-            Some(users)
-        };
+        // Every Box logs in with a token signed by its registered key (`box_keys`).
+        let login_keys = keys.clone();
+        let external_auth: rumqttd::AuthHandler = Arc::new(move |client_id, username, password| {
+            let result = check_login(&login_keys, &client_id, &username, &password, unix_now());
+            if let Err(reason) = &result {
+                eprintln!("MQTT login refused for client {client_id:?}: {reason}");
+            }
+            Box::pin(std::future::ready(result.is_ok()))
+        });
 
         let server_settings = ServerSettings {
             name: "v4-1".to_string(),
@@ -131,8 +135,8 @@ impl BoxManager {
                 connection_timeout_ms: 10_000,
                 max_payload_size: 262_144,
                 max_inflight_count: 100,
-                auth,
-                external_auth: None,
+                auth: None,
+                external_auth: Some(external_auth),
                 dynamic_filters: true,
             },
         };
@@ -188,11 +192,37 @@ impl BoxManager {
                 pending_acks: Mutex::new(HashMap::new()),
                 pool,
                 public_base_url: cfg.public_base_url.clone(),
+                keys,
+                events: events.clone(),
             }),
         };
 
         tokio::spawn(run_link_consumer(mgr.clone(), link_rx, events));
         Ok(mgr)
+    }
+
+    /// The registered Box keys, which also authenticate `/api/box/*`.
+    pub fn keys(&self) -> &BoxKeys {
+        &self.inner.keys
+    }
+
+    pub async fn register_key(&self, box_id: &str, public_key: &str) -> Result<(), String> {
+        self.inner.keys.register(box_id, public_key).await?;
+        self.inner.events.emit_admins_and_spectators(ServerEvent::BoxUpdated {
+            box_id: box_id.to_string(),
+        });
+        Ok(())
+    }
+
+    /// Revokes `box_id`. A connection it already holds stays open until it drops,
+    /// but from now on the server ignores it and sends it nothing.
+    pub async fn remove_key(&self, box_id: &str) -> Result<(), String> {
+        self.inner.keys.remove(box_id).await.map_err(|e| e.to_string())?;
+        self.inner.boxes.write().unwrap().remove(box_id);
+        self.inner.events.emit_admins_and_spectators(ServerEvent::BoxUpdated {
+            box_id: box_id.to_string(),
+        });
+        Ok(())
     }
 
     pub fn list_boxes(&self) -> Vec<BoxSnapshot> {
@@ -320,6 +350,9 @@ impl BoxManager {
     }
 
     fn publish_command(&self, box_id: &str, req_id: String, cmd: BoxCommand) -> Result<(), String> {
+        if !self.inner.keys.is_registered(box_id) {
+            return Err(format!("Box '{box_id}' isn't registered"));
+        }
         let env = CommandEnvelope {
             req_id,
             issued_at_unix: unix_now(),
@@ -339,6 +372,11 @@ impl BoxManager {
         let Some((box_id, channel)) = parse_topic(topic) else {
             return;
         };
+        // Any registered Box can publish under any box id (rumqttd has no topic ACLs),
+        // but a revoked Box's connection may outlive its key: ignore ids without one.
+        if !self.inner.keys.is_registered(box_id) {
+            return;
+        }
 
         let now = unix_now();
         match channel {
@@ -533,4 +571,55 @@ fn unix_now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// A Box logs in with its box id as the username, a token from its key as the
+/// password, and the client id `mqtt_client_id(box id)`.
+fn check_login(
+    keys: &BoxKeys,
+    client_id: &str,
+    username: &str,
+    password: &str,
+    now_unix: i64,
+) -> Result<(), String> {
+    let box_id = keys
+        .authenticate(password, now_unix)
+        .map_err(|e| e.to_string())?;
+    if username != box_id {
+        return Err(format!("username isn't the token's box id '{box_id}'"));
+    }
+    if client_id != mqtt_client_id(&box_id) {
+        return Err(format!("client id must be '{}'", mqtt_client_id(&box_id)));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use box_proto::auth::BoxKey;
+
+    #[tokio::test]
+    async fn a_box_logs_in_only_as_itself() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let keys = BoxKeys::load(pool).await.unwrap();
+        let key = BoxKey::generate().unwrap().0;
+        keys.register("box-1", &key.public_key().to_string()).await.unwrap();
+
+        let now = 1_800_000_000;
+        let token = key.mint("box-1", now);
+        assert!(check_login(&keys, "gpstag-box-1", "box-1", &token, now).is_ok());
+        // A shared password, someone else's name or client id, or an old token are all refused.
+        assert!(check_login(&keys, "gpstag-box-1", "box-1", "BoxPassword", now).is_err());
+        assert!(check_login(&keys, "gpstag-box-1", "box", &token, now).is_err());
+        assert!(check_login(&keys, "gpstag-box-2", "box-1", &token, now).is_err());
+        assert!(check_login(&keys, "gpstag-box-1", "box-1", &token, now + 3600).is_err());
+        let stranger = BoxKey::generate().unwrap().0.mint("box-1", now);
+        assert!(check_login(&keys, "gpstag-box-1", "box-1", &stranger, now).is_err());
+    }
 }

@@ -1,5 +1,6 @@
 pub mod ai;
 pub mod audio;
+pub mod box_keys;
 pub mod box_ota;
 pub mod cards;
 pub mod comms;

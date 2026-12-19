@@ -4,7 +4,7 @@
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
 use gps_tag_server::server::{
-    ai, audio, box_ota, comms::CommsQueue, config, cookies,
+    ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
     effects::EffectsManager,
     events::{self, EventBus},
     media,
@@ -84,7 +84,10 @@ async fn main() {
     let ctx_leptos_options = leptos_options.clone();
 
     let event_bus = EventBus::new();
-    let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone())
+    let box_keys = box_keys::BoxKeys::load(pool.clone())
+        .await
+        .expect("failed to load registered box keys");
+    let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone(), box_keys)
         .expect("failed to start embedded MQTT broker");
     let comms_queue = CommsQueue::start(
         pool.clone(),
@@ -108,12 +111,20 @@ async fn main() {
     };
     app_state.decisions.start(app_state.clone());
 
-    let app = Router::<AppState>::new()
-        .route("/api/events", get(events::sse_handler))
+    // Only registered Boxes may download game logic and voice clips.
+    let box_routes = Router::<AppState>::new()
         .route("/api/box/logic.wasm", get(box_ota::wasm_handler))
         .route("/api/box/logic.sha256", get(box_ota::sha256_handler))
         .route("/api/box/audio", get(audio::manifest_handler))
         .route("/api/box/audio/{name}", get(audio::clip_handler))
+        .route_layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            box_keys::require_box_token,
+        ));
+
+    let app = Router::<AppState>::new()
+        .route("/api/events", get(events::sse_handler))
+        .merge(box_routes)
         .merge(packs::routes())
         .merge(media::routes())
         .route(

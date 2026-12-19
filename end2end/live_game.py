@@ -47,7 +47,7 @@ class TestServer:
         self.db = self.work / "game.db"
         (self.work / "Config.toml").write_text(
             f'dev_mode = true\nadmin_password = "{self.password}"\n'
-            f'mqtt_bind = "127.0.0.1:{mqtt_port}"\nmqtt_password = "{secrets.token_hex(16)}"\n'
+            f'mqtt_bind = "127.0.0.1:{mqtt_port}"\n'
             f'public_base_url = "{self.url}"\ndev_log_conf_codes = false\n' + extra_config
         )
         shutil.copytree(ROOT / "packs/starter-pack", self.work / "packs/starter-pack")

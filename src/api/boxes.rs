@@ -14,6 +14,44 @@ pub struct BoxWasmInfo {
     pub size_bytes: u64,
 }
 
+/// A Box allowed to connect, by its public key.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BoxKeyInfo {
+    pub box_id: String,
+    /// Unpadded base64url Ed25519 public key, as the Box prints it.
+    pub public_key: String,
+    pub registered_at: i64,
+}
+
+#[server]
+pub async fn admin_list_box_keys() -> Result<Vec<BoxKeyInfo>, ServerFnError> {
+    require_admin().await?;
+    Ok(boxes()?.keys().list().await?)
+}
+
+/// Lets the Box `box_id` connect with the key it printed at startup.
+#[server]
+pub async fn admin_register_box_key(
+    box_id: String,
+    public_key: String,
+) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    boxes()?
+        .register_key(box_id.trim(), &public_key)
+        .await
+        .map_err(ServerFnError::new)
+}
+
+/// Revokes a Box: it can't reconnect or download, and the server ignores it from now on.
+#[server]
+pub async fn admin_remove_box_key(box_id: String) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    boxes()?
+        .remove_key(&box_id)
+        .await
+        .map_err(ServerFnError::new)
+}
+
 #[server]
 pub async fn admin_list_boxes() -> Result<Vec<BoxSnapshot>, ServerFnError> {
     require_admin().await?;
