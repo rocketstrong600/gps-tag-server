@@ -197,20 +197,21 @@ impl TableState {
         self.cards.iter().map(|c| c.instance_id).collect()
     }
 
-    /// The hand's cards in `order`. By type, curses in effect on the holder
-    /// lead the curses. Sorting is stable, so each group keeps the order its
-    /// cards were dealt in.
+    /// The hand's cards in `order`. By type, the cards a curse put on the
+    /// holder (curses in effect and the challenges they force) lead their
+    /// type. Sorting is stable, so each group keeps the order its cards were
+    /// dealt in.
     pub fn ordered_ids(&self, order: HandOrder) -> Vec<InstanceId> {
         let mut cards: Vec<&TableCard> = self.cards.iter().collect();
         if order == HandOrder::Type {
             cards.sort_by_key(|c| {
-                let active = c.status.seal.as_ref().is_some_and(|s| s.kind == SealKind::Curse);
-                match c.face.card().kind {
+                let type_rank = match c.face.card().kind {
                     CardKind::Challenge => 0,
-                    CardKind::Curse if active => 1,
-                    CardKind::Curse => 2,
-                    CardKind::Powerup => 3,
-                }
+                    CardKind::Curse => 1,
+                    CardKind::Powerup => 2,
+                };
+                let cursed = c.status.seal.as_ref().is_some_and(|s| s.kind.is_curse());
+                (type_rank, !cursed)
             });
         }
         cards.into_iter().map(|c| c.instance_id).collect()
@@ -587,12 +588,22 @@ mod tests {
     }
 
     #[test]
-    fn sorting_by_type_puts_active_curses_first_and_keeps_dealt_order() {
+    fn sorting_by_type_puts_cursed_cards_first_and_keeps_dealt_order() {
         let card = |id, kind: &str| TableCard {
             instance_id: id,
             face: CardFace::new("p".into(), test_card(json!({ "kind": kind })), BTreeMap::new()),
             acquired_via: AcquiredVia::Deal,
             status: CardStatus::default(),
+        };
+        let sealed = |id, kind, seal| TableCard {
+            status: CardStatus {
+                seal: Some(Seal {
+                    kind: seal,
+                    countdown: Countdown::Running { ends_at: 9 },
+                }),
+                ..CardStatus::default()
+            },
+            ..card(id, kind)
         };
         let state = TableState {
             cards: vec![
@@ -601,21 +612,14 @@ mod tests {
                 card(3, "curse"),
                 card(4, "challenge"),
                 card(5, "powerup"),
-                TableCard {
-                    status: CardStatus {
-                        seal: Some(Seal {
-                            kind: SealKind::Curse,
-                            countdown: Countdown::Running { ends_at: 9 },
-                        }),
-                        ..CardStatus::default()
-                    },
-                    ..card(6, "curse")
-                },
+                sealed(6, "curse", SealKind::Curse),
+                sealed(7, "challenge", SealKind::Assigned { by: "Hex".into() }),
+                sealed(8, "challenge", SealKind::Deadline),
             ],
             ..TableState::default()
         };
-        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5, 6]);
-        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 4, 6, 3, 1, 5]);
+        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(state.ordered_ids(HandOrder::Type), [7, 2, 4, 8, 6, 3, 1, 5]);
         assert_eq!(HandOrder::from_key(HandOrder::Type.key()), Some(HandOrder::Type));
     }
 
