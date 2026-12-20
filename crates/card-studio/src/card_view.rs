@@ -329,6 +329,26 @@ fn ChannelIcon(icon: Option<String>, color: String) -> impl IntoView {
     .into_any()
 }
 
+/// What the checkpoint list adds to its region's style. The region's
+/// alignment places the list as a block, and the list always scrolls; `safe`
+/// keeps the top of a long list reachable when it's centred or at the bottom.
+fn list_region_style(reg: &TextRegionDef) -> String {
+    let across = match reg.align {
+        TextAlign::Left => "flex-start",
+        TextAlign::Center => "center",
+        TextAlign::Right => "flex-end",
+    };
+    let down = match reg.valign {
+        TextVAlign::Top => "flex-start",
+        TextVAlign::Middle => "center",
+        TextVAlign::Bottom => "flex-end",
+    };
+    format!(
+        " align-items: {across}; justify-content: safe {down}; overflow-x: hidden; \
+         overflow-y: auto; overscroll-behavior: contain;"
+    )
+}
+
 /// One text region of a card face, outlined and labelled as a Studio guide.
 #[component]
 fn RegionBox(
@@ -451,10 +471,7 @@ pub fn CardView(
             .map(|(key, reg)| {
                 if key == DETAILS_LIST_REGION {
                     let mut style = build_region_style(&pack_id, reg, "", aspect_w_over_h, &fonts);
-                    style.push_str(
-                        " justify-content: flex-start; overflow-x: hidden; overflow-y: auto; \
-                         overscroll-behavior: contain;",
-                    );
+                    style.push_str(&list_region_style(reg));
                     let content = details_content.as_ref().map(ViewFn::run);
                     view! {
                         <RegionBox region=key.clone() style=style guides=show_region_guides

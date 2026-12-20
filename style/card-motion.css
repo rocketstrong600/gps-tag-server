@@ -553,7 +553,9 @@
         transform: none;
         transition-delay: calc(110ms * var(--card-tempo, 1));
     }
-    .details-list { --ink: currentColor; --tick: #12805a; text-align: left; }
+    .details-list { --ink: currentColor; --tick: #12805a; }
+    /* The region's alignment places the list; each row still reads from its mark. */
+    .details-list .checkpoint-list { width: auto; max-width: 100%; }
     .details-list .checkpoint-list .check-mark { --ring-fill: transparent; }
     .details-list .checkpoint-count { font-size: .8em; }
     .details-list .checkpoint-list :is(.evidence, .reward, .attempt) { font-size: .8em; color: inherit; }

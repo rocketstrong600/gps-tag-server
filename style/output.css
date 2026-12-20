@@ -1839,7 +1839,10 @@
   .details-list {
     --ink: currentColor;
     --tick: #12805a;
-    text-align: left;
+  }
+  .details-list .checkpoint-list {
+    width: auto;
+    max-width: 100%;
   }
   .details-list .checkpoint-list .check-mark {
     --ring-fill: transparent;
