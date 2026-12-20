@@ -1,8 +1,13 @@
 """Run a phone test game behind the HTTPS dev site. It builds nothing.
 
-    cargo leptos build --release --precompress
-    python3 end2end/phone_test.py            # start, seeding a game on the first run
-    python3 end2end/phone_test.py --reset    # throw the game away and seed a new one
+    LEPTOS_HASH_FILES=true cargo leptos build --release --precompress
+    python3 end2end/phone_test.py                # start, seeding a game on the first run
+    python3 end2end/phone_test.py --reset        # throw the game away and seed a new one
+
+    LEPTOS_HASH_FILES=true cargo leptos build    # or a debug build, for a debug-only bug
+    python3 end2end/phone_test.py --debug        # same game; rebuild release afterwards
+
+Hashed file names stop a phone from pairing a new page with an old cached client.
 
 The server listens on 127.0.0.1:3000 (and MQTT on 127.0.0.1:1883), where nginx
 publishes https://widegame.alcorlabs.com, so stop `cargo leptos watch` first.
@@ -32,7 +37,7 @@ import sys
 import time
 import tomllib
 
-from live_game import ROOT, SITE, Session, client_routes
+from live_game import ROOT, SITE, Session, client_routes, site_file, site_hashes
 
 STATE = ROOT / "target/phone-test"
 # Where nginx sends the HTTPS site and MQTTS. --http-port and --mqtt-port move them,
@@ -73,21 +78,32 @@ SHOWCASE = [
 TEAMS = {"Red": ["Red", "Red 2"], "Blue": ["Blue"], "Green": ["Green"]}
 
 
-def find_binary():
-    for path in (ROOT / "target/release/gps-tag-server", ROOT / "target/server/release/gps-tag-server"):
+def find_binary(profile):
+    for path in (ROOT / f"target/{profile}/gps-tag-server", ROOT / f"target/server/{profile}/gps-tag-server"):
         if path.exists():
             return path
-    sys.exit("No release server binary. Run: cargo leptos build --release --precompress")
+    sys.exit(f"No {profile} server binary. Run: " + build_command(profile))
 
 
-def check_site():
-    wasm = SITE / "pkg/gps-tag-server.wasm"
+def build_command(profile):
+    return "LEPTOS_HASH_FILES=true cargo leptos build" + (" --release --precompress" if profile == "release" else "")
+
+
+def check_site(binary, profile):
+    # Every build writes target/site, so it holds whichever was built last.
+    try:
+        hashes = site_hashes(binary)
+    except FileNotFoundError:
+        hashes = None
+    if hashes is None:
+        sys.exit("target/site holds a build without hashed file names. Run: " + build_command(profile))
+    wasm = site_file(binary, "wasm")
     if not wasm.exists():
-        sys.exit("No site in target/site. Run: cargo leptos build --release --precompress")
-    # `cargo leptos watch` writes its debug WASM (tens of MB) to the same place.
-    if wasm.stat().st_size > 20_000_000 or not wasm.with_name(wasm.name + ".br").exists():
-        sys.exit("target/site holds a debug or uncompressed build. "
-                 "Run: cargo leptos build --release --precompress")
+        sys.exit(f"target/site doesn't hold the {profile} build. Run: " + build_command(profile))
+    if profile == "debug":
+        return
+    if not wasm.with_name(wasm.name + ".br").exists():
+        sys.exit("The release build isn't compressed. Run: " + build_command(profile))
 
 
 def check_ports_free():
@@ -150,7 +166,8 @@ def copy_packs():
 
 def start_server(binary):
     env = dict(os.environ, LEPTOS_SITE_ADDR=f"{ADDR[0]}:{ADDR[1]}", LEPTOS_SITE_ROOT=str(SITE),
-               LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg", LEPTOS_ENV="PROD")
+               LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg", LEPTOS_ENV="PROD",
+               LEPTOS_HASH_FILES="true")
     proc = subprocess.Popen([binary], cwd=STATE, env=env)
     for _ in range(150):
         if proc.poll() is not None:
@@ -244,11 +261,14 @@ def main():
     parser.add_argument("--public-url", default="https://widegame.alcorlabs.com")
     parser.add_argument("--http-port", type=int, default=ADDR[1])
     parser.add_argument("--mqtt-port", type=int, default=MQTT[1])
+    parser.add_argument("--debug", action="store_true",
+                        help="serve a debug build (`cargo leptos build`), slow to load but with debug checks")
     args = parser.parse_args()
     ADDR[1], MQTT[1] = args.http_port, args.mqtt_port
 
-    binary = find_binary()
-    check_site()
+    profile = "debug" if args.debug else "release"
+    binary = find_binary(profile)
+    check_site(binary, profile)
     check_ports_free()
     if args.reset:
         shutil.rmtree(STATE, ignore_errors=True)

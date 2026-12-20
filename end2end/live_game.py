@@ -55,7 +55,8 @@ class TestServer:
 
     def start(self):
         env = dict(os.environ, LEPTOS_SITE_ADDR=self.addr, LEPTOS_SITE_ROOT=str(SITE),
-                   LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg")
+                   LEPTOS_OUTPUT_NAME="gps-tag-server", LEPTOS_SITE_PKG_DIR="pkg",
+                   LEPTOS_HASH_FILES=str(site_hashes() is not None).lower())
         self.proc = subprocess.Popen([BINARY], cwd=self.work, env=env)
         for _ in range(100):
             if self.proc.poll() is not None:
@@ -119,13 +120,29 @@ class Session:
         return json.loads(body)
 
 
+def site_hashes(binary=BINARY):
+    # A build with LEPTOS_HASH_FILES=true puts a hash in each client file's name and
+    # lists them in hash.txt beside the server binary. Each build empties pkg/, so an
+    # unhashed WASM there means the last build (such as `cargo leptos watch`) didn't
+    # hash, and any hash.txt is left over.
+    if (SITE / "pkg/gps-tag-server.wasm").exists():
+        return None
+    lines = (Path(binary).parent / "hash.txt").read_text().splitlines()
+    return dict((part.strip() for part in line.split(":", 1)) for line in lines if line.strip())
+
+
+def site_file(binary, kind):
+    hashes = site_hashes(binary)
+    return SITE / (f"pkg/gps-tag-server.{hashes[kind]}.{kind}" if hashes else f"pkg/gps-tag-server.{kind}")
+
+
 def client_routes(binary=BINARY):
     # Leptos adds a build-specific hash to each server function's route. Read the
     # same endpoints that the just-built browser client will use.
     # The string can run straight into other digits in the wasm, so a match is
     # trimmed to the route the server binary serves.
     routes = {}
-    wasm = (SITE / "pkg/gps-tag-server.wasm").read_bytes()
+    wasm = site_file(binary, "wasm").read_bytes()
     served = Path(binary).read_bytes()
     for match in re.finditer(rb"/api/([a-z_]+)[0-9]{5,20}", wasm):
         name, path = match[1].decode(), match[0]

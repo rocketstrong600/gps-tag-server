@@ -20,10 +20,12 @@ cargo leptos watch
 
 ## Compiling for Release
 ```bash
-cargo leptos build --release --precompress
+LEPTOS_HASH_FILES=true cargo leptos build --release --precompress
 ```
 
 Will generate your server binary in target/release and your site package in target/site. `--precompress` writes `.br` and `.gz` copies of the site files, which the server sends to browsers that accept them; it cuts the WASM from about 6 MB to 1.5 MB. The release build runs `wasm-opt`, which the Nix dev shell provides through `binaryen`.
+
+`LEPTOS_HASH_FILES=true` puts a content hash in the JS, WASM and CSS file names and lists them in `hash.txt` beside the server binary. Browsers then keep those files for good, and a new build can't be paired with an old cached client, which makes hydration panic. Without hashing, as under `cargo leptos watch`, the server tells browsers to check the files on every load, which costs a 304 when nothing changed.
 
 ## Testing Your Project
 ```bash
@@ -40,14 +42,15 @@ Cargo-leptos uses Playwright as the end-to-end test tool.
 Tests are located in end2end/tests directory. Run `npm install` in `end2end` once. The Nix dev shell sets `PLAYWRIGHT_BROWSERS_PATH` to the Chromium, Firefox and WebKit builds from nixpkgs, so `playwright install` isn't needed. Keep `@playwright/test` in `end2end/package.json` at the same version as nixpkgs' `playwright-driver`, because each Playwright release expects specific browser builds.
 
 ## Executing a Server on a Remote Machine Without the Toolchain
-After running a `cargo leptos build --release --precompress` the minimum files needed are:
+After running `LEPTOS_HASH_FILES=true cargo leptos build --release --precompress` the minimum files needed are:
 
-1. The server binary located in `target/server/release`
+1. The server binary and `hash.txt`, both in `target/release`
 2. The `site` directory and all files within located in `target/site`
 
 Copy these files to your remote server. The directory structure should be:
 ```text
 gps-tag-server
+hash.txt
 site/
 ```
 Set the following environment variables (updating for your project as needed):
@@ -57,6 +60,7 @@ export LEPTOS_SITE_ROOT="site"
 export LEPTOS_SITE_PKG_DIR="pkg"
 export LEPTOS_SITE_ADDR="127.0.0.1:3000"
 export LEPTOS_RELOAD_PORT="3001"
+export LEPTOS_HASH_FILES="true"
 ```
 Finally, run the server binary.
 

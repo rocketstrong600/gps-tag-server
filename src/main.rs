@@ -82,6 +82,8 @@ async fn main() {
     let routes = generate_route_list(App);
 
     let ctx_leptos_options = leptos_options.clone();
+    let pkg_path = format!("/{}", leptos_options.site_pkg_dir);
+    let pkg_files = client_files(&leptos_options);
 
     let event_bus = EventBus::new();
     let box_keys = box_keys::BoxKeys::load(pool.clone())
@@ -132,6 +134,7 @@ async fn main() {
             get(pack_snapshot::snapshot_asset_handler),
         )
         .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
+        .nest(&pkg_path, pkg_files)
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
         .layer(axum::Extension(studio_state))
         .with_state(app_state); // run our app with hyper
@@ -142,6 +145,38 @@ async fn main() {
     axum::serve(listener, app.into_make_service())
         .await
         .unwrap();
+}
+
+/// Serve the client's JS, WASM and CSS, telling browsers how long to keep them.
+///
+/// A release build hashes their names (`LEPTOS_HASH_FILES=true`), and a hashed
+/// file never changes, so browsers keep it for good. `cargo leptos watch` keeps the
+/// names, so browsers must check on every load: left to guess, a phone can pair a
+/// new page with an old cached client, and hydration panics. `ServeDir` answers
+/// that check with a 304 when nothing changed, which Leptos's own file handler
+/// can't, as it drops the request's `If-Modified-Since`.
+fn client_files<S: Clone + Send + Sync + 'static>(options: &leptos::config::LeptosOptions) -> axum::Router<S> {
+    use axum::http::{header, HeaderValue, StatusCode};
+    use tower_http::services::ServeDir;
+
+    let cache = HeaderValue::from_static(if options.hash_files {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    });
+    let dir = format!("{}/{}", options.site_root, options.site_pkg_dir);
+    axum::Router::new()
+        .fallback_service(ServeDir::new(dir).precompressed_br().precompressed_gzip())
+        .layer(axum::middleware::map_response(move |mut res: axum::response::Response| {
+            let cache = cache.clone();
+            async move {
+                // A missing file's 404 keeps the default, so a later build can supply it.
+                if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
+                    res.headers_mut().insert(header::CACHE_CONTROL, cache);
+                }
+                res
+            }
+        }))
 }
 
 /// Open (and create if needed) the database file, then bring its schema up to date.
