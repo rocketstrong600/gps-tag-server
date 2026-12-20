@@ -15,7 +15,12 @@ use tokio::sync::Notify;
 
 use crate::{
     models::{CommsChannel, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient},
-    server::{audio, config::ServerConfig, events::EventBus, mqtt::BoxManager},
+    server::{
+        audio,
+        cards::{self, Notice},
+        events::EventBus,
+        state::AppState,
+    },
 };
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -32,16 +37,18 @@ pub struct CommsQueue {
 }
 
 impl CommsQueue {
-    pub fn start(pool: SqlitePool, cfg: ServerConfig, boxes: BoxManager, events: EventBus) -> Self {
-        let notify = Arc::new(Notify::new());
-        let queue = Self {
-            pool: pool.clone(),
-            notify: notify.clone(),
-            events: events.clone(),
-        };
+    pub fn new(pool: SqlitePool, events: EventBus) -> Self {
+        Self {
+            pool,
+            notify: Arc::new(Notify::new()),
+            events,
+        }
+    }
 
-        tokio::spawn(run_worker(pool, cfg, boxes, events, notify));
-        queue
+    /// Start the worker that drains the queue. Call once, after the state is
+    /// built: a delivered notice starts its deadline through the card engine.
+    pub fn start(&self, state: AppState) {
+        tokio::spawn(run_worker(state, self.notify.clone()));
     }
 
     /// Wake the worker only after the transaction that queued work has committed.
@@ -277,18 +284,13 @@ pub(crate) async fn cancel_verification_tx(
     Ok(())
 }
 
-async fn run_worker(
-    pool: SqlitePool,
-    cfg: ServerConfig,
-    boxes: BoxManager,
-    events: EventBus,
-    notify: Arc<Notify>,
-) {
+async fn run_worker(state: AppState, notify: Arc<Notify>) {
+    let pool = &state.pool;
     // Recover any items interrupted mid-flight by a server restart.
     while let Err(e) = sqlx::query(
         "UPDATE comms_queue SET status = 'pending', next_attempt_at = unixepoch() WHERE status = 'sending'",
     )
-    .execute(&pool)
+    .execute(pool)
     .await
     {
         eprintln!("CommsQueue recovery error: {e}");
@@ -296,7 +298,7 @@ async fn run_worker(
     }
 
     loop {
-        match process_next(&pool, &cfg, &boxes, &events).await {
+        match process_next(&state).await {
             Ok(true) => continue, // Drain immediately if another item is due.
             Ok(false) => {}
             Err(e) => eprintln!("CommsQueue worker error: {e}"),
@@ -312,8 +314,8 @@ async fn run_worker(
 /// Resolve the current code in the same statement that takes ownership of the job.
 /// The phone and expiry identify the version issued under the resend cooldown.
 /// Inactive games retain pending verification jobs until reactivation or expiry.
-async fn claim_next(pool: &SqlitePool) -> Result<Option<CommsItem>, sqlx::Error> {
-    sqlx::query_as::<_, CommsItem>(
+async fn claim_next(pool: &SqlitePool) -> Result<Option<Claimed>, sqlx::Error> {
+    sqlx::query_as::<_, Claimed>(
         "UPDATE comms_queue
          SET status = 'sending'
          WHERE id = (
@@ -332,18 +334,23 @@ async fn claim_next(pool: &SqlitePool) -> Result<Option<CommsItem>, sqlx::Error>
                    CASE WHEN purpose = 'verify' THEN
                        'GPS Tag verification code: ' || (SELECT confirmation_code FROM players WHERE id = comms_queue.player_id)
                    ELSE body END AS body, fallback_sms, status,
-                   attempts, max_attempts, created_at, sent_at, last_error",
+                   attempts, max_attempts, created_at, sent_at, last_error, effect_id",
     )
     .fetch_optional(pool)
     .await
 }
 
-async fn process_next(
-    pool: &SqlitePool,
-    cfg: &ServerConfig,
-    boxes: &BoxManager,
-    events: &EventBus,
-) -> Result<bool, sqlx::Error> {
+/// A job the worker has taken.
+#[derive(sqlx::FromRow)]
+struct Claimed {
+    #[sqlx(flatten)]
+    item: CommsItem,
+    /// The deadline the message tells its team about.
+    effect_id: Option<i64>,
+}
+
+async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
+    let (pool, cfg, boxes, events) = (&state.pool, &state.server_config, &state.boxes, &state.events);
     // Mark any expired pending messages as failed before claiming work (R7).
     let expired_rows = sqlx::query(
         "UPDATE comms_queue
@@ -366,8 +373,7 @@ async fn process_next(
         return Ok(false);
     };
 
-    let item = claim_next(pool).await?;
-    let Some(item) = item else {
+    let Some(Claimed { item, effect_id }) = claim_next(pool).await? else {
         return Ok(false);
     };
 
@@ -417,15 +423,21 @@ async fn process_next(
             .bind(item.id)
             .execute(pool)
             .await?;
+            // The team has been told: the deadline's clock starts.
+            if let (Some(effect), Some(game)) = (effect_id, item.game_id) {
+                if let Err(e) = cards::notice(state, game, Notice::Delivered { effect }).await {
+                    eprintln!("CommsQueue couldn't start deadline {effect}: {e}");
+                }
+            }
         }
         Ok(ack) => {
             let err_msg = ack
                 .message
                 .unwrap_or_else(|| "Box rejected command".to_string());
-            mark_attempt_failed(pool, &item, &err_msg).await?;
+            mark_attempt_failed(pool, &item, effect_id, &err_msg).await?;
         }
         Err(err_msg) => {
-            mark_attempt_failed(pool, &item, &err_msg).await?;
+            mark_attempt_failed(pool, &item, effect_id, &err_msg).await?;
         }
     }
 
@@ -436,6 +448,7 @@ async fn process_next(
 async fn mark_attempt_failed(
     pool: &SqlitePool,
     item: &CommsItem,
+    effect_id: Option<i64>,
     err_msg: &str,
 ) -> Result<(), sqlx::Error> {
     let next_attempts = item.attempts + 1;
@@ -470,13 +483,14 @@ async fn mark_attempt_failed(
         if item.channel == CommsChannel::Call {
             if let Some(fallback) = item.fallback_sms.as_deref().filter(|s| !s.is_empty()) {
                 sqlx::query(
-                    "INSERT OR IGNORE INTO comms_queue (game_id, parent_id, channel, to_number, body, max_attempts)
-                     VALUES (?, ?, 'sms', ?, ?, 3)",
+                    "INSERT OR IGNORE INTO comms_queue (game_id, parent_id, channel, to_number, body, max_attempts, effect_id)
+                     VALUES (?, ?, 'sms', ?, ?, 3, ?)",
                 )
                 .bind(item.game_id)
                 .bind(item.id)
                 .bind(&item.to_number)
                 .bind(fallback)
+                .bind(effect_id)
                 .execute(&mut *tx)
                 .await?;
             }
@@ -536,14 +550,14 @@ mod tests {
             .enqueue_sms(None, "0412345678", "Manual")
             .await
             .unwrap();
-        assert_eq!(claim_next(pool).await.unwrap().unwrap().id, sms_id);
+        assert_eq!(claim_next(pool).await.unwrap().unwrap().item.id, sms_id);
         assert!(claim_next(pool).await.unwrap().is_none());
 
         sqlx::query("UPDATE game_sessions SET is_active = 1")
             .execute(pool)
             .await
             .unwrap();
-        assert!(claim_next(pool).await.unwrap().unwrap().is_verification);
+        assert!(claim_next(pool).await.unwrap().unwrap().item.is_verification);
     }
 
     #[tokio::test]
@@ -563,7 +577,7 @@ mod tests {
     async fn replaced_or_confirmed_codes_cannot_be_requeued_by_late_failures() {
         let queue = verification_fixture().await;
         let pool = queue.pool.clone();
-        let first = claim_next(&pool).await.unwrap().unwrap();
+        let first = claim_next(&pool).await.unwrap().unwrap().item;
         assert_eq!(first.body, "GPS Tag verification code: 000001");
         assert_eq!(
             queue.list_recent(1).await.unwrap()[0].body,
@@ -574,9 +588,9 @@ mod tests {
             .execute(&mut *tx).await.unwrap();
         queue_verification_tx(&mut tx, 1).await.unwrap();
         tx.commit().await.unwrap();
-        mark_attempt_failed(&pool, &first, "timeout").await.unwrap();
+        mark_attempt_failed(&pool, &first, None, "timeout").await.unwrap();
         assert!(!queue.retry_item(first.id).await.unwrap());
-        let second = claim_next(&pool).await.unwrap().unwrap();
+        let second = claim_next(&pool).await.unwrap().unwrap().item;
         assert_eq!(second.to_number, "0400000000");
         assert_eq!(second.body, "GPS Tag verification code: 000002");
         let mut tx = pool.begin().await.unwrap();
@@ -586,7 +600,7 @@ mod tests {
             .unwrap();
         cancel_verification_tx(&mut tx, 1).await.unwrap();
         tx.commit().await.unwrap();
-        mark_attempt_failed(&pool, &second, "timeout")
+        mark_attempt_failed(&pool, &second, None, "timeout")
             .await
             .unwrap();
         assert!(claim_next(&pool).await.unwrap().is_none());
@@ -601,7 +615,7 @@ mod tests {
             .enqueue_sms(None, "0412345678", "Normal SMS")
             .await
             .unwrap();
-        let ordinary = claim_next(&pool).await.unwrap().unwrap();
+        let ordinary = claim_next(&pool).await.unwrap().unwrap().item;
         assert_eq!(ordinary.body, "Normal SMS");
         assert!(!ordinary.is_verification);
         sqlx::query("UPDATE comms_queue SET status = 'failed' WHERE id = ?")
@@ -638,4 +652,31 @@ mod tests {
         assert_eq!(queue.team_messages(1, 2).await.unwrap()[0].recipients.len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_missed_calls_fallback_text_still_starts_its_deadline() {
+        let queue = verification_fixture().await;
+        let pool = &queue.pool;
+        for sql in [
+            "INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red')",
+            "UPDATE players SET team_id = 1, number_confirmed = 1",
+            "INSERT INTO timed_effects (id, game_id, kind, effect_type, label, duration_secs, remaining_secs)
+             VALUES (9, 1, 'curse', 'deadline', 'Scrying', 180, 180)",
+        ] {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+        // The fixture's verification text is moot now the phone is confirmed.
+        let call = Outgoing::Call {
+            clip: "scrying.wav",
+            fallback: Some("Scrying: send a photo"),
+        };
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(queue_team_tx(&mut conn, 1, 1, "card", call, Some(9)).await.unwrap(), 1);
+        drop(conn);
+        let Claimed { item, effect_id } = claim_next(pool).await.unwrap().unwrap();
+        assert_eq!(effect_id, Some(9));
+        mark_attempt_failed(pool, &item, effect_id, "no answer").await.unwrap();
+        let text = claim_next(pool).await.unwrap().unwrap();
+        assert_eq!(text.item.body, "Scrying: send a photo");
+        assert_eq!(text.effect_id, Some(9));
+    }
 }

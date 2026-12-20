@@ -139,6 +139,19 @@ pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<Stri
     Ok(text)
 }
 
+/// A player has card `instance_id` on screen, so the team has seen what it
+/// asks: start any deadline on it that was waiting to be seen. The page calls
+/// this only while it's visible.
+#[server]
+pub async fn acknowledge_card(instance_id: InstanceId) -> Result<(), ServerFnError> {
+    let seat = seat().await?;
+    let notice = cards::Notice::OnScreen {
+        team: seat.team,
+        instance: instance_id,
+    };
+    cards::notice(&app_state()?, seat.game, notice).await
+}
+
 /// What the calling player's team has learned from its cards, newest first.
 #[server]
 pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {

@@ -6,9 +6,10 @@ use card_studio::{
     schema::VerifySpec,
 };
 
-/// The verify spec for an open checkpoint of a challenge the team holds, or why
-/// it can't take evidence: the card is gone, the step is approved or waiting on
-/// an earlier one, or an attempt is already in flight.
+/// The verify spec for an open checkpoint of a challenge the team holds, or of
+/// a card played on the team that's waiting for proof, or why it can't take
+/// evidence: the card is gone, the step is approved or waiting on an earlier
+/// one, or an attempt is already in flight.
 pub(crate) async fn open_checkpoint(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
@@ -17,7 +18,7 @@ pub(crate) async fn open_checkpoint(
     checkpoint: &str,
 ) -> Result<VerifySpec> {
     let held = Held::load(&mut *conn, game, team, instance).await?;
-    held.require_challenge()?;
+    held.provable(&mut *conn).await?;
     let verify = held
         .card
         .verify_step(checkpoint)

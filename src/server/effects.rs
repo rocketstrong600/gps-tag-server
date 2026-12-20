@@ -34,13 +34,9 @@ impl EffectsManager {
                 if let Err(e) = expire_due_effects(&state, unix_now()).await {
                     eprintln!("EffectsManager expiry sweep failed: {e}");
                 }
-                // An effect waiting for its notice has no clock yet.
-                let next: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
-                    "SELECT MIN(started_at + remaining_secs) FROM timed_effects
-                     WHERE status = 'active' AND started_at IS NOT NULL",
-                )
-                .fetch_one(&state.pool)
-                .await;
+                // An effect waiting for its notice has no clock yet, and a
+                // deadline whose proof is being decided waits for the verdict.
+                let next = cards::next_due(&state.pool).await;
                 match next {
                     Ok(Some(deadline)) => {
                         let wait_secs = (deadline - unix_now()).max(1) as u64;

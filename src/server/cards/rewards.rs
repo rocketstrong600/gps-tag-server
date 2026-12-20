@@ -2,6 +2,8 @@ use super::*;
 use card_studio::card_table::{CardStatus, CheckpointState};
 use std::collections::BTreeSet;
 
+use super::prompt::Proof;
+
 impl Turn<'_, '_> {
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn approve(
@@ -18,7 +20,9 @@ impl Turn<'_, '_> {
         if held.closed.as_deref() == Some("completed") {
             return Ok(());
         }
-        held.require_challenge()?;
+        // A card played on the team pays nothing: doing it in time only
+        // spares the team its penalty.
+        let challenge = held.provable(&mut *self.tx).await? == Proof::Challenge;
         let card = &held.card;
         let mut approved: BTreeSet<String> = sqlx::query_scalar(
             "SELECT checkpoint_id FROM checkpoint_approvals WHERE instance_id = ?",
@@ -57,8 +61,10 @@ impl Turn<'_, '_> {
                 .bind(id).bind(key).execute(&mut **self.tx).await?;
             approved.insert(key.to_owned());
             self.changes.changed = true;
-            self.pay(id, &format!("{} · {label}", card.title), payout, shop, role)
-                .await?;
+            if challenge {
+                self.pay(id, &format!("{} · {label}", card.title), payout, shop, role)
+                    .await?;
+            }
         } else if checkpoint_option.is_some() {
             return Err(ServerFnError::new("Missing checkpoint"));
         }
@@ -75,9 +81,20 @@ impl Turn<'_, '_> {
         // The final checkpoint and the card reward commit together. Keep the
         // completing copy out of circulation until grants have been drawn.
         let payout = card.completion_payout(completion_option)?;
-        self.pay(id, &card.title, payout, shop, role).await?;
+        if challenge {
+            self.pay(id, &card.title, payout, shop, role).await?;
+        }
+        // Close the card before its deadline ends, so it leaves play as done.
         self.close(&held, "completed").await?;
-        self.complete_lock(id).await
+        let step = match checkpoint {
+            Some(key) => card.verify_step(key),
+            None => card.verify.as_ref(),
+        };
+        self.fulfil(&held, step, approver.submission).await?;
+        match challenge {
+            true => self.complete_lock(id).await,
+            false => Ok(()),
+        }
     }
 
     async fn pay(

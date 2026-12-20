@@ -92,9 +92,10 @@ impl Game {
     /// scheduler would.
     async fn run_clock(&self, secs: i64) -> Changes {
         sqlx::query(
-            "UPDATE timed_effects SET started_at = started_at - ?
+            "UPDATE timed_effects SET started_at = started_at - ?, hold_until = hold_until - ?
              WHERE status = 'active' AND started_at IS NOT NULL",
         )
+        .bind(secs)
         .bind(secs)
         .execute(&self.pool)
         .await
@@ -571,4 +572,239 @@ async fn a_backfired_swap_trades_with_a_random_team() {
 fn the_channel_state_serialises_without_naming_a_curse() {
     let busy = ChannelState::Busy(None);
     assert_eq!(serde_json::to_string(&busy).unwrap(), r#"{"state":"busy","until":null}"#);
+}
+
+mod prompts {
+    //! Proof for cards played on a team, through the same submissions as a
+    //! challenge's.
+    use super::*;
+    use crate::server::{
+        cards::prompt::{hold, notice_tx, require_in_time, Notice, APPEAL_SECS, UPLOAD_GRACE_SECS},
+        submissions::media_for,
+    };
+    use card_studio::schema::SINGLE_STEP_CHECKPOINT;
+
+    const SCRYING: &str = r#"{"targeting": {"target": "hunted", "deadline_secs": 180},
+        "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"},
+        "on_expire": [{"type": "add_time_secs", "delta": -120, "reason": "Ignored Scrying"}]}"#;
+
+    const SEED_TIME: &str = "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+        SELECT 1, id, 'time_secs', 300, 'Seed', 'admin' FROM teams;";
+
+    impl Game {
+        /// The card another team played on `team`.
+        async fn incoming(&self, team: i64) -> i64 {
+            sqlx::query_scalar("SELECT id FROM game_card_instances WHERE team_id = ? AND acquired_via = 'incoming'")
+                .bind(team)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+
+        async fn notice(&self, notice: Notice) -> Changes {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let changes = notice_tx(&mut tx, 1, notice, unix_now()).await.unwrap();
+            tx.commit().await.unwrap();
+            changes
+        }
+
+        /// Start `team`'s deadline on `instance` `ago` seconds back.
+        async fn started(&self, instance: i64, ago: i64) {
+            self.run_sql(&format!(
+                "UPDATE timed_effects SET awaiting_notice = 0, started_at = {} WHERE card_instance_id = {instance}",
+                unix_now() - ago
+            ))
+            .await;
+        }
+
+        /// A photo `team` sent for `instance` `ago` seconds back, waiting for
+        /// the Gamemaster.
+        async fn sent(&self, team: i64, instance: i64, ago: i64) -> i64 {
+            sqlx::query_scalar(
+                "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status,
+                    created_at, media_path, mime_type, bytes)
+                 VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
+            )
+            .bind(team)
+            .bind(instance)
+            .bind(SINGLE_STEP_CHECKPOINT)
+            .bind(unix_now() - ago)
+            .bind(format!("{instance}.jpg"))
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+        }
+
+        async fn settle(&self, submission: i64, by: &'static str, settle: Settle) -> Changes {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let settled = settle_tx(&mut tx, &mut StdRng::seed_from_u64(5), submission, by, settle, unix_now())
+                .await
+                .unwrap()
+                .unwrap();
+            tx.commit().await.unwrap();
+            settled.changes
+        }
+
+        async fn status_of(&self, submission: i64) -> String {
+            sqlx::query_scalar("SELECT status FROM submissions WHERE id = ?")
+                .bind(submission)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+        }
+    }
+
+    #[tokio::test]
+    async fn a_prompt_starts_once_seen_waits_for_its_verdict_and_shares_the_proof() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+
+        // Only the team it was played on sends proof for it.
+        let mut conn = game.pool.acquire().await.unwrap();
+        assert!(open_checkpoint(&mut conn, 1, BLUE, prompt, SINGLE_STEP_CHECKPOINT).await.is_ok());
+        assert!(open_checkpoint(&mut conn, 1, RED, scrying, SINGLE_STEP_CHECKPOINT).await.is_err());
+        drop(conn);
+
+        // Red having it on screen doesn't count; Blue's does.
+        assert!(!game.notice(Notice::OnScreen { team: RED, instance: prompt }).await.effects);
+        let seen = game.notice(Notice::OnScreen { team: BLUE, instance: prompt }).await;
+        assert_eq!(seen.teams, [BLUE].into());
+        let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
+        assert!(matches!(seal.countdown, Countdown::Running { .. }), "{seal:?}");
+
+        // Proof sent in time holds the deadline past its end until it's decided.
+        game.started(prompt, 181).await;
+        let proof = game.sent(BLUE, prompt, 100).await;
+        assert!(!game.run_clock(0).await.effects);
+        assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
+        assert_eq!(next_due(&game.pool).await.unwrap(), None, "the scheduler doesn't spin on it");
+
+        // Approval fulfils it: no penalty and no reward, and Red sees the proof.
+        let done = game.settle(proof, "gm", Settle::Approve { option: None }).await;
+        assert_eq!(done.intel, [RED].into());
+        assert_eq!(game.fate(prompt).await, ("discard".into(), Some("completed".into())));
+        assert!(game.active().await.is_empty());
+        game.run_clock(1000).await;
+        assert_eq!(game.balance(BLUE, "time_secs").await, 300);
+        assert_eq!(game.cash(BLUE).await, 200);
+        assert_eq!(game.intel(RED).await, ["Blue did scrying in time."]);
+        let shared: Option<i64> = sqlx::query_scalar("SELECT submission_id FROM team_intel_reports WHERE team_id = ?")
+            .bind(RED)
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        assert_eq!(shared, Some(proof));
+        let now = unix_now();
+        assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
+        assert!(media_for(&game.pool, None, Some("green"), proof, now).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn late_or_rejected_proof_lets_the_deadline_run_out() {
+        let game = start(
+            &[power("radar", "hunted", json!({
+                "targeting": {"target": "all_hunters", "deadline_secs": 120},
+                "verify": {"capture": "photo", "reviewer": "ai_with_gm_fallback", "allow_appeal": true},
+                "on_expire": [{"type": "add_time_secs", "delta": -60, "reason": "Ignored Radar"}]}))],
+            SEED_TIME,
+        )
+        .await;
+        let radar = game.grant(BLUE, "radar").await;
+        game.play(BLUE, play(radar, None)).await.unwrap();
+        let (red, green) = (game.incoming(RED).await, game.incoming(GREEN).await);
+        game.started(red, 121).await;
+        game.started(green, 121).await;
+        // A new attempt after the end is refused.
+        let mut conn = game.pool.acquire().await.unwrap();
+        assert!(require_in_time(&mut conn, red, unix_now()).await.is_err());
+        assert!(require_in_time(&mut conn, red, unix_now() - 5).await.is_ok());
+        drop(conn);
+        // Red's proof came after the end; Green's was in time.
+        let late = game.sent(RED, red, 0).await;
+        let in_time = game.sent(GREEN, green, 60).await;
+
+        game.run_clock(0).await;
+        assert_eq!(game.balance(RED, "time_secs").await, 240);
+        assert_eq!(game.status_of(late).await, "cancelled");
+        assert_eq!(game.fate(red).await, ("spent".into(), Some("expired".into())));
+        assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
+
+        // Turned down by the AI, Green has a while to appeal.
+        let rejected = game.settle(in_time, "ai", Settle::Reject { option: None, reason: "Blurry".into() }).await;
+        assert!(rejected.effects, "the scheduler is woken");
+        game.run_clock(0).await;
+        assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
+        crate::server::submissions::record_appeal(&game.pool, "green", 1, GREEN, in_time, unix_now())
+            .await
+            .unwrap();
+        // The appeal holds it as long as the Gamemaster takes.
+        game.run_sql(&format!("UPDATE submissions SET created_at = created_at - {}", APPEAL_SECS + 60)).await;
+        game.run_clock(APPEAL_SECS + 60).await;
+        assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
+
+        // Upheld, Green's deadline runs out as late as it is.
+        game.settle(in_time, "gm", Settle::Reject { option: None, reason: "Still blurry".into() }).await;
+        game.run_clock(0).await;
+        assert_eq!(game.balance(GREEN, "time_secs").await, 240);
+        assert_eq!(game.status_of(in_time).await, "rejected");
+        assert!(game.active().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_clip_that_began_sending_in_time_holds_the_deadline() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        let now = unix_now();
+        let mut conn = game.pool.acquire().await.unwrap();
+        // Begun after the end, it holds nothing; begun before, it does.
+        hold(&mut conn, prompt, now, now + UPLOAD_GRACE_SECS).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
+        hold(&mut conn, prompt, now - 5, now + UPLOAD_GRACE_SECS).await.unwrap();
+        drop(conn);
+        game.run_clock(0).await;
+        assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
+        // An upload that never lands lets it run out in the end.
+        game.run_clock(UPLOAD_GRACE_SECS).await;
+        assert!(game.active().await.is_empty());
+        assert_eq!(game.balance(BLUE, "time_secs").await, 180);
+    }
+
+    #[tokio::test]
+    async fn finishing_a_challenge_passed_by_not_it_spares_the_penalty() {
+        let game = start(
+            &[
+                challenge("task", json!({"copies": 6, "economy": {"reward_cash": 50}})),
+                curse("not-it", 45, json!({
+                    "targeting": {"target": "any_team", "deadline_secs": 180},
+                    "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                    "effects": [{"type": "assign_challenge", "input": "card"}],
+                    "on_expire": [{"type": "add_time_secs", "delta": -90, "reason": "Missed Not It"}]})),
+            ],
+            SEED_TIME,
+        )
+        .await;
+        let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+        let not_it = game.grant(RED, "not-it").await;
+        let mut req = play(not_it, Some(GREEN));
+        req.inputs.insert("card".into(), task.to_string());
+        game.play(RED, req).await.unwrap();
+        let passed = game.effect_id("assign_challenge", GREEN).await;
+        let passed: i64 = sqlx::query_scalar("SELECT card_instance_id FROM timed_effects WHERE id = ?")
+            .bind(passed)
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        game.started(passed, 30).await;
+
+        game.approve(GREEN, passed, None).await.unwrap();
+        assert!(game.active().await.is_empty());
+        game.run_clock(1000).await;
+        assert_eq!(game.balance(GREEN, "time_secs").await, 300);
+        assert_eq!(game.cash(GREEN).await, 250, "a challenge still pays its reward");
+    }
 }

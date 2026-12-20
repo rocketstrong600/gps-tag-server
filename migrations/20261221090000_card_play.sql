@@ -68,6 +68,10 @@ END;
 ALTER TABLE timed_effects ADD COLUMN awaiting_notice BOOLEAN NOT NULL DEFAULT 0
     CHECK (awaiting_notice = 0 OR started_at IS NULL);
 
+-- A deadline whose proof began sending in time, or was turned down in time
+-- to appeal, doesn't run out before this.
+ALTER TABLE timed_effects ADD COLUMN hold_until INTEGER;
+
 -- The card whose on_expire / on_violation the effect runs, when it isn't the
 -- card the effect sits on: *Not It* puts its deadline on the passed challenge.
 ALTER TABLE timed_effects ADD COLUMN source_instance_id INTEGER REFERENCES game_card_instances(id) ON DELETE CASCADE;

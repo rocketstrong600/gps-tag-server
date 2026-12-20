@@ -91,12 +91,7 @@ async fn main() {
         .expect("failed to load registered box keys");
     let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone(), box_keys)
         .expect("failed to start embedded MQTT broker");
-    let comms_queue = CommsQueue::start(
-        pool.clone(),
-        server_config.clone(),
-        box_mgr.clone(),
-        event_bus.clone(),
-    );
+    let comms_queue = CommsQueue::new(pool.clone(), event_bus.clone());
 
     let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
 
@@ -110,6 +105,7 @@ async fn main() {
         effects: EffectsManager::new(),
         decisions: ai::Decisions::new(),
     };
+    app_state.comms.start(app_state.clone());
     app_state.decisions.start(app_state.clone());
     app_state.effects.start(app_state.clone());
 

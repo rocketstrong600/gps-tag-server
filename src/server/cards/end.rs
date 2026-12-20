@@ -114,18 +114,43 @@ pub(crate) async fn end(
     Ok(ender.changes)
 }
 
+/// SQL for a running `timed_effects` row that may run out: not a deadline
+/// whose proof was sent in time and is still being decided. That one waits
+/// for the decision. A rejection lets it run out, as late as it is; an
+/// approval fulfils it.
+macro_rules! may_run_out {
+    () => {
+        "status = 'active' AND started_at IS NOT NULL
+         AND NOT (effect_type IN ('deadline', 'assign_challenge') AND EXISTS (
+             SELECT 1 FROM submissions s WHERE s.instance_id = timed_effects.card_instance_id
+             AND s.status IN ('pending', 'needs_review', 'appealed')
+             AND s.created_at <= timed_effects.started_at + timed_effects.remaining_secs))"
+    };
+}
+
+/// SQL for when a running `timed_effects` row runs out: its deadline, or
+/// later while proof sent in time is arriving or can be appealed.
+macro_rules! due_at {
+    () => {
+        "max(started_at + remaining_secs, coalesce(hold_until, 0))"
+    };
+}
+
 /// End every running effect in `game` whose clock ran out by `now`, with its
 /// hooks. A channel cooldown dates from the curse's own deadline, so it may
 /// be due already: keep going until nothing is.
 pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now: i64) -> Result<Changes> {
     let mut changes = Changes::default();
     for _ in 0..8 {
-        let due: Vec<i64> = sqlx::query_scalar(
-            "SELECT id FROM timed_effects
-             WHERE game_id = ? AND status = 'active' AND started_at IS NOT NULL
-               AND started_at + remaining_secs <= ?
-             ORDER BY started_at + remaining_secs, id",
-        )
+        let due: Vec<i64> = sqlx::query_scalar(concat!(
+            "SELECT id FROM timed_effects WHERE game_id = ? AND ",
+            due_at!(),
+            " <= ? AND ",
+            may_run_out!(),
+            " ORDER BY ",
+            due_at!(),
+            ", id"
+        ))
         .bind(game)
         .bind(now)
         .fetch_all(&mut **tx)
@@ -141,12 +166,26 @@ pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now
 
 /// Games with a running effect whose clock ran out by `now`.
 pub(crate) async fn games_due(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
-    Ok(sqlx::query_scalar(
-        "SELECT DISTINCT game_id FROM timed_effects
-         WHERE status = 'active' AND started_at IS NOT NULL AND started_at + remaining_secs <= ?",
-    )
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT DISTINCT game_id FROM timed_effects WHERE ",
+        due_at!(),
+        " <= ? AND ",
+        may_run_out!()
+    ))
     .bind(now)
     .fetch_all(pool)
+    .await?)
+}
+
+/// When the next running effect runs out, if any does.
+pub(crate) async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT MIN(",
+        due_at!(),
+        ") FROM timed_effects WHERE ",
+        may_run_out!()
+    ))
+    .fetch_one(pool)
     .await?)
 }
 

@@ -14,7 +14,7 @@ use leptos::prelude::ServerFnError;
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{
-    cards::{bump, open_checkpoint},
+    cards::{self, bump, open_checkpoint},
     cookies::SESSION_MAX_AGE_SECS,
     state::AppState,
 };
@@ -114,6 +114,7 @@ pub async fn issue_token(
     let player = seated(&mut tx, session, game, team, now).await?;
     running(&mut tx, game).await?;
     let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
+    cards::require_in_time(&mut tx, instance, now).await?;
     let profile = CaptureProfile::for_verify(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
@@ -166,6 +167,9 @@ pub async fn claim(
     profile.check(&meta.capture).map_err(ServerFnError::new)?;
     check_fix(&spec, meta.gps)?;
     check_label(&spec, meta.label.as_deref())?;
+    // The clip counts from now, so its card's deadline waits for it.
+    cards::require_in_time(&mut conn, row.instance, now).await?;
+    cards::hold(&mut conn, row.instance, now, now + cards::UPLOAD_GRACE_SECS).await?;
     Ok(Claim {
         game: row.game,
         team: row.team,
@@ -233,6 +237,7 @@ pub async fn record_answer(
     let player = seated(&mut tx, session, game, team, now).await?;
     running(&mut tx, game).await?;
     let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
+    cards::require_in_time(&mut tx, instance, now).await?;
     let text = match (spec.capture, answer.text.as_deref()) {
         (CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio, _) => {
             return Err(ServerFnError::new(
@@ -341,8 +346,8 @@ pub async fn record_appeal(
 }
 
 /// Where a submission's file is, for a viewer allowed to see it: a Gamemaster,
-/// or a player on the team that sent it. Sharing approved evidence with other
-/// teams (`share_evidence_with`) arrives with the curses that use it in M6.
+/// a player on the team that sent it, or a player on a team it was shown to
+/// (`share_evidence_with`), once it was approved.
 pub async fn media_for(
     pool: &SqlitePool,
     admin_session: Option<&str>,
@@ -357,8 +362,10 @@ pub async fn media_for(
                    WHERE s.token = ? AND s.is_admin = 1 AND s.created_at > ?)
             OR EXISTS(SELECT 1 FROM auth_sessions s JOIN players p ON p.id = s.player_id
                    WHERE s.token = ? AND s.is_admin = 0 AND s.created_at > ?
-                   AND p.game_id = sub.game_id AND p.team_id = sub.team_id
-                   AND p.number_confirmed = 1))",
+                   AND p.game_id = sub.game_id AND p.number_confirmed = 1
+                   AND (p.team_id = sub.team_id OR EXISTS(SELECT 1 FROM team_intel_reports r
+                        WHERE r.submission_id = sub.id AND r.game_id = sub.game_id
+                        AND r.team_id = p.team_id))))",
     )
     .bind(id)
     .bind(admin_session)

@@ -366,7 +366,7 @@ When a curse or power-up gives your team a deadline, the countdown doesn’t sta
 
 Each team gets its own countdown. If the Hunted play *Radar* and one Hunter team’s text is delayed, that team’s time starts later.
 
-What counts is when you send your evidence, not when it’s checked. If it starts sending before time runs out, it’s on time, even if a big clip is still uploading or the AI or the Gamemaster takes a while to decide. If it’s turned down after the deadline has passed, you’ve missed it, unless you appeal that attempt and win. A new attempt sent after the deadline is too late.
+What counts is when you send your evidence, not when it’s checked. If it starts sending before time runs out, it’s on time, even if a big clip is still uploading or the AI or the Gamemaster takes a while to decide. A clip gets 10 minutes to finish uploading. If it’s turned down after the deadline has passed, you’ve missed it, unless you appeal that attempt and win. When the AI turns it down, you have 2 minutes to appeal. A new attempt sent after the deadline is too late.
 
 ## The Gamemaster
 

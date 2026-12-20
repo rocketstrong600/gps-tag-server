@@ -94,7 +94,7 @@ impl PlayerCard {
         let single = card
             .verify
             .as_ref()
-            .filter(|_| card.checkpoints.is_empty() && card.kind == CardKind::Challenge)
+            .filter(|_| card.checkpoints.is_empty())
             .map(|verify| PlayerCheckpoint {
                 id: SINGLE_STEP_CHECKPOINT.into(),
                 label: "Proof".into(),

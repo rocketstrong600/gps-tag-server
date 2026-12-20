@@ -86,6 +86,31 @@ pub(crate) async fn settle_tx(
             .bind(id)
             .execute(&mut **tx)
             .await?;
+            // Proof sent in time and turned down automatically can still be
+            // appealed, so its deadline waits a little for that.
+            let appealable = matches!(by, "ai" | "gps")
+                && Held::load(tx, game, team, instance)
+                    .await?
+                    .card
+                    .verify_step(&checkpoint)
+                    .is_some_and(|v| v.allow_appeal);
+            if appealable {
+                let sent: i64 = sqlx::query_scalar("SELECT created_at FROM submissions WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&mut **tx)
+                    .await?;
+                super::prompt::hold(tx, instance, sent, now + super::prompt::APPEAL_SECS).await?;
+            }
+            // A deadline that waited for this verdict may run out now.
+            changes.effects = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ?
+                 AND status = 'active' AND effect_type IN (?, ?))",
+            )
+            .bind(instance)
+            .bind(super::effect::DEADLINE)
+            .bind(super::effect::ASSIGNED)
+            .fetch_one(&mut **tx)
+            .await?;
             reviewing
         }
         Settle::Approve { option } => {

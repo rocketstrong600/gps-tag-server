@@ -313,6 +313,7 @@ fn PlayerTable(
     reveal: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let state = table.state();
+    acknowledge_on_screen(state);
     let selection = RwSignal::new(None::<TableSelection>);
     let order = remembered_order();
     let hand = ServerEvent::HandChanged { game_id, team_id };
@@ -465,6 +466,85 @@ fn PlayerTable(
     }
 }
 
+/// A card played on the team may wait for the team to see it before its
+/// clock starts. The hand is always on screen in a running game, so tell the
+/// server whenever such a card is in it while the page is visible. A failed
+/// call is tried again the next time the table or the page changes.
+fn acknowledge_on_screen(state: Memo<TableState>) {
+    #[cfg(feature = "hydrate")]
+    {
+        use std::collections::BTreeSet;
+
+        use card_studio::card_table::Countdown;
+        use wasm_bindgen::{closure::Closure, JsCast};
+        use web_sys::VisibilityState;
+
+        use crate::api::play::acknowledge_card;
+
+        // Every table change reruns this, so a failed call is tried again.
+        let unseen = move || {
+            state.with(|s| {
+                s.cards
+                    .iter()
+                    .filter(|c| {
+                        c.status
+                            .seal
+                            .as_ref()
+                            .is_some_and(|seal| matches!(seal.countdown, Countdown::WaitingForNotice { .. }))
+                    })
+                    .map(|c| c.instance_id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        let document = web_sys::window().and_then(|w| w.document());
+        let shown = |doc: &Option<web_sys::Document>| {
+            doc.as_ref()
+                .is_some_and(|d| d.visibility_state() == VisibilityState::Visible)
+        };
+        let visible = RwSignal::new(shown(&document));
+
+        /// Removes the listener with the table.
+        struct Listener(Option<web_sys::Document>, Closure<dyn FnMut()>);
+        impl Drop for Listener {
+            fn drop(&mut self) {
+                if let Some(doc) = &self.0 {
+                    let _ = doc.remove_event_listener_with_callback("visibilitychange", self.1.as_ref().unchecked_ref());
+                }
+            }
+        }
+        let on_change = Closure::<dyn FnMut()>::new({
+            let document = document.clone();
+            move || visible.set(shown(&document))
+        });
+        if let Some(doc) = &document {
+            let _ = doc.add_event_listener_with_callback("visibilitychange", on_change.as_ref().unchecked_ref());
+        }
+        let _listener = StoredValue::new_local(Listener(document, on_change));
+
+        let sent = StoredValue::new(BTreeSet::<InstanceId>::new());
+        Effect::new(move |_| {
+            _listener.with_value(|_| ());
+            if !visible.get() {
+                return;
+            }
+            for id in unseen() {
+                if !sent.try_update_value(|s| s.insert(id)).unwrap_or(false) {
+                    continue;
+                }
+                leptos::task::spawn_local(async move {
+                    if acknowledge_card(id).await.is_err() {
+                        sent.update_value(|s| {
+                            s.remove(&id);
+                        });
+                    }
+                });
+            }
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = state;
+}
+
 /// How the player sorts their hand, kept on this device so the fan opens the
 /// same way next time. The table renders in the browser only, so the saved
 /// choice is in place before the fan first lays out.
@@ -511,7 +591,11 @@ fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<Evidenc
 /// M6 plays them from the table.
 fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     let active = card.status.seal.is_some();
+    let asks_proof = card.face.card().proof.is_some() || !card.face.card().checkpoints.is_empty();
     match card.face.card().kind {
+        CardKind::Curse | CardKind::Powerup if active && asks_proof => {
+            "Send your proof before the clock runs out."
+        }
         CardKind::Challenge if state.pick_pending() => {
             "Choose the challenge you'll finish before you can claim The Box."
         }

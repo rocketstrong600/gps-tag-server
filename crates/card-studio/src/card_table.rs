@@ -767,9 +767,14 @@ fn CardInspector(
     });
     let toggle = move || details.update(|v| *v = !*v);
     let multi = !card.checkpoints.is_empty();
+    // A curse or power-up asks for proof only while it's in play on this
+    // team, not in the hand of the team that plays it.
+    let provable = card.kind == CardKind::Challenge || status.with_untracked(|s| s.seal.is_some());
     // A card's single proof is the player's to send; the Gamemaster completes
     // it from the card's own actions.
-    let steps = if multi {
+    let steps = if !provable {
+        Vec::new()
+    } else if multi {
         card.checkpoints
     } else {
         card.proof.into_iter().filter(|_| !table.gm).collect()
