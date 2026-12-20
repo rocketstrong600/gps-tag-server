@@ -418,6 +418,17 @@ fn checkpoint_ids(table: Table, id: InstanceId) -> Vec<String> {
     })
 }
 
+/// Whether a click landed on a control, or on a checkpoint row (whose button
+/// may be disabled), rather than the card around them.
+fn on_control(ev: &leptos::ev::MouseEvent) -> bool {
+    use leptos::wasm_bindgen::JsCast;
+    ev.target()
+        .and_then(|t| t.dyn_into::<leptos::web_sys::Element>().ok())
+        .and_then(|el| el.closest("button, a, input, select, textarea, .checkpoint-list li").ok())
+        .flatten()
+        .is_some()
+}
+
 fn is_curse(status: Memo<CardStatus>) -> impl Fn() -> bool + Copy {
     move || status.with(|s| s.seal.as_ref().is_some_and(|seal| seal.kind.is_curse()))
 }
@@ -753,7 +764,12 @@ fn CardInspector(
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
-                class:active-curse=is_curse(status)>
+                class:active-curse=is_curse(status)
+                on:click=move |ev| {
+                    if details.get_untracked() && !on_control(&ev) {
+                        details.set(false);
+                    }
+                }>
                 <CardFaceView face=face back=Some(back.into()) details=Some(details.into())
                     details_content=face_steps />
                 {panel_steps.map(|checklist| view! {
