@@ -281,6 +281,10 @@
         overscroll-behavior: contain;
         padding: .25rem 1rem 1rem;
     }
+    /* The game log's list keeps a fixed cap on a page, but in a drawer it grows
+       to the drawer's height, less the card's title and filters above it. */
+    .log-list { max-height: 18rem; }
+    .drawer-body .log-list { max-height: calc(100dvh - 15rem); }
     @media (prefers-reduced-motion: reduce) {
         .side-drawer[open] { animation: none; }
     }

@@ -1588,10 +1588,16 @@
   body:has(.card-inspection[open]) {
     overflow: hidden;
   }
+  .card-inspection:focus {
+    outline: none;
+  }
   .card-inspection form[method="dialog"] {
     position: absolute;
     right: 0;
     top: 0;
+  }
+  .card-inspection:has(.inspect-actions) form[method="dialog"] {
+    right: calc((100vw - var(--card-width)) / 2);
   }
   .card-inspection form[method="dialog"] button {
     width: 44px;
@@ -1792,7 +1798,10 @@
     color: var(--color-cyan-200);
   }
   .card-inspection:has(.inspect-actions) {
-    width: min(91vw, 48dvh, 26rem);
+    --card-width: min(91vw, 48dvh, 26rem);
+    width: 100vw;
+    max-width: 100vw;
+    padding-inline: calc((100vw - var(--card-width)) / 2);
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-width: thin;

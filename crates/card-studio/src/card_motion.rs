@@ -139,7 +139,8 @@ pub fn CardInspection(
         let _ = ev;
     };
     view! {
-        <dialog class="card-inspection" aria-label=label node_ref=dialog
+        // Focusable, so opening a card can focus the dialog rather than Close.
+        <dialog class="card-inspection" aria-label=label node_ref=dialog tabindex="-1"
             on:close=move |_| on_close.run(())
             on:cancel=move |ev| dismiss(ev)
             on:click=move |ev| {
@@ -151,7 +152,7 @@ pub fn CardInspection(
                 let _ = ev;
             }>
             <form method="dialog" on:submit=move |ev| dismiss(ev.into())>
-                <button aria-label="Close" autofocus>"×"</button>
+                <button aria-label="Close">"×"</button>
             </form>
             {children()}
         </dialog>

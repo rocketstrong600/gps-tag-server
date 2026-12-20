@@ -644,7 +644,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                                             on:click={
                                                 let id = card_id.clone();
                                                 move |_| if let Some(buy) = table.actions.buy_power { buy.run(id.clone()); }
-                                            } >{format!("Buy · ${price}")}</button>
+                                            } >"Buy"</button>
                                     </div>
                                 </Show>
                             </CardSlot>

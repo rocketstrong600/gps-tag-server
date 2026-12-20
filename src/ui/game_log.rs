@@ -330,7 +330,7 @@ fn GameHistory(
                             .into_any()
                     } else {
                         view! {
-                            <div class="scroll-list max-h-72">
+                            <div class="scroll-list log-list">
                                 {visible
                                     .into_iter()
                                     .map(|entry| {

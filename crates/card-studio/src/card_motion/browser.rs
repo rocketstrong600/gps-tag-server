@@ -806,6 +806,9 @@ pub struct Inspection {
 impl Inspection {
     pub fn open(dialog: HtmlDialogElement, source: Option<HtmlElement>) -> Self {
         let _ = dialog.show_modal();
+        // showModal focuses the first control, Close, and a phone can draw its
+        // focus ring. Hold focus on the dialog itself; Tab still reaches Close.
+        let _ = dialog.focus();
         let origin = source.map(|s| query(&s, ".game-card-stage").unwrap_or(s));
         let this = Self {
             dialog,

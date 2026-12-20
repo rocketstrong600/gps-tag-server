@@ -356,7 +356,9 @@
     }
     .card-inspection::backdrop { background: rgb(2 6 23 / 91%); }
     body:has(.card-inspection[open]) { overflow: hidden; }
+    .card-inspection:focus { outline: none; }
     .card-inspection form[method="dialog"] { position: absolute; right: 0; top: 0; }
+    .card-inspection:has(.inspect-actions) form[method="dialog"] { right: calc((100vw - var(--card-width)) / 2); }
     .card-inspection form[method="dialog"] button { width: 44px; font: 1.8rem/1 system-ui; }
     .inspection-face { position: relative; container-type: inline-size; }
     /* Lift from the card's slot, tilt included, and return the same way. */
@@ -509,8 +511,15 @@
     .show-details .card-extra { opacity: 1; transform: none; transition-delay: calc(72ms * var(--card-tempo, 1)); }
     .inspect-actions { display: flex; justify-content: space-evenly; flex-wrap: wrap; gap: .15rem .5rem; margin-top: .5rem; }
     .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
+    /* A card with actions can outgrow a short screen, so the dialog scrolls,
+       and a scroller clips at its edges. Span the viewport and pad the card to
+       the middle, so a curse's glow and the Close ring fade at the screen edge
+       rather than stopping in a hard line beside the card. */
     .card-inspection:has(.inspect-actions) {
-        width: min(91vw, 48dvh, 26rem);
+        --card-width: min(91vw, 48dvh, 26rem);
+        width: 100vw;
+        max-width: 100vw;
+        padding-inline: calc((100vw - var(--card-width)) / 2);
         overflow-y: auto;
         overscroll-behavior: contain;
         scrollbar-width: thin;
