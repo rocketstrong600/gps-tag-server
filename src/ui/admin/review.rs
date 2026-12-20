@@ -21,7 +21,12 @@ use crate::{
 };
 
 #[component]
-pub fn AdminReviewPanel(game: LiveGame) -> impl IntoView {
+pub fn AdminReviewPanel(
+    game: LiveGame,
+    /// Told how many attempts wait, for a badge elsewhere on the page.
+    #[prop(optional)]
+    waiting: Option<RwSignal<usize>>,
+) -> impl IntoView {
     let live = use_live_events();
     let game_id = game.id;
     let queue = LocalResource::new(move || {
@@ -36,6 +41,9 @@ pub fn AdminReviewPanel(game: LiveGame) -> impl IntoView {
     });
     let items = move || queue.get().and_then(Result::ok).unwrap_or_default();
     let count = move || queue.with(|q| q.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len));
+    if let Some(waiting) = waiting {
+        Effect::new(move |_| waiting.set(count()));
+    }
 
     view! {
         <section class="card space-y-4" aria-labelledby="review-queue">

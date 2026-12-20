@@ -32,14 +32,24 @@ pub fn error_text(error: &ServerFnError) -> String {
     }
 }
 
+/// `false` on the server and while the page hydrates, then `true`. Anything
+/// that depends on data the server may have rendered differently (an
+/// attribute such as `hidden`) should wait for it: hydration keeps the
+/// server's attributes, so a value the browser computes differently from the
+/// start would never be applied.
+pub fn hydrated() -> Signal<bool> {
+    let mounted = RwSignal::new(false);
+    Effect::new(move |_| mounted.set(true));
+    mounted.into()
+}
+
 /// Renders `children` only in the browser, once the page has hydrated, and
 /// `fallback` until then. For views that read a `LocalResource`: one never
 /// resolves on the server, so reading it there would make the nearest
 /// `Suspense` fall back over the whole page.
 #[component]
 pub fn ClientOnly(#[prop(optional, into)] fallback: ViewFn, children: ChildrenFn) -> impl IntoView {
-    let mounted = RwSignal::new(false);
-    Effect::new(move |_| mounted.set(true));
+    let mounted = hydrated();
     move || match mounted.get() {
         true => children().into_any(),
         false => fallback.run(),

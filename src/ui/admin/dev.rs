@@ -129,7 +129,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                                         <p class="text-sm font-medium text-slate-100">{chk.name}</p>
                                                         <p class="meta-text">{chk.detail}</p>
                                                     </div>
-                                                    <span class=cls>{lbl}</span>
+                                                    <span class=format!("{cls} shrink-0 whitespace-nowrap")>{lbl}</span>
                                                 </div>
                                             }
                                         })

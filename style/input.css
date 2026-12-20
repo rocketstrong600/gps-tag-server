@@ -25,6 +25,33 @@
     .page-dashboard {
         @apply mx-auto max-w-5xl px-4 py-6 sm:py-8 space-y-6;
     }
+    /* The Gamemaster's game page: a column whose sections can reorder. */
+    .gm-page {
+        @apply mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:py-8;
+    }
+    /* Stays at the top while the page scrolls: the game, its main control
+       and the section tabs. */
+    .gm-bar {
+        @apply sticky top-0 z-30 -mx-4 space-y-2 border-b border-slate-800/80 bg-slate-950/90 px-4 py-2 backdrop-blur;
+    }
+    .gm-bar-row {
+        @apply flex items-center gap-2;
+    }
+    .gm-title {
+        @apply min-w-0 truncate text-lg font-semibold text-slate-100;
+    }
+    .gm-bar-actions {
+        @apply ml-auto flex shrink-0 items-center gap-2;
+    }
+    .gm-codes {
+        @apply grid items-center gap-x-3 gap-y-2 sm:grid-cols-[auto_auto_1fr];
+    }
+    .gm-code {
+        @apply w-fit rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-sm font-semibold tracking-wider;
+    }
+    .tab-count {
+        @apply ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-cyan-500 px-1.5 text-[11px] font-bold text-slate-950;
+    }
     .page-header {
         @apply flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4;
     }

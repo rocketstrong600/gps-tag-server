@@ -44,7 +44,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     const red = await open(buyer.cookies);
     const green = await open(other.cookies);
     // A laptop, so the dev-only SSE badge stays clear of the hand.
-    const gm = await open(admin, "/admin/game/" + game, false, 1280, 800);
+    const gm = await open(admin, "/admin/game/" + game + "?tab=cards", false, 1280, 800);
     // The buyer's teammate watches on a narrow phone with motion on.
     const mate = await open(buyer.mate, "/", true, 320, 568);
     const flights = () => mate.evaluate(() => (window as any).flights as number);

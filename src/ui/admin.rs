@@ -11,11 +11,12 @@ pub mod review;
 pub mod teams;
 
 use leptos::prelude::*;
-use leptos_router::components::A;
+use leptos_router::{components::A, hooks::{use_navigate, use_query_map}, NavigateOptions};
 
 use crate::{
     api::{
         auth::{AdminLogin, AdminLogout},
+        dev::get_dev_mode,
         games::{get_admin_home, CreateGame},
     },
     models::{AdminHomeState, GameSession, TeamAllocRule},
@@ -23,7 +24,7 @@ use crate::{
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
         events::{use_live_events, Feed},
         teams::{allocation_label, team_limit_label},
-        GameStatusBadge,
+        hydrated, GameStatusBadge,
     },
 };
 
@@ -161,6 +162,10 @@ pub fn GameListUI(games: Vec<GameSession>) -> impl IntoView {
     }
 }
 
+/// The Gamemaster home page's sections: key and label.
+const HOME_TABS: [(&str, &str); 4] =
+    [("games", "Games"), ("boxes", "Boxes"), ("messages", "Messages"), ("dev", "Dev")];
+
 #[component]
 pub fn AdminHome() -> impl IntoView {
     let login = ServerAction::<AdminLogin>::new();
@@ -192,6 +197,28 @@ pub fn AdminHome() -> impl IntoView {
     let authorized =
         move || state.with(|result| matches!(result, Some(Ok(AdminHomeState::Authorized { .. }))));
 
+    // One section at a time, kept in the address (`?tab=boxes`).
+    let dev_mode = Resource::new(|| (), |_| get_dev_mode());
+    let dev = Signal::derive(move || matches!(dev_mode.get(), Some(Ok(true))));
+    let query = use_query_map();
+    let tab = Memo::new(move |_| {
+        query
+            .with(|q| q.get("tab"))
+            .filter(|key| HOME_TABS.iter().any(|(k, _)| k == key) && (key != "dev" || dev.get()))
+            .unwrap_or_else(|| "games".to_string())
+    });
+    let navigate = use_navigate();
+    let select = move |key: &str| {
+        navigate(
+            &format!("/admin?tab={key}"),
+            NavigateOptions { replace: true, scroll: false, ..Default::default() },
+        )
+    };
+    // Wait for hydration before choosing (see `hydrated`).
+    let ready = hydrated();
+    let open = move |key: &str| ready.get() && tab.with(|t| t == key);
+    let hidden = move |key: &'static str| move || !open(key);
+
     view! {
         <div class="page-dashboard">
             <Transition fallback=|| {
@@ -206,120 +233,144 @@ pub fn AdminHome() -> impl IntoView {
                 }>
                     <div class="space-y-6">
                         <AdminHeader logout=logout />
-
-                        <section class="card space-y-5">
-                            <div>
-                                <h2 class="section-title">"Create New Game"</h2>
-                                <p class="section-subtitle">
-                                    "Configure lobby rules before activating."
-                                </p>
+                        <div class="gm-bar">
+                            <div role="tablist" aria-label="Gamemaster sections" class="tab-bar">
+                                {HOME_TABS
+                                    .into_iter()
+                                    .map(|(key, label)| {
+                                        let select = select.clone();
+                                        view! {
+                                            <button
+                                                type="button"
+                                                role="tab"
+                                                aria-selected=move || open(key).to_string()
+                                                class=move || if open(key) { "tab-active" } else { "tab" }
+                                                hidden=move || key == "dev" && !(ready.get() && dev.get())
+                                                on:click=move |_| select(key)
+                                            >
+                                                {label}
+                                            </button>
+                                        }
+                                    })
+                                    .collect_view()}
                             </div>
+                        </div>
 
-                            <ActionForm action=create_game attr:class="space-y-4">
-                                <label class="field-label">
-                                    "Game name"
-                                    <input
-                                        type="text"
-                                        name="game_name"
-                                        required
-                                        placeholder="e.g. Harbour Chase"
-                                        class="input"
-                                    />
-                                </label>
-
-                                <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
-                                    <label class="field-label sm:col-span-2">
-                                        "Team allocation"
-                                        <select name="team_alloc_rule" class="input">
-                                            <option value="user" selected>
-                                                {allocation_label(TeamAllocRule::User)}
-                                            </option>
-                                            <option value="admin">{allocation_label(TeamAllocRule::Admin)}</option>
-                                            <option value="auto">{allocation_label(TeamAllocRule::Auto)}</option>
-                                        </select>
-                                    </label>
-
-                                    <label class="field-label">
-                                        "Team limit"
-                                        <input
-                                            type="number"
-                                            name="max_teams_rule"
-                                            min="1"
-                                            value="2"
-                                            placeholder="Unlimited"
-                                            class="input font-mono"
-                                        />
-                                    </label>
+                        <div class="space-y-6" hidden=hidden("games")>
+                            {move || state.get().and_then(|result| match result {
+                                Ok(AdminHomeState::Authorized { games }) => Some(view! { <GameListUI games=games /> }),
+                                _ => None,
+                            })}
+                            <section class="card space-y-5">
+                                <div>
+                                    <h2 class="section-title">"Create New Game"</h2>
+                                    <p class="section-subtitle">
+                                        "Configure lobby rules before activating."
+                                    </p>
                                 </div>
 
-                                <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+                                <ActionForm action=create_game attr:class="space-y-4">
                                     <label class="field-label">
-                                        "Starting cash ($)"
+                                        "Game name"
                                         <input
-                                            type="number"
-                                            name="starting_cash"
-                                            min="0"
-                                            value="0"
-                                            class="input font-mono"
+                                            type="text"
+                                            name="game_name"
+                                            required
+                                            placeholder="e.g. Harbour Chase"
+                                            class="input"
                                         />
                                     </label>
 
-                                    <label class="field-label">
-                                        "Tag immunity (seconds)"
-                                        <input
-                                            type="number"
-                                            name="tag_immunity_secs"
-                                            min="0"
-                                            placeholder="Off"
-                                            class="input font-mono"
-                                        />
-                                    </label>
+                                    <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+                                        <label class="field-label sm:col-span-2">
+                                            "Team allocation"
+                                            <select name="team_alloc_rule" class="input">
+                                                <option value="user" selected>
+                                                    {allocation_label(TeamAllocRule::User)}
+                                                </option>
+                                                <option value="admin">{allocation_label(TeamAllocRule::Admin)}</option>
+                                                <option value="auto">{allocation_label(TeamAllocRule::Auto)}</option>
+                                            </select>
+                                        </label>
 
-                                    <label class="field-label">
-                                        "Photo tag freeze (seconds)"
-                                        <input
-                                            type="number"
-                                            name="photo_tag_freeze_secs"
-                                            min="1"
-                                            placeholder="Off"
-                                            class="input font-mono"
-                                        />
-                                    </label>
-                                </div>
+                                        <label class="field-label">
+                                            "Team limit"
+                                            <input
+                                                type="number"
+                                                name="max_teams_rule"
+                                                min="1"
+                                                value="2"
+                                                placeholder="Unlimited"
+                                                class="input font-mono"
+                                            />
+                                        </label>
+                                    </div>
 
-                                <button type="submit" disabled=pending class="btn-primary">
-                                    {move || {
-                                        if pending.get() { "Creating..." } else { "Create Game" }
+                                    <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-3">
+                                        <label class="field-label">
+                                            "Starting cash ($)"
+                                            <input
+                                                type="number"
+                                                name="starting_cash"
+                                                min="0"
+                                                value="0"
+                                                class="input font-mono"
+                                            />
+                                        </label>
+
+                                        <label class="field-label">
+                                            "Tag immunity (seconds)"
+                                            <input
+                                                type="number"
+                                                name="tag_immunity_secs"
+                                                min="0"
+                                                placeholder="Off"
+                                                class="input font-mono"
+                                            />
+                                        </label>
+
+                                        <label class="field-label">
+                                            "Photo tag freeze (seconds)"
+                                            <input
+                                                type="number"
+                                                name="photo_tag_freeze_secs"
+                                                min="1"
+                                                placeholder="Off"
+                                                class="input font-mono"
+                                            />
+                                        </label>
+                                    </div>
+
+                                    <button type="submit" disabled=pending class="btn-primary">
+                                        {move || {
+                                            if pending.get() { "Creating..." } else { "Create Game" }
+                                        }}
+                                    </button>
+
+                                    {move || match create_game.value().get() {
+                                        None => ().into_any(),
+                                        Some(Ok(game)) => {
+                                            view! {
+                                                <div class="alert-success">
+                                                    {format!("Created '{}' (ID {})", game.game_name, game.id)}
+                                                </div>
+                                            }
+                                                .into_any()
+                                        }
+                                        Some(Err(e)) => {
+                                            view! {
+                                                <div class="alert-error">{format!("Failed: {e}")}</div>
+                                            }
+                                                .into_any()
+                                        }
                                     }}
-                                </button>
+                                </ActionForm>
+                            </section>
 
-                                {move || match create_game.value().get() {
-                                    None => ().into_any(),
-                                    Some(Ok(game)) => {
-                                        view! {
-                                            <div class="alert-success">
-                                                {format!("Created '{}' (ID {})", game.game_name, game.id)}
-                                            </div>
-                                        }
-                                            .into_any()
-                                    }
-                                    Some(Err(e)) => {
-                                        view! {
-                                            <div class="alert-error">{format!("Failed: {e}")}</div>
-                                        }
-                                            .into_any()
-                                    }
-                                }}
-                            </ActionForm>
-                        </section>
-
-                        {move || state.get().and_then(|result| match result {
-                            Ok(AdminHomeState::Authorized { games }) => Some(view! { <GameListUI games=games /> }),
-                            _ => None,
-                        })}
-                        <AdminBoxPanel />
-                        <AdminCommsPanel />
-                        <AdminDevDiagnosticsPanel />
+                        </div>
+                        <div hidden=hidden("boxes")><AdminBoxPanel /></div>
+                        <div hidden=hidden("messages")><AdminCommsPanel /></div>
+                        <div hidden=hidden("dev")><AdminDevDiagnosticsPanel /></div>
                     </div>
                 </Show>
             </Transition>
