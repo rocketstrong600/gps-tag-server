@@ -40,23 +40,64 @@ fn NumberSetting(
     #[prop(optional)] max: Option<i64>,
     #[prop(optional)] decimal: bool,
     #[prop(optional)] placeholder: Option<&'static str>,
+    /// How a locked value reads, such as "$20" for a fee.
+    #[prop(optional)]
+    show: Option<fn(&str) -> String>,
 ) -> impl IntoView {
     let text = field.text;
+    if !setup {
+        let value = text.get_untracked();
+        let value = match (value.trim(), show) {
+            ("", _) => placeholder.unwrap_or("—").to_string(),
+            (v, Some(show)) => show(v),
+            (v, None) => v.to_string(),
+        };
+        return view! { <Locked label=field.label value=value /> }.into_any();
+    }
     view! {
         <label class="field-label">
             {field.label}
-            {if setup {
-                view! {
-                    <input type="number" min=min max=max step=if decimal { "any" } else { "1" }
-                        required=placeholder.is_none() placeholder=placeholder class="input font-mono"
-                        prop:value=move || text.get() on:input=move |ev| text.set(event_target_value(&ev)) />
-                }.into_any()
-            } else {
-                let value = text.get_untracked();
-                let display = if value.is_empty() { placeholder.unwrap_or_default().to_string() } else { value };
-                view! { <span class="font-mono">{display}</span> }.into_any()
-            }}
+            <input type="number" min=min max=max step=if decimal { "any" } else { "1" }
+                required=placeholder.is_none() placeholder=placeholder class="input font-mono"
+                prop:value=move || text.get() on:input=move |ev| text.set(event_target_value(&ev)) />
         </label>
+    }
+    .into_any()
+}
+
+/// A setting once the game has started: its name over its value. The units
+/// move from the label onto the value.
+#[component]
+fn Locked(label: &'static str, value: String) -> impl IntoView {
+    let label = label.trim_end_matches(" ($)").trim_end_matches(" (%)");
+    view! {
+        <div class="setting-tile">
+            <span class="setting-label">{label}</span>
+            <span class="setting-value">{value}</span>
+        </div>
+    }
+}
+
+/// A decimal setting without float noise: 0.07 × 100 shows as 7, not
+/// 7.000000000000001.
+fn decimal(x: f64) -> String {
+    let text = format!("{:.4}", x);
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+fn dollars(v: &str) -> String {
+    format!("${v}")
+}
+
+fn percent(v: &str) -> String {
+    format!("{v}%")
+}
+
+fn fee_text(v: &str) -> String {
+    match v {
+        "0" => "Free".into(),
+        "-1" => "Off".into(),
+        v => format!("${v}"),
     }
 }
 
@@ -81,11 +122,11 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
     let shop = settings.shop;
     let minimum = Field::new("Minimum spend ($)", shop.min_curse_cost);
     let scale = Field::new("Spend scale ($)", shop.curse_spend_scale);
-    let floor = Field::new("Starting rarity", shop.curse_rarity_floor);
-    let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
-    let base = Field::new("Initial backfire (%)", shop.curse_backfire_base * 100.0);
-    let cap = Field::new("Maximum backfire (%)", shop.curse_backfire_max * 100.0);
-    let growth = Field::new("Backfire growth", shop.curse_backfire_rate);
+    let floor = Field::new("Starting rarity", decimal(shop.curse_rarity_floor));
+    let spread = Field::new("Rarity spread", decimal(shop.curse_rarity_sigma));
+    let base = Field::new("Initial backfire (%)", decimal(shop.curse_backfire_base * 100.0));
+    let cap = Field::new("Maximum backfire (%)", decimal(shop.curse_backfire_max * 100.0));
+    let growth = Field::new("Backfire growth", decimal(shop.curse_backfire_rate));
     let parse_err = RwSignal::new(None::<String>);
 
     let read = move || -> Result<GameSettings, String> {
@@ -140,38 +181,43 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                     <NumberSetting field=challenge setup=setup min=1 max=MAX_HAND_LIMIT />
                     <NumberSetting field=curse setup=setup min=1 max=MAX_HAND_LIMIT />
                     <NumberSetting field=powerup setup=setup min=1 max=MAX_HAND_LIMIT placeholder="No limit" />
-                    <label class="field-label">
-                        "Time zone"
-                        {if setup {
-                            view! {
+                    {if setup {
+                        view! {
+                            <label class="field-label">
+                                "Time zone"
                                 <input type="text" placeholder="Server default"
                                     title="An IANA time zone such as Australia/Brisbane. Used for {{current_time}} on cards."
                                     class="input font-mono" prop:value=move || time_zone.get()
                                     on:input=move |ev| time_zone.set(event_target_value(&ev)) />
-                            }.into_any()
-                        } else {
-                            let zone = time_zone.get_untracked();
-                            view! { <span class="font-mono">{if zone.is_empty() { "Server default".into() } else { zone }}</span> }.into_any()
-                        }}
-                    </label>
+                            </label>
+                        }.into_any()
+                    } else {
+                        let zone = time_zone.get_untracked();
+                        let zone = if zone.is_empty() { "Server default".into() } else { zone.replace('_', " ") };
+                        view! { <Locked label="Time zone" value=zone /> }.into_any()
+                    }}
                     <NumberSetting field=starting setup=setup max=MAX_HAND_LIMIT />
-                    <NumberSetting field=fee setup=setup min=-1 />
+                    <NumberSetting field=fee setup=setup min=-1 show=fee_text />
                 </div>
                 <p class="text-xs text-slate-400">
-                    "Rewards can exceed hand limits. Set the discard fee to 0 for free discards or −1 to disable them."
+                    {if setup {
+                        "Rewards can exceed hand limits. Set the discard fee to 0 for free discards or −1 to disable them."
+                    } else {
+                        "Rewards can exceed hand limits."
+                    }}
                 </p>
                 <details class="space-y-3">
                     <summary class="cursor-pointer text-sm font-semibold">"Curse Shop"</summary>
                     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        <NumberSetting field=minimum setup=setup />
-                        <NumberSetting field=scale setup=setup min=1 />
+                        <NumberSetting field=minimum setup=setup show=dollars />
+                        <NumberSetting field=scale setup=setup min=1 show=dollars />
                         <NumberSetting field=floor setup=setup min=1 max=100 decimal=true />
                         <NumberSetting field=spread setup=setup decimal=true />
-                        <NumberSetting field=base setup=setup max=100 decimal=true />
-                        <NumberSetting field=cap setup=setup max=100 decimal=true />
+                        <NumberSetting field=base setup=setup max=100 decimal=true show=percent />
+                        <NumberSetting field=cap setup=setup max=100 decimal=true show=percent />
                         <NumberSetting field=growth setup=setup decimal=true />
                     </div>
-                    <p class="text-xs text-slate-400">
+                    <p class="text-xs text-slate-400" hidden=!setup>
                         "A larger spend scale makes rarity and risk rise more slowly. A wider spread gives more variety. Set growth to 0 to keep backfire risk constant."
                     </p>
                 </details>

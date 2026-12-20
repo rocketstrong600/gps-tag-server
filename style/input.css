@@ -52,6 +52,16 @@
     .tab-count {
         @apply ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-cyan-500 px-1.5 text-[11px] font-bold text-slate-950;
     }
+    /* A locked game setting: its name over its value. */
+    .setting-tile {
+        @apply flex flex-col gap-0.5 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2;
+    }
+    .setting-label {
+        @apply text-xs text-slate-400;
+    }
+    .setting-value {
+        @apply text-base font-semibold text-slate-100 tabular-nums;
+    }
     /* A scoreboard row that opens its team's sheet. */
     .row-button {
         @apply cursor-pointer transition hover:border-slate-600 focus-visible:outline-2 focus-visible:outline-cyan-300;
