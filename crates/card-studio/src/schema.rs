@@ -493,9 +493,37 @@ impl CardDef {
     }
 
     /// Whether a Curse Shop backfire may hit a buyer currently in `buyer_role`:
-    /// only curses that can affect the buyer's side, and never opted-out ones.
+    /// only curses that can affect the buyer's side, whose choices can be made
+    /// at random, and never opted-out ones.
     pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
-        self.kind == CardKind::Curse && self.can_backfire && self.can_target_role(buyer_role)
+        self.kind == CardKind::Curse
+            && self.can_backfire
+            && self.can_target_role(buyer_role)
+            && self.backfire_picks().is_some()
+    }
+
+    /// What a backfire has to pick at random, with no caster to choose, or
+    /// `None` when a choice can't be made at random: free text, or a distance
+    /// with no upper limit.
+    pub fn backfire_picks(&self) -> Option<BackfirePicks> {
+        let mut picks = BackfirePicks::default();
+        for input in &self.play_inputs {
+            match input.input_type {
+                PlayInputType::Text => return None,
+                PlayInputType::Distance if input.max.is_none() => return None,
+                PlayInputType::Direction | PlayInputType::Distance => {}
+                PlayInputType::TargetTeam => picks.other_team = true,
+                PlayInputType::OwnHandCard => picks.own_challenge = true,
+            }
+        }
+        for effect in &self.effects {
+            match effect {
+                CardEffectSpec::SwapHands {} => picks.other_team = true,
+                CardEffectSpec::AssignChallenge { .. } => picks.own_challenge = true,
+                _ => {}
+            }
+        }
+        Some(picks)
     }
 
     /// Whether a team in `role` can use this card (power-ups); other kinds are unrestricted.
@@ -957,6 +985,15 @@ pub struct PlayInputSpec {
     pub min: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max: Option<f64>,
+}
+
+/// What a backfire picks at random beyond directions and distances.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackfirePicks {
+    /// One of the buyer's loose challenges (*Not It*).
+    pub own_challenge: bool,
+    /// Another team (*Change of Plans*).
+    pub other_team: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1703,14 +1740,11 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                     "Curse '{id}' needs a rarity (1..=100) for the Curse Shop"
                 ));
             }
-            // A backfire has no caster to make choices or trade with.
-            let needs_caster = !card.play_inputs.is_empty()
-                || card.effects.iter().any(|e| {
-                    matches!(e, CardEffectSpec::SwapHands {} | CardEffectSpec::AssignChallenge { .. })
-                });
-            if card.can_backfire && needs_caster {
-                report.errors.push(format!(
-                    "Curse '{id}' needs a caster's choices, so it can't backfire: set can_backfire = false"
+            // A backfire makes the caster's choices at random, so a choice
+            // that can't be random keeps the curse out of backfires.
+            if card.can_backfire && card.backfire_picks().is_none() {
+                report.warnings.push(format!(
+                    "Curse '{id}' can't backfire: a backfire can't pick its text or unlimited distance at random. Set can_backfire = false to say so."
                 ));
             }
         }

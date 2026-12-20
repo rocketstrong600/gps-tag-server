@@ -208,7 +208,7 @@ The catch is that the more you spend, the more likely it is to **backfire**. The
 
 For example, with a $50 minimum you might have an 8% chance of a backfire at $50 and about a 47% chance at $150.
 
-If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. The more you spent, the nastier the backfire is likely to be. If there’s no curse left in the deck that could hit your team, it can’t backfire. Curses that need the caster to choose something, like *Not It*, never backfire.
+If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. The more you spent, the nastier the backfire is likely to be. If there’s no curse left in the deck that could hit your team, it can’t backfire. A backfire never hits you with a curse you already have on you. If the curse needs the caster to choose something, the choice is made at random: a backfired *Not It* puts one of your own challenges on the clock.
 
 A risk-free curse from a challenge skips the backfire roll altogether.
 
@@ -270,7 +270,7 @@ For a timed task, get your proof approved before the countdown runs out or take 
 
 ### Not It
 
-**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it.
+**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it. If they run out of time, they take the penalty and keep the challenge.
 
 ### Paparazzi
 

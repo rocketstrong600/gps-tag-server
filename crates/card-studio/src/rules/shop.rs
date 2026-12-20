@@ -131,7 +131,7 @@ impl ShopSettings {
             .iter()
             .map(|(e, share)| share * f64::from(e.rarity()))
             .sum();
-        let can_backfire = curses(deck).any(|e| e.card.backfire_eligible(buyer));
+        let can_backfire = curses(deck).any(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
         Some(CurseOdds {
             rarity: RarityBand::of(likely),
             risk: RiskBand::of(if can_backfire {
@@ -156,7 +156,7 @@ impl ShopSettings {
             return Err(ShopError::BelowMinimum(self.min_curse_cost));
         }
         if rng.random_bool(self.backfire_chance(spend)) {
-            let eligible = curses(deck).filter(|e| e.card.backfire_eligible(buyer));
+            let eligible = curses(deck).filter(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
             if let Some(entry) = pick(self.distribution(spend, eligible), rng) {
                 return Ok(CurseDraw::Backfire(entry.key));
             }
@@ -215,6 +215,9 @@ pub struct DeckEntry<'a, K> {
     pub card: &'a CardDef,
     /// Copies in the draw pile. Copies held by teams or in play don't count.
     pub copies_left: u32,
+    /// Whether a backfire could work on the buyer as things stand: the same
+    /// curse isn't already on them, and what it picks at random exists.
+    pub can_hit_buyer: bool,
 }
 
 impl<K> DeckEntry<'_, K> {
@@ -397,16 +400,19 @@ mod tests {
                 key: "fragile",
                 card: &fragile,
                 copies_left: 2,
+                can_hit_buyer: true,
             },
             DeckEntry {
                 key: "lethargy",
                 card: &lethargy,
                 copies_left: 1,
+                can_hit_buyer: true,
             },
             DeckEntry {
                 key: "stranded",
                 card: &opted_out,
                 copies_left: 1,
+                can_hit_buyer: true,
             },
         ];
         let mut rng = StdRng::seed_from_u64(7);
@@ -434,6 +440,17 @@ mod tests {
                 Ok(CurseDraw::Curse(_))
             ));
         }
+        // Nor can a curse the buyer already has on them.
+        let mut cursed = deck;
+        cursed[1].can_hit_buyer = false;
+        assert_eq!(
+            always.preview(50, TeamRole::Hunter, &cursed).unwrap().risk,
+            RiskBand::None
+        );
+        assert!(matches!(
+            always.draw_curse(50, TeamRole::Hunter, &cursed, &mut rng),
+            Ok(CurseDraw::Curse(_))
+        ));
         let empty = deck.map(|e| DeckEntry {
             copies_left: 0,
             ..e
@@ -458,11 +475,13 @@ mod tests {
                 key: 0,
                 card: &common,
                 copies_left: 1,
+                can_hit_buyer: true,
             },
             DeckEntry {
                 key: 1,
                 card: &rare,
                 copies_left: 1,
+                can_hit_buyer: true,
             },
         ];
         let mut rng = StdRng::seed_from_u64(11);
@@ -501,6 +520,7 @@ mod tests {
             key: "rare",
             card: &rare,
             copies_left: 1,
+            can_hit_buyer: true,
         }];
         let mut rng = StdRng::seed_from_u64(1);
         for _ in 0..50 {
@@ -527,6 +547,7 @@ mod tests {
             key: 0,
             card: &common,
             copies_left: 2,
+            can_hit_buyer: true,
         }];
         // Only commons left: spending more can't promise a rare curse.
         let rich = shop.preview(5_000, TeamRole::Hunted, &deck).unwrap();

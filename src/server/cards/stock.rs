@@ -1,6 +1,48 @@
 use super::*;
 use card_studio::rules::{roll_vars, CurseDraw, DeckEntry, ShopError};
 use rand::seq::{IndexedRandom, SliceRandom};
+use std::collections::BTreeSet;
+
+use super::play;
+
+/// What a backfire could do to the buyer as things stand.
+pub(super) struct Buyer {
+    /// Curses already in play on the buyer, by snapshot card.
+    cursed_with: BTreeSet<i64>,
+    has_loose_challenge: bool,
+    has_rival: bool,
+}
+
+impl Buyer {
+    pub(super) async fn load(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Self> {
+        let cursed_with: Vec<i64> = sqlx::query_scalar(
+            "SELECT DISTINCT c.game_card_id FROM game_card_instances i
+             JOIN game_card_copies c ON c.id = i.copy_id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+             AND c.kind = 'curse' AND c.location = 'active'",
+        )
+        .bind(game)
+        .bind(team)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(Self {
+            cursed_with: cursed_with.into_iter().collect(),
+            has_loose_challenge: !play::loose_challenges(conn, game, team).await?.is_empty(),
+            has_rival: !play::other_teams(conn, game, team).await?.is_empty(),
+        })
+    }
+
+    /// Whether a backfire of `card` could work on the buyer: never the same
+    /// curse twice, and only if what it picks at random exists.
+    pub(super) fn can_take(&self, game_card: i64, card: &CardDef) -> bool {
+        let Some(picks) = card.backfire_picks() else {
+            return false;
+        };
+        !self.cursed_with.contains(&game_card)
+            && (!picks.own_challenge || self.has_loose_challenge)
+            && (!picks.other_team || self.has_rival)
+    }
+}
 
 pub(super) enum CurseOrder {
     Purchase(i64),
@@ -146,12 +188,14 @@ impl Turn<'_, '_> {
             .into_iter()
             .map(|(id, json, n)| Ok((id, serde_json::from_str::<CardDef>(&json)?, n)))
             .collect::<Result<Vec<_>>>()?;
+        let buyer = Buyer::load(self.tx, self.game, self.team).await?;
         let deck = cards
             .iter()
             .map(|(id, card, n)| DeckEntry {
                 key: (*id, card),
                 card,
                 copies_left: *n,
+                can_hit_buyer: buyer.can_take(*id, card),
             })
             .collect::<Vec<_>>();
         let shop = if risk_free { shop.risk_free() } else { shop };

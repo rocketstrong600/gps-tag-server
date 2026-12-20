@@ -84,6 +84,37 @@ pub(crate) async fn signature(
     })
 }
 
+/// Challenges a team holds that can change hands or go on the clock: not its
+/// mandatory challenge and none already on the clock.
+pub(super) async fn loose_challenges(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT i.id FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+         AND c.kind = 'challenge' AND c.location = 'held'
+         AND NOT EXISTS (SELECT 1 FROM timed_effects e WHERE e.card_instance_id = i.id AND e.status = 'active')
+         AND NOT EXISTS (SELECT 1 FROM team_challenge_locks l WHERE l.instance_id = i.id AND l.cleared_at IS NULL)
+         ORDER BY i.id",
+    )
+    .bind(game)
+    .bind(team)
+    .fetch_all(conn)
+    .await?)
+}
+
+/// Every other team with a confirmed player, which a backfire can pick.
+pub(super) async fn other_teams(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT t.id FROM teams t WHERE t.game_id = ? AND t.id <> ? AND EXISTS (
+            SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id
+            AND p.number_confirmed = 1)
+         ORDER BY t.id",
+    )
+    .bind(game)
+    .bind(team)
+    .fetch_all(conn)
+    .await?)
+}
+
 /// The bearing from `fix` to the signature, as a player reads it.
 pub(crate) fn bearing_text(fix: Position, signature: Position) -> (f64, String) {
     let bearing = gps::bearing_deg(fix, signature);
@@ -156,14 +187,14 @@ impl Turn<'_, '_> {
 
     /// A Curse Shop backfire: the curse just bought, already in play on the
     /// buyer's table, works on the buyer as if another team had cast it.
+    ///
+    /// With no caster to choose, the backfire makes the curse's choices at
+    /// random. The shop only backfires a curse whose choices it can make.
     pub(super) async fn backfire(&mut self, instance: i64) -> Result<()> {
         let held = self.held(instance).await?;
         let card = held.card.clone();
         let session = self.session().await?;
-        let req = PlayRequest {
-            instance_id: instance,
-            ..PlayRequest::default()
-        };
+        let req = self.random_choices(&card, instance).await?;
         let field = Field::default();
         let mut play = Playing {
             card: &card,
@@ -183,6 +214,47 @@ impl Turn<'_, '_> {
             self.close(&held, "completed").await?;
         }
         self.work(&mut play, &[self.team]).await
+    }
+
+    /// A play of `card` with each of its choices made at random.
+    async fn random_choices(&mut self, card: &CardDef, instance: i64) -> Result<PlayRequest> {
+        use rand::{seq::IndexedRandom, Rng};
+        let picks = card
+            .backfire_picks()
+            .ok_or_else(|| ServerFnError::new("This curse can't backfire"))?;
+        let challenge = match picks.own_challenge {
+            true => loose_challenges(self.tx, self.game, self.team).await?.choose(self.rng).copied(),
+            false => None,
+        };
+        let rival = match picks.other_team {
+            true => other_teams(self.tx, self.game, self.team).await?.choose(self.rng).copied(),
+            false => None,
+        };
+        let mut req = PlayRequest {
+            instance_id: instance,
+            target_team_id: rival,
+            ..PlayRequest::default()
+        };
+        for input in &card.play_inputs {
+            use card_studio::schema::PlayInputType::*;
+            let value = match input.input_type {
+                Direction => {
+                    let (min, max) = (input.min.unwrap_or(0.0).max(0.0), input.max.unwrap_or(360.0).min(360.0));
+                    let deg = if max > min { self.rng.random_range(min..max) } else { min };
+                    format!("{:.0}", deg.floor().min(359.0))
+                }
+                Distance => {
+                    let max = input.max.unwrap_or(1.0);
+                    let min = input.min.unwrap_or(1.0).clamp(1.0, max);
+                    format!("{:.0}", self.rng.random_range(min..=max))
+                }
+                TargetTeam => rival.map(|t| t.to_string()).unwrap_or_default(),
+                OwnHandCard => challenge.map(|c| c.to_string()).unwrap_or_default(),
+                Text => return Err(ServerFnError::new("This curse can't backfire")),
+            };
+            req.inputs.insert(input.key.clone(), value);
+        }
+        Ok(req)
     }
 
     /// Start the card's effects on its seats, ask for proof, and announce it.
@@ -466,13 +538,16 @@ impl Turn<'_, '_> {
     /// *Not It*: the chosen challenge goes to the target with a deadline, and
     /// the curse is spent.
     async fn pass_challenge(&mut self, play: &mut Playing<'_>, input: &str) -> Result<()> {
-        let target = play.only_target()?;
         let chosen: i64 = play
             .req
             .inputs
             .get(input)
             .and_then(|v| v.trim().parse().ok())
             .ok_or_else(|| ServerFnError::new("Choose a challenge from your hand to pass on"))?;
+        if play.caster.is_none() {
+            return self.clock_own_challenge(play, chosen).await;
+        }
+        let target = play.only_target()?;
         match open_lock(self.tx, self.game, self.team).await? {
             Some(Lock::Pending) => return Err(ServerFnError::new("Pick your mandatory challenge first")),
             Some(Lock::Picked(id)) if id == chosen => {
@@ -496,6 +571,27 @@ impl Turn<'_, '_> {
         let id = self.start(e).await?;
         play.notices.insert(target, id);
         play.messages.push(format!("Passed \"{}\" on. Their clock starts once they've seen it.", challenge.card.title));
+        Ok(())
+    }
+
+    /// A backfired *Not It*: with no caster to pass a challenge on, one of
+    /// the buyer's own loose challenges goes on the clock where it is.
+    async fn clock_own_challenge(&mut self, play: &mut Playing<'_>, chosen: i64) -> Result<()> {
+        let challenge = self.held(chosen).await?;
+        challenge.require_challenge()?;
+        let secs = i64::from(play.card.deadline_secs().unwrap_or(600));
+        let instructions = format!("Complete \"{}\" before the time runs out.", challenge.card.title);
+        let mut e = play.effect(TimedEffectKind::Curse, effect::ASSIGNED, Clock::OnNotice(secs));
+        e.target = Some(self.team);
+        e.instance = Some(chosen);
+        e.played = Some(play.held.id);
+        e.instructions = Some(&instructions);
+        let id = self.start(e).await?;
+        play.notices.insert(self.team, id);
+        play.messages.push(format!(
+            "\"{}\" is on the clock. It starts once you've seen it.",
+            challenge.card.title
+        ));
         Ok(())
     }
 
@@ -598,21 +694,8 @@ impl Turn<'_, '_> {
         .await?)
     }
 
-    /// Challenges a team holds that can change hands: not its mandatory
-    /// challenge and none already on the clock.
     async fn loose_challenges(&mut self, team: i64) -> Result<Vec<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT i.id FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
-             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
-             AND c.kind = 'challenge' AND c.location = 'held'
-             AND NOT EXISTS (SELECT 1 FROM timed_effects e WHERE e.card_instance_id = i.id AND e.status = 'active')
-             AND NOT EXISTS (SELECT 1 FROM team_challenge_locks l WHERE l.instance_id = i.id AND l.cleared_at IS NULL)
-             ORDER BY i.id",
-        )
-        .bind(self.game)
-        .bind(team)
-        .fetch_all(&mut **self.tx)
-        .await?)
+        loose_challenges(self.tx, self.game, team).await
     }
 
     /// A blocker takes the place of one of the team's loose challenges.

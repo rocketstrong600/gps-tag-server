@@ -327,26 +327,28 @@ pub async fn curse_preview(
 ) -> Result<OddsQuote> {
     let (_, shop_revision, settings) = settings(conn, game).await?;
     // A draw reshuffles the discard pile only once the deck is empty.
-    let rows: Vec<(String, u32)> = sqlx::query_as(concat!(
-        "SELECT d.definition_json, count(*) FROM game_card_copies c
+    let rows: Vec<(i64, String, u32)> = sqlx::query_as(concat!(
+        "SELECT d.id, d.definition_json, count(*) FROM game_card_copies c
          JOIN game_cards d ON d.id = c.game_card_id
          WHERE c.game_id = ? AND c.kind = 'curse' AND ",
         in_draw_pile!(),
         " GROUP BY d.id ORDER BY d.id"
     ))
     .bind(game.id)
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
     let cards = rows
         .into_iter()
-        .map(|(json, n)| Ok((serde_json::from_str::<CardDef>(&json)?, n)))
+        .map(|(id, json, n)| Ok((id, serde_json::from_str::<CardDef>(&json)?, n)))
         .collect::<Result<Vec<_>>>()?;
+    let buyer = super::stock::Buyer::load(conn, game.id, team).await?;
     let deck = cards
         .iter()
-        .map(|(card, n)| DeckEntry {
+        .map(|(id, card, n)| DeckEntry {
             key: (),
             card,
             copies_left: *n,
+            can_hit_buyer: buyer.can_take(*id, card),
         })
         .collect::<Vec<_>>();
     Ok(OddsQuote {

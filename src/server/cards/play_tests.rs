@@ -496,6 +496,77 @@ async fn a_backfire_plays_the_curse_on_its_buyer() {
     assert!(game.table_of(RED).await.powerups_blocked);
 }
 
+#[tokio::test]
+async fn a_backfire_makes_the_curses_choices_at_random() {
+    let game = start(
+        &[
+            challenge("task", json!({"copies": 4})),
+            curse("not-it", 45, json!({"copies": 2,
+                "targeting": {"target": "any_team", "deadline_secs": 180},
+                "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                "effects": [{"type": "assign_challenge", "input": "card"}]})),
+            curse("note", 45, json!({"copies": 2,
+                "play_inputs": [{"key": "note", "label": "Note", "type": "text"}]})),
+        ],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 1;",
+    )
+    .await;
+    // A curse with free text can't backfire, so only Not It can.
+    let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert_eq!(changes.backfires.len(), 1);
+    // Not It puts one of Red's own challenges on the clock, in Red's hand.
+    let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+    let assigned: (i64, Option<i64>, bool) = sqlx::query_as(
+        "SELECT card_instance_id, source_team_id, awaiting_notice FROM timed_effects
+         WHERE effect_type = 'assign_challenge'",
+    )
+    .fetch_one(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(assigned, (task, None, true));
+
+    // Red's only challenge is on the clock, and Not It is already on Red,
+    // so nothing else can backfire on Red.
+    use card_studio::rules::RiskBand;
+    let quote = game.buy(RED, 60).await;
+    let Action::BuyCurse(ref odds) = quote else { unreachable!() };
+    assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
+    let changes = game.act("red", RED, quote).await.unwrap();
+    assert!(changes.backfires.is_empty());
+}
+
+#[tokio::test]
+async fn a_backfire_never_repeats_a_curse_already_on_the_buyer() {
+    let game = start(
+        &[curse("slow", 20, json!({"copies": 3, "effects": [{"type": "lethargy", "duration_secs": 60}]}))],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+    )
+    .await;
+    assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
+    let again = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert!(again.backfires.is_empty(), "the second draw is a normal curse");
+    assert_eq!(game.hand(RED).await.iter().filter(|c| c.3 == "held").count(), 1);
+}
+
+#[tokio::test]
+async fn a_backfired_swap_trades_with_a_random_team() {
+    let game = start(
+        &[
+            challenge("task", json!({"copies": 3})),
+            curse("swap", 30, json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
+        ],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 1;",
+    )
+    .await;
+    let mine = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+    let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert_eq!(changes.backfires.len(), 1);
+    let rival = *changes.teams.iter().find(|&&t| t != RED).unwrap();
+    assert!(rival == BLUE || rival == GREEN);
+    assert_eq!(game.closed(mine).await.as_deref(), Some("removed"));
+    assert!(game.keys(rival).await.contains(&"task".to_string()));
+}
+
 #[test]
 fn the_channel_state_serialises_without_naming_a_curse() {
     let busy = ChannelState::Busy(None);
