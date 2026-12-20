@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 
 use crate::{
-    api::ledger::{AdminAdjustTeamLedger, AdminSetHunted},
-    models::{GameStatus, ServerEvent, TeamScore},
-    ui::{admin::controls::AdjustmentForm, events::use_live_events, live_game::LiveGame},
+    models::{GameStatus, TeamScore},
+    ui::live_game::LiveGame,
 };
 
 pub fn format_duration(total_secs: i64) -> String {
@@ -39,25 +38,18 @@ fn standings(mut scores: Vec<(i64, i64)>) -> Vec<(i64, usize)> {
 }
 
 #[component]
-pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
+pub fn ScoreboardUI(
+    game: LiveGame,
+    my_team_id: Option<i64>,
+    /// Makes each row a button that opens that team, for the Gamemaster.
+    #[prop(optional)]
+    on_team: Option<Callback<i64>>,
+) -> impl IntoView {
     let LiveGame {
-        id: game_id,
-        admin: allow_admin_handoff,
         scores: scoreboard,
         now: now_secs,
         ..
     } = game;
-    let live = use_live_events();
-    let set_hunted = ServerAction::<AdminSetHunted>::new();
-    let adjust_ledger = ServerAction::<AdminAdjustTeamLedger>::new();
-    let handoff_pending = set_hunted.pending();
-    let confirm_handoff_tid = RwSignal::new(Option::<i64>::None);
-
-    live.after_write(set_hunted.value(), ServerEvent::Handoff { game_id });
-    live.after_write(
-        adjust_ledger.value(),
-        ServerEvent::ScoresChanged { game_id },
-    );
 
     view! {
         <section class="card space-y-5">
@@ -66,21 +58,12 @@ pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
                 <span class="meta-text">"Total time"</span>
             </div>
 
-            {move || match set_hunted.value().get() {
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("{e}")}</div> }.into_any()
-                }
-                _ => ().into_any(),
-            }}
-
             <Transition fallback=|| view! { <p class="loading-text">"Loading scoreboard..."</p> }>
                 {move || {
                     scoreboard.get().map(|res| match res {
                         Ok(sb) => {
                             let status = sb.status;
                             let snapshot_now = sb.server_now;
-                            let can_handoff = allow_admin_handoff
-                                && matches!(status, GameStatus::Running | GameStatus::Paused);
                             view! {
                                 <div class="space-y-5">
                                     {if sb.teams.is_empty() {
@@ -153,8 +136,20 @@ pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
                                                                 String::new()
                                                             };
 
+                                                            let open = move || if let Some(open) = on_team { open.run(tid) };
                                                             view! {
-                                                                <div class=row_class>
+                                                                <div class=row_class
+                                                                    class:row-button=on_team.is_some()
+                                                                    role=on_team.map(|_| "button")
+                                                                    tabindex=on_team.map(|_| "0")
+                                                                    aria-haspopup=on_team.map(|_| "dialog")
+                                                                    on:click=move |_| open()
+                                                                    on:keydown=move |ev| {
+                                                                        if on_team.is_some() && matches!(ev.key().as_str(), "Enter" | " ") {
+                                                                            ev.prevent_default();
+                                                                            open();
+                                                                        }
+                                                                    }>
                                                                     <div class="min-w-0 space-y-1">
                                                                         <div class="flex flex-wrap items-center gap-2">
                                                                             <span class="meta-text">
@@ -215,7 +210,7 @@ pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
                                                                         </p>
                                                                     </div>
 
-                                                                    <div class="flex shrink-0 flex-col items-end gap-2">
+                                                                    <div class="flex shrink-0 items-center gap-2">
                                                                         <span class="timer text-xl">
                                                                             {move || {
                                                                                 let now = now_secs.get().max(snapshot_now);
@@ -223,51 +218,8 @@ pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
                                                                             }}
                                                                         </span>
 
-                                                                        {(can_handoff && !is_hunted).then(|| {
-                                                                            view! {
-                                                                                {move || {
-                                                                                    if confirm_handoff_tid.get() == Some(tid) {
-                                                                                        view! {
-                                                                                            <div class="flex flex-col items-stretch gap-1.5 sm:flex-row">
-                                                                                                <button
-                                                                                                    type="button"
-                                                                                                    disabled=handoff_pending
-                                                                                                    class="btn-warning py-1 px-2.5 text-xs"
-                                                                                                    on:click=move |_| {
-                                                                                                        confirm_handoff_tid.set(None);
-                                                                                                        set_hunted.dispatch(AdminSetHunted {
-                                                                                                            game_id,
-                                                                                                            team_id: tid,
-                                                                                                        });
-                                                                                                    }
-                                                                                                >
-                                                                                                    "Confirm"
-                                                                                                </button>
-                                                                                                <button
-                                                                                                    type="button"
-                                                                                                    class="btn-ghost py-1 px-2 text-xs"
-                                                                                                    on:click=move |_| confirm_handoff_tid.set(None)
-                                                                                                >
-                                                                                                    "Cancel"
-                                                                                                </button>
-                                                                                            </div>
-                                                                                        }
-                                                                                        .into_any()
-                                                                                    } else {
-                                                                                        view! {
-                                                                                            <button
-                                                                                                type="button"
-                                                                                                disabled=handoff_pending
-                                                                                                class="btn-ghost"
-                                                                                                on:click=move |_| confirm_handoff_tid.set(Some(tid))
-                                                                                            >
-                                                                                                "Give Box"
-                                                                                            </button>
-                                                                                        }
-                                                                                        .into_any()
-                                                                                    }
-                                                                                }}
-                                                                            }
+                                                                        {on_team.is_some().then(|| view! {
+                                                                            <span class="row-chevron" aria-hidden="true">"›"</span>
                                                                         })}
                                                                     </div>
                                                                 </div>
@@ -293,19 +245,6 @@ pub fn ScoreboardUI(game: LiveGame, my_team_id: Option<i64>) -> impl IntoView {
                         }
                     })
                 }}
-                {allow_admin_handoff.then(|| {
-                    let teams = Signal::derive(move || scoreboard.with(|result| {
-                        match result {
-                            Some(Ok(sb)) => sb.teams.iter().map(|t| (t.team_id, t.team_name.clone())).collect::<Vec<_>>(),
-                            _ => Vec::new(),
-                        }
-                    }));
-                    view! {
-                        <Show when=move || !teams.with(Vec::is_empty)>
-                            <AdjustmentForm game_id=game_id teams=teams action=adjust_ledger />
-                        </Show>
-                    }
-                })}
             </Transition>
         </section>
     }

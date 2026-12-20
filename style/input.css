@@ -52,6 +52,13 @@
     .tab-count {
         @apply ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-cyan-500 px-1.5 text-[11px] font-bold text-slate-950;
     }
+    /* A scoreboard row that opens its team's sheet. */
+    .row-button {
+        @apply cursor-pointer transition hover:border-slate-600 focus-visible:outline-2 focus-visible:outline-cyan-300;
+    }
+    .row-chevron {
+        @apply text-2xl leading-none text-slate-500;
+    }
     .page-header {
         @apply flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4;
     }

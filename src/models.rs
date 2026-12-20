@@ -223,7 +223,7 @@ pub struct BoxHold {
     pub end_reason: Option<HoldEndReason>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamScore {
     pub team_id: i64,
     pub team_name: String,
@@ -512,6 +512,22 @@ pub struct CommsItem {
     pub max_attempts: i64,
     pub created_at: i64,
     pub sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
+/// One text the Gamemaster sent to a team, with each player's delivery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMessage {
+    pub body: String,
+    pub created_at: i64,
+    pub recipients: Vec<TeamMessageRecipient>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TeamMessageRecipient {
+    pub comms_id: i64,
+    pub player_name: String,
+    pub status: CommsStatus,
     pub last_error: Option<String>,
 }
 

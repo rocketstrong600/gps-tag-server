@@ -163,6 +163,37 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await red.getByRole("button", {name: /^Discard/}).tap();
     await red.locator(".inspect-actions .confirm").tap();
     await expect(red.locator(".card-slot")).toHaveCount(1);
+
+    // The Gamemaster acts on one team from its sheet on the Live tab. The
+    // buyer holds the Box now, so it's the other team's to take.
+    await gm.goto(url + "/admin/game/" + game + "?tab=live");
+    await gm.locator(".row-button", {hasText: other.name}).first().click();
+    const sheet = gm.getByRole("dialog", {name: other.name});
+    await expect(sheet).toBeVisible();
+    await expect(sheet.getByText(`To ${other.name}, ${other.name} 2.`)).toBeVisible();
+    await sheet.getByLabel("Text message").fill("Meet at the fountain");
+    await sheet.getByRole("button", {name: "Text 2 phones"}).click();
+    await expect(sheet.getByText("2 texts queued.")).toBeVisible();
+    await expect(sheet.locator("li", {hasText: "Meet at the fountain"}).getByText(/· waiting$/)).toHaveCount(2);
+    await sheet.getByRole("tab", {name: "Cash & time"}).click();
+    await sheet.getByLabel("Dollars").fill("25");
+    await sheet.getByLabel("Reason").fill("Bonus");
+    await sheet.getByRole("button", {name: "Add"}).click();
+    await expect(sheet.getByText("Added $25.")).toBeVisible();
+    await sheet.getByRole("radio", {name: "Time"}).click();
+    await sheet.getByLabel("Minutes").fill("1:30");
+    await sheet.getByLabel("Reason").fill("Penalty");
+    await sheet.getByRole("button", {name: "Take away"}).click();
+    await expect(sheet.getByText(/No time taken|taken: a score|Took away 1:30/)).toBeVisible();
+    await sheet.getByRole("button", {name: "Give Box"}).click();
+    await sheet.getByRole("button", {name: "Confirm: give them the Box"}).click();
+    await expect(sheet.getByText("Hunted", {exact: true})).toBeVisible();
+    await expect(sheet.getByRole("button", {name: "Give Box"})).toHaveCount(0);
+    await sheet.getByRole("button", {name: /Hand & grant/}).click();
+    await expect(sheet).toBeHidden();
+    await expect(gm).toHaveURL(new RegExp(`tab=cards&team=${other.team}$`));
+    await expect(gm.getByRole("tablist", {name: "Teams"}).getByRole("tab", {name: other.name}))
+      .toHaveAttribute("aria-selected", "true");
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.stdin.end();

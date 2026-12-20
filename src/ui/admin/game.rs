@@ -20,7 +20,8 @@ use crate::{
         admin::{
             dev::AdminDevDiagnosticsPanel, game_packs::AdminGamePacksPanel,
             game_settings::AdminGameSettingsPanel,
-            hands::AdminHandsPanel, review::AdminReviewPanel, teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
+            hands::AdminHandsPanel, review::AdminReviewPanel, team_sheet::TeamSheet,
+            teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
         events::{use_live_events, Feed},
         game_log::GameLogUI,
@@ -573,11 +574,14 @@ fn AdminGamePanels(
             view! {
                 {(!setup).then(|| {
                     let game = games.get(id, Viewer::Admin);
+                    let sheet = RwSignal::new(None::<i64>);
                     view! {
                         <div class="space-y-6" hidden=shown(GmTab::Live)>
                             <AdminReviewPanel game=game waiting=review_count />
-                            <ScoreboardUI game=game my_team_id=None />
+                            <ScoreboardUI game=game my_team_id=None
+                                on_team=Callback::new(move |team| sheet.set(Some(team))) />
                         </div>
+                        <TeamSheet game=game team=sheet />
                         <div hidden=shown(GmTab::Cards)>
                             <AdminHandsPanel game=game />
                         </div>

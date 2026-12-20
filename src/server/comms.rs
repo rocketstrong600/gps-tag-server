@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::{
-    models::{CommsChannel, CommsItem, ServerEvent},
+    models::{CommsChannel, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient},
     server::{audio, config::ServerConfig, events::EventBus, mqtt::BoxManager},
 };
 
@@ -69,6 +69,67 @@ impl CommsQueue {
 
         self.notify_changed();
         Ok(id)
+    }
+
+    /// Texts every confirmed phone on a team, one queue item per player, and
+    /// returns how many were queued. Unconfirmed numbers may be mistyped, so
+    /// they're skipped.
+    pub async fn enqueue_team_sms(
+        &self,
+        game_id: i64,
+        team_id: i64,
+        text: &str,
+    ) -> Result<u64, sqlx::Error> {
+        let queued = sqlx::query(
+            "INSERT INTO comms_queue (game_id, player_id, purpose, channel, to_number, body, max_attempts)
+             SELECT game_id, id, 'team_message', 'sms', phone_number, ?, 3
+             FROM players
+             WHERE game_id = ? AND team_id = ? AND number_confirmed = 1
+             ORDER BY id",
+        )
+        .bind(text)
+        .bind(game_id)
+        .bind(team_id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
+        if queued > 0 {
+            self.notify_changed();
+        }
+        Ok(queued)
+    }
+
+    /// The Gamemaster's recent texts to a team, newest first, one entry per
+    /// send with each player's delivery.
+    pub async fn team_messages(
+        &self,
+        game_id: i64,
+        team_id: i64,
+    ) -> Result<Vec<TeamMessage>, sqlx::Error> {
+        let rows: Vec<(i64, String, i64, String, CommsStatus, Option<String>)> = sqlx::query_as(
+            "SELECT q.id, q.body, q.created_at, p.player_name, q.status, q.last_error
+             FROM comms_queue q JOIN players p ON p.id = q.player_id
+             WHERE q.purpose = 'team_message' AND q.game_id = ? AND p.team_id = ?
+             ORDER BY q.id DESC
+             LIMIT 60",
+        )
+        .bind(game_id)
+        .bind(team_id)
+        .fetch_all(&self.pool)
+        .await?;
+        let mut messages: Vec<TeamMessage> = Vec::new();
+        for (id, body, created_at, player_name, status, last_error) in rows {
+            let recipient = TeamMessageRecipient { comms_id: id, player_name, status, last_error };
+            // One send's rows share a body and a timestamp.
+            match messages.last_mut() {
+                Some(m) if m.body == body && m.created_at == created_at => m.recipients.push(recipient),
+                _ => messages.push(TeamMessage { body, created_at, recipients: vec![recipient] }),
+            }
+        }
+        for message in &mut messages {
+            message.recipients.reverse();
+        }
+        Ok(messages)
     }
 
     pub async fn enqueue_call(
@@ -501,4 +562,31 @@ mod tests {
             .unwrap();
         assert!(queue.retry_item(id).await.unwrap());
     }
+
+    #[tokio::test]
+    async fn a_team_message_texts_each_confirmed_teammate() {
+        let queue = verification_fixture().await;
+        let pool = &queue.pool;
+        for sql in [
+            "INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red'), (2, 1, 'Blue')",
+            "UPDATE players SET team_id = 1, number_confirmed = 1",
+            "INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (2, 1, 1, 'Bea', '0400000002', 'hash', 1, '1'),
+                    (3, 1, 1, 'Cal', '0400000003', 'hash', 0, '1'),
+                    (4, 1, 2, 'Dee', '0400000004', 'hash', 1, '1')",
+        ] {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+        assert_eq!(queue.enqueue_team_sms(1, 1, "Meet at the bridge").await.unwrap(), 2);
+        assert_eq!(queue.enqueue_team_sms(1, 2, "Hello Blue").await.unwrap(), 1);
+
+        let red = queue.team_messages(1, 1).await.unwrap();
+        assert_eq!(red.len(), 1);
+        assert_eq!(red[0].body, "Meet at the bridge");
+        let names: Vec<_> = red[0].recipients.iter().map(|r| r.player_name.as_str()).collect();
+        assert_eq!(names, ["Alex", "Bea"]);
+        assert!(red[0].recipients.iter().all(|r| r.status == CommsStatus::Pending));
+        assert_eq!(queue.team_messages(1, 2).await.unwrap()[0].recipients.len(), 1);
+    }
+
 }

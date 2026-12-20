@@ -1,13 +1,12 @@
 use leptos::prelude::*;
 
 use crate::{
-    api::effects::{AdminCreateTimedEffect, AdminEndTimedEffect},
+    api::effects::AdminEndTimedEffect,
     models::{
-        GameLogCategory, GameLogEntry, GameStatus, ServerEvent, TimedEffectKind, TimedEffectStatus,
+        GameLogCategory, GameLogEntry, ServerEvent, TimedEffectKind, TimedEffectStatus,
     },
     ui::{
-        admin::controls::TimerForm, events::use_live_events, live_game::LiveGame,
-        scoreboard::format_duration,
+        events::use_live_events, live_game::LiveGame, scoreboard::format_duration,
     },
 };
 
@@ -94,16 +93,11 @@ pub fn GameLogUI(
         ..
     } = game;
     let live = use_live_events();
-    let create_effect = ServerAction::<AdminCreateTimedEffect>::new();
     let end_effect = ServerAction::<AdminEndTimedEffect>::new();
     let end_pending = end_effect.pending();
 
     let filter = RwSignal::new(LogFilter::All);
 
-    live.after_write(
-        create_effect.value(),
-        ServerEvent::EffectsChanged { game_id },
-    );
     live.after_write(end_effect.value(), ServerEvent::EffectsChanged { game_id });
 
     view! {
@@ -275,21 +269,6 @@ pub fn GameLogUI(
                         }
                     })
                 }}
-                {is_admin.then(|| {
-                    let teams = Signal::derive(move || snapshot.with(|result| {
-                        match result {
-                            Some(Ok(log)) => log.teams.iter().map(|t| (t.id, t.team_name.clone())).collect(),
-                            _ => Vec::new(),
-                        }
-                    }));
-                    view! {
-                        <Show when=move || snapshot.with(|result| matches!(result,
-                            Some(Ok(log)) if matches!(log.status, GameStatus::Running | GameStatus::Paused)
-                        ))>
-                            <TimerForm game_id=game_id teams=teams action=create_effect />
-                        </Show>
-                    }
-                })}
             </Transition>
         </section>
     }

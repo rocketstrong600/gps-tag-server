@@ -289,6 +289,65 @@
         .side-drawer[open] { animation: none; }
     }
 
+    /* A team's sheet on the Gamemaster's Live tab: up from the bottom on a
+       phone, in from the right beside the scoreboard on a wider screen. */
+    .team-sheet {
+        position: fixed;
+        inset: auto 0 0 0;
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        max-width: none;
+        min-height: 70dvh;
+        max-height: 90dvh;
+        border: 0;
+        border-top: 1px solid var(--color-slate-800);
+        border-radius: 1rem 1rem 0 0;
+        background: var(--color-slate-950);
+        color: var(--color-slate-100);
+        overflow: hidden;
+    }
+    .team-sheet[open] { display: flex; flex-direction: column; animation: sheet-up 220ms ease-out; }
+    .team-sheet::backdrop { background: #020617b3; }
+    .sheet-header {
+        display: flex;
+        flex-direction: column;
+        gap: .75rem;
+        padding: .5rem 1rem .75rem;
+        border-bottom: 1px solid var(--color-slate-800);
+    }
+    .sheet-grip {
+        align-self: center;
+        width: 2.5rem;
+        height: .25rem;
+        border-radius: 999px;
+        background: var(--color-slate-700);
+    }
+    .sheet-body {
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    }
+    @media (min-width: 640px) {
+        .team-sheet {
+            inset: 0 0 0 auto;
+            width: min(90vw, 28rem);
+            height: 100dvh;
+            min-height: 0;
+            max-height: none;
+            border-top: 0;
+            border-left: 1px solid var(--color-slate-800);
+            border-radius: 0;
+        }
+        .team-sheet[open] { animation-name: drawer-from-right; }
+        .sheet-grip { display: none; }
+        .sheet-header { padding-top: 1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .team-sheet[open] { animation: none; }
+    }
+
     /* The evidence sheet. Recordings fill the screen, so the viewfinder is as
        large as the phone allows; the answer form sits in a smaller panel. */
     .evidence-sheet {
@@ -524,3 +583,4 @@
 
 @keyframes drawer-from-left { from { translate: -100% 0; } }
 @keyframes drawer-from-right { from { translate: 100% 0; } }
+@keyframes sheet-up { from { translate: 0 100%; } }

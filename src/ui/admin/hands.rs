@@ -9,6 +9,10 @@ use card_studio::{
     schema::{CardDef, CardKind, VerifyChoiceSpec},
 };
 use leptos::prelude::*;
+use leptos_router::{
+    hooks::{use_location, use_navigate, use_query_map},
+    NavigateOptions,
+};
 
 use crate::{
     api::hand::{
@@ -51,11 +55,24 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
             |result| !matches!(result, Some(Ok(scores)) if scores.status == GameStatus::Running),
         )
     });
-    let chosen = RwSignal::new(None::<i64>);
+    // The address keeps the team (`&team=`), so a team's sheet can open its
+    // hand and a reload stays on it.
+    let query = use_query_map();
+    let path = use_location().pathname;
+    let navigate = use_navigate();
+    let choose = Callback::new(move |id: i64| {
+        navigate(
+            &format!("{}?tab=cards&team={id}", path.get_untracked()),
+            NavigateOptions { replace: true, scroll: false, ..Default::default() },
+        );
+    });
     let team = Memo::new(move |_| {
-        chosen
-            .get()
-            .or_else(|| teams.with(|t| t.first().map(|t| t.0)))
+        let asked = query.with(|q| q.get("team").and_then(|t| t.parse::<i64>().ok()));
+        teams.with(|t| {
+            asked
+                .filter(|id| t.iter().any(|t| t.0 == *id))
+                .or_else(|| t.first().map(|t| t.0))
+        })
     });
     let reveal = RwSignal::new(None::<InstanceId>);
     let name = move |id: i64| {
@@ -85,7 +102,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
                             <li class="alert-warning flex items-center justify-between gap-3">
                                 <span>{format!("ϟ Backfire on {}: {}. Enforce it by hand.", name(alert.team_id), alert.title)}</span>
                                 <button type="button" class="btn-secondary shrink-0" on:click=move |_| {
-                                    chosen.set(Some(alert.team_id));
+                                    choose.run(alert.team_id);
                                     reveal.set(Some(alert.instance_id));
                                 }>"Show"</button>
                             </li>
@@ -96,7 +113,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
                     {move || teams.get().into_iter().map(|(id, team_name)| view! {
                         <button type="button" role="tab" aria-selected=move || (team.get() == Some(id)).to_string()
                             class=move || if team.get() == Some(id) { "tab-active" } else { "tab" }
-                            on:click=move |_| chosen.set(Some(id))>{team_name}</button>
+                            on:click=move |_| choose.run(id)>{team_name}</button>
                     }).collect_view()}
                 </div>
             </ClientOnly>
