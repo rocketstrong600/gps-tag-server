@@ -503,6 +503,13 @@ fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> im
             _ => None,
         })
     });
+    // A running or paused game can take Card Studio edits.
+    let refreshable = Signal::derive(move || {
+        state.with(|result| {
+            matches!(result, Some(Ok(AdminGameState::Authorized { game, .. }))
+                if matches!(game.status, GameStatus::Running | GameStatus::Paused))
+        })
+    });
     // Separate, so saving settings doesn't rebuild the packs and teams panels.
     let settings = Memo::new(move |_| {
         state.with(|result| match result {
@@ -528,7 +535,7 @@ fn AdminGamePanels(state: Resource<Result<AdminGameState, ServerFnError>>) -> im
                 {move || settings.get().map(|(id, setup, settings)| view! {
                     <AdminGameSettingsPanel game_id=id setup=setup settings=settings />
                 })}
-                <AdminGamePacksPanel game_id=id setup=setup />
+                <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
                 <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
             </div>
         })}

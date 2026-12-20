@@ -558,6 +558,16 @@ pub struct SnapshottedCardItem {
     pub channel: Option<CurseChannelDef>,
 }
 
+/// What refreshing a running game's packs changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRefresh {
+    pub updated: usize,
+    pub added: Vec<String>,
+    /// Keys of cards no longer in their pack: no more are drawn, and copies
+    /// already in play stay until they're finished.
+    pub retired: Vec<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct GamePackSnapshot {
     pub game_id: i64,

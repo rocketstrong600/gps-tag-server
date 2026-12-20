@@ -5,11 +5,12 @@ use leptos_router::components::A;
 
 use crate::{
     api::packs::{
-        admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminResetGameChannelOverride,
-        AdminSaveGameChannelOverride, AdminToggleGamePack,
+        admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminRefreshGamePacks,
+        AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminToggleGamePack,
     },
     card_packs::ChannelScope,
-    models::GameChannelConfig,
+    models::{GameChannelConfig, PackRefresh, ServerEvent},
+    ui::error_text,
     ui::{
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
@@ -41,11 +42,80 @@ fn scope_from_value(val: &str) -> ChannelScope {
 }
 
 #[component]
-pub fn AdminGamePacksPanel(game_id: i64, setup: bool) -> impl IntoView {
+pub fn AdminGamePacksPanel(
+    game_id: i64,
+    setup: bool,
+    /// The game is running or paused, so it can take Card Studio edits.
+    refreshable: Signal<bool>,
+) -> impl IntoView {
     if setup {
         view! { <AdminGamePacksSetup game_id=game_id /> }.into_any()
     } else {
-        view! { <AdminGamePackSnapshotView game_id=game_id /> }.into_any()
+        view! { <AdminGamePackSnapshotView game_id=game_id refreshable=refreshable /> }.into_any()
+    }
+}
+
+/// What a refresh changed, in a sentence.
+fn refresh_summary(refresh: &PackRefresh) -> String {
+    if refresh.updated == 0 && refresh.added.is_empty() && refresh.retired.is_empty() {
+        return "Artwork and layouts refreshed. No card changed.".to_string();
+    }
+    let mut parts = vec![format!(
+        "Artwork and layouts refreshed; updated {} card{}",
+        refresh.updated,
+        if refresh.updated == 1 { "" } else { "s" }
+    )];
+    if !refresh.added.is_empty() {
+        parts.push(format!("added {}", refresh.added.join(", ")));
+    }
+    if !refresh.retired.is_empty() {
+        parts.push(format!(
+            "stopped dealing {} (cards in hands stay until they're finished)",
+            refresh.retired.join(", ")
+        ));
+    }
+    format!("{}.", parts.join("; "))
+}
+
+/// Brings a game in progress up to date with the packs as Card Studio left
+/// them, after a confirmation.
+#[component]
+fn RefreshPacks(game_id: i64) -> impl IntoView {
+    let live = use_live_events();
+    let refresh = ServerAction::<AdminRefreshGamePacks>::new();
+    live.after_write(refresh.value(), ServerEvent::PacksChanged { game_id });
+    let confirming = RwSignal::new(false);
+    Effect::new(move |_| {
+        if refresh.value().with(Option::is_some) {
+            confirming.set(false);
+        }
+    });
+    view! {
+        <div class="space-y-2">
+            {move || if confirming.get() {
+                view! {
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="meta-text">"Update every card in this game from the packs as they are now?"</span>
+                        <button type="button" class="btn-ghost" on:click=move |_| confirming.set(false)>"Cancel"</button>
+                        <button type="button" class="btn-primary" disabled=refresh.pending()
+                            on:click=move |_| { refresh.dispatch(AdminRefreshGamePacks { game_id }); }>
+                            {move || if refresh.pending().get() { "Refreshing…" } else { "Refresh cards" }}
+                        </button>
+                    </div>
+                }.into_any()
+            } else {
+                view! {
+                    <button type="button" class="btn-secondary" on:click=move |_| {
+                        refresh.clear();
+                        confirming.set(true);
+                    }>"Refresh from Card Studio"</button>
+                }.into_any()
+            }}
+            {move || refresh.value().get().map(|result| match result {
+                Ok(done) => view! { <p class="alert-success text-sm" role="status">{refresh_summary(&done)}</p> }.into_any(),
+                Err(e) => view! { <p class="alert-error text-sm whitespace-pre-line" role="alert">{error_text(&e)}</p> }.into_any(),
+            })}
+        </div>
     }
 }
 
@@ -56,7 +126,6 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     let save_channel = ServerAction::<AdminSaveGameChannelOverride>::new();
     let reset_channel = ServerAction::<AdminResetGameChannelOverride>::new();
 
-    use crate::models::ServerEvent;
     live.after_write(toggle_pack.value(), ServerEvent::PacksChanged { game_id });
     live.after_write(save_channel.value(), ServerEvent::PacksChanged { game_id });
     live.after_write(reset_channel.value(), ServerEvent::PacksChanged { game_id });
@@ -535,18 +604,32 @@ fn ChannelOverrideRow(
 }
 
 #[component]
-fn AdminGamePackSnapshotView(game_id: i64) -> impl IntoView {
+fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl IntoView {
     let show_cards = RwSignal::new(false);
-    let snapshot = Resource::new(move || game_id, admin_get_game_pack_snapshot);
+    let live = use_live_events();
+    let snapshot = Resource::new(
+        move || live.version(Feed::Packs(game_id)),
+        move |_| admin_get_game_pack_snapshot(game_id),
+    );
 
     view! {
         <section class="card space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <h2 class="section-title">"Card packs & channels"</h2>
+                    <p class="section-subtitle">
+                        {move || if refreshable.get() {
+                            "Frozen when the game started. Refresh to bring in edits made in Card Studio since."
+                        } else {
+                            "Frozen when the game started."
+                        }}
+                    </p>
                 </div>
-                <span class="badge-emerald">"Locked at Start"</span>
+                <A href="/admin/packs" attr:class="btn-ghost">"Open Card Studio →"</A>
             </div>
+            <Show when=move || refreshable.get()>
+                <RefreshPacks game_id=game_id />
+            </Show>
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading frozen pack snapshot..."</p> }>
                 {move || {

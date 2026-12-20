@@ -8,7 +8,7 @@ This document specifies the self-contained **Card Pack** format, shared artwork/
 
 1. **Human-editable & shareable:** Every pack is a self-contained directory under `Config.toml`'s `packs_dir` (default `"packs"`) using clean, hand-editable TOML plus local image/font assets. Any pack can be zipped (`.zip` / `.gtpack`), shared, or tracked in Git without external dependencies.
 2. **Card Studio first-class:** The Gamemaster UI (`/admin/packs`) reads and writes the exact same TOML + asset layout, providing live card previews, artwork/font uploads, text-region tuning, and `.zip` import/export.
-3. **Immutable active games:** When a game starts, enabled packs are **snapshotted into SQLite** (`game_card_templates`, `game_cards`). Editing or deleting a pack on disk never breaks a running game or a completed game's history.
+3. **Stable active games:** When a game starts, enabled packs are **snapshotted into SQLite** (`game_card_templates`, `game_cards`). Editing or deleting a pack on disk never breaks a running game or a completed game's history; the Gamemaster brings edits into a running game by refreshing it (see §8).
 4. **Shared artwork & proportional typography:** Cards reuse pack-local front/back templates with `%` text regions and CSS Container Query (`cqh`/`cqw`) font hints, so the exact same `CardView` component renders crisply at any size (hand tray, modal, spectator feed, or Card Studio).
 5. **Declarative first, WASM when needed:** Challenges, economy rewards, verification rules, and standard curses/power-ups are defined declaratively in TOML; bespoke game/sensor mechanics can hook into `wasmi` without requiring every pack to compile Rust.
 
@@ -891,6 +891,12 @@ To keep active and completed games immune to disk pack edits:
    - `game_card_templates (id, game_id, pack_id, template_key, layout_json)`
    - `game_cards (id, game_id, pack_id, card_key, kind, category, channel_key, rarity, can_backfire, copies, template_key, definition_json)`: `rarity` is set for curses only
    - Pack asset files referenced by the snapshot remain addressable by content hash (or pack copy) so post-game history always renders the exact card artwork players saw.
+3. While the game is running or paused, **Refresh from Card Studio** on the game's admin page brings it up to date with the packs on disk (`admin_refresh_game_packs`):
+   - Templates, fonts and artwork are replaced, and players' screens redraw with them.
+   - Cards keep their identity (`pack_id` + `card_key`), so a card in a hand, with its checkpoint approvals, shows its new text at once.
+   - New cards are shuffled into their piles. Raising `copies` adds copies to the pile; lowering it, or removing a card from its pack, takes copies out of the deck and discard pile. Copies already in hands stay until they're finished.
+   - Channel names, descriptions, icons and colours follow the packs; their limits stay as the game started. A new channel is added with its pack settings.
+   - A card that changed type (for example a challenge made into a curse) can't follow the copies already dealt, so the refresh stops and names it, changing nothing.
 
 ---
 

@@ -2,12 +2,12 @@ use leptos::prelude::*;
 
 use crate::{
     card_packs::ChannelScope,
-    models::{GamePackSetupState, GamePackSnapshot},
+    models::{GamePackSetupState, GamePackSnapshot, PackRefresh},
 };
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::require_admin, db, events, games::get_game, srv_cfg},
+    api::{auth::require_admin, db, events, games::{game_on, get_game}, srv_cfg},
     card_packs::is_valid_pack_id,
     models::{GameStatus, ServerEvent},
     server::{pack_snapshot, packs},
@@ -200,4 +200,37 @@ pub async fn admin_get_game_pack_snapshot(game_id: i64) -> Result<GamePackSnapsh
     pack_snapshot::load_game_pack_snapshot(&pool, game_id)
         .await
         .map_err(ServerFnError::new)
+}
+
+/// Bring a running game's cards up to date with the packs on disk, so edits
+/// made in Card Studio reach the game in progress.
+#[server]
+pub async fn admin_refresh_game_packs(game_id: i64) -> Result<PackRefresh, ServerFnError> {
+    require_admin().await?;
+    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    let game = game_on(&mut *tx, game_id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    match game.status {
+        GameStatus::Running | GameStatus::Paused => {}
+        GameStatus::Setup => {
+            return Err(ServerFnError::new("Packs are read when the game starts"))
+        }
+        GameStatus::Completed => return Err(ServerFnError::new("The game has finished")),
+    }
+    let refresh = pack_snapshot::refresh_game_packs_tx(&mut tx, game_id, &srv_cfg()?.packs_dir)
+        .await
+        .map_err(ServerFnError::new)?;
+    sqlx::query("UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = ?")
+        .bind(game_id)
+        .execute(&mut *tx)
+        .await?;
+    crate::server::cards::bump(&mut tx, game_id).await?;
+    tx.commit().await?;
+
+    // Players refetch the catalog on PacksChanged and their tables on DecksChanged.
+    let events = events()?;
+    events.emit_game(game_id, ServerEvent::PacksChanged { game_id });
+    events.emit_game(game_id, ServerEvent::DecksChanged { game_id });
+    Ok(refresh)
 }

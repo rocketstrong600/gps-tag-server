@@ -3,7 +3,8 @@
 //! When `admin_start_game` transitions `Setup -> Running`, all enabled packs
 //! and any per-game Curse Channel overrides are validated and frozen into SQLite
 //! (`game_curse_channels`, `game_card_templates`, `game_cards`, `game_pack_assets`).
-//! Editing or deleting a pack on disk afterwards never affects an active or completed game.
+//! Editing or deleting a pack on disk afterwards doesn't affect a game until
+//! the Gamemaster refreshes its packs ([`refresh_game_packs_tx`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +20,7 @@ use crate::{
         default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CurseChannelDef,
         LoadedPack, PackFontDef,
     },
-    models::{GameChannelConfig, GamePackSnapshot, SnapshottedCardItem},
+    models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
     server::{box_ota::hex_sha256, packs, state::AppState},
 };
 
@@ -174,13 +175,12 @@ pub async fn build_setup_channels(
     Ok(out)
 }
 
-/// Load & validate all enabled packs for `game_id` and freeze channels, templates,
-/// fonts, cards, and referenced image/font assets into SQLite inside the start-game tx.
-pub async fn snapshot_game_packs_tx(
+/// The game's enabled packs, loaded from disk and validated.
+async fn load_enabled_packs(
     tx: &mut Transaction<'_, Sqlite>,
     game_id: i64,
     packs_dir: &str,
-) -> Result<(), String> {
+) -> Result<Vec<LoadedPack>, String> {
     let enabled_pack_ids: Vec<String> = sqlx::query_scalar(
         "SELECT pack_id FROM game_enabled_packs WHERE game_id = ? ORDER BY pack_id ASC",
     )
@@ -202,10 +202,42 @@ pub async fn snapshot_game_packs_tx(
         }
         loaded_packs.push(pack);
     }
+    Ok(loaded_packs)
+}
 
-    // 1. Merge Curse Channels (defaults -> enabled packs -> per-game GM overrides)
+/// Curse Channels after defaults, the packs and the game's overrides, and
+/// the merge links that send one channel's cards to another.
+struct MergedChannels {
+    channels: BTreeMap<String, CurseChannelDef>,
+    merge_map: BTreeMap<String, String>,
+}
+
+impl MergedChannels {
+    /// The canonical channels: those not merged into another.
+    fn canonical(&self) -> impl Iterator<Item = (&String, &CurseChannelDef)> {
+        self.channels
+            .iter()
+            .filter(|(key, _)| !self.merge_map.contains_key(*key))
+    }
+
+    /// The card with its channel moved to where merges send it.
+    fn resolve_card(&self, card: &CardDef) -> Result<CardDef, String> {
+        let mut card = card.clone();
+        if let Some(ck) = card.channel.as_deref() {
+            card.channel = Some(resolve_merge_target(ck, &self.merge_map)?);
+        }
+        Ok(card)
+    }
+}
+
+async fn merge_channels(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    loaded_packs: &[LoadedPack],
+) -> Result<MergedChannels, String> {
+    // Defaults -> enabled packs -> per-game GM overrides.
     let mut merged_channels = default_curse_channels();
-    for pack in &loaded_packs {
+    for pack in loaded_packs {
         for (key, def) in &pack.manifest.channels {
             merged_channels.insert(key.clone(), def.clone());
         }
@@ -245,124 +277,319 @@ pub async fn snapshot_game_packs_tx(
     for key in merge_map.keys() {
         resolve_merge_target(key, &merge_map)?;
     }
+    Ok(MergedChannels {
+        channels: merged_channels,
+        merge_map,
+    })
+}
 
-    for (key, ch) in &merged_channels {
-        if merge_map.contains_key(key) {
-            continue; // Merged into its canonical target channel
-        }
+async fn insert_channel(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    key: &str,
+    ch: &CurseChannelDef,
+) -> Result<(), String> {
+    sqlx::query(
+        "INSERT INTO game_curse_channels
+             (game_id, channel_key, name, description, icon, color, applies_to, max_active,
+              cooldown_secs, clears_on_handoff)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(game_id)
+    .bind(key)
+    .bind(&ch.name)
+    .bind(&ch.description)
+    .bind(&ch.icon)
+    .bind(&ch.color)
+    .bind(scope_to_db(ch.applies_to))
+    .bind(ch.max_active as i64)
+    .bind(ch.cooldown_secs as i64)
+    .bind(ch.clears_on_handoff)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("Failed to snapshot curse channel '{key}': {e}"))?;
+    Ok(())
+}
+
+/// Freeze a pack's templates, fonts and every image and font they or its
+/// cards use. Assets are replaced in place, so a refresh serves new artwork
+/// under the same paths.
+async fn snapshot_pack_style(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    pack: &LoadedPack,
+    packs_dir: &str,
+) -> Result<(), String> {
+    let pack_id = &pack.manifest.pack.id;
+    let fonts_json = serde_json::to_string(&pack.manifest.fonts)
+        .map_err(|e| format!("Serialize fonts failed: {e}"))?;
+
+    let mut referenced_assets: BTreeSet<String> = BTreeSet::new();
+    for font in pack.manifest.fonts.values() {
+        referenced_assets.insert(font.file.clone());
+    }
+
+    for (tpl_key, tpl) in &pack.manifest.templates {
+        referenced_assets.extend(tpl.images().cloned());
+        let layout_json = serde_json::to_string(tpl)
+            .map_err(|e| format!("Serialize template '{tpl_key}' failed: {e}"))?;
         sqlx::query(
-            "INSERT INTO game_curse_channels
-                 (game_id, channel_key, name, description, icon, color, applies_to, max_active,
-                  cooldown_secs, clears_on_handoff)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO game_card_templates
+                 (game_id, pack_id, template_key, layout_json, fonts_json)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(game_id)
-        .bind(key)
+        .bind(pack_id)
+        .bind(tpl_key)
+        .bind(layout_json)
+        .bind(&fonts_json)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("Snapshot template '{pack_id}/{tpl_key}' failed: {e}"))?;
+    }
+    for card in &pack.cards {
+        referenced_assets.extend(card.front_image.iter().chain(&card.back_image).cloned());
+    }
+
+    for rel_path in referenced_assets {
+        let clean_rel = packs::sanitize_asset_rel_path(&rel_path, true)?;
+        let content_type = packs::asset_content_type(&clean_rel)
+            .ok_or_else(|| format!("Unsupported asset type '{clean_rel}'"))?;
+        let disk_path = packs::resolve_asset_disk_path(packs_dir, pack_id, &clean_rel)?;
+        let bytes = std::fs::read(&disk_path)
+            .map_err(|e| format!("Read snapshot asset '{pack_id}/{clean_rel}': {e}"))?;
+        let sha256 = hex_sha256(&bytes);
+
+        sqlx::query(
+            "INSERT OR REPLACE INTO game_pack_assets
+                 (game_id, pack_id, rel_path, content_type, sha256, data)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(game_id)
+        .bind(pack_id)
+        .bind(&clean_rel)
+        .bind(content_type)
+        .bind(&sha256)
+        .bind(bytes)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("Store snapshot asset '{pack_id}/{clean_rel}': {e}"))?;
+    }
+    Ok(())
+}
+
+/// Add a card to the game's snapshot, returning its row id. Its copies are
+/// dealt separately.
+async fn insert_card(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    pack_id: &str,
+    card: &CardDef,
+) -> Result<i64, String> {
+    let def_json = serde_json::to_string(card)
+        .map_err(|e| format!("Serialize card '{}' failed: {e}", card.id))?;
+    sqlx::query_scalar(
+        "INSERT INTO game_cards
+             (game_id, pack_id, card_key, kind, category, channel_key,
+              rarity, can_backfire, copies, template_key, definition_json)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         RETURNING id",
+    )
+    .bind(game_id)
+    .bind(pack_id)
+    .bind(&card.id)
+    .bind(kind_to_db(card.kind))
+    .bind(&card.category)
+    .bind(&card.channel)
+    .bind(card.rarity.map(i64::from))
+    .bind(card.can_backfire)
+    .bind(card.copies as i64)
+    .bind(&card.template)
+    .bind(def_json)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| format!("Snapshot card '{pack_id}/{}' failed: {e}", card.id))
+}
+
+/// Load & validate all enabled packs for `game_id` and freeze channels, templates,
+/// fonts, cards, and referenced image/font assets into SQLite inside the start-game tx.
+pub async fn snapshot_game_packs_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    packs_dir: &str,
+) -> Result<(), String> {
+    let loaded_packs = load_enabled_packs(tx, game_id, packs_dir).await?;
+    let merged = merge_channels(tx, game_id, &loaded_packs).await?;
+    for (key, ch) in merged.canonical() {
+        insert_channel(tx, game_id, key, ch).await?;
+    }
+    for pack in &loaded_packs {
+        snapshot_pack_style(tx, game_id, pack, packs_dir).await?;
+        for card in &pack.cards {
+            insert_card(tx, game_id, &pack.manifest.pack.id, &merged.resolve_card(card)?).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Bring a running game's snapshot up to date with the packs on disk, so
+/// Card Studio edits reach a game in progress.
+///
+/// Templates, fonts and artwork are replaced. Cards keep their identity, so
+/// copies in hands and checkpoint approvals carry on with the new text. New
+/// cards are shuffled into their piles; cards removed from a pack, and stock
+/// above a lowered `copies`, leave the piles but not the hands holding them.
+/// Channel names and colours follow the packs, but limits stay as the game
+/// started. A card that changed type can't be reconciled, so nothing changes.
+pub async fn refresh_game_packs_tx(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    packs_dir: &str,
+) -> Result<PackRefresh, String> {
+    let loaded_packs = load_enabled_packs(tx, game_id, packs_dir).await?;
+    let merged = merge_channels(tx, game_id, &loaded_packs).await?;
+
+    for (key, ch) in merged.canonical() {
+        let updated = sqlx::query(
+            "UPDATE game_curse_channels SET name = ?, description = ?, icon = ?, color = ?
+             WHERE game_id = ? AND channel_key = ?",
+        )
         .bind(&ch.name)
         .bind(&ch.description)
         .bind(&ch.icon)
         .bind(&ch.color)
-        .bind(scope_to_db(ch.applies_to))
-        .bind(ch.max_active as i64)
-        .bind(ch.cooldown_secs as i64)
-        .bind(ch.clears_on_handoff)
+        .bind(game_id)
+        .bind(key)
         .execute(&mut **tx)
         .await
-        .map_err(|e| format!("Failed to snapshot curse channel '{key}': {e}"))?;
+        .map_err(|e| format!("Refresh curse channel '{key}': {e}"))?
+        .rows_affected();
+        if updated == 0 {
+            insert_channel(tx, game_id, key, ch).await?;
+        }
     }
 
-    // 2. Snapshot templates, fonts, cards, and all referenced asset blobs per pack
+    sqlx::query("DELETE FROM game_card_templates WHERE game_id = ?")
+        .bind(game_id)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| format!("Clear templates: {e}"))?;
+
+    let existing: Vec<(i64, String, String, String, i64, String)> = sqlx::query_as(
+        "SELECT id, pack_id, card_key, kind, copies, definition_json FROM game_cards WHERE game_id = ?",
+    )
+    .bind(game_id)
+    .fetch_all(&mut **tx)
+    .await
+    .map_err(|e| format!("Read snapshot cards: {e}"))?;
+    let mut existing: BTreeMap<(String, String), (i64, String, i64, String)> = existing
+        .into_iter()
+        .map(|(id, pack, key, kind, copies, json)| ((pack, key), (id, kind, copies, json)))
+        .collect();
+
+    let mut changed_kind = Vec::new();
+    let mut refresh = PackRefresh::default();
     for pack in &loaded_packs {
         let pack_id = &pack.manifest.pack.id;
-        let fonts_json = serde_json::to_string(&pack.manifest.fonts)
-            .map_err(|e| format!("Serialize fonts failed: {e}"))?;
-
-        let mut referenced_assets: BTreeSet<String> = BTreeSet::new();
-        for font in pack.manifest.fonts.values() {
-            referenced_assets.insert(font.file.clone());
-        }
-
-        for (tpl_key, tpl) in &pack.manifest.templates {
-            referenced_assets.extend(tpl.images().cloned());
-            let layout_json = serde_json::to_string(tpl)
-                .map_err(|e| format!("Serialize template '{tpl_key}' failed: {e}"))?;
-            sqlx::query(
-                "INSERT INTO game_card_templates
-                     (game_id, pack_id, template_key, layout_json, fonts_json)
-                 VALUES (?, ?, ?, ?, ?)",
-            )
-            .bind(game_id)
-            .bind(pack_id)
-            .bind(tpl_key)
-            .bind(layout_json)
-            .bind(&fonts_json)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| format!("Snapshot template '{pack_id}/{tpl_key}' failed: {e}"))?;
-        }
-
+        snapshot_pack_style(tx, game_id, pack, packs_dir).await?;
         for card in &pack.cards {
-            let mut card = card.clone();
-            if let Some(ck) = card.channel.as_deref() {
-                let resolved = resolve_merge_target(ck, &merge_map)?;
-                card.channel = Some(resolved);
+            let card = merged.resolve_card(card)?;
+            let kind = kind_to_db(card.kind);
+            let stocked = card.kind != CardKind::Powerup;
+            match existing.remove(&(pack_id.clone(), card.id.clone())) {
+                Some((_, old_kind, ..)) if old_kind != kind => {
+                    changed_kind.push(format!("{} ({old_kind} → {kind})", card.title));
+                }
+                Some((id, _, old_copies, old_json)) => {
+                    let def_json = serde_json::to_string(&card)
+                        .map_err(|e| format!("Serialize card '{}' failed: {e}", card.id))?;
+                    if def_json == old_json {
+                        continue;
+                    }
+                    sqlx::query(
+                        "UPDATE game_cards SET category = ?, channel_key = ?, rarity = ?,
+                             can_backfire = ?, copies = ?, template_key = ?, definition_json = ?
+                         WHERE id = ?",
+                    )
+                    .bind(&card.category)
+                    .bind(&card.channel)
+                    .bind(card.rarity.map(i64::from))
+                    .bind(card.can_backfire)
+                    .bind(card.copies as i64)
+                    .bind(&card.template)
+                    .bind(def_json)
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| format!("Refresh card '{pack_id}/{}': {e}", card.id))?;
+                    if stocked {
+                        restock(tx, game_id, id, kind, card.copies as i64 - old_copies).await?;
+                    }
+                    refresh.updated += 1;
+                }
+                None => {
+                    let id = insert_card(tx, game_id, pack_id, &card).await?;
+                    if stocked {
+                        restock(tx, game_id, id, kind, card.copies as i64).await?;
+                    }
+                    refresh.added.push(card.title.clone());
+                }
             }
-            if let Some(img) = &card.front_image {
-                referenced_assets.insert(img.clone());
-            }
-            if let Some(img) = &card.back_image {
-                referenced_assets.insert(img.clone());
-            }
-            let def_json = serde_json::to_string(&card)
-                .map_err(|e| format!("Serialize card '{}' failed: {e}", card.id))?;
-            sqlx::query(
-                "INSERT INTO game_cards
-                     (game_id, pack_id, card_key, kind, category, channel_key,
-                      rarity, can_backfire, copies, template_key, definition_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            )
-            .bind(game_id)
-            .bind(pack_id)
-            .bind(&card.id)
-            .bind(kind_to_db(card.kind))
-            .bind(&card.category)
-            .bind(&card.channel)
-            .bind(card.rarity.map(i64::from))
-            .bind(card.can_backfire)
-            .bind(card.copies as i64)
-            .bind(&card.template)
-            .bind(def_json)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| format!("Snapshot card '{pack_id}/{}' failed: {e}", card.id))?;
-        }
-
-        for rel_path in referenced_assets {
-            let clean_rel = packs::sanitize_asset_rel_path(&rel_path, true)?;
-            let content_type = packs::asset_content_type(&clean_rel)
-                .ok_or_else(|| format!("Unsupported asset type '{clean_rel}'"))?;
-            let disk_path = packs::resolve_asset_disk_path(packs_dir, pack_id, &clean_rel)?;
-            let bytes = std::fs::read(&disk_path)
-                .map_err(|e| format!("Read snapshot asset '{pack_id}/{clean_rel}': {e}"))?;
-            let sha256 = hex_sha256(&bytes);
-
-            sqlx::query(
-                "INSERT OR REPLACE INTO game_pack_assets
-                     (game_id, pack_id, rel_path, content_type, sha256, data)
-                 VALUES (?, ?, ?, ?, ?, ?)",
-            )
-            .bind(game_id)
-            .bind(pack_id)
-            .bind(&clean_rel)
-            .bind(content_type)
-            .bind(&sha256)
-            .bind(bytes)
-            .execute(&mut **tx)
-            .await
-            .map_err(|e| format!("Store snapshot asset '{pack_id}/{clean_rel}': {e}"))?;
         }
     }
+    if !changed_kind.is_empty() {
+        return Err(format!(
+            "These cards changed type, which a game in progress can't follow. Change them back or add them as new cards:\n- {}",
+            changed_kind.join("\n- ")
+        ));
+    }
 
+    for ((_, key), (id, kind, copies, _)) in existing {
+        restock(tx, game_id, id, &kind, -copies).await?;
+        refresh.retired.push(key);
+    }
+    Ok(refresh)
+}
+
+/// Shuffle `delta` more copies of a card into its draw pile, or take
+/// `-delta` out of the piles, deck first, as spent. Copies in hands stay.
+async fn restock(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+    game_card_id: i64,
+    kind: &str,
+    delta: i64,
+) -> Result<(), String> {
+    let result = if delta > 0 {
+        sqlx::query(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+             INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
+             SELECT ?, ?, ?, 'deck' FROM n",
+        )
+        .bind(delta)
+        .bind(game_id)
+        .bind(game_card_id)
+        .bind(kind)
+        .execute(&mut **tx)
+        .await
+    } else if delta < 0 {
+        sqlx::query(
+            "UPDATE game_card_copies SET location = 'spent'
+             WHERE id IN (
+                 SELECT id FROM game_card_copies
+                 WHERE game_id = ? AND game_card_id = ? AND location IN ('deck', 'discard')
+                 ORDER BY location = 'discard', id LIMIT ?
+             )",
+        )
+        .bind(game_id)
+        .bind(game_card_id)
+        .bind(-delta)
+        .execute(&mut **tx)
+        .await
+    } else {
+        return Ok(());
+    };
+    result.map_err(|e| format!("Restock card {game_card_id}: {e}"))?;
     Ok(())
 }
 
@@ -672,6 +899,109 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(asset_count, 6);
+    }
+
+    #[tokio::test]
+    async fn refreshing_follows_pack_edits_without_touching_cards_in_play() {
+        let dir = std::env::temp_dir().join(format!("gps-tag-refresh-test-{}", uuid::Uuid::new_v4()));
+        let dir_str = dir.to_str().unwrap();
+        packs::ensure_starter_pack(dir_str);
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::query(
+            "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
+             VALUES (1, 'Refresh', 1, 'running', 'SPEC9999', 'CLAIM99999')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        seed_default_enabled_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        snapshot_game_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        // As dealing does: one copy per `copies`, all in the deck.
+        sqlx::query(
+            "WITH RECURSIVE stock(id,kind,n) AS (
+               SELECT id,kind,copies FROM game_cards WHERE game_id = 1 AND kind IN ('challenge','curse')
+               UNION ALL SELECT id,kind,n-1 FROM stock WHERE n > 1
+             )
+             INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
+             SELECT 1,id,kind,'deck' FROM stock",
+        )
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let row = |key: String| {
+            let pool = pool.clone();
+            async move {
+                let (id, json): (i64, String) = sqlx::query_as(
+                    "SELECT id, definition_json FROM game_cards WHERE game_id = 1 AND card_key = ?",
+                )
+                .bind(&key)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                let stock: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM game_card_copies WHERE game_card_id = ? AND location = 'deck'",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                (id, serde_json::from_str::<CardDef>(&json).unwrap(), stock)
+            }
+        };
+
+        let mut cards = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
+        let total = cards.len();
+        let challenges: Vec<usize> = (0..total).filter(|&i| cards[i].kind == CardKind::Challenge).collect();
+        let (edited, removed) = (cards[challenges[0]].id.clone(), cards[challenges[1]].id.clone());
+        let (before_id, _, before_stock) = row(edited.clone()).await;
+        cards[challenges[0]].title = "Retitled".to_string();
+        cards[challenges[0]].copies += 1;
+        let mut added = cards[challenges[0]].clone();
+        added.id = "added-card".to_string();
+        added.title = "Added".to_string();
+        added.copies = 1;
+        cards.retain(|c| c.id != removed);
+        cards.push(added);
+        packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+
+        let mut tx = pool.begin().await.unwrap();
+        let refresh = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(refresh.updated, 1, "only the retitled card changed");
+        assert_eq!(refresh.added, ["Added"]);
+        assert_eq!(refresh.retired, [removed.clone()]);
+
+        let (after_id, def, after_stock) = row(edited.clone()).await;
+        assert_eq!(after_id, before_id, "a card keeps its identity, so copies in hands follow it");
+        assert_eq!(def.title, "Retitled");
+        assert_eq!(after_stock, before_stock + 1);
+        assert_eq!(row("added-card".to_string()).await.2, 1);
+        assert_eq!(row(removed).await.2, 0, "a removed card leaves the deck");
+        let templates: i64 = sqlx::query_scalar("SELECT count(*) FROM game_card_templates WHERE game_id = 1")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(templates > 0);
+
+        // A card can't change type under the copies already dealt.
+        let curse = cards.iter().position(|c| c.kind == CardKind::Curse).unwrap();
+        let mut swapped = cards[challenges[0]].clone();
+        swapped.id = cards[curse].id.clone();
+        cards[curse] = swapped;
+        packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let err = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap_err();
+        assert!(err.contains("changed type") && err.contains("curse → challenge"), "{err}");
+        drop(tx);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

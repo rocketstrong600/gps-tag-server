@@ -36,20 +36,32 @@ pub fn hand_link(card: Option<InstanceId>) -> String {
     }
 }
 
-/// Fetches a started game's card catalog once, then renders `children` with
-/// it in context, as `HandTable` expects. The table is client-only: the server
-/// renders the page around it and the browser deals it after hydrating.
+/// Fetches a started game's card catalog, then renders `children` with it in
+/// context, as `HandTable` expects. The Gamemaster refreshing the packs
+/// fetches it again and redraws the tables; until it arrives the old one
+/// stays. The table is client-only: the server renders the page around it
+/// and the browser deals it after hydrating.
 #[component]
 pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
     let stored = StoredValue::new(CardCatalog::default());
     provide_context(stored);
-    let catalog = LocalResource::new(move || get_card_catalog(game_id));
+    let live = use_live_events();
+    let catalog = LocalResource::new(move || {
+        live.version(Feed::Packs(game_id));
+        get_card_catalog(game_id)
+    });
+    let shown = RwSignal::new(None);
+    Effect::new(move |_| {
+        if let Some(fetched) = catalog.get() {
+            shown.set(Some(fetched));
+        }
+    });
     let dealing = || view! { <p class="loading-text">"Dealing…"</p> };
     view! {
         <ClientOnly fallback=dealing>
             {
                 let children = children.clone();
-                move || match catalog.get() {
+                move || match shown.get() {
                     None => dealing().into_any(),
                     Some(Ok(catalog)) => {
                         stored.set_value(catalog);
