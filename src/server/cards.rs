@@ -15,6 +15,7 @@ macro_rules! in_draw_pile {
 }
 
 mod actions;
+pub(crate) mod box_curses;
 pub(crate) mod channels;
 pub(crate) mod effect;
 mod end;
@@ -109,6 +110,9 @@ pub enum Action {
 pub enum BoxOp {
     Start(box_proto::CurseJob),
     Cancel(i64),
+    /// Replace every Box's curses with these: the game paused, resumed or
+    /// ended.
+    Sync(Vec<box_proto::CurseJob>),
 }
 
 /// Who approved a checkpoint, and the submission that earned it.
@@ -260,6 +264,7 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
         match op {
             BoxOp::Start(job) => state.boxes.start_curse_all(job),
             BoxOp::Cancel(id) => state.boxes.cancel_curse_all(*id),
+            BoxOp::Sync(jobs) => state.boxes.sync_curses_all(jobs),
         }
     }
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {

@@ -234,43 +234,74 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
 
 /// A target missed its deadline: run the played card's `on_expire` for it.
 async fn on_expire(turn: &mut Ender<'_, '_>, ended: &Ended) -> Result<()> {
-    let Some(card_id) = ended.source_instance_id.or(ended.card_instance_id) else {
+    let Some(card) = ended.source_instance_id.or(ended.card_instance_id) else {
         return Ok(());
     };
+    let changes = run_hook(
+        turn.tx,
+        turn.rng,
+        turn.game,
+        Hooked {
+            card,
+            caster: ended.source_team_id,
+            target: ended.target_team_id,
+            hook: ActionHook::OnExpire,
+            at: ended.ended_at,
+        },
+    )
+    .await?;
+    turn.changes.absorb_ending(changes);
+    Ok(())
+}
+
+/// A hook a card's effect runs outside the turn that played it.
+pub(super) struct Hooked {
+    /// The played card whose actions run.
+    pub card: i64,
+    pub caster: Option<i64>,
+    pub target: Option<i64>,
+    pub hook: ActionHook,
+    pub at: i64,
+}
+
+/// Run `hooked`'s actions as the team that played the card, or as its
+/// target when nobody did (a backfire), so rewards go to the player.
+pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooked: Hooked) -> Result<Changes> {
     let (json, vars): (String, String) = sqlx::query_as(
         "SELECT d.definition_json, i.vars_json FROM game_card_instances i
          JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
          WHERE i.id = ?",
     )
-    .bind(card_id)
-    .fetch_one(&mut **turn.tx)
+    .bind(hooked.card)
+    .fetch_one(&mut **tx)
     .await?;
     let card: CardDef = serde_json::from_str(&json)?;
-    if card.on_expire.is_empty() {
-        return Ok(());
-    }
-    let vars = serde_json::from_str(&vars)?;
-    let Some(player) = ended.source_team_id.or(ended.target_team_id) else {
-        return Ok(());
+    let actions = match hooked.hook {
+        ActionHook::OnExpire => &card.on_expire,
+        ActionHook::OnViolation => &card.on_violation,
+        _ => return Err(ServerFnError::new("Only expiry and violation hooks run outside a turn")),
     };
+    let Some(player) = hooked.caster.or(hooked.target).filter(|_| !actions.is_empty()) else {
+        return Ok(Changes::default());
+    };
+    let vars = serde_json::from_str(&vars)?;
     let hook = Hook {
-        hook: ActionHook::OnExpire,
+        hook: hooked.hook,
         target_kind: card.target(),
         player: Some(player),
-        target: ended.target_team_id,
+        target: hooked.target,
         source: match card.kind {
             CardKind::Curse => LedgerSourceType::Curse,
             _ => LedgerSourceType::Powerup,
         },
-        source_id: card_id,
+        source_id: hooked.card,
         notice: None,
         title: &card.title,
         vars: &vars,
     };
-    // Rewards from a hook go to the player's team, so run it as that team.
-    let mut as_player = Turn::new(&mut *turn.tx, &mut *turn.rng, turn.game, player, ended.ended_at);
-    as_player.run_actions(&hook, &card.on_expire).await?;
-    let changes = std::mem::take(&mut as_player.changes);
-    turn.changes.absorb(Some(player), changes);
-    Ok(())
+    let mut as_player = Turn::new(tx, rng, game, player, hooked.at);
+    as_player.run_actions(&hook, actions).await?;
+    let mut changes = Changes::default();
+    changes.absorb(Some(player), std::mem::take(&mut as_player.changes));
+    Ok(changes)
 }

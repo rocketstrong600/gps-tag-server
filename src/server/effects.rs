@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 use crate::{
     models::{TimedEffectKind, TimedEffectStatus, TimedEffectView},
     server::{
-        cards::{self, Changes},
+        cards::{self, BoxOp, Changes},
         state::AppState,
     },
 };
@@ -111,15 +111,18 @@ pub async fn pause_game_effects_tx(
     .execute(&mut **tx)
     .await?;
     changes.effects |= res.rows_affected() > 0;
+    // Nothing counts while paused, so The Box stops enforcing too.
+    changes.boxes.push(BoxOp::Sync(Vec::new()));
     Ok(changes)
 }
 
-/// Resume all frozen active effects in `game_id` by anchoring `started_at = now`.
+/// Resume all frozen active effects in `game_id` by anchoring `started_at = now`,
+/// and give The Box back its curses with the time they have left.
 pub async fn resume_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
-) -> Result<u64, sqlx::Error> {
+) -> Result<Changes, ServerFnError> {
     let res = sqlx::query(
         "UPDATE timed_effects
          SET started_at = ?
@@ -130,7 +133,12 @@ pub async fn resume_game_effects_tx(
     .bind(game_id)
     .execute(&mut **tx)
     .await?;
-    Ok(res.rows_affected())
+    let jobs = cards::box_curses::jobs_for(tx, Some(game_id), now).await?;
+    Ok(Changes {
+        effects: res.rows_affected() > 0,
+        boxes: vec![BoxOp::Sync(jobs)],
+        ..Changes::default()
+    })
 }
 
 /// Cancel all remaining active effects when a game completes (settling already-due ones first).
@@ -158,6 +166,7 @@ pub async fn cancel_game_effects_tx(
     .execute(&mut **tx)
     .await?;
     changes.effects |= res.rows_affected() > 0;
+    changes.boxes.push(BoxOp::Sync(Vec::new()));
     Ok(changes)
 }
 

@@ -557,7 +557,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     )
     .await?;
     crate::api::teams::ensure_holder_tx(&mut tx, game.id).await?;
-    resume_game_effects_tx(&mut tx, game.id, now).await?;
+    let changes = resume_game_effects_tx(&mut tx, game.id, now).await?;
 
     let updated = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
@@ -575,6 +575,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     tx.commit().await?;
 
     effects_mgr()?.notify();
+    crate::server::cards::publish_game(&crate::api::app_state()?, game.id, &changes);
     // Evidence waits while a game is paused.
     crate::api::app_state()?.decisions.notify();
     emit_game_changed(updated.id, updated.is_active)?;

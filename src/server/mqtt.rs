@@ -15,11 +15,17 @@ use rumqttd::{
     Broker, Config, ConnectionSettings, Notification, RouterConfig, ServerSettings,
 };
 use sqlx::SqlitePool;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     models::ServerEvent,
-    server::{box_keys::BoxKeys, config::ServerConfig, events::EventBus},
+    server::{
+        box_keys::BoxKeys,
+        cards::box_curses::{self, BoxReport},
+        config::ServerConfig,
+        events::EventBus,
+        state::AppState,
+    },
 };
 
 const MAX_RECENT_EVENTS: usize = 50;
@@ -86,6 +92,10 @@ struct BoxManagerInner {
     public_base_url: String,
     keys: Arc<BoxKeys>,
     events: EventBus,
+    /// Curse reports and reconnects, for the card engine.
+    reports: mpsc::UnboundedSender<BoxReport>,
+    /// Taken by [`BoxManager::serve_curses`].
+    unserved: Mutex<Option<mpsc::UnboundedReceiver<BoxReport>>>,
 }
 
 #[derive(Clone)]
@@ -185,6 +195,7 @@ impl BoxManager {
 
         eprintln!("MQTT broker listening on mqtt://{listen}");
 
+        let (reports, unserved) = mpsc::unbounded_channel();
         let mgr = Self {
             inner: Arc::new(BoxManagerInner {
                 link_tx: Mutex::new(link_tx),
@@ -194,11 +205,21 @@ impl BoxManager {
                 public_base_url: cfg.public_base_url.clone(),
                 keys,
                 events: events.clone(),
+                reports,
+                unserved: Mutex::new(Some(unserved)),
             }),
         };
 
         tokio::spawn(run_link_consumer(mgr.clone(), link_rx, events));
         Ok(mgr)
+    }
+
+    /// Hand The Box's curse reports and reconnects to the card engine. Call
+    /// once, after the state is built; until then they wait in the channel.
+    pub fn serve_curses(&self, state: AppState) {
+        if let Some(reports) = self.inner.unserved.lock().unwrap().take() {
+            tokio::spawn(box_curses::serve(state, reports));
+        }
     }
 
     /// The registered Box keys, which also authenticate `/api/box/*`.
@@ -423,8 +444,12 @@ impl BoxManager {
                         box_id: box_id.to_string(),
                     });
 
-                    // Whenever a box comes online/reconnects, sync the active game's rolling NFC claim code.
+                    // Whenever a box comes online/reconnects, sync the active game's
+                    // curses and rolling NFC claim code.
                     if online {
+                        let _ = self.inner.reports.send(BoxReport::Online {
+                            box_id: box_id.to_string(),
+                        });
                         let mgr = self.clone();
                         let target_box = box_id.to_string();
                         tokio::spawn(async move {
@@ -512,6 +537,7 @@ impl BoxManager {
                                 };
 
                                 if is_new {
+                                    let _ = mgr.inner.reports.send(BoxReport::Event(env.clone()));
                                     // Redact private payloads (SMS sender/body, rolling NFC claim URI) in logs (C4).
                                     let event_summary = match &env.event {
                                         box_proto::BoxEvent::SmsReceived { .. } => "SmsReceived([redacted])".to_string(),

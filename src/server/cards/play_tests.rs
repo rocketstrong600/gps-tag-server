@@ -808,3 +808,173 @@ mod prompts {
         assert_eq!(game.cash(GREEN).await, 250, "a challenge still pays its reward");
     }
 }
+
+mod box_curses {
+    //! What The Box reports about its curses, and keeping its list in step.
+    use super::*;
+    use crate::server::{
+        cards::box_curses::{jobs_for, violation_tx},
+        effects::{pause_game_effects_tx, resume_game_effects_tx},
+    };
+
+    const SEED_TIME: &str = "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+        SELECT 1, id, 'time_secs', 300, 'Seed', 'admin' FROM teams;";
+
+    fn fragile(id: &str, ends_on_violation: bool) -> Value {
+        curse(id, 50, json!({"channel": "box_movement", "copies": 2,
+            "targeting": {"target": "hunted"},
+            "effects": [{"type": "box_fragile", "warmup_secs": 10, "duration_secs": 60,
+                "max_accel_mg": 1200, "ends_on_violation": ends_on_violation}],
+            "on_violation": [{"type": "add_time_secs", "delta": -30, "reason": "Dropped The Box"}]}))
+    }
+
+    impl Game {
+        async fn caught(&self, curse: i64, at: i64) -> Option<Changes> {
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let caught = violation_tx(&mut tx, &mut StdRng::seed_from_u64(4), curse, at, unix_now())
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            caught.map(|(game, changes)| {
+                assert_eq!(game, 1);
+                changes
+            })
+        }
+
+        async fn violations(&self, curse: i64) -> u32 {
+            let json: String = sqlx::query_scalar("SELECT params_json FROM timed_effects WHERE id = ?")
+                .bind(curse)
+                .fetch_one(&self.pool)
+                .await
+                .unwrap();
+            serde_json::from_str::<effect::BoxCurse>(&json).unwrap().violations
+        }
+    }
+
+    #[tokio::test]
+    async fn each_violation_costs_the_team_and_can_end_the_curse() {
+        let game = start(&[fragile("fragile", false), fragile("brittle", true)], CHANNELS).await;
+        game.run_sql(SEED_TIME).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+
+        // A curse that doesn't end on a violation counts each one.
+        for _ in 0..2 {
+            let changes = game.caught(curse, now).await.unwrap();
+            assert!(changes.effects && changes.teams.contains(&BLUE));
+            assert!(changes.boxes.is_empty());
+        }
+        assert_eq!(game.violations(curse).await, 2);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 240);
+        assert_eq!(game.active().await, [("box_fragile".into(), Some(BLUE))]);
+
+        // One that does ends at the moment The Box saw it, and cools down.
+        game.end_all().await;
+        game.run_clock(181).await;
+        let brittle = game.grant(GREEN, "brittle").await;
+        game.play(GREEN, play(brittle, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let at = unix_now();
+        let changes = game.caught(curse, at).await.unwrap();
+        assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse));
+        let (status, ended): (String, i64) =
+            sqlx::query_as("SELECT status, ended_at FROM timed_effects WHERE id = ?")
+                .bind(curse)
+                .fetch_one(&game.pool)
+                .await
+                .unwrap();
+        assert_eq!((status.as_str(), ended), ("violated", at));
+        assert_eq!(game.active().await, [("channel_cooldown".into(), Some(BLUE))]);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 210);
+        // A second report of the same break is ignored.
+        assert!(game.caught(curse, at).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn violations_during_a_pause_or_after_the_curse_are_dropped() {
+        let game = start(&[fragile("fragile", false)], SEED_TIME).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+        game.run_sql(&format!(
+            "UPDATE timed_effects SET created_at = {old} WHERE id = {curse};
+             DELETE FROM box_holds;
+             INSERT INTO box_holds (game_id, team_id, started_at, ended_at, start_reason, end_reason)
+             VALUES (1, 2, {old}, {paused}, 'game_start', 'paused'),
+                    (1, 2, {resumed}, NULL, 'resume', NULL);",
+            old = now - 300,
+            paused = now - 200,
+            resumed = now - 100,
+        ))
+        .await;
+        // The Box was offline through the pause and kept enforcing.
+        assert!(game.caught(curse, now - 150).await.is_none());
+        assert!(game.caught(curse, now - 250).await.is_some());
+        assert!(game.caught(curse, now - 50).await.is_some());
+        assert_eq!(game.violations(curse).await, 2);
+
+        // Reported late, a violation from before the curse ended still counts;
+        // one from after doesn't.
+        game.run_clock(71).await;
+        let ended: i64 = sqlx::query_scalar("SELECT ended_at FROM timed_effects WHERE id = ?")
+            .bind(curse)
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        assert!(game.caught(curse, ended - 1).await.is_some());
+        assert!(game.caught(curse, ended + 1).await.is_none());
+        assert_eq!(game.balance(BLUE, "time_secs").await, 210);
+    }
+
+    #[tokio::test]
+    async fn the_box_loses_its_curses_while_paused_and_gets_them_back_on_resume() {
+        let game = start(&[fragile("fragile", false)], "").await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+        let mut conn = game.pool.acquire().await.unwrap();
+        let running = jobs_for(&mut conn, None, now).await.unwrap();
+        drop(conn);
+        assert!(matches!(running.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 70));
+
+        let mut tx = game.pool.begin().await.unwrap();
+        let paused = pause_game_effects_tx(&mut tx, 1, now + 20).await.unwrap();
+        game_status(&mut tx, "paused").await;
+        assert_eq!(paused.boxes, [BoxOp::Sync(Vec::new())]);
+        assert!(jobs_for(&mut tx, None, now + 20).await.unwrap().is_empty());
+        game_status(&mut tx, "running").await;
+        let resumed = resume_game_effects_tx(&mut tx, 1, now + 500).await.unwrap();
+        tx.commit().await.unwrap();
+        // Fifty seconds were left, warm-up included.
+        assert!(matches!(resumed.boxes.as_slice(), [BoxOp::Sync(jobs)]
+            if matches!(jobs.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 550
+                && job.warmup_secs == 10 && job.duration_secs == 40)));
+    }
+
+    async fn game_status(tx: &mut Tx<'_>, status: &str) {
+        sqlx::query("UPDATE game_sessions SET status = ?")
+            .bind(status)
+            .execute(&mut **tx)
+            .await
+            .unwrap();
+    }
+
+    impl Game {
+        /// End every curse at once, as the Gamemaster could.
+        async fn end_all(&self) {
+            let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM timed_effects WHERE status = 'active' AND kind = 'curse'")
+                .fetch_all(&self.pool)
+                .await
+                .unwrap();
+            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &ids, Ending::Cancelled)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+}

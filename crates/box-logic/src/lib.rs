@@ -442,7 +442,8 @@ impl BoxLogic {
             }
             BoxCommand::SyncCurses { active } => {
                 // Reconcile by curse_id without wiping already-running curses so warmups
-                // and violation counters survive reconnects cleanly (R3).
+                // and violation counters survive reconnects cleanly (R3), while shifting
+                // deadlines forward after server-side pauses.
                 let valid_jobs: Vec<CurseJob> = active
                     .into_iter()
                     .filter(|j| j.expires_at_unix > now_unix)
@@ -454,7 +455,14 @@ impl BoxLogic {
                             .any(|j| j.curse_id == existing.job.curse_id)
                 });
                 for job in valid_jobs {
-                    if !self.curses.iter().any(|c| c.job.curse_id == job.curse_id) {
+                    if let Some(existing) = self
+                        .curses
+                        .iter_mut()
+                        .find(|c| c.job.curse_id == job.curse_id)
+                    {
+                        existing.job.expires_at_unix = job.expires_at_unix;
+                        existing.job.duration_secs = job.duration_secs;
+                    } else {
                         self.start_curse(now_unix, job, ctx);
                     }
                 }
@@ -1110,5 +1118,82 @@ mod tests {
             a,
             HostAction::SendAck(ack) if ack.req_id == "exp-99" && !ack.ok
         )));
+    }
+
+    #[test]
+    fn sync_curses_updates_expiry_after_pause_and_rearms_expired_curse() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 1000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        let job = CurseJob {
+            curse_id: 55,
+            kind: BoxCurseKind::FragileBox {
+                max_accel_mg: 1200,
+                max_gyro_dps: 0,
+            },
+            warmup_secs: 10,
+            duration_secs: 60,
+            expires_at_unix: 1070,
+        };
+        logic.handle(GuestInput::Command {
+            now_unix: 1000,
+            req_id: "start".into(),
+            cmd: BoxCommand::StartCurse(job.clone()),
+        });
+        logic.handle(GuestInput::Tick { now_unix: 1010 });
+        assert!(logic.curses[0].armed);
+        logic.handle(GuestInput::ImuShock {
+            now_unix: 1020,
+            level: 1,
+            accel_mg: 1500,
+            gyro_dps: 0,
+        });
+        assert_eq!(logic.curses[0].violation_count, 1);
+
+        // Server shifted expiry forward by 100s after a pause while box stayed armed.
+        let shifted = CurseJob {
+            duration_secs: 160,
+            expires_at_unix: 1170,
+            ..job.clone()
+        };
+        logic.handle(GuestInput::Command {
+            now_unix: 1040,
+            req_id: "sync-shift".into(),
+            cmd: BoxCommand::SyncCurses {
+                active: vec![shifted.clone()],
+            },
+        });
+        assert!(logic.curses[0].armed);
+        assert_eq!(logic.curses[0].arm_at_unix, 1010);
+        assert_eq!(logic.curses[0].violation_count, 1);
+        assert_eq!(logic.curses[0].job.expires_at_unix, 1170);
+        assert_eq!(logic.curses[0].job.duration_secs, 160);
+
+        // Box went offline and finished the curse locally at t=1170.
+        logic.handle(GuestInput::Tick { now_unix: 1170 });
+        assert!(logic.curses.is_empty());
+
+        // On reconnect after a longer pause, server re-sends it with a later deadline.
+        let rearmed = CurseJob {
+            warmup_secs: 10,
+            duration_secs: 50,
+            expires_at_unix: 1250,
+            ..job
+        };
+        logic.handle(GuestInput::Command {
+            now_unix: 1200,
+            req_id: "sync-rearm".into(),
+            cmd: BoxCommand::SyncCurses {
+                active: vec![rearmed],
+            },
+        });
+        assert_eq!(logic.curses.len(), 1);
+        assert!(!logic.curses[0].armed);
+        assert_eq!(logic.curses[0].arm_at_unix, 1210);
+        assert_eq!(logic.curses[0].job.expires_at_unix, 1250);
     }
 }

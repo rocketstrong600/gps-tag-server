@@ -358,6 +358,8 @@ The Gamemaster can pause the game. Nobody earns time while it’s paused. Curses
 
 When the game resumes the same team carries on holding The Box unless the Gamemaster has reassigned it.
 
+The Box stops checking its curse while the game is paused. When the game resumes, it gives you the warning countdown again before it starts checking, and the countdown comes out of the time the curse had left.
+
 If The Box has no reception when the game is paused, it can’t hear the pause and keeps running its curse. When it reconnects, anything it recorded during the pause doesn’t count and the curse gets back the time it ran while paused. If the curse had already finished, The Box gives you the warning countdown again before it starts checking.
 
 ## Deadlines and messages

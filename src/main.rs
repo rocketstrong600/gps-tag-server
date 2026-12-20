@@ -106,6 +106,7 @@ async fn main() {
         decisions: ai::Decisions::new(),
     };
     app_state.comms.start(app_state.clone());
+    app_state.boxes.serve_curses(app_state.clone());
     app_state.decisions.start(app_state.clone());
     app_state.effects.start(app_state.clone());
 
