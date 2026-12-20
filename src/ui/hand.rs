@@ -5,8 +5,8 @@
 use std::{future::Future, time::Duration};
 
 use card_studio::card_table::{
-    CardCatalog, CatalogFonts, HandTable, InstanceId, TableActions, TableCard, TableSelection,
-    TableState,
+    CardCatalog, CatalogFonts, HandTable, InstanceId, SealKind, TableActions, TableCard,
+    TableSelection, TableState,
 };
 use card_studio::schema::{CardKind, SINGLE_STEP_CHECKPOINT};
 use leptos::prelude::*;
@@ -480,6 +480,48 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
         CardKind::Curse => "Tell the Gamemaster who to play this curse on.",
         CardKind::Powerup if active => "This power-up is in use.",
         CardKind::Powerup => "Tell the Gamemaster when you use this power-up.",
+    }
+}
+
+/// The team's cards that are running now, each a button that opens it: a
+/// curse in effect, a power-up in use, a challenge against the clock. Shown
+/// in the HUD, so a sealed card is one tap away wherever the fan has scrolled.
+#[component]
+pub fn ActiveCards(
+    table: LiveTable<TableState>,
+    #[prop(into)] now: Signal<i64>,
+    /// Opens a held card.
+    reveal: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let state = table.state();
+    let active = Memo::new(move |_| {
+        state.with(|s| {
+            s.cards
+                .iter()
+                .filter_map(|card| {
+                    let seal = card.status.seal.clone()?;
+                    Some((card.instance_id, card.face.card().title.clone(), seal))
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    move || {
+        active
+            .get()
+            .into_iter()
+            .map(|(id, title, seal)| {
+                let countdown = seal.countdown;
+                let label = format!("Show {title}, {}", seal.kind.spoken());
+                view! {
+                    <button type="button" class="hud-card" aria-label=label
+                        class:curse=seal.kind.is_curse() class:benefit=seal.kind == SealKind::Benefit
+                        on:click=move |_| reveal.set(Some(id))>
+                        <span class="hud-card-title">{seal.kind.is_curse().then_some("ϟ ")}{title}</span>
+                        <span class="timer" role="timer">{move || countdown.text(now.get())}</span>
+                    </button>
+                }
+            })
+            .collect_view()
     }
 }
 

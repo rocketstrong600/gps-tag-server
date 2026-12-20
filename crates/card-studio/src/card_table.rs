@@ -619,8 +619,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                     {move || offers.get().into_iter().map(|offer| {
                         let PowerOffer { card_id, face, price } = offer;
                         let card = &face.card;
-                        let pack = face.pack_id.clone();
-                        let label = format!("Buy {}. {} · {pack} · ${price}", card.title, card.body);
+                        let label = format!("Buy {}. {} · ${price}", card.title, card.body);
                         let confirm = format!("Confirm purchase of {}", card.title);
                         let picked = {
                             let id = card_id.clone();
@@ -640,7 +639,6 @@ fn PowerShop(table: Table) -> impl IntoView {
                                     <p class="power-error" role="alert" on:click=|ev| ev.stop_propagation()>{move || table.error.get()}</p>
                                     <div class="purchase confirm-power" role="group" aria-label=confirm.clone()
                                         on:click=|ev| ev.stop_propagation()>
-                                        <span class="offer-pack">{pack.clone()}</span>
                                         <button disabled=move || table.paused.get() || table.state.with(TableState::power_full)
                                             || table.balance.get().is_none_or(|cash| cash < price)
                                             on:click={
@@ -673,9 +671,7 @@ fn CardInspector(
     let status = table.status(id);
     let back = RwSignal::new(false);
     let details = RwSignal::new(false);
-    let reading = RwSignal::new(false);
     let toggle = move || {
-        reading.set(false);
         back.set(false);
         details.update(|v| *v = !*v);
     };
@@ -697,7 +693,6 @@ fn CardInspector(
             })
             .unwrap_or_default()
     });
-    let title = card.title.clone();
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
@@ -705,22 +700,12 @@ fn CardInspector(
                 <CardFaceView face=face back=Some(back.into()) />
                 {has_steps.then(|| view! {
                     <CheckpointList table=table id=id steps=steps multi=multi fonts=fonts details=details />
-                    <button class="hand-pick" hidden=move || details.get() || back.get() || reading.get() aria-label=steps_label
+                    <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
                         aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
                 })}
-                <Show when=move || !back.get() && !reading.get() && !details.get()><Markers table=table id=id /></Show>
-                <section class="card-reading" hidden=move || !reading.get()>
-                    <h3>{title}</h3>
-                    <p>{card.body}</p>
-                    {card.details.into_iter().map(|line| view! { <p>{line}</p> }).collect_view()}
-                </section>
+                <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
             </div>
             <div class="inspect-actions">
-                <button aria-pressed=move || reading.get().to_string() on:click=move |_| {
-                    details.set(false);
-                    back.set(false);
-                    reading.update(|v| *v = !*v);
-                }>{move || if reading.get() { "Front" } else { "Details" }}</button>
                 {has_steps.then(|| view! {
                     <button on:click=move |_| toggle()>
                         {move || if details.get() { "Front" } else { steps_label }}
@@ -730,7 +715,6 @@ fn CardInspector(
                     {move || card_actions.map(|actions| actions.run(id))}
                 </Show>
                 <button aria-pressed=move || back.get().to_string() on:click=move |_| {
-                    reading.set(false);
                     details.set(false);
                     back.update(|v| *v = !*v);
                 }>"Flip"</button>

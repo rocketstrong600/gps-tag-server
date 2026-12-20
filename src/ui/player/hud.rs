@@ -1,8 +1,10 @@
 //! The running game's heads-up display, above the card table: your team, role,
-//! time and cash; who holds The Box and whether it can be claimed; and effects
-//! on your team that aren't on a card (a card's effect is a seal on that card).
+//! time and cash; who holds The Box and whether it can be claimed; your cards
+//! that are running, each opening its card; and effects on your team that
+//! aren't on a card.
 //! A Hunter team's own claim lock is the notice above its table, with the card
 //! that lifts it. The scores and the history ledger are in the side drawers.
+use card_studio::card_table::{InstanceId, TableState};
 use leptos::prelude::*;
 
 use crate::{
@@ -10,6 +12,7 @@ use crate::{
     models::{GameSession, GameStatus, Player, Scoreboard, TimedEffectView},
     ui::{
         game_log::{effect_timer, EffectRules},
+        hand::{ActiveCards, LiveTable},
         live_game::LiveGame,
         scoreboard::format_duration,
     },
@@ -31,6 +34,10 @@ pub fn GameHud(
     player: Player,
     live: LiveGame,
     logout: ServerAction<PlayerLogout>,
+    /// The team's table, whose running cards the HUD lists.
+    table: Option<LiveTable<TableState>>,
+    /// Opens a held card.
+    reveal: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let team_id = player.team_id;
     let summary = move || {
@@ -60,9 +67,10 @@ pub fn GameHud(
                 {summary}
             </Transition>
             <AccountMenu game=game player=player logout=logout />
-            <Transition fallback=|| ()>
-                <div class="hud-effects">{effects}</div>
-            </Transition>
+            <div class="hud-effects">
+                {table.map(|table| view! { <ActiveCards table=table now=live.now reveal=reveal /> })}
+                <Transition fallback=|| ()>{effects}</Transition>
+            </div>
         </header>
     }
 }

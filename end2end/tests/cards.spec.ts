@@ -76,8 +76,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await changeHolder(holder);
     await expect(red.locator(".hud-claim")).toHaveText("No tag immunity");
     await green.getByRole("button", {name: "Choose", exact: true}).tap();
-    await green.getByRole("button", {name: "Details", exact: true}).tap();
-    await expect(green.locator(".card-reading")).toContainText(/\$50.*risk-free curse.*risk-free curse/);
+    await expect(green.getByRole("dialog", {name: "Good Boy"})).toBeVisible();
     await green.getByText("Make mandatory").tap();
     await expect(green.locator(".claim-lock-notice")).toContainText("Good Boy");
     await shop.tap();

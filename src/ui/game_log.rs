@@ -78,7 +78,14 @@ pub fn EffectRules(instructions: Option<String>, consequence: Option<String>) ->
 }
 
 #[component]
-pub fn GameLogUI(game: LiveGame) -> impl IntoView {
+pub fn GameLogUI(
+    game: LiveGame,
+    /// List the effects running now above the log. A player's table shows
+    /// their own on the cards and in the HUD instead.
+    #[prop(default = true)]
+    active_effects: bool,
+) -> impl IntoView {
+    let show_effects = active_effects;
     let LiveGame {
         id: game_id,
         admin: is_admin,
@@ -147,7 +154,7 @@ pub fn GameLogUI(game: LiveGame) -> impl IntoView {
                             let entries = snap.entries;
                             view! {
                                 <div class="space-y-5">
-                                    {(!active_effects.is_empty()).then(|| {
+                                    {(show_effects && !active_effects.is_empty()).then(|| {
                                         view! {
                                             <div class="space-y-2">
                                                 <div class="flex items-center justify-between">

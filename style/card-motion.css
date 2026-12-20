@@ -324,14 +324,18 @@
         display: flex;
         justify-content: center;
     }
-    .offer-pack { position: absolute; bottom: 100%; padding: .1rem .55rem; background: var(--color-slate-950); color: white; border-radius: 1rem; font-size: .8rem; white-space: nowrap; }
     .confirm-power button {
         width: auto;
         min-width: 6.5rem;
         padding: .55rem 1.75rem;
-        border: 2px solid var(--color-slate-950);
         box-shadow: 0 8px 20px #000a;
         white-space: nowrap;
+    }
+    /* The pill sits over the card's print, so a faded one would show it through. */
+    .purchase.confirm-power button:disabled {
+        opacity: 1;
+        background: var(--color-slate-700);
+        color: var(--color-slate-300);
     }
     .power-error:empty { display: none; }
     .power-error {
@@ -367,8 +371,8 @@
         from { transform: var(--start); }
         to { transform: var(--origin); }
     }
-    /* Keep the art intact underneath a scrollable reading surface. */
-    .card-reading, .card-extra {
+    /* Keep the art intact underneath a scrollable checkpoint list. */
+    .card-extra {
         position: absolute;
         inset: 5% 6%;
         z-index: 3;
@@ -381,9 +385,6 @@
         font: 400 1rem/1.35 system-ui, sans-serif;
         overflow-wrap: anywhere;
     }
-    .card-reading h3 { font-weight: 800; font-size: 1.15rem; }
-    .card-reading p { margin-top: .55rem; }
-    .card-reading p + p { border-top: 1px solid #16192330; padding-top: .45rem; font-size: .92rem; }
     .card-extra {
         --ink: #161923;
         --tick: #12805a;

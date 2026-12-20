@@ -100,6 +100,24 @@
     .hud-effect[open] { flex-basis: 100%; }
     .hud-effect > summary { padding: .3rem .6rem; font-size: .82rem; color: var(--color-violet-200); }
     .hud-effect .timer { font: inherit; font-family: var(--font-mono); color: var(--color-amber-300); }
+    /* A running card in the hand, coloured like its seal. */
+    .hud-card {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        max-width: 100%;
+        padding: .3rem .6rem;
+        border: 1px solid var(--color-amber-300);
+        border-radius: .8rem;
+        background: var(--color-amber-950);
+        color: var(--color-amber-100);
+        font-size: .82rem;
+        cursor: pointer;
+    }
+    .hud-card.curse { border-color: #ff8a96; background: color-mix(in oklab, var(--color-rose-700) 70%, transparent); color: white; }
+    .hud-card.benefit { border-color: var(--color-teal-300); background: color-mix(in oklab, var(--color-teal-800) 70%, transparent); color: white; }
+    .hud-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .hud-card .timer { flex-shrink: 0; font: inherit; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 
     .hud-menu { position: relative; grid-column: 2; grid-row: 1; }
     .hud-menu > button {

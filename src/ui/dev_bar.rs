@@ -1,5 +1,6 @@
-//! Floating bottom-right client SSE diagnostics pill.
-//! Completely hidden (renders nothing) when `dev_mode = false`.
+//! Client SSE diagnostics: a narrow tab on the right edge, above the History
+//! drawer's handle, that opens a panel to its left. Vertical, so it keeps off
+//! the cards. Completely hidden (renders nothing) when `dev_mode = false`.
 
 use leptos::prelude::*;
 
@@ -20,11 +21,11 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
                 match dev_mode.get() {
                     Some(Ok(true)) => view! {
                         <div
-                            class="fixed right-3 z-50 max-w-xs text-xs"
-                            style="bottom: calc(6.85rem + env(safe-area-inset-bottom));"
+                            class="fixed right-0 z-50 text-xs"
+                            style="bottom: calc(7.25rem + env(safe-area-inset-bottom));"
                         >
                             <Show when=move || expanded.get()>
-                                <div class="mb-2 rounded-xl border border-cyan-500/40 bg-slate-950/95 p-3 shadow-2xl shadow-black/70 backdrop-blur space-y-2">
+                                <div class="absolute bottom-0 right-full mr-2 w-64 rounded-xl border border-cyan-500/40 bg-slate-950/95 p-3 shadow-2xl shadow-black/70 backdrop-blur space-y-2">
                                     <div class="flex items-center justify-between gap-2">
                                         <span class="font-mono text-[11px] font-bold uppercase tracking-wider text-cyan-300">
                                             "DEV · Client SSE"
@@ -87,7 +88,9 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
 
                             <button
                                 type="button"
-                                class="ml-auto flex items-center gap-2 rounded-full border border-slate-700/90 bg-slate-950/90 px-3 py-1.5 font-mono text-[11px] text-slate-200 shadow-lg shadow-black/50 backdrop-blur transition hover:border-cyan-500/60 cursor-pointer"
+                                aria-label="Developer diagnostics"
+                                aria-expanded=move || expanded.get().to_string()
+                                class="flex flex-col items-center gap-1.5 rounded-l-lg border border-r-0 border-slate-700/90 bg-slate-950/90 px-1 py-2 font-mono text-[10px] text-slate-200 shadow-lg shadow-black/50 backdrop-blur transition hover:border-cyan-500/60 cursor-pointer"
                                 on:click=move |_| expanded.update(|v| *v = !*v)
                             >
                                 <span class=move || {
@@ -97,8 +100,8 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
                                         "status-dot-amber"
                                     }
                                 }></span>
-                                <span class="text-cyan-300 font-semibold">"DEV"</span>
-                                <span>
+                                <span class="[writing-mode:vertical-rl] text-cyan-300 font-semibold">"DEV"</span>
+                                <span class="[writing-mode:vertical-rl]">
                                     {move || {
                                         let ms = live
                                             .connect_ms

@@ -243,13 +243,13 @@ fn GameRunningUI(
 
     view! {
         <div class="game-screen">
-            <GameHud locked=locked game=game player=player live=live logout=logout />
+            <GameHud locked=locked game=game player=player live=live logout=logout table=table reveal=reveal />
             {hand}
             <SideDrawer side=Side::Left label="Leaderboard">
                 <ScoreboardUI game=live my_team_id=my_team_id />
             </SideDrawer>
             <SideDrawer side=Side::Right label="History">
-                <GameLogUI game=live />
+                <GameLogUI game=live active_effects=false />
             </SideDrawer>
         </div>
     }

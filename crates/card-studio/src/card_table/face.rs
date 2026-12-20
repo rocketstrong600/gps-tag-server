@@ -9,7 +9,7 @@ use crate::{
     rules::{CardGrant, Payout, PayoutError},
     schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
-        EvidenceShareMode, TargetKind, UsedBy, VerifySpec, SINGLE_STEP_CHECKPOINT,
+        EvidenceShareMode, VerifySpec, SINGLE_STEP_CHECKPOINT,
     },
 };
 
@@ -50,7 +50,6 @@ pub struct PlayerCard {
     /// `"default"` key. `None` when the card asks for no proof.
     #[serde(default)]
     pub proof: Option<PlayerCheckpoint>,
-    pub details: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,49 +91,6 @@ impl PlayerCard {
                 }),
             })
             .collect();
-        let mut details = Vec::new();
-        if let Some(side) = match card.used_by {
-            Some(UsedBy::Hunter) => Some("Hunters only"),
-            Some(UsedBy::Hunted) => Some("Hunted only"),
-            _ => None,
-        } {
-            details.push(side.into());
-        }
-        if let Some(target) = &card.targeting {
-            match target.target {
-                TargetKind::None => {}
-                TargetKind::Hunted => details.push("Targets the Hunted".into()),
-                TargetKind::Hunter => details.push("Targets one Hunter team".into()),
-                TargetKind::AnyTeam => details.push("Targets any other team".into()),
-                TargetKind::AllHunters => details.push("Targets all Hunters".into()),
-            }
-            if let Some(seconds) = target.deadline_secs {
-                details.push(format!(
-                    "Proof due within {seconds} s of delivery. The GM keeps time."
-                ));
-            }
-        }
-        if let Some(evidence) = card.verify.as_ref().and_then(proof) {
-            details.push(format!("Proof · {evidence}"));
-        }
-        if card.kind == CardKind::Challenge {
-            let reward = rewards(card.verify.as_ref(), |option| {
-                card.completion_payout(option)
-            });
-            if !reward.is_empty() {
-                details.push(format!("On completion · {reward}"));
-            }
-        }
-        if let Some(usage) = &card.usage {
-            details.push(format!(
-                "{} uses · {} s cooldown",
-                usage.charges, usage.cooldown_secs
-            ));
-            if let Some(seconds) = usage.expires_after_secs {
-                details.push(format!("Expires after {seconds} s"));
-            }
-        }
-        details.extend(effect_details(&card));
         let single = card
             .verify
             .as_ref()
@@ -162,7 +118,6 @@ impl PlayerCard {
             rarity: card.rarity,
             checkpoints,
             proof: single,
-            details,
         }
     }
 }
