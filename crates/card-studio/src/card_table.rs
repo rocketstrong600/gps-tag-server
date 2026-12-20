@@ -126,12 +126,26 @@ struct Table {
     gm: bool,
     reveal: Option<RwSignal<Option<InstanceId>>>,
     on_close: Option<Callback<()>>,
+    /// The open card shows its checkpoints rather than its front.
+    details: RwSignal<bool>,
 }
 
 impl Table {
     fn open(self, selection: TableSelection) {
         self.error.set(String::new());
+        self.details.set(false);
         self.selection.set(Some(selection));
+    }
+
+    /// Open a card at its checkpoints, or turn it there if it's already open.
+    fn open_steps(self, id: InstanceId, anchor: CardAnchor) {
+        let open = self
+            .selection
+            .with_untracked(|s| matches!(s, Some(TableSelection::Card(open, _)) if *open == id));
+        if !open {
+            self.open(TableSelection::Card(id, anchor));
+        }
+        self.details.set(true);
     }
 
     fn close(self) {
@@ -228,6 +242,7 @@ pub fn HandTable(
         gm,
         reveal,
         on_close,
+        details: RwSignal::new(false),
     };
     // Cards on the first render, or in the first state of a new baseline, are
     // already in hand; only later ones arrive.
@@ -424,7 +439,7 @@ fn on_control(ev: &leptos::ev::MouseEvent) -> bool {
     use leptos::wasm_bindgen::JsCast;
     ev.target()
         .and_then(|t| t.dyn_into::<leptos::web_sys::Element>().ok())
-        .and_then(|el| el.closest("button, a, input, select, textarea, .checkpoint-list li").ok())
+        .and_then(|el| el.closest("button, a, input, select, textarea, .checkpoint-list li, .rejection").ok())
         .flatten()
         .is_some()
 }
@@ -448,6 +463,26 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     let status = table.status(id);
     let locked = table.claim_lock(id);
     let total = checkpoint_ids(table, id).len();
+    // A player whose step is refused is shown the card at its checkpoints,
+    // where the note says why. Refusals already there on arrival aren't news.
+    if !table.gm {
+        let refused = move |s: &CardStatus| {
+            s.attempts
+                .values()
+                .filter(|a| matches!(a.stage, AttemptStage::Rejected { .. }))
+                .map(|a| a.submission_id)
+                .collect::<BTreeSet<_>>()
+        };
+        let seen = StoredValue::new(status.with_untracked(refused));
+        Effect::new(move |_| {
+            let now = status.with(refused);
+            let fresh = !now.is_subset(&seen.get_value());
+            seen.set_value(now);
+            if fresh {
+                table.open_steps(id, anchor);
+            }
+        });
+    }
     let label = Memo::new(move |_| {
         face.with(|face| {
             face.as_ref().map_or_else(String::new, |f| {
@@ -722,7 +757,7 @@ fn CardInspector(
     };
     let status = table.status(id);
     let back = RwSignal::new(false);
-    let details = RwSignal::new(false);
+    let details = table.details;
     let toggle = move || {
         back.set(false);
         details.update(|v| *v = !*v);
@@ -820,6 +855,8 @@ fn Checklist(
             <Show when=move || locked.get()>
                 <p class="checkpoint-lock"><LockIcon />"Finish to unlock claims"</p>
             </Show>
+            <Rejections table=table id=id
+                steps=steps.iter().map(|s| (s.id.clone(), s.label.clone())).collect() />
             {multi.then(|| view! {
                 <p class="checkpoint-count">{move || status.with(|s| {
                     let remaining = s.checkpoints.values().filter(|&&v| v != CheckpointState::Approved).count();
@@ -865,6 +902,53 @@ pub fn ChecklistSample(
                 }
             }).collect_view()}
         </ol>
+    }
+}
+
+/// A note for each refused step, above the list: what was refused, why, and
+/// what the team can do. The step's own row just says it wasn't accepted.
+#[component]
+fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>) -> impl IntoView {
+    let status = table.status(id);
+    let refused = Memo::new(move |_| {
+        status.with(|s| {
+            steps
+                .iter()
+                .filter(|(key, _)| s.checkpoint(key) == CheckpointState::Open)
+                .filter_map(|(key, label)| match s.attempt(key)? {
+                    Attempt {
+                        submission_id,
+                        stage: AttemptStage::Rejected { reason, appeal },
+                    } => Some((key.clone(), label.clone(), *submission_id, reason.clone(), *appeal)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    });
+    move || {
+        refused
+            .get()
+            .into_iter()
+            .map(|(key, label, submission, reason, appeal)| {
+                let retry = (!table.gm).then(|| view! {
+                    <button type="button" disabled=move || table.paused.get()
+                        on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>"Try again"</button>
+                });
+                let appeal = table.actions.appeal.filter(|_| appeal).map(|run| view! {
+                    <button type="button" disabled=move || table.paused.get()
+                        on:click=move |_| run.run(submission)>"Appeal to the Gamemaster"</button>
+                });
+                let actions = (retry.is_some() || appeal.is_some())
+                    .then(|| view! { <div class="rejection-actions">{retry}{appeal}</div> });
+                view! {
+                    <div class="rejection" role="alert">
+                        <p class="rejection-title">{format!("{label} wasn't accepted")}</p>
+                        {reason.map(|r| view! { <p class="rejection-reason">{r}</p> })}
+                        {actions}
+                    </div>
+                }
+            })
+            .collect_view()
     }
 }
 
@@ -935,24 +1019,13 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
                     {(!reward.is_empty()).then(|| view! { <span class="reward">{reward}</span> })}
                     {move || (state.get() == CheckpointState::Open).then(|| attempt.get()).flatten().map(|a| {
                         let text = match a.stage {
-                            AttemptStage::Rejected { reason, .. } => {
-                                let why = reason.map(|r| format!(" · {r}")).unwrap_or_default();
-                                if table.gm { format!("Not accepted{why}") } else { format!("Not accepted{why} · Tap to try again") }
-                            }
-                            stage => stage.label().to_string(),
+                            AttemptStage::Rejected { .. } => "Not accepted",
+                            stage => stage.label(),
                         };
-                        view! { <span class="attempt" role="status">{text}</span> }
+                        view! { <span class="attempt">{text}</span> }
                     })}
                 </span>
             </button>
-            {move || {
-                let appeal = table.actions.appeal?;
-                let (submission, _, allowed) = rejected()?;
-                (allowed && state.get() == CheckpointState::Open).then(|| view! {
-                    <button class="appeal" disabled=move || table.paused.get()
-                        on:click=move |_| appeal.run(submission)>"Appeal to the Gamemaster"</button>
-                })
-            }}
         </li>
     }
 }

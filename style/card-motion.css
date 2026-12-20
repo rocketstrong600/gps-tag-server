@@ -502,7 +502,8 @@
     /* Finished stops step back; only the tick and the rail stay strong. */
     .checkpoint-list .complete :is(.name, .capture) { font-weight: 400; opacity: .55; }
     .checkpoint-list .complete .evidence { display: none; }
-    /* A sent step waits on its check; a refused one says why and can go again. */
+    /* A sent step waits on its check; a refused one says so in its row, in
+       place of what it needs, and the note above the list says why. */
     .checkpoint-list .attempt {
         display: block;
         margin-top: .15rem;
@@ -514,18 +515,35 @@
     .checkpoint-list .sent .check-mark { border-style: dashed; }
     .checkpoint-list .rejected .check-mark { border-color: #b4233a; }
     .checkpoint-list .rejected .attempt { color: #b4233a; }
-    :is(.card-inspection, .details-list) .checkpoint-list button.appeal {
-        display: block;
-        width: auto;
-        min-height: 36px;
-        margin: .1rem 0 .3rem calc(var(--inset) + var(--mark) + var(--icon) + 2 * var(--col-gap));
-        padding: .35em .8em;
-        border: 1px solid color-mix(in srgb, var(--ink) 35%, transparent);
-        border-radius: 999px;
-        font-size: .82rem;
-        font-weight: 700;
+    .checkpoint-list .rejected .evidence { display: none; }
+    .rejection {
+        box-sizing: border-box;
+        max-width: 100%;
+        margin: .1em 0 .55em;
+        padding: .5em .7em .6em;
+        border: .12em solid #b4233a;
+        border-radius: .6em;
+        background: #fdf1f2;
+        color: #161923;
+        text-align: left;
+        text-shadow: none;
     }
-    .checkpoint-list button.appeal:not(:disabled):active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+    .rejection p { margin: 0; }
+    .rejection-title { font-weight: 700; color: #8f1a2d; }
+    .rejection .rejection-reason { margin-top: .15em; font-size: .85em; line-height: 1.3; }
+    .rejection-actions { display: flex; flex-wrap: wrap; gap: .4em; margin-top: .5em; }
+    .card-inspection .rejection-actions button {
+        min-height: 36px;
+        padding: .25em .85em;
+        border: .1em solid #b4233a;
+        border-radius: 999px;
+        color: #8f1a2d;
+        font-size: .8em;
+        font-weight: 700;
+        line-height: 1.2;
+    }
+    .card-inspection .rejection-actions button:first-child { background: #b4233a; color: #fff; }
+    .rejection-actions button:disabled { opacity: .5; }
     .show-details .card-extra { pointer-events: auto; }
     .inspection-face .game-card-face > [data-region="body"], .card-extra {
         transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
@@ -560,6 +578,7 @@
     .details-list .checkpoint-count { font-size: .8em; }
     .details-list .checkpoint-list :is(.evidence, .reward, .attempt) { font-size: .8em; color: inherit; }
     .details-list .checkpoint-list .evidence { opacity: .75; }
+    .details-list .checkpoint-list .rejected .attempt { color: #b4233a; }
     .inspect-actions { display: flex; justify-content: space-evenly; flex-wrap: wrap; gap: .15rem .5rem; margin-top: .5rem; }
     .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
     /* A card with actions can outgrow a short screen, so the dialog scrolls,

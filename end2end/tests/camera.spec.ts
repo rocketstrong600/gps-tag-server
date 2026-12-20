@@ -70,6 +70,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       await expect(page.locator(".evidence-sheet")).toBeVisible();
     };
     const attempt = (page: Page) => page.locator(".checkpoint-list .attempt");
+    const rejection = (page: Page) => page.locator(".rejection");
     const putAway = async (page: Page) => {
       await page.keyboard.press("Escape");
       await expect(page.locator(".card-inspection")).toHaveCount(0);
@@ -126,8 +127,10 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await prove(phone, "Lagoon Dip");
     await sheet.getByRole("button", { name: "Send my location" }).tap();
     await expect(sheet).toBeHidden();
-    await expect(attempt(phone)).toContainText(/Not accepted · You were about 4\d0 m from the spot/);
-    await phone.getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
+    await expect(attempt(phone)).toHaveText("Not accepted");
+    await expect(rejection(phone)).toContainText("wasn't accepted");
+    await expect(rejection(phone).locator(".rejection-reason")).toHaveText(/You were about 4\d0 m from the spot/);
+    await rejection(phone).getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
     await expect(attempt(phone)).toHaveText("Appealed to the Gamemaster");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
     await putAway(phone);
@@ -175,9 +178,11 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await riddle.getByRole("button", { name: "Approve" }).click();
     await expect(riddle).toHaveCount(0);
     await expect(phone.locator(".card-slot")).toHaveCount(4);
-    await phone.getByRole("button", { name: /^Lagoon Dip\./ }).press("Enter");
-    await phone.locator(".inspect-actions").getByText("Proof", { exact: true }).tap();
-    await expect(attempt(phone)).toContainText("Not accepted · Still too far away");
+    // The verdict opens the card at its checkpoints by itself.
+    await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
+    await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
+    await expect(attempt(phone)).toHaveText("Not accepted");
+    await expect(rejection(phone).locator(".rejection-reason")).toHaveText("Still too far away");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
     await putAway(phone);
   } finally {

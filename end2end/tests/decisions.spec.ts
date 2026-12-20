@@ -73,6 +73,7 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     await expect(hand).toHaveCount(4);
     const sheet = phone.locator(".evidence-sheet");
     const attempt = phone.locator(".checkpoint-list .attempt");
+    const rejection = phone.locator(".rejection");
     const open = async (title: string) => {
       await phone.getByRole("button", { name: new RegExp(`^${title}\\.`) }).press("Enter");
       await phone.locator(".inspect-actions").getByText("Proof", { exact: true }).tap();
@@ -109,8 +110,11 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     // A confident fail: rejected with a reason that doesn't give the answer
     // away, and the card allows an appeal.
     await answer("Riddle Me", "A door");
-    await expect(attempt).toHaveText("Not accepted · That answer wasn't accepted. · Tap to try again");
-    await phone.getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
+    await expect(attempt).toHaveText("Not accepted");
+    await expect(rejection).toContainText("wasn't accepted");
+    await expect(rejection.locator(".rejection-reason")).toHaveText("That answer wasn't accepted.");
+    await rejection.getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
+    await expect(rejection).toHaveCount(0);
     await expect(attempt).toHaveText("Appealed to the Gamemaster");
     await putAway();
 
@@ -152,8 +156,12 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     await expect(hand).toHaveCount(--held);
     await coin.getByRole("button", { name: "Reject" }).click();
     await expect(queue.getByRole("article")).toHaveCount(0);
-    await open("Coin Toss");
-    await expect(attempt).toHaveText("Not accepted · The Gamemaster didn't accept this. · Tap to try again");
+    // The verdict opens the card at its checkpoints by itself.
+    await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
+    await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
+    await expect(attempt).toHaveText("Not accepted");
+    await expect(rejection.locator(".rejection-reason")).toHaveText("The Gamemaster didn't accept this.");
+    await expect(rejection.getByRole("button", { name: "Try again" })).toBeVisible();
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
   } finally {
     await Promise.all(contexts.map(context => context.close()));

@@ -141,7 +141,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     const power = market.getByRole("button", {name: /^Buy Dowsing/});
     await power.focus();
     await power.press("Enter");
-    await expect(market.locator(".confirm-power button")).toContainText("Buy · $");
+    await expect(market.locator(".confirm-power button")).toHaveText("Buy");
     await changeHolder(buyer.team);
     await expect(market.locator(".confirm-power")).toHaveCount(0);
     await expect(market.locator(".card-fan")).not.toHaveClass(/locked/);
