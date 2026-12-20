@@ -17,7 +17,8 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::{
     card_packs::{
-        default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CurseChannelDef,
+        default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CheckpointMode,
+        CurseChannelDef,
         LoadedPack, PackFontDef,
     },
     models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
@@ -552,16 +553,21 @@ pub async fn refresh_game_packs_tx(
     }
     if !refused.is_empty() {
         return Err(format!(
-            "A game in progress can't follow these edits, because copies are already dealt. Undo them, or add the card under a new name:\n- {}",
+            "A game in progress can't follow these edits, because copies are already dealt. Undo them; to change a card anyway, restore its original entry and add the edited version under a new id:\n- {}",
             refused.join("\n- ")
         ));
     }
     Ok(refresh)
 }
 
-/// The checkpoints a card's approvals and submissions are filed under.
-fn steps(card: &CardDef) -> (Vec<&str>, bool) {
-    (card.checkpoints.iter().map(|c| c.id.as_str()).collect(), card.verify.is_some())
+/// The checkpoints a card's approvals and submissions are filed under, and
+/// the order they must come in.
+fn steps(card: &CardDef) -> (Vec<&str>, bool, CheckpointMode) {
+    (
+        card.checkpoints.iter().map(|c| c.id.as_str()).collect(),
+        card.verify.is_some(),
+        card.checkpoint_mode,
+    )
 }
 
 /// Whether a team holds a copy of the card or has it in play.

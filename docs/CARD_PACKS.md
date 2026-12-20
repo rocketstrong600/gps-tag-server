@@ -896,7 +896,7 @@ To keep active and completed games immune to disk pack edits:
    - Cards keep their identity (`pack_id` + `card_key`), so a card in a hand, with its checkpoint approvals, shows its new text at once.
    - New cards are shuffled into their piles, and raising `copies` adds copies to the pile.
    - Channel names, descriptions, icons and colours follow the packs; their limits stay as the game started. A new channel is added with its pack settings.
-   - Some edits can't follow the copies already dealt: removing a card from its pack, lowering its `copies`, changing its type (for example a challenge made into a curse), or changing the checkpoints of a card a team holds (their ids, or whether it has a single proof), which its submissions and approvals are filed under. The refresh stops and names them, changing nothing. Undo the edit, or add the card under a new id.
+   - Some edits can't follow the copies already dealt: removing a card from its pack, lowering its `copies`, changing its type (for example a challenge made into a curse), or changing the checkpoints of a card a team holds (their ids, their order mode, or whether it has a single proof), which its submissions and approvals are filed under. The refresh stops and names them, changing nothing. Undo the edit; to change a card anyway, restore its original entry and add the edited version under a new id.
 
 ---
 
