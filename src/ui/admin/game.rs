@@ -167,6 +167,9 @@ pub fn AdminGamePage() -> impl IntoView {
             matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status != GameStatus::Setup)
         })
     });
+    let authorized = Memo::new(move |_| {
+        state.with(|result| matches!(result, Some(Ok(AdminGameState::Authorized { .. }))))
+    });
     let dev_mode = Resource::new(|| (), |_| get_dev_mode());
     let dev = Signal::derive(move || matches!(dev_mode.get(), Some(Ok(true))));
     let query = use_query_map();
@@ -181,8 +184,12 @@ pub fn AdminGamePage() -> impl IntoView {
     let navigate_tab = use_navigate();
     let select_tab = Callback::new(move |t: GmTab| {
         if let Some(id) = game_id() {
+            // Keep the Cards tab's team across tab switches.
+            let team = query
+                .with_untracked(|q| q.get("team")?.parse::<i64>().ok())
+                .map_or_else(String::new, |team| format!("&team={team}"));
             navigate_tab(
-                &format!("/admin/game/{id}?tab={}", t.key()),
+                &format!("/admin/game/{id}?tab={}{team}", t.key()),
                 NavigateOptions {
                     replace: true,
                     scroll: false,
@@ -522,9 +529,10 @@ pub fn AdminGamePage() -> impl IntoView {
                         })
                 }}
                 <AdminGamePanels state=state tab=current review_count=review_count />
-                <div hidden=move || current.get() != Some(GmTab::Dev)>
-                    <AdminDevDiagnosticsPanel />
-                </div>
+                // Mounted when an authorized Dev tab opens, so its read
+                // happens after any sign-in on this page.
+                {move || (authorized.get() && current.get() == Some(GmTab::Dev))
+                    .then(|| view! { <AdminDevDiagnosticsPanel /> })}
             </Transition>
         </div>
     }

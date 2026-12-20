@@ -190,9 +190,9 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await expect(sheet.getByText("Added $25.")).toBeVisible();
     await sheet.getByRole("radio", {name: "Time"}).click();
     await sheet.getByLabel("Minutes").fill("1:30");
-    await sheet.getByLabel("Reason").fill("Penalty");
-    await sheet.getByRole("button", {name: "Take away"}).click();
-    await expect(sheet.getByText(/No time taken|taken: a score|Took away 1:30/)).toBeVisible();
+    await sheet.getByLabel("Reason").fill("Bonus time");
+    await sheet.getByRole("button", {name: "Add"}).click();
+    await expect(sheet.getByText("Added 1:30.")).toBeVisible();
     await sheet.getByRole("button", {name: "Give Box"}).click();
     await sheet.getByRole("button", {name: "Confirm: give them the Box"}).click();
     await expect(sheet.getByText("Hunted", {exact: true})).toBeVisible();
@@ -202,6 +202,11 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await expect(gm).toHaveURL(new RegExp(`tab=cards&team=${other.team}$`));
     await expect(gm.getByRole("tablist", {name: "Teams"}).getByRole("tab", {name: other.name}))
       .toHaveAttribute("aria-selected", "true");
+    // Switching sections keeps the team.
+    const sections = gm.getByRole("tablist", {name: "Game sections"});
+    await sections.getByRole("tab", {name: "Log"}).click();
+    await sections.getByRole("tab", {name: "Cards"}).click();
+    await expect(gm).toHaveURL(new RegExp(`tab=cards&team=${other.team}$`));
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.stdin.end();

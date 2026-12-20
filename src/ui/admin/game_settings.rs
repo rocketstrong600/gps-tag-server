@@ -47,7 +47,7 @@ fn NumberSetting(
     let text = field.text;
     if !setup {
         let value = text.get_untracked();
-        let value = match (value.trim(), show) {
+        let value = match (tidy(value.trim()).as_str(), show) {
             ("", _) => placeholder.unwrap_or("—").to_string(),
             (v, Some(show)) => show(v),
             (v, None) => v.to_string(),
@@ -78,11 +78,18 @@ fn Locked(label: &'static str, value: String) -> impl IntoView {
     }
 }
 
-/// A decimal setting without float noise: 0.07 × 100 shows as 7, not
-/// 7.000000000000001.
-fn decimal(x: f64) -> String {
-    let text = format!("{:.4}", x);
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
+/// A locked value without float noise: 0.07 × 100 reads 7, not
+/// 7.000000000000001. Only for display: an editable field keeps the stored
+/// value, so saving another setting can't change this one.
+fn tidy(text: &str) -> String {
+    match text.parse::<f64>() {
+        Ok(x) if text.contains('.') => {
+            // Twelve places: float noise sits near 1e-15, real values above.
+            let short = format!("{x:.12}");
+            short.trim_end_matches('0').trim_end_matches('.').to_string()
+        }
+        _ => text.to_string(),
+    }
 }
 
 fn dollars(v: &str) -> String {
@@ -122,11 +129,11 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
     let shop = settings.shop;
     let minimum = Field::new("Minimum spend ($)", shop.min_curse_cost);
     let scale = Field::new("Spend scale ($)", shop.curse_spend_scale);
-    let floor = Field::new("Starting rarity", decimal(shop.curse_rarity_floor));
-    let spread = Field::new("Rarity spread", decimal(shop.curse_rarity_sigma));
-    let base = Field::new("Initial backfire (%)", decimal(shop.curse_backfire_base * 100.0));
-    let cap = Field::new("Maximum backfire (%)", decimal(shop.curse_backfire_max * 100.0));
-    let growth = Field::new("Backfire growth", decimal(shop.curse_backfire_rate));
+    let floor = Field::new("Starting rarity", shop.curse_rarity_floor);
+    let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
+    let base = Field::new("Initial backfire (%)", shop.curse_backfire_base * 100.0);
+    let cap = Field::new("Maximum backfire (%)", shop.curse_backfire_max * 100.0);
+    let growth = Field::new("Backfire growth", shop.curse_backfire_rate);
     let parse_err = RwSignal::new(None::<String>);
 
     let read = move || -> Result<GameSettings, String> {
