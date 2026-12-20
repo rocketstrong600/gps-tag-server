@@ -164,6 +164,8 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       await expect(entry("Pedestrian").locator("video.review-media")).toHaveCount(1);
     }
     const riddle = entry("The Holy Mouth");
+    // The card sits beside the proof, drawn from the queue's own catalog.
+    await expect(riddle.locator(".review-card .game-card-stage")).toBeVisible();
     await expect(riddle).toContainText("Answer: The Trinity Inlet");
     await expect(riddle.getByLabel("Gamemaster notes")).toContainText("Check the proposed Cairns venue");
     const lagoon = entry("Lagoon Dip");
@@ -172,8 +174,9 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await expect(lagoon).toContainText(/4\d0 m from the target, which allows 50 m/);
 
     // Upholding the rejection is final; approving pays and finishes the card.
+    await lagoon.getByRole("button", { name: "Reject…" }).click();
     await lagoon.getByLabel("Reason for the team (optional)").fill("Still too far away");
-    await lagoon.getByRole("button", { name: "Reject" }).click();
+    await lagoon.getByRole("button", { name: "Reject", exact: true }).click();
     await expect(lagoon).toHaveCount(0);
     await riddle.getByRole("button", { name: "Approve" }).click();
     await expect(riddle).toHaveCount(0);

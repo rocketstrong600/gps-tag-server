@@ -552,32 +552,124 @@
     }
     .choice-form { width: min(90vw, 23rem); margin: .8rem auto 0; }
 
-    /* The Gamemaster's review queue. */
-    .review-entry .gm-notes { max-width: none; margin: 0; }
-    .review-body { display: grid; gap: 1rem; }
-    .review-card { width: min(100%, 13rem); }
-    @media (min-width: 48rem) {
-        .review-body { grid-template-columns: 13rem minmax(0, 1fr); align-items: start; }
+    /* The Gamemaster's review queue: who sent what, the card beside the
+       proof, the Decision Model's answers, then the verdict. */
+    .review-entry {
+        display: flex;
+        flex-direction: column;
+        gap: .9rem;
+        padding: 1rem;
+        border: 1px solid var(--color-slate-800);
+        border-radius: 1rem;
+        background: color-mix(in oklab, var(--color-slate-900) 70%, transparent);
     }
+    .review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
+    .review-title { font-weight: 600; font-size: 1.05rem; color: var(--color-slate-100); }
+    .review-step { font-size: .85rem; color: var(--color-cyan-300); }
+    .review-from {
+        display: flex;
+        flex-direction: column;
+        align-items: flex-end;
+        flex-shrink: 0;
+        font-size: .75rem;
+        color: var(--color-slate-400);
+        text-align: right;
+    }
+    .review-why { display: flex; flex-direction: column; align-items: flex-start; gap: .35rem; }
+    .review-pair {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        gap: .75rem;
+        align-items: start;
+    }
+    @media (min-width: 40rem) {
+        .review-pair { grid-template-columns: 13rem minmax(0, 1fr); gap: 1rem; }
+    }
+    .review-proof { display: flex; flex-direction: column; gap: .5rem; min-width: 0; }
+    .review-proof audio { width: 100%; }
     .review-media {
         display: block;
+        width: auto;
         max-width: 100%;
-        max-height: 24rem;
+        max-height: 26rem;
         border-radius: .75rem;
         background: var(--color-slate-950);
+        object-fit: contain;
     }
-    .review-checks th {
-        padding: .25rem .5rem .25rem 0;
-        color: var(--color-slate-400);
-        font-weight: 500;
+    .review-details {
+        display: flex;
+        flex-direction: column;
+        gap: .9rem;
+        padding-top: .9rem;
+        border-top: 1px solid var(--color-slate-800);
+    }
+    .review-entry .gm-notes { max-width: none; margin: 0; }
+    .review-checks { width: 100%; border-collapse: collapse; font-size: .875rem; }
+    .review-checks caption {
+        caption-side: top;
         text-align: left;
+        padding-bottom: .25rem;
+        color: var(--color-slate-400);
+        font-size: .75rem;
+        font-weight: 600;
+        letter-spacing: .05em;
+        text-transform: uppercase;
     }
-    .review-checks td {
-        padding: .35rem .5rem .35rem 0;
-        border-top: 1px solid color-mix(in oklab, var(--color-slate-700) 60%, transparent);
-        vertical-align: top;
+    .review-checks td { padding: .45rem 0; vertical-align: top; }
+    .review-checks tr + tr td { border-top: 1px solid color-mix(in oklab, var(--color-slate-700) 50%, transparent); }
+    .check-question { display: block; color: var(--color-slate-200); }
+    .check-result { padding-left: .75rem !important; text-align: right; white-space: nowrap; font-weight: 600; }
+    .check-meter {
+        position: relative;
+        display: block;
+        height: .4rem;
+        margin-top: .4rem;
+        border-radius: 999px;
+        background: var(--color-slate-800);
     }
-    .review-checks td:nth-child(2) { white-space: nowrap; }
+    .check-fill { position: absolute; inset: 0 auto 0 0; border-radius: inherit; }
+    .check-limit {
+        position: absolute;
+        top: -.2rem;
+        bottom: -.2rem;
+        width: 2px;
+        margin-left: -1px;
+        background: var(--color-slate-400);
+    }
+    .check.pass .check-result { color: var(--color-emerald-300); }
+    .check.pass .check-fill { background: var(--color-emerald-400); }
+    .check.fail .check-result { color: var(--color-rose-300); }
+    .check.fail .check-fill { background: var(--color-rose-400); }
+    .check.unsure .check-result { color: var(--color-amber-300); }
+    .check.unsure .check-fill { background: var(--color-amber-400); }
+    .check.none .check-result { color: var(--color-slate-400); }
+    .review-actions {
+        display: flex;
+        flex-direction: column;
+        gap: .6rem;
+        padding-top: .9rem;
+        border-top: 1px solid var(--color-slate-800);
+    }
+    /* Wide: the card and proof on the left, the answers and verdict beside them. */
+    @media (min-width: 64rem) {
+        .review-entry {
+            display: grid;
+            grid-template-columns: minmax(0, 34rem) minmax(0, 1fr);
+            grid-template-areas: "head head" "why why" "pair details" "pair actions";
+            grid-template-rows: auto auto auto 1fr;
+            column-gap: 1.5rem;
+        }
+        .review-head { grid-area: head; }
+        .review-why { grid-area: why; }
+        .review-pair { grid-area: pair; }
+        .review-details { grid-area: details; padding-top: 0; border-top: 0; }
+        .review-actions { grid-area: actions; align-self: start; }
+        .review-details + .review-actions { padding-top: .9rem; }
+        .review-details:empty { display: none; }
+    }
+    .review-buttons, .review-reject { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; }
+    .review-buttons[hidden] { display: none; }
+    .review-buttons > button { flex: 1 1 8rem; min-height: 2.75rem; }
     .review-options { padding-left: 1.1rem; list-style: disc; }
 }
 

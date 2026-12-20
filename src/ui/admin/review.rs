@@ -129,67 +129,96 @@ fn ReviewEntry(
         .map_or_else(|| item.team_name.clone(), |p| format!("{p} ({})", item.team_name));
     let label = heading.clone();
 
+    let rejecting = RwSignal::new(false);
+    let has_details = !item.checks.is_empty() || item.choice.is_some() || item.gm_notes.is_some();
+    let why_class = if item.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
+
     view! {
-        <article class="card-subtle review-entry space-y-3" aria-label=label>
-            <header class="flex flex-wrap items-baseline justify-between gap-2">
-                <h3 class="font-semibold">{heading}</h3>
-                <span class="text-xs text-slate-400">
-                    {move || format!("{sender} · {}", ago(now.get() - sent_at))}
-                </span>
+        <article class="review-entry" aria-label=label>
+            <header class="review-head">
+                <div class="min-w-0">
+                    <h3 class="review-title">{item.card_title.clone()}</h3>
+                    {item.step.clone().map(|step| view! { <p class="review-step">{step}</p> })}
+                </div>
+                <div class="review-from">
+                    <span>{sender}</span>
+                    <span>{move || ago(now.get() - sent_at)}</span>
+                </div>
             </header>
-            <div class="review-body">
+            <div class="review-why">
+                <span class=why_class>{item.why.clone()}</span>
+                {item.appealed.clone().map(|reason| view! {
+                    <p class="text-sm text-slate-300">"Rejected automatically: " {reason}</p>
+                })}
+            </div>
+            // The card beside what the team sent, so the two read together.
+            <div class="review-pair">
                 <div class="review-card">
                     <CardFaceView face=Signal::stored(Some(item.face.clone())) />
                 </div>
-                <div class="min-w-0 space-y-3">
-                    <p class="text-sm text-amber-300">{item.why.clone()}</p>
-                    {item.appealed.clone().map(|reason| view! {
-                        <p class="text-sm">"Rejected automatically: " {reason}</p>
-                    })}
+                <div class="review-proof">
                     <Evidence item=item.clone() />
+                </div>
+            </div>
+            {has_details.then(|| view! {
+                <div class="review-details">
                     <Checks checks=item.checks.clone() />
                     {item.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
                     {item.gm_notes.clone().map(|notes| view! {
-                        <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
+                        <div class="space-y-1">
+                            <p class="field-label">"Your notes"</p>
+                            <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
+                        </div>
                     })}
-                    <div class="flex flex-wrap items-end gap-2">
-                        {item.choice.clone().map(|choice| view! {
-                            <label class="field-label">
-                                {choice.prompt}
-                                <select class="input" on:change=move |ev| {
-                                    let value = event_target_value(&ev);
-                                    option.set((!value.is_empty()).then_some(value));
-                                }>
-                                    <option value="">"Choose…"</option>
-                                    {choice.options.into_iter().filter(|o| !o.reject).map(|o| view! {
-                                        <option value=o.id>{o.label}</option>
-                                    }).collect_view()}
-                                </select>
-                            </label>
-                        })}
-                        <button type="button" class="btn-primary w-auto px-6"
-                            disabled=move || blocked() || (needs_option && option.with(Option::is_none))
-                            on:click=move |_| rule(GmRuling::Approve { option: option.get_untracked() })>
-                            "Approve"
-                        </button>
-                    </div>
-                    <div class="flex flex-wrap items-end gap-2">
+                </div>
+            })}
+            <footer class="review-actions">
+                <div class="review-buttons" hidden=move || rejecting.get()>
+                    {item.choice.clone().map(|choice| view! {
+                        <label class="field-label grow">
+                            {choice.prompt}
+                            <select class="input" on:change=move |ev| {
+                                let value = event_target_value(&ev);
+                                option.set((!value.is_empty()).then_some(value));
+                            }>
+                                <option value="">"Choose…"</option>
+                                {choice.options.into_iter().filter(|o| !o.reject).map(|o| view! {
+                                    <option value=o.id>{o.label}</option>
+                                }).collect_view()}
+                            </select>
+                        </label>
+                    })}
+                    <button type="button" class="btn-primary"
+                        disabled=move || blocked() || (needs_option && option.with(Option::is_none))
+                        on:click=move |_| rule(GmRuling::Approve { option: option.get_untracked() })>
+                        "Approve"
+                    </button>
+                    <button type="button" class="btn-danger-ghost" disabled=blocked
+                        on:click=move |_| rejecting.set(true)>
+                        "Reject…"
+                    </button>
+                </div>
+                {move || rejecting.get().then(|| view! {
+                    <form class="review-reject" on:submit=move |ev| {
+                        ev.prevent_default();
+                        rule(GmRuling::Reject { reason: reason.get_untracked() });
+                    }>
                         <label class="field-label grow">
                             "Reason for the team (optional)"
                             <input type="text" class="input" maxlength="200"
                                 placeholder="The Gamemaster didn't accept this."
                                 bind:value=reason />
                         </label>
-                        <button type="button" class="btn-danger-sm" disabled=blocked
-                            on:click=move |_| rule(GmRuling::Reject { reason: reason.get_untracked() })>
-                            "Reject"
-                        </button>
-                    </div>
-                    <p class="alert-error" role="alert" hidden=move || error.with(String::is_empty)>
-                        {move || error.get()}
-                    </p>
-                </div>
-            </div>
+                        <div class="flex gap-2">
+                            <button type="submit" class="btn-danger" disabled=blocked>"Reject"</button>
+                            <button type="button" class="btn-ghost" on:click=move |_| rejecting.set(false)>"Cancel"</button>
+                        </div>
+                    </form>
+                })}
+                <p class="alert-error" role="alert" hidden=move || error.with(String::is_empty)>
+                    {move || error.get()}
+                </p>
+            </footer>
         </article>
     }
     // Erased, so the keyed list's type stays within the compiler's limits.
@@ -246,39 +275,48 @@ fn Fix(fix: ReviewFix) -> impl IntoView {
     }
 }
 
-/// Each question's probability of yes against the limits it needed.
+/// Each question's probability of yes, drawn against the limits it needed.
 #[component]
 fn Checks(checks: Vec<ReviewCheck>) -> impl IntoView {
     (!checks.is_empty()).then(|| {
         view! {
-            <table class="review-checks w-full text-sm">
-                <caption class="sr-only">"The Decision Model's answers"</caption>
-                <thead>
-                    <tr><th scope="col">"Question"</th><th scope="col">"Yes"</th><th scope="col">"Needs"</th></tr>
+            <table class="review-checks">
+                <caption>"Decision Model"</caption>
+                <thead class="sr-only">
+                    <tr><th scope="col">"Question"</th><th scope="col">"Yes"</th></tr>
                 </thead>
                 <tbody>
                     {checks.into_iter().map(|check| {
-                        let (mark, class) = match check.outcome {
-                            Some(CheckOutcome::Pass) => ("Pass", "text-emerald-300"),
-                            Some(CheckOutcome::Fail) => ("Fail", "text-rose-300"),
-                            Some(CheckOutcome::Unsure) => ("Unsure", "text-amber-300"),
-                            None => ("No answer", "text-slate-400"),
+                        let (mark, tone) = match check.outcome {
+                            Some(CheckOutcome::Pass) => ("Pass", "pass"),
+                            Some(CheckOutcome::Fail) => ("Fail", "fail"),
+                            Some(CheckOutcome::Unsure) => ("Unsure", "unsure"),
+                            None => ("No answer", "none"),
                         };
+                        let fail_below = 1.0 - check.fail_confidence;
                         let needs = format!(
-                            "≥ {} to pass, ≤ {} to fail",
+                            "Pass at {} or more, fail at {} or less",
                             percent(check.pass_confidence),
-                            percent(1.0 - check.fail_confidence)
+                            percent(fail_below)
                         );
                         let question = if check.required {
                             check.question
                         } else {
                             format!("{} (optional)", check.question)
                         };
+                        let at = |p: f32| format!("left: {:.1}%", p.clamp(0.0, 1.0) * 100.0);
                         view! {
-                            <tr>
-                                <td>{question}</td>
-                                <td class=class>{check.p_yes.map_or_else(String::new, percent)} " " {mark}</td>
-                                <td class="text-slate-400">{needs}</td>
+                            <tr class=format!("check {tone}")>
+                                <td>
+                                    <span class="check-question">{question}</span>
+                                    <span class="check-meter" title=needs.clone() aria-hidden="true">
+                                        <span class="check-fill" style=format!("width: {:.1}%", check.p_yes.unwrap_or(0.0).clamp(0.0, 1.0) * 100.0)></span>
+                                        <span class="check-limit" style=at(fail_below)></span>
+                                        <span class="check-limit" style=at(check.pass_confidence)></span>
+                                    </span>
+                                    <span class="sr-only">{needs}</span>
+                                </td>
+                                <td class="check-result">{check.p_yes.map_or_else(String::new, percent)} " " {mark}</td>
                             </tr>
                         }
                     }).collect_view()}

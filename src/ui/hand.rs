@@ -9,7 +9,7 @@ use card_studio::card_table::{
     TableSelection, TableState,
 };
 use card_studio::schema::{CardKind, SINGLE_STEP_CHECKPOINT};
-use leptos::prelude::*;
+use leptos::{context::Provider, prelude::*};
 
 use crate::{
     api::{
@@ -45,7 +45,6 @@ pub fn hand_link(card: Option<InstanceId>) -> String {
 #[component]
 pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
     let stored = StoredValue::new(CardCatalog::default());
-    provide_context(stored);
     let live = use_live_events();
     let catalog = LocalResource::new(move || {
         live.version(Feed::Packs(game_id));
@@ -60,7 +59,12 @@ pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
         }
     });
     let dealing = || view! { <p class="loading-text">"Dealing…"</p> };
+    // A `Provider`, not `provide_context`: a component has no owner of its
+    // own, so a plain context would reach its siblings too, and the Live
+    // tab's review queue would draw from the Cards tab's catalog, which may
+    // not have arrived yet.
     view! {
+        <Provider value=stored>
         <ClientOnly fallback=dealing>
             {
                 let children = children.clone();
@@ -74,6 +78,7 @@ pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
                 }
             }
         </ClientOnly>
+        </Provider>
     }
 }
 

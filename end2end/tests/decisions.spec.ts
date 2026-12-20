@@ -154,7 +154,8 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     // The appeal wins; the coin toss doesn't, and can't be appealed again.
     await riddle.getByRole("button", { name: "Approve" }).click();
     await expect(hand).toHaveCount(--held);
-    await coin.getByRole("button", { name: "Reject" }).click();
+    await coin.getByRole("button", { name: "Reject…" }).click();
+    await coin.getByRole("button", { name: "Reject", exact: true }).click();
     await expect(queue.getByRole("article")).toHaveCount(0);
     // The verdict opens the card at its checkpoints by itself.
     await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
