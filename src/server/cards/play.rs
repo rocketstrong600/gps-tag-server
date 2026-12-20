@@ -1,0 +1,804 @@
+//! Playing a curse or power-up from the hand.
+//!
+//! A card with a lasting effect stays on the table while it works: on the
+//! player's own table for a power-up that only helps them, otherwise in the
+//! target team's hand as an incoming card (one per Hunter for *Radar*). A card
+//! that answers at once is spent. Its effects become `timed_effects` rows (see
+//! `effect.rs`), and anything a power-up learns is kept as an intel report for
+//! the player's team.
+use std::collections::BTreeMap;
+
+use super::*;
+use box_proto::BoxCurseKind;
+use card_studio::{
+    card_table::{format_duration, PlayRequest},
+    card_view::interpolate_vars,
+    decision::CheckOutcome,
+    gps::{self, Position, Spoof},
+    schema::{ActionHook, CardEffectSpec, NumberOrInput, TargetKind},
+};
+
+use super::{
+    actions::Hook,
+    channels,
+    effect::{self, BoxCurse, Charges, Clock, NewEffect},
+};
+use crate::models::{GameSession, TimedEffectKind};
+
+/// What the server knows beyond the database when a card is played, looked up
+/// before its transaction: The Box's position and, for *Take-Out*, the
+/// nearest place to the signature.
+#[derive(Clone, Debug, Default)]
+pub struct Field {
+    pub box_fix: Option<Position>,
+    pub place: Option<String>,
+}
+
+/// An effect stays on the table while it works; the rest answer at once.
+fn lasts(effect: &CardEffectSpec, card: &CardDef) -> bool {
+    use CardEffectSpec::*;
+    match effect {
+        BoxFragile { .. } | BoxDontMove { .. } | BoxSpeedLimit { .. } => true,
+        BoxProjection { .. } | BoxDecoy { .. } | Bearing { .. } => true,
+        Lethargy { .. } | Stranded { .. } | ReplaceHandCardBlocker { .. } => true,
+        HotterColder {} => card.usage.as_ref().is_some_and(|u| u.charges > 1),
+        Sector { .. } | WithinRadius { .. } | NearestPlace { .. } | SwapHands {} => false,
+        AssignChallenge { .. } | Custom { .. } => false,
+    }
+}
+
+/// Whether the card asks its targets for proof against the clock. *Not It*'s
+/// deadline sits on the challenge it passes instead.
+fn asks_proof(card: &CardDef) -> bool {
+    card.asks_target_for_proof()
+        && !card
+            .effects
+            .iter()
+            .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+}
+
+/// The newest *Projection* or *Decoy* the holder of The Box has running.
+pub(crate) async fn signature(
+    conn: &mut sqlx::SqliteConnection,
+    game: &GameSession,
+    box_fix: Option<Position>,
+    now: i64,
+) -> Result<Position> {
+    let real = box_fix
+        .filter(|p| p.is_valid())
+        .ok_or_else(|| ServerFnError::new("The Box hasn't reported its position yet"))?;
+    let spoof: Option<(String, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT params_json, duration_secs, remaining_secs, started_at FROM timed_effects
+         WHERE game_id = ? AND status = 'active' AND source_team_id IS ?
+         AND effect_type IN ('box_projection', 'box_decoy')
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(game.id)
+    .bind(game.hunted_team_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match spoof {
+        Some((json, duration, remaining, started)) => effect::params::<Spoof>(&json)?
+            .signature(real, effect::running_secs(duration, remaining, started, now)),
+        None => real,
+    })
+}
+
+/// The bearing from `fix` to the signature, as a player reads it.
+pub(crate) fn bearing_text(fix: Position, signature: Position) -> (f64, String) {
+    let bearing = gps::bearing_deg(fix, signature);
+    let text = format!("{:.0}° {}", bearing, gps::compass_point(bearing));
+    (bearing, text)
+}
+
+impl Turn<'_, '_> {
+    pub(super) async fn play(&mut self, req: &PlayRequest, field: &Field, role: TeamRole) -> Result<()> {
+        let held = self.held(req.instance_id).await?;
+        if held.closed.is_some() || held.location != "held" {
+            return Err(ServerFnError::new("This card can't be played now"));
+        }
+        let card = held.card.clone();
+        match card.kind {
+            CardKind::Challenge => return Err(ServerFnError::new("Challenges are done, not played")),
+            CardKind::Powerup if self.powerups_blocked().await? => {
+                return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"))
+            }
+            CardKind::Powerup if !card.usable_by(role) => {
+                return Err(ServerFnError::new("Your team can't use this power-up in its current role"))
+            }
+            _ => {}
+        }
+        let session = self.session().await?;
+        let targets = self.targets(&card, req.target_team_id, &session).await?;
+        if card.kind == CardKind::Curse {
+            for &team in &targets {
+                channels::require_ready(self.tx, self.game, card.channel.as_deref(), team, session.hunted_team_id)
+                    .await?;
+            }
+        }
+        let fix = req.fix.filter(|f| f.is_valid());
+        let mut play = Playing {
+            card: &card,
+            held: &held,
+            caster: Some(held.team),
+            req,
+            field,
+            fix,
+            session: &session,
+            body: interpolate_vars(&card.body, &held.vars),
+            seats: Vec::new(),
+            notices: BTreeMap::new(),
+            messages: Vec::new(),
+        };
+
+        // Put the card where it will work, or spend it.
+        let lasting = card.effects.iter().any(|e| lasts(e, &card)) || asks_proof(&card);
+        if !lasting {
+            self.close(&held, "completed").await?;
+        } else if targets.is_empty() {
+            self.set_location(held.copy, "active").await?;
+            play.seats.push((self.team, held.id));
+        } else {
+            for (i, &team) in targets.iter().enumerate() {
+                let instance = self.deliver(&held, team, i == 0).await?;
+                play.seats.push((team, instance));
+            }
+        }
+        self.work(&mut play, &targets).await?;
+        let message = match play.messages.is_empty() {
+            true => format!("Played {}.", card.title),
+            false => play.messages.join(" "),
+        };
+        self.changes.played = Some(message);
+        self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
+        Ok(())
+    }
+
+    /// A Curse Shop backfire: the curse just bought, already in play on the
+    /// buyer's table, works on the buyer as if another team had cast it.
+    pub(super) async fn backfire(&mut self, instance: i64) -> Result<()> {
+        let held = self.held(instance).await?;
+        let card = held.card.clone();
+        let session = self.session().await?;
+        let req = PlayRequest {
+            instance_id: instance,
+            ..PlayRequest::default()
+        };
+        let field = Field::default();
+        let mut play = Playing {
+            card: &card,
+            held: &held,
+            caster: None,
+            req: &req,
+            field: &field,
+            fix: None,
+            session: &session,
+            body: interpolate_vars(&card.body, &held.vars),
+            seats: vec![(self.team, instance)],
+            notices: BTreeMap::new(),
+            messages: Vec::new(),
+        };
+        let lasting = card.effects.iter().any(|e| lasts(e, &card)) || asks_proof(&card);
+        if !lasting {
+            self.close(&held, "completed").await?;
+        }
+        self.work(&mut play, &[self.team]).await
+    }
+
+    /// Start the card's effects on its seats, ask for proof, and announce it.
+    async fn work(&mut self, play: &mut Playing<'_>, targets: &[i64]) -> Result<()> {
+        let card = play.card;
+        for spec in &card.effects {
+            self.apply(play, spec).await?;
+        }
+        if asks_proof(card) {
+            let secs = i64::from(card.deadline_secs().unwrap_or(180));
+            for &(team, instance) in &play.seats.clone() {
+                let mut deadline = play.effect(self.card_kind(card), effect::DEADLINE, Clock::OnNotice(secs));
+                deadline.target = Some(team);
+                deadline.instance = Some(instance);
+                let id = self.start(deadline).await?;
+                play.notices.insert(team, id);
+            }
+            play.messages.push(match targets.len() {
+                1 => format!("{} sent. Their clock starts once they've seen it.", card.title),
+                n => format!("{} sent to {n} teams. Each clock starts once that team has seen it.", card.title),
+            });
+        }
+        self.announce(play, targets).await?;
+        self.changes.changed = true;
+        self.changes.stock |= card.kind == CardKind::Curse;
+        Ok(())
+    }
+
+    /// Run `on_play` for each target, and make sure each target with a
+    /// deadline hears about it.
+    async fn announce(&mut self, play: &Playing<'_>, targets: &[i64]) -> Result<()> {
+        let card = play.card;
+        let recipients: Vec<Option<i64>> = match targets {
+            [] => vec![None],
+            _ => targets.iter().copied().map(Some).collect(),
+        };
+        for target in recipients {
+            let notice = target.and_then(|t| play.notices.get(&t).copied());
+            let hook = Hook {
+                hook: ActionHook::OnPlay,
+                target_kind: card.target(),
+                player: play.caster,
+                target,
+                source: self.source(card),
+                source_id: play.held.id,
+                notice,
+                title: &card.title,
+                vars: &play.held.vars,
+            };
+            let messaged = self.run_actions(&hook, &card.on_play).await?;
+            if let (Some(team), Some(effect)) = (target, notice) {
+                if !messaged.contains(&team) {
+                    let secs = card.deadline_secs().unwrap_or(180);
+                    let text = format!(
+                        "GPS Tag · {}: open the game and send your proof within {}.",
+                        card.title,
+                        format_duration(i64::from(secs))
+                    );
+                    self.queue(team, crate::server::comms::Outgoing::Sms(&text), Some(effect))
+                        .await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn apply(&mut self, play: &mut Playing<'_>, spec: &CardEffectSpec) -> Result<()> {
+        use CardEffectSpec::*;
+        let card = play.card;
+        let kind = self.card_kind(card);
+        match spec {
+            BoxFragile { warmup_secs, duration_secs, max_accel_mg, max_gyro_dps, ends_on_violation } => {
+                let rule = BoxCurseKind::FragileBox { max_accel_mg: *max_accel_mg, max_gyro_dps: *max_gyro_dps };
+                self.box_curse(play, spec, rule, *warmup_secs, *duration_secs, *ends_on_violation).await?;
+            }
+            BoxDontMove { warmup_secs, duration_secs, max_accel_mg, max_gyro_dps, ends_on_violation } => {
+                let rule = BoxCurseKind::DontMove { accel_mg: *max_accel_mg, gyro_dps: *max_gyro_dps };
+                self.box_curse(play, spec, rule, *warmup_secs, *duration_secs, *ends_on_violation).await?;
+            }
+            BoxSpeedLimit { warmup_secs, duration_secs, max_speed_mps, window_secs, ends_on_violation } => {
+                let rule = BoxCurseKind::SpeedLimit {
+                    max_speed_mps: *max_speed_mps,
+                    window_secs: u32::from(*window_secs),
+                };
+                self.box_curse(play, spec, rule, *warmup_secs, *duration_secs, *ends_on_violation).await?;
+            }
+            Lethargy { duration_secs } | Stranded { duration_secs } => {
+                for (team, instance) in play.seats.clone() {
+                    let mut e = play.effect(kind, spec.type_name(), Clock::Runs(i64::from(*duration_secs)));
+                    e.target = Some(team);
+                    e.instance = Some(instance);
+                    self.start(e).await?;
+                }
+                play.messages.push(format!("{} is in effect for {}.", card.title, format_duration(i64::from(*duration_secs))));
+            }
+            ReplaceHandCardBlocker { remove_cost_cash } => {
+                for (team, instance) in play.seats.clone() {
+                    self.replace_random_challenge(team).await?;
+                    let mut e = play.effect(kind, effect::BLOCKER, Clock::Open);
+                    e.target = Some(team);
+                    e.instance = Some(instance);
+                    e.params = serde_json::to_value(effect::Blocker { remove_cost_cash: *remove_cost_cash })?;
+                    self.start(e).await?;
+                }
+                play.messages.push(format!("{} is blocking a slot in their hand.", card.title));
+            }
+            BoxProjection { duration_secs, bearing_deg, distance_m } => {
+                let spoof = Spoof::Projection {
+                    bearing_deg: bearing(card, bearing_deg, &play.req.inputs)?,
+                    distance_m: distance(card, distance_m, &play.req.inputs)?,
+                };
+                self.spoof(play, spec, spoof, *duration_secs).await?;
+            }
+            BoxDecoy { duration_secs, bearing_deg, distance_m, speed_mps } => {
+                let origin = play
+                    .field
+                    .box_fix
+                    .filter(|p| p.is_valid())
+                    .ok_or_else(|| ServerFnError::new("The Box hasn't reported its position yet"))?;
+                let spoof = Spoof::Decoy {
+                    origin,
+                    bearing_deg: bearing(card, bearing_deg, &play.req.inputs)?,
+                    distance_m: distance(card, distance_m, &play.req.inputs)?,
+                    speed_mps: speed_mps.map_or(gps::WALKING_MPS, f64::from),
+                };
+                self.spoof(play, spec, spoof, *duration_secs).await?;
+            }
+            Bearing { duration_secs } => {
+                let (_, instance) = play.seat()?;
+                let mut e = play.effect(kind, effect::BEARING, Clock::Runs(i64::from(*duration_secs)));
+                e.target = Some(self.team);
+                e.instance = Some(instance);
+                self.start(e).await?;
+                match play.fix {
+                    Some(fix) => {
+                        let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
+                        let (deg, text) = bearing_text(fix, signature);
+                        let summary = format!("The Box is {text} from you.");
+                        let payload = serde_json::json!({ "bearing_deg": deg });
+                        self.intel(Some(instance), "bearing", &card.title, &summary, payload).await?;
+                        play.messages.push(summary);
+                    }
+                    None => play.messages.push(format!("{} is live. Open it to read the bearing.", card.title)),
+                }
+            }
+            WithinRadius { radius_m } => {
+                let fix = play.need_fix()?;
+                let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
+                let radius = format!("{:.0} m", radius_m);
+                let summary = match gps::judge(fix, signature, *radius_m).outcome {
+                    CheckOutcome::Pass => format!("Yes: The Box is within {radius} of you."),
+                    CheckOutcome::Fail => format!("No: The Box is more than {radius} from you."),
+                    CheckOutcome::Unsure => format!("Too close to call: The Box is about {radius} from you."),
+                };
+                let payload = serde_json::json!({ "radius_m": radius_m });
+                self.intel(Some(play.held.id), "within_radius", &card.title, &summary, payload).await?;
+                play.messages.push(summary);
+            }
+            HotterColder {} => {
+                let fix = play.need_fix()?;
+                let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
+                let usage = card.usage.clone().unwrap_or(card_studio::schema::CardUsageSpec {
+                    charges: 1,
+                    cooldown_secs: 0,
+                    expires_after_secs: None,
+                });
+                let summary = match usage.charges > 1 {
+                    true => format!("Starting reading taken (1 of {}). Move, then press again.", usage.charges),
+                    false => "Starting reading taken.".to_string(),
+                };
+                let instance = match lasts(spec, card) {
+                    true => {
+                        let (_, instance) = play.seat()?;
+                        let clock = usage.expires_after_secs.map_or(Clock::Open, |s| Clock::Runs(i64::from(s)));
+                        let mut e = play.effect(kind, effect::HOTTER_COLDER, clock);
+                        e.target = Some(self.team);
+                        e.instance = Some(instance);
+                        e.params = serde_json::to_value(Charges {
+                            used: 1,
+                            total: usage.charges,
+                            cooldown_secs: usage.cooldown_secs,
+                            last_m: gps::distance_m(fix, signature),
+                            last_accuracy_m: fix.accuracy_m + signature.accuracy_m,
+                        })?;
+                        self.start(e).await?;
+                        self.charge_cooldown(card, instance, usage.cooldown_secs).await?;
+                        instance
+                    }
+                    false => play.held.id,
+                };
+                let payload = serde_json::json!({ "reading": "start" });
+                self.intel(Some(instance), "temperature", &card.title, &summary, payload).await?;
+                play.messages.push(summary);
+            }
+            NearestPlace { place_type } => {
+                let place = play
+                    .field
+                    .place
+                    .as_deref()
+                    .filter(|p| !p.trim().is_empty())
+                    .ok_or_else(|| ServerFnError::new("Couldn't find a place near The Box. Try again shortly."))?;
+                let summary = format!("The nearest {} to The Box is {place}.", place_type.replace('_', " "));
+                let payload = serde_json::json!({ "place_type": place_type, "name": place });
+                self.intel(Some(play.held.id), "nearest_place", &card.title, &summary, payload).await?;
+                play.messages.push(summary);
+            }
+            Sector { .. } => {
+                return Err(ServerFnError::new("Echo needs the Gamemaster to draw the game's sectors first"));
+            }
+            SwapHands {} => {
+                let other = play.only_target()?;
+                self.swap_challenges(other).await?;
+                self.intel(Some(play.held.id), "swap_hands", &card.title, "You swapped challenges with another team.", serde_json::json!({}))
+                    .await?;
+                play.messages.push("Challenges swapped.".to_string());
+            }
+            AssignChallenge { input } => self.pass_challenge(play, input).await?,
+            Custom { handler, params } => {
+                // The Gamemaster runs a bespoke effect by hand.
+                self.changes.deferred.push(CardActionSpec::Custom {
+                    handler: handler.clone(),
+                    params: params.clone(),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    async fn box_curse(
+        &mut self,
+        play: &mut Playing<'_>,
+        spec: &CardEffectSpec,
+        rule: BoxCurseKind,
+        warmup_secs: u32,
+        duration_secs: u32,
+        ends_on_violation: bool,
+    ) -> Result<()> {
+        let (team, instance) = play.seat()?;
+        let total = i64::from(warmup_secs) + i64::from(duration_secs);
+        let curse = BoxCurse { rule, warmup_secs, ends_on_violation, violations: 0 };
+        let mut e = play.effect(TimedEffectKind::Curse, spec.type_name(), Clock::Runs(total));
+        e.target = Some(team);
+        e.instance = Some(instance);
+        e.params = serde_json::to_value(&curse)?;
+        let id = self.start(e).await?;
+        self.changes.boxes.push(BoxOp::Start(curse.job(id, total, self.now)));
+        play.messages.push(format!(
+            "{} is on The Box: {} to settle, then {}.",
+            play.card.title,
+            format_duration(i64::from(warmup_secs)),
+            format_duration(i64::from(duration_secs))
+        ));
+        Ok(())
+    }
+
+    async fn spoof(&mut self, play: &mut Playing<'_>, spec: &CardEffectSpec, spoof: Spoof, duration_secs: u32) -> Result<()> {
+        let (_, instance) = play.seat()?;
+        let (bearing, metres) = match spoof {
+            Spoof::Projection { bearing_deg, distance_m } | Spoof::Decoy { bearing_deg, distance_m, .. } => {
+                (bearing_deg, distance_m)
+            }
+        };
+        let summary = format!(
+            "{}: the signature heads {:.0} m {} ({:.0}°) for {}.",
+            play.card.title,
+            metres,
+            gps::compass_point(bearing),
+            bearing,
+            format_duration(i64::from(duration_secs))
+        );
+        let mut e = play.effect(TimedEffectKind::Powerup, spec.type_name(), Clock::Runs(i64::from(duration_secs)));
+        e.target = Some(self.team);
+        e.instance = Some(instance);
+        e.instructions = Some(&summary);
+        e.params = serde_json::to_value(&spoof)?;
+        self.start(e).await?;
+        play.messages.push(summary);
+        Ok(())
+    }
+
+    /// *Not It*: the chosen challenge goes to the target with a deadline, and
+    /// the curse is spent.
+    async fn pass_challenge(&mut self, play: &mut Playing<'_>, input: &str) -> Result<()> {
+        let target = play.only_target()?;
+        let chosen: i64 = play
+            .req
+            .inputs
+            .get(input)
+            .and_then(|v| v.trim().parse().ok())
+            .ok_or_else(|| ServerFnError::new("Choose a challenge from your hand to pass on"))?;
+        match open_lock(self.tx, self.game, self.team).await? {
+            Some(Lock::Pending) => return Err(ServerFnError::new("Pick your mandatory challenge first")),
+            Some(Lock::Picked(id)) if id == chosen => {
+                return Err(ServerFnError::new("You can't pass on your mandatory challenge"))
+            }
+            _ => {}
+        }
+        let challenge = self.held(chosen).await?;
+        challenge.require_challenge()?;
+        if self.sealed(chosen).await? {
+            return Err(ServerFnError::new("That challenge is already on the clock"));
+        }
+        let passed = self.move_card(&challenge, target).await?;
+        let secs = i64::from(play.card.deadline_secs().unwrap_or(600));
+        let instructions = format!("Complete \"{}\" before the time runs out.", challenge.card.title);
+        let mut e = play.effect(TimedEffectKind::Curse, effect::ASSIGNED, Clock::OnNotice(secs));
+        e.target = Some(target);
+        e.instance = Some(passed);
+        e.played = Some(play.held.id);
+        e.instructions = Some(&instructions);
+        let id = self.start(e).await?;
+        play.notices.insert(target, id);
+        play.messages.push(format!("Passed \"{}\" on. Their clock starts once they've seen it.", challenge.card.title));
+        Ok(())
+    }
+
+    async fn targets(&mut self, card: &CardDef, requested: Option<i64>, session: &GameSession) -> Result<Vec<i64>> {
+        let hunted = session.hunted_team_id;
+        let chosen = |what: &str| requested.ok_or_else(|| ServerFnError::new(format!("Choose {what} to play it on")));
+        let team = match card.target() {
+            TargetKind::None => return Ok(Vec::new()),
+            TargetKind::AllHunters => {
+                let hunters: Vec<i64> = self.hunters().await?.into_iter().filter(|&t| t != self.team).collect();
+                if hunters.is_empty() {
+                    return Err(ServerFnError::new("There are no Hunters to play it on"));
+                }
+                return Ok(hunters);
+            }
+            TargetKind::Hunted => hunted.ok_or_else(|| ServerFnError::new("Nobody holds The Box right now"))?,
+            TargetKind::Hunter => {
+                let team = chosen("a Hunter team")?;
+                if hunted == Some(team) {
+                    return Err(ServerFnError::new("Choose a Hunter team, not the Hunted"));
+                }
+                team
+            }
+            TargetKind::AnyTeam => chosen("a team")?,
+        };
+        if team == self.team {
+            return Err(ServerFnError::new("You can't play this on your own team"));
+        }
+        let playing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM players WHERE game_id = ? AND team_id = ? AND number_confirmed = 1)",
+        )
+        .bind(self.game)
+        .bind(team)
+        .fetch_one(&mut **self.tx)
+        .await?;
+        if !playing {
+            return Err(ServerFnError::new("That team isn't playing"));
+        }
+        Ok(vec![team])
+    }
+
+    /// Hand the played card to `team` as an incoming card. The first target
+    /// takes the player's own copy; further ones (only power-ups can have
+    /// several) get a fresh copy each.
+    async fn deliver(&mut self, held: &Held, team: i64, first: bool) -> Result<i64> {
+        let copy = if first {
+            self.close_instance(held, "completed").await?;
+            self.set_location(held.copy, "active").await?;
+            held.copy
+        } else {
+            sqlx::query_scalar(
+                "INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
+                 SELECT game_id, game_card_id, kind, 'active' FROM game_card_copies WHERE id = ? RETURNING id",
+            )
+            .bind(held.copy)
+            .fetch_one(&mut **self.tx)
+            .await?
+        };
+        self.insert_instance(copy, team, &held.vars, "incoming").await
+    }
+
+    /// Move a held card to another team's hand, as an incoming card.
+    async fn move_card(&mut self, held: &Held, team: i64) -> Result<i64> {
+        self.close_instance(held, "removed").await?;
+        self.insert_instance(held.copy, team, &held.vars, "incoming").await
+    }
+
+    async fn insert_instance(&mut self, copy: i64, team: i64, vars: &BTreeMap<String, String>, via: &str) -> Result<i64> {
+        self.changes.teams.insert(team);
+        Ok(sqlx::query_scalar(
+            "INSERT INTO game_card_instances(game_id, copy_id, team_id, vars_json, acquired_via, acquired_at)
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(self.game)
+        .bind(copy)
+        .bind(team)
+        .bind(serde_json::to_string(vars)?)
+        .bind(via)
+        .bind(self.now)
+        .fetch_one(&mut **self.tx)
+        .await?)
+    }
+
+    async fn set_location(&mut self, copy: i64, location: &str) -> Result<()> {
+        sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
+            .bind(location)
+            .bind(copy)
+            .execute(&mut **self.tx)
+            .await?;
+        Ok(())
+    }
+
+    /// Whether an active effect sits on the card (a deadline, a curse).
+    async fn sealed(&mut self, instance: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active')",
+        )
+        .bind(instance)
+        .fetch_one(&mut **self.tx)
+        .await?)
+    }
+
+    /// Challenges a team holds that can change hands: not its mandatory
+    /// challenge and none already on the clock.
+    async fn loose_challenges(&mut self, team: i64) -> Result<Vec<i64>> {
+        Ok(sqlx::query_scalar(
+            "SELECT i.id FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+             AND c.kind = 'challenge' AND c.location = 'held'
+             AND NOT EXISTS (SELECT 1 FROM timed_effects e WHERE e.card_instance_id = i.id AND e.status = 'active')
+             AND NOT EXISTS (SELECT 1 FROM team_challenge_locks l WHERE l.instance_id = i.id AND l.cleared_at IS NULL)
+             ORDER BY i.id",
+        )
+        .bind(self.game)
+        .bind(team)
+        .fetch_all(&mut **self.tx)
+        .await?)
+    }
+
+    /// A blocker takes the place of one of the team's loose challenges.
+    async fn replace_random_challenge(&mut self, team: i64) -> Result<()> {
+        use rand::seq::IndexedRandom;
+        let loose = self.loose_challenges(team).await?;
+        if let Some(&id) = loose.choose(self.rng) {
+            let held = Held::load(self.tx, self.game, team, id).await?;
+            self.close(&held, "discarded").await?;
+        }
+        Ok(())
+    }
+
+    /// *Change of Plans*: the two teams trade their loose challenges.
+    async fn swap_challenges(&mut self, other: i64) -> Result<()> {
+        let mine = self.loose_challenges(self.team).await?;
+        let theirs = self.loose_challenges(other).await?;
+        for (from, to, ids) in [(self.team, other, mine), (other, self.team, theirs)] {
+            for id in ids {
+                let held = Held::load(self.tx, self.game, from, id).await?;
+                self.move_card(&held, to).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Start the wait before a power-up's next press.
+    pub(super) async fn charge_cooldown(&mut self, card: &CardDef, instance: i64, secs: u32) -> Result<()> {
+        if secs == 0 {
+            return Ok(());
+        }
+        let label = format!("{}: next press", card.title);
+        let mut e = NewEffect::new(TimedEffectKind::Powerup, effect::CHARGE_COOLDOWN, &label, Clock::Runs(i64::from(secs)));
+        e.target = Some(self.team);
+        e.instance = Some(instance);
+        self.start(e).await?;
+        Ok(())
+    }
+
+    pub(super) async fn start(&mut self, effect: NewEffect<'_>) -> Result<i64> {
+        self.changes.effects = true;
+        effect.insert(self.tx, self.game, self.now, true).await
+    }
+
+    pub(super) async fn intel(
+        &mut self,
+        instance: Option<i64>,
+        kind: &str,
+        title: &str,
+        summary: &str,
+        payload: serde_json::Value,
+    ) -> Result<i64> {
+        self.changes.intel.insert(self.team);
+        Ok(sqlx::query_scalar(
+            "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, kind, title, summary, payload_json, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        )
+        .bind(self.game)
+        .bind(self.team)
+        .bind(instance)
+        .bind(kind)
+        .bind(title)
+        .bind(summary)
+        .bind(payload.to_string())
+        .bind(self.now)
+        .fetch_one(&mut **self.tx)
+        .await?)
+    }
+
+    /// Whether a *Lethargy* is in effect on the team.
+    pub(super) async fn powerups_blocked(&mut self) -> Result<bool> {
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE game_id = ? AND target_team_id = ?
+             AND status = 'active' AND effect_type = ?)",
+        )
+        .bind(self.game)
+        .bind(self.team)
+        .bind(effect::LETHARGY)
+        .fetch_one(&mut **self.tx)
+        .await?)
+    }
+
+    fn card_kind(&self, card: &CardDef) -> TimedEffectKind {
+        match card.kind {
+            CardKind::Curse => TimedEffectKind::Curse,
+            _ => TimedEffectKind::Powerup,
+        }
+    }
+
+    fn source(&self, card: &CardDef) -> LedgerSourceType {
+        match card.kind {
+            CardKind::Curse => LedgerSourceType::Curse,
+            _ => LedgerSourceType::Powerup,
+        }
+    }
+}
+
+/// One play in progress.
+struct Playing<'a> {
+    card: &'a CardDef,
+    held: &'a Held,
+    /// The team that played it. A backfire has none.
+    caster: Option<i64>,
+    req: &'a PlayRequest,
+    field: &'a Field,
+    fix: Option<Position>,
+    session: &'a GameSession,
+    body: String,
+    /// Each team the card sits with, and its instance there.
+    seats: Vec<(i64, i64)>,
+    /// Each target's deadline, which its messages announce.
+    notices: BTreeMap<i64, i64>,
+    messages: Vec<String>,
+}
+
+impl<'a> Playing<'a> {
+    /// A new effect from this card, worded as the card is.
+    fn effect(&self, kind: TimedEffectKind, effect_type: &'static str, clock: Clock) -> NewEffect<'_> {
+        let mut e = NewEffect::new(kind, effect_type, &self.card.title, clock);
+        e.instructions = Some(&self.body);
+        e.channel = self.card.channel.as_deref().filter(|_| kind == TimedEffectKind::Curse);
+        e.source = self.caster;
+        e
+    }
+
+    /// The one place the card sits, for effects on a single team.
+    fn seat(&self) -> Result<(i64, i64)> {
+        match self.seats.as_slice() {
+            [seat] => Ok(*seat),
+            _ => Err(ServerFnError::new("This effect needs a single team")),
+        }
+    }
+
+    fn only_target(&self) -> Result<i64> {
+        match self.req.target_team_id {
+            Some(team) if team != self.held.team => Ok(team),
+            _ => Err(ServerFnError::new("Choose a team to play it on")),
+        }
+    }
+
+    fn need_fix(&self) -> Result<Position> {
+        self.fix
+            .ok_or_else(|| ServerFnError::new("Share your location to use this power-up"))
+    }
+}
+
+/// A number from the card, or the player's answer to the input it names,
+/// within that input's limits.
+fn number(card: &CardDef, spec: &NumberOrInput, inputs: &BTreeMap<String, String>) -> Result<f64> {
+    let (value, min, max) = match spec {
+        NumberOrInput::Number(n) => (*n, None, None),
+        NumberOrInput::Input { input } => {
+            let def = card
+                .play_inputs
+                .iter()
+                .find(|i| i.key == *input)
+                .ok_or_else(|| ServerFnError::new(format!("This card has no input \"{input}\"")))?;
+            let value = inputs
+                .get(input)
+                .and_then(|raw| raw.trim().parse::<f64>().ok())
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| ServerFnError::new(format!("Enter a number for {}", def.label)))?;
+            (value, def.min, def.max)
+        }
+    };
+    if let Some(min) = min.filter(|&min| value < min) {
+        return Err(ServerFnError::new(format!("It must be at least {min}")));
+    }
+    if let Some(max) = max.filter(|&max| value > max) {
+        return Err(ServerFnError::new(format!("It must be at most {max}")));
+    }
+    Ok(value)
+}
+
+fn bearing(card: &CardDef, spec: &NumberOrInput, inputs: &BTreeMap<String, String>) -> Result<f64> {
+    let deg = number(card, spec, inputs)?;
+    match (0.0..360.0).contains(&deg) {
+        true => Ok(deg),
+        false => Err(ServerFnError::new("Pick a direction from 0° to 359°")),
+    }
+}
+
+fn distance(card: &CardDef, spec: &NumberOrInput, inputs: &BTreeMap<String, String>) -> Result<f64> {
+    let metres = number(card, spec, inputs)?;
+    match metres > 0.0 {
+        true => Ok(metres),
+        false => Err(ServerFnError::new("The distance must be more than 0 m")),
+    }
+}

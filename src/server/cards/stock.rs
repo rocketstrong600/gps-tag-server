@@ -1,9 +1,5 @@
 use super::*;
-use card_studio::{
-    card_view::interpolate_vars,
-    rules::{roll_vars, CurseDraw, DeckEntry, ShopError},
-    schema::CardEffectSpec,
-};
+use card_studio::rules::{roll_vars, CurseDraw, DeckEntry, ShopError};
 use rand::seq::{IndexedRandom, SliceRandom};
 
 pub(super) enum CurseOrder {
@@ -187,59 +183,11 @@ impl Turn<'_, '_> {
         ).bind(self.game).bind(copy).bind(self.team).bind(serde_json::to_string(&vars)?)
             .bind(via).bind(self.now).execute(&mut **self.tx).await?.last_insert_rowid();
         if backfire {
-            let duration = duration(card);
-            let mut terms = card_studio::card_table::effect_details(card);
-            if let Some(secs) = card.deadline_secs() {
-                terms.push(format!(
-                    "GM to time {secs} s from delivery of the proof request."
-                ));
-            }
-            let consequence = (!terms.is_empty()).then(|| terms.join(". "));
-            sqlx::query(
-                "INSERT INTO timed_effects(game_id,card_instance_id,kind,effect_type,label,instructions,
-                 consequence,channel_key,target_team_id,duration_secs,remaining_secs,started_at,created_at)
-                 VALUES (?,?,'curse','backfire',?,?,?,?,?,?,?,?,?)"
-            ).bind(self.game).bind(id).bind(&card.title).bind(interpolate_vars(&card.body,&vars))
-                .bind(consequence).bind(&card.channel).bind(self.team).bind(duration).bind(duration)
-                .bind((duration > 0).then_some(self.now)).bind(self.now).execute(&mut **self.tx).await?;
-            self.changes.effects = true;
+            // A backfire's own hooks can draw cards that backfire in turn.
+            Box::pin(self.backfire(id)).await?;
             self.changes.backfires.push(id);
         }
         self.changes.changed = true;
         Ok(id)
     }
-}
-
-/// Until the effect engine lands, the GM enforces one card for the lifetime
-/// of its longest clock. A card without a clock waits for manual resolution.
-fn duration(card: &CardDef) -> i64 {
-    use CardEffectSpec::*;
-    card.effects
-        .iter()
-        .filter_map(|effect| match *effect {
-            BoxFragile {
-                warmup_secs,
-                duration_secs,
-                ..
-            }
-            | BoxDontMove {
-                warmup_secs,
-                duration_secs,
-                ..
-            }
-            | BoxSpeedLimit {
-                warmup_secs,
-                duration_secs,
-                ..
-            } => Some(i64::from(warmup_secs) + i64::from(duration_secs)),
-            BoxProjection { duration_secs, .. }
-            | BoxDecoy { duration_secs, .. }
-            | Bearing { duration_secs }
-            | Lethargy { duration_secs }
-            | Stranded { duration_secs } => Some(i64::from(duration_secs)),
-            _ => None,
-        })
-        // Proof deadlines start on delivery, which M4 cannot yet observe.
-        .max()
-        .unwrap_or(0)
 }

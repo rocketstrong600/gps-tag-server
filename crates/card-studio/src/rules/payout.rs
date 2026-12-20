@@ -59,6 +59,13 @@ impl std::fmt::Display for PayoutError {
 impl std::error::Error for PayoutError {}
 
 impl Payout {
+    /// What a list of actions pays the team that runs it.
+    pub fn from_actions(actions: &[CardActionSpec]) -> Self {
+        let mut payout = Self::default();
+        payout.add(actions);
+        payout
+    }
+
     fn add(&mut self, actions: &[CardActionSpec]) {
         for action in actions {
             let to_self = matches!(action.recipient(), None | Some(Recipient::SelfTeam));

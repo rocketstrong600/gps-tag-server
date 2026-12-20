@@ -1254,6 +1254,7 @@ template = "curse"
 title = "Not It"
 body = "Choose a challenge from your hand for the target team to complete."
 rarity = 60
+can_backfire = false
 checkpoint_mode = "any_order"
 
 [cards.economy]

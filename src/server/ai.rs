@@ -429,7 +429,7 @@ fn rule_gps(
 }
 
 /// The freshest fix any box has reported, with its time.
-fn latest_box_fix(state: &AppState) -> Option<(Position, i64)> {
+pub(crate) fn latest_box_fix(state: &AppState) -> Option<(Position, i64)> {
     state
         .boxes
         .list_boxes()

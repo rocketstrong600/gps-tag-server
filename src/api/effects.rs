@@ -522,41 +522,26 @@ pub async fn admin_end_timed_effect(
         return Err(ServerFnError::new("End status cannot be active"));
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let state = crate::api::app_state()?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     // Settle any already-due effects in this game first so a late manual cancel/violate
     // cannot overwrite a logical expiry deadline (R9).
-    crate::server::effects::expire_due_game_effects_tx(&mut tx, game_id, now).await?;
-    let rows = sqlx::query(
-        "UPDATE timed_effects
-         SET remaining_secs = CASE
-                 WHEN ? = 'expired' THEN 0
-                 WHEN started_at IS NOT NULL THEN MAX(0, remaining_secs - MAX(0, ? - started_at))
-                 ELSE remaining_secs
-             END,
-             started_at = NULL,
-             status = ?,
-             ended_at = ?
-         WHERE id = ? AND game_id = ? AND status = 'active'",
-    )
-    .bind(status)
-    .bind(now)
-    .bind(status)
-    .bind(now)
-    .bind(effect_id)
-    .bind(game_id)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    tx.commit().await?;
-
-    if rows == 0 {
+    let mut changes = crate::server::effects::expire_due_game_effects_tx(&mut tx, game_id, now).await?;
+    let ending = match status {
+        TimedEffectStatus::Violated => crate::server::cards::Ending::Violated,
+        TimedEffectStatus::Expired => crate::server::cards::Ending::Expired,
+        _ => crate::server::cards::Ending::Cancelled,
+    };
+    let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_os_rng();
+    let ended = crate::server::cards::end(&mut tx, &mut rng, game_id, now, &[effect_id], ending).await?;
+    let found = ended.effects;
+    changes.absorb_ending(ended);
+    if !found {
         return Err(ServerFnError::new("Active effect not found"));
     }
+    tx.commit().await?;
 
-    effects_mgr()?.notify();
-    let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
+    crate::server::cards::publish_game(&state, game_id, &changes);
     Ok(())
 }

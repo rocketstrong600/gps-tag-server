@@ -14,12 +14,19 @@ macro_rules! in_draw_pile {
     };
 }
 
+mod actions;
+pub(crate) mod channels;
+pub(crate) mod effect;
+mod end;
 mod evidence;
+mod in_play;
 mod locks;
+mod play;
 mod rewards;
 mod settle;
 mod stock;
 mod table;
+
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +36,7 @@ use card_studio::{
 };
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
+use std::collections::{BTreeMap, BTreeSet};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::{cookies::SESSION_MAX_AGE_SECS, state::AppState};
@@ -44,6 +52,11 @@ pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
 pub(crate) use locks::{handoff_tx, open_lock, Lock};
 pub(crate) use stock::deal_tx;
+pub(crate) use end::{end, expire_due, games_due, Ending};
+pub use in_play::dowse;
+pub use card_studio::card_table::PlayRequest;
+pub use play::Field;
+pub(crate) use play::signature;
 pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
 type Tx<'a> = Transaction<'a, Sqlite>;
 type Result<T> = std::result::Result<T, ServerFnError>;
@@ -75,6 +88,25 @@ pub enum Action {
         checkpoint_option: Option<String>,
         completion_option: Option<String>,
     },
+    /// Play a curse or power-up.
+    Play(PlayRequest, Field),
+    /// Press a power-up with charges again (*Thermometer*).
+    Press {
+        instance_id: i64,
+        fix: card_studio::gps::Position,
+        field: Field,
+    },
+    /// Pay to clear a blocker curse out of the hand.
+    ClearBlocker {
+        instance_id: i64,
+    },
+}
+
+/// A command for The Box, sent once the change commits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BoxOp {
+    Start(box_proto::CurseJob),
+    Cancel(i64),
 }
 
 /// Who approved a checkpoint, and the submission that earned it.
@@ -106,6 +138,15 @@ pub struct Changes {
     pub backfires: Vec<i64>,
     pub shortfalls: Vec<(CardGrant, u16)>,
     pub deferred: Vec<CardActionSpec>,
+    /// Messages were queued for phones.
+    pub comms: bool,
+    pub boxes: Vec<BoxOp>,
+    /// Other teams whose hands changed.
+    pub teams: BTreeSet<i64>,
+    /// Teams with new intel reports.
+    pub intel: BTreeSet<i64>,
+    /// What a play did, in words for the player.
+    pub played: Option<String>,
 }
 
 struct Turn<'a, 'db> {
@@ -119,8 +160,10 @@ struct Turn<'a, 'db> {
 
 struct Held {
     id: i64,
+    team: i64,
     copy: i64,
     card: CardDef,
+    vars: BTreeMap<String, String>,
     location: String,
     closed: Option<String>,
 }
@@ -145,19 +188,77 @@ pub async fn execute(
     Ok(changes)
 }
 
-/// Tell every viewer what a committed card change touched.
-pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
-    if changes.scores {
-        state
-            .events
-            .emit_game(game, ServerEvent::ScoresChanged { game_id: game });
+impl Changes {
+    /// Fold in what an ending outside any team's turn changed.
+    pub(crate) fn absorb_ending(&mut self, ending: Changes) {
+        self.absorb(None, ending);
     }
+
+    /// Fold in what else changed in the same transaction: another team's
+    /// turn (whose hand it changed), or an ending.
+    fn absorb(&mut self, team: Option<i64>, other: Changes) {
+        match team {
+            Some(team) if other.changed => {
+                self.teams.insert(team);
+            }
+            _ => self.changed |= other.changed,
+        }
+        self.stock |= other.stock;
+        self.scores |= other.scores;
+        self.effects |= other.effects;
+        self.queue |= other.queue;
+        self.comms |= other.comms;
+        self.backfires.extend(other.backfires);
+        self.shortfalls.extend(other.shortfalls);
+        self.deferred.extend(other.deferred);
+        self.boxes.extend(other.boxes);
+        self.teams.extend(other.teams);
+        self.intel.extend(other.intel);
+    }
+}
+
+/// Tell every viewer what a committed card change by `team` touched.
+pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
     if changes.changed {
         let event = ServerEvent::HandChanged {
             game_id: game,
             team_id: team,
         };
         state.events.emit_team_and_admins(game, team, event);
+    }
+    publish_game(state, game, changes);
+}
+
+/// Tell every viewer what a committed change touched, when no one team made
+/// it (a clock running out, The Box changing hands).
+pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
+    if changes.scores {
+        state
+            .events
+            .emit_game(game, ServerEvent::ScoresChanged { game_id: game });
+    }
+    for &other in &changes.teams {
+        let event = ServerEvent::HandChanged {
+            game_id: game,
+            team_id: other,
+        };
+        state.events.emit_team_and_admins(game, other, event);
+    }
+    for &with in &changes.intel {
+        let event = ServerEvent::IntelChanged {
+            game_id: game,
+            team_id: with,
+        };
+        state.events.emit_team_and_admins(game, with, event);
+    }
+    if changes.comms {
+        state.comms.notify_changed();
+    }
+    for op in &changes.boxes {
+        match op {
+            BoxOp::Start(job) => state.boxes.start_curse_all(job),
+            BoxOp::Cancel(id) => state.boxes.cancel_curse_all(*id),
+        }
     }
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
         state
@@ -286,6 +387,13 @@ async fn execute_with_rng(
         }
         Grant { game_card_id } => turn.grant_specific(game_card_id).await?,
         Remove { instance_id } => turn.remove(instance_id).await?,
+        Play(request, field) => turn.play(&request, &field, role).await?,
+        Press {
+            instance_id,
+            fix,
+            field,
+        } => turn.press(instance_id, fix, &field).await?,
+        ClearBlocker { instance_id } => turn.clear_blocker(instance_id).await?,
         Approve {
             instance_id,
             checkpoint,
@@ -338,12 +446,25 @@ impl<'a, 'db> Turn<'a, 'db> {
         Held::load(self.tx, self.game, self.team, id).await
     }
 
+    /// Take a card out of its hand and out of play.
     async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
+        self.close_instance(held, reason).await?;
         let location = if held.card.kind == CardKind::Powerup {
             "spent"
         } else {
             "discard"
         };
+        sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
+            .bind(location)
+            .bind(held.copy)
+            .execute(&mut **self.tx)
+            .await?;
+        self.changes.stock |= location == "discard";
+        Ok(())
+    }
+
+    /// Close a card's instance in its hand, leaving its copy where it is.
+    async fn close_instance(&mut self, held: &Held, reason: &str) -> Result<()> {
         // Closing cancels the card's open attempts (`close_card_submissions`),
         // so the queue loses any it holds.
         let queued: bool = sqlx::query_scalar(
@@ -362,21 +483,31 @@ impl<'a, 'db> Turn<'a, 'db> {
         .bind(reason)
         .bind(held.id)
         .bind(self.game)
-        .bind(self.team)
+        .bind(held.team)
         .execute(&mut **self.tx)
         .await?
         .rows_affected();
         if rows != 1 {
             return Err(ServerFnError::new("Card already left the hand"));
         }
-        sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
-            .bind(location)
-            .bind(held.copy)
-            .execute(&mut **self.tx)
-            .await?;
         self.changes.changed = true;
-        self.changes.stock |= location == "discard";
+        if held.team != self.team {
+            self.changes.teams.insert(held.team);
+        }
         Ok(())
+    }
+
+    async fn session(&mut self) -> Result<crate::models::GameSession> {
+        games::game_on(&mut **self.tx, self.game)
+            .await?
+            .ok_or_else(|| ServerFnError::new("Game not found"))
+    }
+
+    async fn role(&mut self) -> Result<TeamRole> {
+        Ok(match self.session().await?.hunted_team_id == Some(self.team) {
+            true => TeamRole::Hunted,
+            false => TeamRole::Hunter,
+        })
     }
 
     async fn capacity(&mut self, kind: &str, limit: Option<i64>) -> Result<()> {
@@ -385,7 +516,20 @@ impl<'a, 'db> Turn<'a, 'db> {
             "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
              WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'"
         ).bind(self.game).bind(self.team).bind(kind).fetch_one(&mut **self.tx).await?;
-        if count >= limit {
+        // A blocker fills a challenge slot until it's paid off.
+        let blockers: i64 = match kind {
+            "challenge" => sqlx::query_scalar(
+                "SELECT count(*) FROM timed_effects WHERE game_id = ? AND target_team_id = ?
+                 AND status = 'active' AND effect_type = ?",
+            )
+            .bind(self.game)
+            .bind(self.team)
+            .bind(effect::BLOCKER)
+            .fetch_one(&mut **self.tx)
+            .await?,
+            _ => 0,
+        };
+        if count + blockers >= limit {
             return Err(ServerFnError::new("Hand limit reached"));
         }
         Ok(())
@@ -434,8 +578,8 @@ impl Held {
         team: i64,
         id: i64,
     ) -> Result<Self> {
-        let (copy, location, json, closed): (i64, String, String, Option<String>) = sqlx::query_as(
-            "SELECT c.id, c.location, d.definition_json, i.closed_reason
+        let (copy, location, json, vars, closed): (i64, String, String, String, Option<String>) = sqlx::query_as(
+            "SELECT c.id, c.location, d.definition_json, i.vars_json, i.closed_reason
              FROM game_card_instances i JOIN game_card_copies c ON i.copy_id = c.id
              JOIN game_cards d ON c.game_card_id = d.id
              WHERE i.game_id = ? AND i.team_id = ? AND i.id = ?",
@@ -448,9 +592,11 @@ impl Held {
         .ok_or_else(|| ServerFnError::new("Card not found in this hand"))?;
         Ok(Self {
             id,
+            team,
             copy,
             location,
             card: serde_json::from_str(&json)?,
+            vars: serde_json::from_str(&vars)?,
             closed,
         })
     }

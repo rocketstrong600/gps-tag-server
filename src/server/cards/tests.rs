@@ -898,7 +898,7 @@ async fn a_table_shows_only_the_team_its_own_cards_without_gm_notes() {
 async fn the_shop_preview_reads_the_live_curse_pile() {
     let game = start(
         &[
-            curse("slow", 20, json!({ "copies": 1 })),
+            curse("slow", 20, json!({ "copies": 1, "effects": [{"type": "lethargy", "duration_secs": 60}] })),
             curse("safe", 90, json!({ "can_backfire": false })),
         ],
         "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1",
@@ -1040,19 +1040,29 @@ async fn handoff_settles_box_movement_and_its_cooldown_but_not_proof_requests() 
         .await
         .unwrap();
     game.act("red", RED, game.buy(RED, 50).await).await.unwrap();
-    let speed: String =
-        sqlx::query_scalar("SELECT consequence FROM timed_effects WHERE label='speed'")
-            .fetch_one(&game.pool)
-            .await
-            .unwrap();
-    assert!(speed.contains("2 m/s over 5 s"));
+    // Each backfire works on its buyer: The Box enforces the speed limit,
+    // and the proof request waits for Red to see it.
+    let active: Vec<(String, String, i64, bool)> = sqlx::query_as(
+        "SELECT label, effect_type, duration_secs, awaiting_notice FROM timed_effects
+         WHERE status = 'active' AND kind = 'curse' ORDER BY id",
+    )
+    .fetch_all(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        active,
+        [
+            ("speed".to_owned(), "box_speed_limit".to_owned(), 120, false),
+            ("proof".to_owned(), "deadline".to_owned(), 90, true),
+        ]
+    );
     game.handoff(RED).await;
     let active: Vec<(String, i64)> =
         sqlx::query_as("SELECT label,duration_secs FROM timed_effects WHERE status='active'")
             .fetch_all(&game.pool)
             .await
             .unwrap();
-    assert_eq!(active, [("proof".to_owned(), 0)]);
+    assert_eq!(active, [("proof".to_owned(), 90)]);
     assert!(game.hand(BLUE).await.is_empty());
     assert_eq!(game.stock("curse").await, ["active:1", "discard:1"]);
 }
@@ -1094,3 +1104,6 @@ async fn neither_draws_nor_offers_serialize_verification_or_script_data() {
     }
     assert!(wire.contains("Location"));
 }
+
+#[path = "play_tests.rs"]
+mod play_tests;

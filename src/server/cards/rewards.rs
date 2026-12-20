@@ -117,14 +117,27 @@ impl Turn<'_, '_> {
             .await?;
             self.changes.scores = true;
         }
-        let before = self.changes.shortfalls.len();
-        let mut messages: Vec<_> = payout
+        let messages: Vec<_> = payout
             .deferred
             .iter()
             .map(|action| format!("Run by hand · {}", action.describe()))
             .collect();
         self.changes.deferred.extend(payout.deferred);
-        for grant in payout.grants {
+        self.notice(reason, messages).await?;
+        self.grant(payout.grants, shop, role, reason).await
+    }
+
+    /// Draw the cards a reward or action grants the team, even past its hand
+    /// limit, and tell the Gamemaster about any the stock couldn't cover.
+    pub(super) async fn grant(
+        &mut self,
+        grants: Vec<CardGrant>,
+        shop: ShopSettings,
+        role: TeamRole,
+        reason: &str,
+    ) -> Result<()> {
+        let before = self.changes.shortfalls.len();
+        for grant in grants {
             match grant {
                 CardGrant::Draw { deck, count } => {
                     let kind = match deck {
@@ -158,6 +171,7 @@ impl Turn<'_, '_> {
                 }
             }
         }
+        let mut messages = Vec::new();
         for (grant, missing) in &self.changes.shortfalls[before..] {
             let kind = match grant {
                 CardGrant::Draw {
@@ -174,6 +188,11 @@ impl Turn<'_, '_> {
                 "Could not draw {missing} {kind} reward card(s). No eligible stock remains."
             ));
         }
+        self.notice(reason, messages).await
+    }
+
+    /// Leave the Gamemasters a note about this team's card.
+    async fn notice(&mut self, reason: &str, messages: Vec<String>) -> Result<()> {
         for message in messages {
             sqlx::query("INSERT INTO game_card_notices(game_id, team_id, reason, message) VALUES (?, ?, ?, ?)")
                 .bind(self.game).bind(self.team).bind(reason).bind(message).execute(&mut **self.tx).await?;

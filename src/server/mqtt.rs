@@ -8,7 +8,7 @@ use std::{
 
 use box_proto::{
     auth::mqtt_client_id, filter_for, parse_topic, topic_for, BoxChannel, BoxCommand, BoxEventEnvelope, BoxOnlineStatus,
-    BoxSnapshot, BoxTelemetry, CommandAck, CommandEnvelope,
+    BoxSnapshot, BoxTelemetry, CommandAck, CommandEnvelope, CurseJob,
 };
 use rumqttd::{
     local::{LinkRx, LinkTx},
@@ -257,18 +257,19 @@ impl BoxManager {
         )
     }
 
+    fn online_box_ids(&self) -> Vec<String> {
+        let guard = self.inner.boxes.read().unwrap();
+        guard
+            .iter()
+            .filter(|(_, st)| st.online)
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
     /// Push the rolling NFC claim URI + code to all currently online boxes.
     pub fn sync_claim_nfc_all(&self, claim_code: &str) {
-        let online_ids: Vec<String> = {
-            let guard = self.inner.boxes.read().unwrap();
-            guard
-                .iter()
-                .filter(|(_, st)| st.online)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
         let uri = self.build_claim_uri(claim_code);
-        for box_id in online_ids {
+        for box_id in self.online_box_ids() {
             let cmd = BoxCommand::SetClaimNfc {
                 uri: uri.clone(),
                 code: claim_code.to_string(),
@@ -281,20 +282,46 @@ impl BoxManager {
 
     /// Play a built-in sound on all currently online boxes (best-effort).
     pub fn play_sound_all(&self, name: &str) {
-        let online_ids: Vec<String> = {
-            let guard = self.inner.boxes.read().unwrap();
-            guard
-                .iter()
-                .filter(|(_, st)| st.online)
-                .map(|(id, _)| id.clone())
-                .collect()
-        };
-        for box_id in online_ids {
+        for box_id in self.online_box_ids() {
             let cmd = BoxCommand::PlaySound {
                 name: name.to_string(),
                 repeat: 0,
             };
             let _ = self.send_command_no_wait(&box_id, cmd);
+        }
+    }
+
+    /// Start a curse on every online Box. A Box that is offline gets it from
+    /// the next `SyncCurses`.
+    pub fn start_curse_all(&self, job: &CurseJob) {
+        for box_id in self.online_box_ids() {
+            if let Err(e) = self.send_command_no_wait(&box_id, BoxCommand::StartCurse(job.clone())) {
+                eprintln!("MQTT StartCurse to '{box_id}' failed: {e}");
+            }
+        }
+    }
+
+    /// Stop watching a curse on every online Box.
+    pub fn cancel_curse_all(&self, curse_id: i64) {
+        for box_id in self.online_box_ids() {
+            if let Err(e) = self.send_command_no_wait(&box_id, BoxCommand::CancelCurse { curse_id }) {
+                eprintln!("MQTT CancelCurse to '{box_id}' failed: {e}");
+            }
+        }
+    }
+
+    /// Replace every online Box's curses with `active`.
+    pub fn sync_curses_all(&self, active: &[CurseJob]) {
+        for box_id in self.online_box_ids() {
+            self.sync_curses_to_box(&box_id, active);
+        }
+    }
+
+    /// Replace one Box's curses with `active`.
+    pub fn sync_curses_to_box(&self, box_id: &str, active: &[CurseJob]) {
+        let cmd = BoxCommand::SyncCurses { active: active.to_vec() };
+        if let Err(e) = self.send_command_no_wait(box_id, cmd) {
+            eprintln!("MQTT SyncCurses to '{box_id}' failed: {e}");
         }
     }
 

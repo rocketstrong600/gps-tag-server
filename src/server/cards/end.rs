@@ -1,0 +1,237 @@
+//! Ending timed effects: the one path for a clock running out, The Box
+//! catching a broken curse, a team finishing or paying off a card, the
+//! Gamemaster ending it, and The Box changing hands. Each ending runs the
+//! card's hooks and starts its channel's cooldown as the rules say; the
+//! `settle_active_card` trigger takes the card out of play once its last
+//! effect ends.
+use super::*;
+use card_studio::schema::ActionHook;
+
+use super::{
+    actions::Hook,
+    channels,
+    effect::{self, CHANNEL_COOLDOWN, CHARGE_COOLDOWN},
+};
+use crate::models::TimedEffectKind;
+
+/// Why an effect ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Ending {
+    /// Its clock ran out.
+    Expired,
+    /// The Box caught the team breaking it.
+    Violated,
+    /// The Gamemaster ended it.
+    Cancelled,
+    /// The team did what it asked in time.
+    Fulfilled,
+    /// Its last charge was used.
+    Spent,
+    /// The team paid it off.
+    Cleared,
+    /// The Box changed hands. No cooldown follows.
+    Handoff,
+}
+
+impl Ending {
+    fn status(self) -> &'static str {
+        match self {
+            Self::Expired | Self::Spent => "expired",
+            Self::Violated => "violated",
+            _ => "cancelled",
+        }
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Ended {
+    id: i64,
+    kind: TimedEffectKind,
+    effect_type: String,
+    channel_key: Option<String>,
+    target_team_id: Option<i64>,
+    source_team_id: Option<i64>,
+    card_instance_id: Option<i64>,
+    source_instance_id: Option<i64>,
+    ended_at: i64,
+}
+
+/// An ending in progress, outside any one team's turn.
+struct Ender<'a, 'db> {
+    tx: &'a mut Tx<'db>,
+    rng: &'a mut StdRng,
+    game: i64,
+    changes: Changes,
+}
+
+/// End the active effects `ids` in `game` with `ending`, and say what that
+/// changed. Effects already over are skipped, so a late ending never
+/// overrides an earlier one.
+pub(crate) async fn end(
+    tx: &mut Tx<'_>,
+    rng: &mut StdRng,
+    game: i64,
+    now: i64,
+    ids: &[i64],
+    ending: Ending,
+) -> Result<Changes> {
+    let mut ender = Ender {
+        tx,
+        rng,
+        game,
+        changes: Changes::default(),
+    };
+    for &id in ids {
+        // An expiry ends at its deadline, not whenever the sweep ran.
+        let ended: Option<Ended> = sqlx::query_as(
+            "UPDATE timed_effects
+             SET remaining_secs = CASE
+                     WHEN ? = 'expired' THEN 0
+                     WHEN started_at IS NOT NULL THEN max(0, remaining_secs - max(0, ? - started_at))
+                     ELSE remaining_secs END,
+                 ended_at = CASE WHEN ? = 'expired' AND started_at IS NOT NULL
+                     THEN min(?, started_at + remaining_secs) ELSE ? END,
+                 started_at = NULL, awaiting_notice = 0, status = ?
+             WHERE id = ? AND game_id = ? AND status = 'active'
+             RETURNING id, kind, effect_type, channel_key, target_team_id, source_team_id,
+                       card_instance_id, source_instance_id, ended_at",
+        )
+        .bind(ending.status())
+        .bind(now)
+        .bind(ending.status())
+        .bind(now)
+        .bind(now)
+        .bind(ending.status())
+        .bind(id)
+        .bind(game)
+        .fetch_optional(&mut **ender.tx)
+        .await?;
+        let Some(ended) = ended else { continue };
+        ender.changes.effects = true;
+        ender.changes.teams.extend(ended.target_team_id);
+        after(&mut ender, &ended, ending).await?;
+    }
+    Ok(ender.changes)
+}
+
+/// End every running effect in `game` whose clock ran out by `now`, with its
+/// hooks. A channel cooldown dates from the curse's own deadline, so it may
+/// be due already: keep going until nothing is.
+pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now: i64) -> Result<Changes> {
+    let mut changes = Changes::default();
+    for _ in 0..8 {
+        let due: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM timed_effects
+             WHERE game_id = ? AND status = 'active' AND started_at IS NOT NULL
+               AND started_at + remaining_secs <= ?
+             ORDER BY started_at + remaining_secs, id",
+        )
+        .bind(game)
+        .bind(now)
+        .fetch_all(&mut **tx)
+        .await?;
+        if due.is_empty() {
+            break;
+        }
+        let ended = end(tx, rng, game, now, &due, Ending::Expired).await?;
+        changes.absorb(None, ended);
+    }
+    Ok(changes)
+}
+
+/// Games with a running effect whose clock ran out by `now`.
+pub(crate) async fn games_due(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT game_id FROM timed_effects
+         WHERE status = 'active' AND started_at IS NOT NULL AND started_at + remaining_secs <= ?",
+    )
+    .bind(now)
+    .fetch_all(pool)
+    .await?)
+}
+
+impl Turn<'_, '_> {
+    /// End effects as part of this turn.
+    pub(super) async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
+        let changes = end(self.tx, self.rng, self.game, self.now, ids, ending).await?;
+        self.changes.absorb(None, changes);
+        Ok(())
+    }
+}
+
+async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Result<()> {
+    if ended.effect_type == CHANNEL_COOLDOWN || ended.effect_type == CHARGE_COOLDOWN {
+        return Ok(());
+    }
+    // The card's own waits go with it, so the card leaves play.
+    if let Some(instance) = ended.card_instance_id {
+        sqlx::query(
+            "UPDATE timed_effects SET status = 'cancelled', started_at = NULL, ended_at = ?
+             WHERE card_instance_id = ? AND effect_type = ? AND status = 'active'",
+        )
+        .bind(ended.ended_at)
+        .bind(instance)
+        .bind(CHARGE_COOLDOWN)
+        .execute(&mut **turn.tx)
+        .await?;
+    }
+    // The Box ends a curse when its own clock runs out, but the Gamemaster
+    // can end one early, so always tell it.
+    if effect::BOX_CURSES.contains(&ended.effect_type.as_str()) {
+        turn.changes.boxes.push(BoxOp::Cancel(ended.id));
+    }
+    let missed = ending == Ending::Expired
+        && [effect::DEADLINE, effect::ASSIGNED].contains(&ended.effect_type.as_str());
+    if missed {
+        on_expire(turn, ended).await?;
+    }
+    if ended.kind == TimedEffectKind::Curse && ending != Ending::Handoff {
+        if let (Some(key), Some(team)) = (ended.channel_key.as_deref(), ended.target_team_id) {
+            channels::cool_down(turn.tx, turn.game, team, key, ended.ended_at).await?;
+        }
+    }
+    Ok(())
+}
+
+/// A target missed its deadline: run the played card's `on_expire` for it.
+async fn on_expire(turn: &mut Ender<'_, '_>, ended: &Ended) -> Result<()> {
+    let Some(card_id) = ended.source_instance_id.or(ended.card_instance_id) else {
+        return Ok(());
+    };
+    let (json, vars): (String, String) = sqlx::query_as(
+        "SELECT d.definition_json, i.vars_json FROM game_card_instances i
+         JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.id = ?",
+    )
+    .bind(card_id)
+    .fetch_one(&mut **turn.tx)
+    .await?;
+    let card: CardDef = serde_json::from_str(&json)?;
+    if card.on_expire.is_empty() {
+        return Ok(());
+    }
+    let vars = serde_json::from_str(&vars)?;
+    let Some(player) = ended.source_team_id.or(ended.target_team_id) else {
+        return Ok(());
+    };
+    let hook = Hook {
+        hook: ActionHook::OnExpire,
+        target_kind: card.target(),
+        player: Some(player),
+        target: ended.target_team_id,
+        source: match card.kind {
+            CardKind::Curse => LedgerSourceType::Curse,
+            _ => LedgerSourceType::Powerup,
+        },
+        source_id: card_id,
+        notice: None,
+        title: &card.title,
+        vars: &vars,
+    };
+    // Rewards from a hook go to the player's team, so run it as that team.
+    let mut as_player = Turn::new(&mut *turn.tx, &mut *turn.rng, turn.game, player, ended.ended_at);
+    as_player.run_actions(&hook, &card.on_expire).await?;
+    let changes = std::mem::take(&mut as_player.changes);
+    turn.changes.absorb(Some(player), changes);
+    Ok(())
+}

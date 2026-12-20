@@ -1,0 +1,122 @@
+//! What a team can still do with a card that's in play: press a power-up
+//! with charges again, pay off a blocker, read a *Dowsing* bearing.
+use super::*;
+use card_studio::gps::{self, Position, Temperature};
+use sqlx::SqliteConnection;
+
+use super::{
+    effect::{self, Blocker, Charges},
+    end::Ending,
+    play::{bearing_text, signature, Field},
+};
+use crate::models::GameSession;
+
+/// The card's live effect of `effect_type`, if the team holds it.
+async fn live(
+    conn: &mut SqliteConnection,
+    game: i64,
+    team: i64,
+    instance: i64,
+    effect_type: &str,
+) -> Result<Option<(i64, String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT e.id, e.label, e.params_json FROM timed_effects e
+         JOIN game_card_instances i ON i.id = e.card_instance_id
+         WHERE e.game_id = ? AND e.card_instance_id = ? AND e.effect_type = ? AND e.status = 'active'
+         AND i.team_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game)
+    .bind(instance)
+    .bind(effect_type)
+    .bind(team)
+    .fetch_optional(conn)
+    .await?)
+}
+
+impl Turn<'_, '_> {
+    /// Another *Thermometer* reading: hotter or colder than the last.
+    pub(super) async fn press(&mut self, instance: i64, fix: Position, field: &Field) -> Result<()> {
+        if self.powerups_blocked().await? {
+            return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
+        }
+        if !fix.is_valid() {
+            return Err(ServerFnError::new("Share your location to take a reading"));
+        }
+        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::HOTTER_COLDER)
+            .await?
+            .ok_or_else(|| ServerFnError::new("This card has no readings left"))?;
+        if live(self.tx, self.game, self.team, instance, effect::CHARGE_COOLDOWN).await?.is_some() {
+            return Err(ServerFnError::new("Wait for the next reading"));
+        }
+        let mut charges: Charges = effect::params(&json)?;
+        let session = self.session().await?;
+        let signature = signature(self.tx, &session, field.box_fix, self.now).await?;
+        let now_m = gps::distance_m(fix, signature);
+        let accuracy = fix.accuracy_m + signature.accuracy_m;
+        let reading = gps::temperature(charges.last_m, now_m, accuracy.max(charges.last_accuracy_m));
+        charges.used += 1;
+        charges.last_m = now_m;
+        charges.last_accuracy_m = accuracy;
+        sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
+            .bind(serde_json::to_string(&charges)?)
+            .bind(id)
+            .execute(&mut **self.tx)
+            .await?;
+        let word = match reading {
+            Temperature::Hotter => "Hotter",
+            Temperature::Colder => "Colder",
+            Temperature::Same => "About the same",
+        };
+        let summary = format!("{word} (reading {} of {}).", charges.used, charges.total);
+        let payload = serde_json::json!({ "reading": reading });
+        self.intel(Some(instance), "temperature", &label, &summary, payload).await?;
+        if charges.used >= charges.total {
+            self.end(&[id], Ending::Spent).await?;
+        } else {
+            let card = self.held(instance).await?.card;
+            self.charge_cooldown(&card, instance, charges.cooldown_secs).await?;
+        }
+        self.changes.played = Some(summary);
+        self.changes.changed = true;
+        self.changes.effects = true;
+        Ok(())
+    }
+
+    /// Pay a blocker's price to clear it from the hand.
+    pub(super) async fn clear_blocker(&mut self, instance: i64) -> Result<()> {
+        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::BLOCKER)
+            .await?
+            .ok_or_else(|| ServerFnError::new("Nothing to clear here"))?;
+        let Blocker { remove_cost_cash } = effect::params(&json)?;
+        self.require_cash(remove_cost_cash).await?;
+        self.charge(instance, remove_cost_cash, &format!("Cleared {label}"), LedgerSourceType::Curse)
+            .await?;
+        self.end(&[id], Ending::Cleared).await?;
+        self.changes.played = Some(format!("{label} cleared."));
+        Ok(())
+    }
+}
+
+/// *Dowsing*: the bearing from `fix` to the signature, while the team has a
+/// *Dowsing* running on `instance`. Reads only; nothing is recorded.
+pub async fn dowse(
+    conn: &mut SqliteConnection,
+    game: &GameSession,
+    team: i64,
+    instance: i64,
+    fix: Position,
+    box_fix: Option<Position>,
+    now: i64,
+) -> Result<(f64, String)> {
+    if game.status != GameStatus::Running {
+        return Err(ServerFnError::new("The game is paused"));
+    }
+    if !fix.is_valid() {
+        return Err(ServerFnError::new("Share your location to read the bearing"));
+    }
+    live(conn, game.id, team, instance, effect::BEARING)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
+    let signature = signature(conn, game, box_fix, now).await?;
+    Ok(bearing_text(fix, signature))
+}

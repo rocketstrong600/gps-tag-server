@@ -19,6 +19,7 @@ pub(crate) async fn open_lock(
 }
 
 /// Run after the claim or override, before committing the new holder.
+/// Publish what it returns once the transaction commits.
 pub(crate) async fn handoff_tx(
     tx: &mut Tx<'_>,
     game: i64,
@@ -26,12 +27,25 @@ pub(crate) async fn handoff_tx(
     now: i64,
     reason: &str,
     rng: &mut StdRng,
-) -> Result<()> {
-    // Settling the last active effect also returns its copy to discard.
-    sqlx::query("UPDATE timed_effects SET status = 'cancelled', ended_at = ?, started_at = NULL
-        WHERE game_id = ? AND status = 'active' AND kind IN ('curse', 'channel_cooldown')
-        AND channel_key IN (SELECT channel_key FROM game_curse_channels WHERE game_id = ? AND clears_on_handoff)")
-        .bind(now).bind(game).bind(game).execute(&mut **tx).await?;
+) -> Result<Changes> {
+    // Curses and cooldowns on channels that clear on handoff end without a
+    // new cooldown, and so does every signature spoof the old Hunted left.
+    let ending: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM timed_effects WHERE game_id = ? AND status = 'active' AND (
+            (kind IN ('curse', 'channel_cooldown') AND channel_key IN (
+                SELECT channel_key FROM game_curse_channels WHERE game_id = ? AND clears_on_handoff))
+            OR (effect_type IN (?, ?) AND source_team_id IS NOT ?))
+         ORDER BY id",
+    )
+    .bind(game)
+    .bind(game)
+    .bind(effect::SPOOFS[0])
+    .bind(effect::SPOOFS[1])
+    .bind(holder)
+    .fetch_all(&mut **tx)
+    .await?;
+    // Settling a card's last active effect also returns its copy to discard.
+    let changes = end(tx, rng, game, now, &ending, Ending::Handoff).await?;
     let mut teams: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM teams t WHERE game_id = ? AND id <> ? AND EXISTS (
             SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id AND p.number_confirmed = 1
@@ -51,7 +65,8 @@ pub(crate) async fn handoff_tx(
         sqlx::query("INSERT INTO team_challenge_locks(game_id,team_id,instance_id,reason,created_at) VALUES (?,?,?,?,?)")
             .bind(game).bind(team).bind(picked).bind(reason).bind(now).execute(&mut **tx).await?;
     }
-    bump(tx, game).await
+    bump(tx, game).await?;
+    Ok(changes)
 }
 
 impl Turn<'_, '_> {

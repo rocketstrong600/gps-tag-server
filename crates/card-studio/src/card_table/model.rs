@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     card_motion::Arrival,
+    gps::Position,
     card_view::resolve_asset_url,
     rules::{CurseOdds, ShopSettings},
     schema::{
@@ -168,6 +169,9 @@ pub struct TableState {
     /// turns discarding off.
     #[serde(default)]
     pub discard_fee: Option<i64>,
+    /// A curse (*Lethargy*) stops the team using power-ups.
+    #[serde(default)]
+    pub powerups_blocked: bool,
 }
 
 impl TableState {
@@ -301,6 +305,26 @@ pub struct CardStatus {
     /// (`"default"` for a card's single proof).
     #[serde(default)]
     pub attempts: BTreeMap<String, Attempt>,
+    /// What a card in play still lets its holder do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_play: Option<InPlay>,
+}
+
+/// The holder's actions on a power-up or curse that's in play.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum InPlay {
+    /// *Dowsing*: read the bearing to the signature while it lasts.
+    Bearing,
+    /// Presses used out of `total`, and the wait before the next one.
+    Charges {
+        used: u16,
+        total: u16,
+        #[serde(default)]
+        next: Option<Countdown>,
+    },
+    /// A curse filling a hand slot until the team pays `cost` to clear it.
+    Blocker { cost: i64 },
 }
 
 impl CardStatus {
@@ -326,6 +350,7 @@ impl CardStatus {
             seal,
             checkpoints,
             attempts: BTreeMap::new(),
+            in_play: None,
         }
     }
 
@@ -442,25 +467,70 @@ pub enum Countdown {
     Paused {
         remaining_secs: i64,
     },
+    /// A deadline that starts once its team has seen it: a text got
+    /// through, or the card is on screen.
+    WaitingForNotice {
+        duration_secs: i64,
+    },
     /// No clock: the effect lasts until the Gamemaster ends it.
     UntilCleared,
 }
 
 impl Countdown {
+    /// The countdown of a `timed_effects` row.
+    pub fn of_effect(duration_secs: i64, remaining_secs: i64, started_at: Option<i64>, awaiting_notice: bool) -> Self {
+        match started_at {
+            _ if duration_secs == 0 => Self::UntilCleared,
+            _ if awaiting_notice => Self::WaitingForNotice {
+                duration_secs: remaining_secs,
+            },
+            Some(started) => Self::Running {
+                ends_at: started + remaining_secs,
+            },
+            None => Self::Paused { remaining_secs },
+        }
+    }
+
     /// Seconds left, or `None` when the effect has no clock.
     pub fn remaining(self, now: i64) -> Option<i64> {
         match self {
             Self::Running { ends_at } => Some((ends_at - now).max(0)),
             Self::Paused { remaining_secs } => Some(remaining_secs.max(0)),
+            Self::WaitingForNotice { duration_secs } => Some(duration_secs.max(0)),
             Self::UntilCleared => None,
         }
     }
 
     /// The time left as the seal shows it.
     pub fn text(self, now: i64) -> String {
-        self.remaining(now)
-            .map_or_else(|| "until cleared".into(), format_duration)
+        match self {
+            Self::WaitingForNotice { duration_secs } => {
+                format!("{} once seen", format_duration(duration_secs))
+            }
+            _ => self
+                .remaining(now)
+                .map_or_else(|| "until cleared".into(), format_duration),
+        }
     }
+}
+
+/// A curse channel on a team, as a player picking a target sees it: never
+/// which curse is in effect or who played it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelStatus {
+    pub key: String,
+    pub name: String,
+    pub color: String,
+    pub state: ChannelState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", content = "until", rename_all = "snake_case")]
+pub enum ChannelState {
+    Ready,
+    /// Full; the soonest curse to end, when it has a clock.
+    Busy(Option<Countdown>),
+    CoolingDown(Countdown),
 }
 
 /// A draw pile: what's left in it and how many of its kind the team holds.
@@ -726,8 +796,14 @@ mod tests {
                             },
                         },
                     )]),
+                    in_play: Some(InPlay::Charges {
+                        used: 1,
+                        total: 3,
+                        next: Some(Countdown::WaitingForNotice { duration_secs: 60 }),
+                    }),
                 },
             }],
+            powerups_blocked: true,
             claim_lock: Some(ClaimLock {
                 instance_id: Some(7),
             }),
@@ -742,7 +818,7 @@ mod tests {
 
         let mut old = json;
         let fields = old.as_object_mut().unwrap();
-        for added in ["revision", "power_offers", "power_limit", "claim_lock"] {
+        for added in ["revision", "power_offers", "power_limit", "claim_lock", "powerups_blocked"] {
             fields.remove(added);
         }
         fields["cards"][0].as_object_mut().unwrap().remove("status");
@@ -783,4 +859,18 @@ mod tests {
             self.arrival().motion().0
         }
     }
+}
+
+/// A card played from the hand, with what the player chose.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlayRequest {
+    pub instance_id: InstanceId,
+    #[serde(default)]
+    pub target_team_id: Option<i64>,
+    /// Answers to the card's `play_inputs`, by key.
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    /// The player's position, for power-ups that measure from it.
+    #[serde(default)]
+    pub fix: Option<Position>,
 }

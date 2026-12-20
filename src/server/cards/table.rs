@@ -4,7 +4,7 @@
 use super::*;
 use card_studio::{
     card_table::{
-        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InstanceId,
+        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InPlay, InstanceId,
         OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
     },
     rules::DeckEntry,
@@ -18,6 +18,8 @@ use crate::{
     models::GameSession,
     server::pack_snapshot::game_channel_defs,
 };
+
+use super::effect;
 
 /// Templates, fonts and channels for every pack in a started game's snapshot,
 /// with artwork served from the snapshot rather than the packs on disk.
@@ -130,15 +132,28 @@ pub async fn table(
     .bind(team)
     .fetch_all(&mut *conn)
     .await?;
-    let effects: Vec<(i64, String, i64, i64, Option<i64>)> = sqlx::query_as(
-        "SELECT e.card_instance_id, e.kind, e.duration_secs, e.remaining_secs, e.started_at
+    let effects: Vec<EffectRow> = sqlx::query_as(
+        "SELECT e.card_instance_id, e.kind, e.effect_type, e.label, e.duration_secs,
+                e.remaining_secs, e.started_at, e.awaiting_notice, e.params_json
          FROM timed_effects e JOIN game_card_instances i ON i.id = e.card_instance_id
-         WHERE e.game_id = ? AND e.status = 'active' AND i.team_id = ? AND i.closed_at IS NULL",
+         WHERE e.game_id = ? AND e.status = 'active' AND i.team_id = ? AND i.closed_at IS NULL
+         ORDER BY e.id",
     )
     .bind(game.id)
     .bind(team)
     .fetch_all(&mut *conn)
     .await?;
+    let blocked: Vec<(String,)> = sqlx::query_as(
+        "SELECT effect_type FROM timed_effects WHERE game_id = ? AND target_team_id = ?
+         AND status = 'active' AND effect_type IN (?, ?)",
+    )
+    .bind(game.id)
+    .bind(team)
+    .bind(effect::LETHARGY)
+    .bind(effect::BLOCKER)
+    .fetch_all(&mut *conn)
+    .await?;
+    let blockers = blocked.iter().filter(|(t,)| t == effect::BLOCKER).count() as u32;
 
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
@@ -147,27 +162,12 @@ pub async fn table(
         if location == "held" {
             held.push(card.kind);
         }
-        let seal = effects.iter().find(|e| e.0 == id).map(
-            |&(_, ref kind, duration, remaining, started)| Seal {
-                kind: if kind == "powerup" {
-                    SealKind::Benefit
-                } else {
-                    SealKind::Curse
-                },
-                countdown: match started {
-                    _ if duration == 0 => Countdown::UntilCleared,
-                    Some(started) => Countdown::Running {
-                        ends_at: started + remaining,
-                    },
-                    None => Countdown::Paused {
-                        remaining_secs: remaining,
-                    },
-                },
-            },
-        );
+        let mine: Vec<&EffectRow> = effects.iter().filter(|e| e.instance == id).collect();
+        let seal = seal(&card, &mine);
         let mut status = CardStatus::for_card(&card, seal, |checkpoint| {
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
+        status.in_play = in_play(&mine)?;
         for attempt in attempts.iter().filter(|a| a.instance_id == id) {
             let stage = match attempt.status.as_str() {
                 "pending" => AttemptStage::Checking,
@@ -217,7 +217,8 @@ pub async fn table(
         cards,
         challenges: DeckPile {
             left: left("challenge"),
-            held: held(CardKind::Challenge),
+            // A blocker fills a challenge slot until it's paid off.
+            held: held(CardKind::Challenge) + blockers,
             limit: limit(game.challenge_hand_limit),
         },
         curses: DeckPile {
@@ -236,7 +237,84 @@ pub async fn table(
         }),
         discard_fee: (settings.challenge_discard_fee >= 0)
             .then_some(settings.challenge_discard_fee),
+        powerups_blocked: blocked.iter().any(|(t,)| t == effect::LETHARGY),
     })
+}
+
+/// An active effect on a card in the hand.
+#[derive(sqlx::FromRow)]
+struct EffectRow {
+    #[sqlx(rename = "card_instance_id")]
+    instance: i64,
+    kind: String,
+    effect_type: String,
+    label: String,
+    duration_secs: i64,
+    remaining_secs: i64,
+    started_at: Option<i64>,
+    awaiting_notice: bool,
+    params_json: String,
+}
+
+impl EffectRow {
+    fn countdown(&self) -> Countdown {
+        Countdown::of_effect(self.duration_secs, self.remaining_secs, self.started_at, self.awaiting_notice)
+    }
+}
+
+/// The seal on a card in play: its deadline if it has one, else its first
+/// effect. A charge's cooldown is the card's next press, not its seal.
+fn seal(card: &CardDef, effects: &[&EffectRow]) -> Option<Seal> {
+    let primary = effects
+        .iter()
+        .filter(|e| e.effect_type != effect::CHARGE_COOLDOWN)
+        .min_by_key(|e| match e.effect_type.as_str() {
+            effect::ASSIGNED | effect::DEADLINE => 0,
+            _ => 1,
+        })?;
+    let kind = match primary.effect_type.as_str() {
+        effect::ASSIGNED => SealKind::Assigned {
+            by: primary.label.clone(),
+        },
+        effect::DEADLINE if card.kind != CardKind::Curse => SealKind::Deadline,
+        _ if primary.kind == "powerup" => SealKind::Benefit,
+        _ => SealKind::Curse,
+    };
+    Some(Seal {
+        kind,
+        countdown: primary.countdown(),
+    })
+}
+
+/// What the holder can still do with a card in play.
+fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
+    for e in effects {
+        match e.effect_type.as_str() {
+            effect::BEARING => return Ok(Some(InPlay::Bearing)),
+            effect::BLOCKER => {
+                let blocker: effect::Blocker = effect::params(&e.params_json)?;
+                return Ok(Some(InPlay::Blocker {
+                    cost: blocker.remove_cost_cash,
+                }));
+            }
+            effect::HOTTER_COLDER => {
+                let Ok(charges) = serde_json::from_str::<effect::Charges>(&e.params_json) else {
+                    continue;
+                };
+                let next = effects
+                    .iter()
+                    .find(|c| c.effect_type == effect::CHARGE_COOLDOWN)
+                    .map(|c| c.countdown());
+                return Ok(Some(InPlay::Charges {
+                    used: charges.used,
+                    total: charges.total,
+                    next,
+                }));
+            }
+            _ => {}
+        }
+    }
+    Ok(None)
 }
 
 /// The shop's rarity and risk bands for `spend` against the curses a draw

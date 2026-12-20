@@ -115,6 +115,9 @@ fn event_summary(ev: &ServerEvent) -> String {
         ServerEvent::HandChanged { game_id, team_id } => {
             format!("hand_changed({game_id}:{team_id})")
         }
+        ServerEvent::IntelChanged { game_id, team_id } => {
+            format!("intel_changed({game_id}:{team_id})")
+        }
         ServerEvent::CardNoticesChanged { game_id } => format!("card_notices_changed({game_id})"),
         ServerEvent::ReviewQueueChanged { game_id } => format!("review_queue_changed({game_id})"),
         ServerEvent::DecksChanged { game_id } => format!("decks_changed({game_id})"),

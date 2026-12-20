@@ -1703,6 +1703,16 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                     "Curse '{id}' needs a rarity (1..=100) for the Curse Shop"
                 ));
             }
+            // A backfire has no caster to make choices or trade with.
+            let needs_caster = !card.play_inputs.is_empty()
+                || card.effects.iter().any(|e| {
+                    matches!(e, CardEffectSpec::SwapHands {} | CardEffectSpec::AssignChallenge { .. })
+                });
+            if card.can_backfire && needs_caster {
+                report.errors.push(format!(
+                    "Curse '{id}' needs a caster's choices, so it can't backfire: set can_backfire = false"
+                ));
+            }
         }
         CardKind::Challenge | CardKind::Powerup => {
             if card.rarity.is_some() {

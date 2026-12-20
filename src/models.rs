@@ -451,6 +451,12 @@ pub enum ServerEvent {
         game_id: i64,
         team_id: i64,
     },
+    /// A team learned something from a card (a reading, a sighting, a
+    /// teammate's proof). Sent to that team and the Gamemasters only.
+    IntelChanged {
+        game_id: i64,
+        team_id: i64,
+    },
     /// Pending manual work for the Gamemasters only.
     CardNoticesChanged {
         game_id: i64,
@@ -636,4 +642,19 @@ pub struct DevDiagnosticsSnapshot {
     pub db_pool_idle: usize,
     pub checks: Vec<DevInvariantCheck>,
     pub recent_bus_events: Vec<DevBusEventRecord>,
+}
+
+/// Something a team learned from a card: a bearing, a reading, a place, or a
+/// teammate's proof. Only that team and the Gamemasters can read it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct IntelReport {
+    pub id: i64,
+    pub card_instance_id: i64,
+    pub submission_id: Option<i64>,
+    /// `bearing`, `temperature`, `within_radius`, `nearest_place`, …
+    pub kind: String,
+    pub title: String,
+    pub summary: String,
+    pub created_at: i64,
 }

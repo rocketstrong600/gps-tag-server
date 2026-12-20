@@ -80,19 +80,16 @@ impl CommsQueue {
         team_id: i64,
         text: &str,
     ) -> Result<u64, sqlx::Error> {
-        let queued = sqlx::query(
-            "INSERT INTO comms_queue (game_id, player_id, purpose, channel, to_number, body, max_attempts)
-             SELECT game_id, id, 'team_message', 'sms', phone_number, ?, 3
-             FROM players
-             WHERE game_id = ? AND team_id = ? AND number_confirmed = 1
-             ORDER BY id",
+        let mut conn = self.pool.acquire().await?;
+        let queued = queue_team_tx(
+            &mut conn,
+            game_id,
+            team_id,
+            "team_message",
+            Outgoing::Sms(text),
+            None,
         )
-        .bind(text)
-        .bind(game_id)
-        .bind(team_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
+        .await?;
         if queued > 0 {
             self.notify_changed();
         }
@@ -193,6 +190,58 @@ impl CommsQueue {
 }
 
 /// The queue stores a reference to the current verification, never a second copy of the code.
+/// A message to every phone on a team.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Outgoing<'a> {
+    Sms(&'a str),
+    /// A voice clip, texting `fallback` if nobody answers.
+    Call {
+        clip: &'a str,
+        fallback: Option<&'a str>,
+    },
+}
+
+/// Queue `message` to every confirmed phone on a team and return how many were
+/// queued. Unconfirmed numbers may be mistyped, so they're skipped. `effect` is
+/// the deadline the message tells the team about: the first delivery starts its
+/// clock. Call `CommsQueue::notify_changed` once the caller commits.
+pub(crate) async fn queue_team_tx(
+    conn: &mut sqlx::SqliteConnection,
+    game: i64,
+    team: i64,
+    purpose: &str,
+    message: Outgoing<'_>,
+    effect: Option<i64>,
+) -> Result<u64, sqlx::Error> {
+    let (channel, body, fallback, attempts) = match message {
+        Outgoing::Sms(text) => ("sms", text, None, 3),
+        // A missed call with a fallback goes straight to the text.
+        Outgoing::Call { clip, fallback } => {
+            let fallback = fallback.map(str::trim).filter(|s| !s.is_empty());
+            ("call", clip.trim(), fallback, if fallback.is_some() { 1 } else { 2 })
+        }
+    };
+    Ok(sqlx::query(
+        "INSERT INTO comms_queue (game_id, player_id, purpose, channel, to_number, body,
+         fallback_sms, max_attempts, effect_id)
+         SELECT game_id, id, ?, ?, phone_number, ?, ?, ?, ?
+         FROM players
+         WHERE game_id = ? AND team_id = ? AND number_confirmed = 1
+         ORDER BY id",
+    )
+    .bind(purpose)
+    .bind(channel)
+    .bind(body)
+    .bind(fallback)
+    .bind(attempts)
+    .bind(effect)
+    .bind(game)
+    .bind(team)
+    .execute(conn)
+    .await?
+    .rows_affected())
+}
+
 pub(crate) async fn queue_verification_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     player_id: i64,

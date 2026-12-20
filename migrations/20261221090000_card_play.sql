@@ -68,6 +68,10 @@ END;
 ALTER TABLE timed_effects ADD COLUMN awaiting_notice BOOLEAN NOT NULL DEFAULT 0
     CHECK (awaiting_notice = 0 OR started_at IS NULL);
 
+-- The card whose on_expire / on_violation the effect runs, when it isn't the
+-- card the effect sits on: *Not It* puts its deadline on the passed challenge.
+ALTER TABLE timed_effects ADD COLUMN source_instance_id INTEGER REFERENCES game_card_instances(id) ON DELETE CASCADE;
+
 -- The deadline a message tells its team about: its delivery starts the clock.
 ALTER TABLE comms_queue ADD COLUMN effect_id INTEGER REFERENCES timed_effects(id) ON DELETE SET NULL;
 CREATE INDEX idx_comms_queue_effect ON comms_queue(effect_id) WHERE effect_id IS NOT NULL;

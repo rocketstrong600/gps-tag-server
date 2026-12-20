@@ -578,12 +578,14 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
     let token = cookies::get_cookie(cookies::PLAYER_COOKIE)
         .await?
         .ok_or_else(|| ServerFnError::new("Unauthorized"))?;
-    let (game_id, team_name, new_code) = claim_for_session(&db()?, &token, &normalized).await?;
-    let box_mgr = boxes()?;
-    box_mgr.sync_claim_nfc_all(&new_code);
-    box_mgr.play_sound_all("success");
+    let state = crate::api::app_state()?;
+    let (game_id, team_name, new_code, changes) =
+        claim_for_session(&state.pool, &token, &normalized).await?;
+    state.boxes.sync_claim_nfc_all(&new_code);
+    state.boxes.play_sound_all("success");
 
-    events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
+    state.events.emit_game(game_id, ServerEvent::Handoff { game_id });
+    crate::server::cards::publish_game(&state, game_id, &changes);
     Ok(team_name)
 }
 
@@ -592,7 +594,7 @@ async fn claim_for_session(
     pool: &sqlx::SqlitePool,
     token: &str,
     normalized: &str,
-) -> Result<(i64, String, String), ServerFnError> {
+) -> Result<(i64, String, String, crate::server::cards::Changes), ServerFnError> {
     // Acquire write intent before reading. A simultaneous tap then sees the rolled code
     // instead of failing while upgrading an obsolete SQLite WAL snapshot.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
@@ -688,9 +690,10 @@ async fn claim_for_session(
     .await?;
 
     let mut rng = StdRng::from_os_rng();
-    crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "claim", &mut rng).await?;
+    let changes =
+        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "claim", &mut rng).await?;
     tx.commit().await?;
-    Ok((game_id, team_name, new_code))
+    Ok((game_id, team_name, new_code, changes))
 }
 
 /// Gamemaster override to transfer box ownership to a specific team (Running or Paused).
@@ -757,8 +760,9 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 
     crate::api::teams::ensure_holder_tx(&mut tx, game_id).await?;
     let mut rng = StdRng::from_os_rng();
-    crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "admin_override", &mut rng)
-        .await?;
+    let changes =
+        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "admin_override", &mut rng)
+            .await?;
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
         .bind(game_id)
@@ -772,6 +776,7 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
     }
 
     events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
+    crate::server::cards::publish_game(&crate::api::app_state()?, game_id, &changes);
     Ok(())
 }
 

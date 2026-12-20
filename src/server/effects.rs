@@ -1,73 +1,65 @@
 use std::{collections::HashMap, sync::Arc, time::Duration};
 
-use sqlx::SqlitePool;
+use leptos::prelude::ServerFnError;
+use rand::{rngs::StdRng, SeedableRng};
 use tokio::sync::Notify;
 
 use crate::{
-    models::{ServerEvent, TimedEffectKind, TimedEffectStatus, TimedEffectView},
-    server::events::EventBus,
+    models::{TimedEffectKind, TimedEffectStatus, TimedEffectView},
+    server::{
+        cards::{self, Changes},
+        state::AppState,
+    },
 };
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EffectsManager {
     notify: Arc<Notify>,
 }
 
 impl EffectsManager {
-    /// Start the single event-driven background expiry scheduler for `timed_effects`.
-    /// Uses SQLite deadlines (`started_at + remaining_secs`) + `Notify` so it does zero
-    /// polling when idle and catches up automatically after server restarts.
-    pub fn start(pool: SqlitePool, events: EventBus) -> Self {
-        let notify = Arc::new(Notify::new());
-        let worker_notify = notify.clone();
+    pub fn new() -> Self {
+        Self::default()
+    }
 
+    /// Start the single event-driven expiry scheduler for `timed_effects`.
+    /// Call once, after the state is built. It sleeps until the next deadline
+    /// in SQLite (`started_at + remaining_secs`), or until woken, so it does
+    /// no polling when idle and catches up after a restart. Each expiry runs
+    /// its card's hooks, so it goes through the card engine.
+    pub fn start(&self, state: AppState) {
+        let wake = self.notify.clone();
         tokio::spawn(async move {
             loop {
-                let now = unix_now();
-                match expire_due_effects(&pool, now).await {
-                    Ok(affected_games) => {
-                        for game_id in affected_games {
-                            events.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("EffectsManager expiry sweep failed: {e}");
-                    }
+                if let Err(e) = expire_due_effects(&state, unix_now()).await {
+                    eprintln!("EffectsManager expiry sweep failed: {e}");
                 }
-
-                let next_res: Result<Option<Option<i64>>, sqlx::Error> = sqlx::query_scalar(
-                    "SELECT MIN(started_at + remaining_secs)
-                     FROM timed_effects
+                // An effect waiting for its notice has no clock yet.
+                let next: Result<Option<i64>, sqlx::Error> = sqlx::query_scalar(
+                    "SELECT MIN(started_at + remaining_secs) FROM timed_effects
                      WHERE status = 'active' AND started_at IS NOT NULL",
                 )
-                .fetch_optional(&pool)
+                .fetch_one(&state.pool)
                 .await;
-
-                match next_res {
-                    Ok(Some(Some(deadline))) => {
+                match next {
+                    Ok(Some(deadline)) => {
                         let wait_secs = (deadline - unix_now()).max(1) as u64;
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(wait_secs)) => {}
-                            _ = worker_notify.notified() => {}
+                            _ = wake.notified() => {}
                         }
                     }
-                    Ok(_) => {
-                        worker_notify.notified().await;
-                    }
+                    Ok(None) => wake.notified().await,
                     Err(e) => {
-                        eprintln!(
-                            "EffectsManager next-deadline query failed: {e} (retrying in 2s)"
-                        );
+                        eprintln!("EffectsManager next-deadline query failed: {e} (retrying in 2s)");
                         tokio::select! {
                             _ = tokio::time::sleep(Duration::from_secs(2)) => {}
-                            _ = worker_notify.notified() => {}
+                            _ = wake.notified() => {}
                         }
                     }
                 }
             }
         });
-
-        Self { notify }
     }
 
     /// Wake the scheduler immediately after any effect insert, pause, resume, or cancellation.
@@ -82,53 +74,26 @@ fn unix_now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
-/// Atomically expire all running `timed_effects` whose deadline has elapsed at `now`,
-/// returning the deduplicated list of affected `game_id`s.
-pub async fn expire_due_effects(pool: &SqlitePool, now: i64) -> Result<Vec<i64>, sqlx::Error> {
-    let mut game_ids: Vec<i64> = sqlx::query_scalar(
-        "UPDATE timed_effects
-         SET status = 'expired',
-             ended_at = MIN(?, started_at + remaining_secs),
-             remaining_secs = 0,
-             started_at = NULL
-         WHERE status = 'active'
-           AND started_at IS NOT NULL
-           AND (started_at + remaining_secs) <= ?
-         RETURNING game_id",
-    )
-    .bind(now)
-    .bind(now)
-    .fetch_all(pool)
-    .await?;
-
-    game_ids.sort_unstable();
-    game_ids.dedup();
-    Ok(game_ids)
+/// Expire every running effect whose deadline has passed at `now`, one game
+/// per transaction, and tell each game what changed.
+async fn expire_due_effects(state: &AppState, now: i64) -> Result<(), ServerFnError> {
+    for game in cards::games_due(&state.pool, now).await? {
+        let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+        let changes = expire_due_game_effects_tx(&mut tx, game, now).await?;
+        tx.commit().await?;
+        cards::publish_game(state, game, &changes);
+    }
+    Ok(())
 }
 
-/// Settle any running effects in `game_id` whose deadline has already elapsed at `now` (R9).
+/// Settle any running effects in `game_id` whose deadline has already elapsed
+/// at `now` (R9), running their hooks. Publish the changes after commit.
 pub async fn expire_due_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
-) -> Result<u64, sqlx::Error> {
-    let res = sqlx::query(
-        "UPDATE timed_effects
-         SET status = 'expired',
-             ended_at = MIN(?, started_at + remaining_secs),
-             remaining_secs = 0,
-             started_at = NULL
-         WHERE game_id = ?
-           AND status = 'active'
-           AND started_at IS NOT NULL
-           AND (started_at + remaining_secs) <= ?",
-    )
-    .bind(now)
-    .bind(game_id)
-    .bind(now)
-    .execute(&mut **tx)
-    .await?;
-    Ok(res.rows_affected())
+) -> Result<Changes, ServerFnError> {
+    cards::expire_due(tx, &mut StdRng::from_os_rng(), game_id, now).await
 }
 
 /// Bank elapsed seconds into `remaining_secs` and freeze all active effects in `game_id`.
@@ -137,8 +102,8 @@ pub async fn pause_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
-) -> Result<u64, sqlx::Error> {
-    expire_due_game_effects_tx(tx, game_id, now).await?;
+) -> Result<Changes, ServerFnError> {
+    let mut changes = expire_due_game_effects_tx(tx, game_id, now).await?;
     let res = sqlx::query(
         "UPDATE timed_effects
          SET remaining_secs = MAX(0, remaining_secs - MAX(0, ? - started_at)),
@@ -149,7 +114,8 @@ pub async fn pause_game_effects_tx(
     .bind(game_id)
     .execute(&mut **tx)
     .await?;
-    Ok(res.rows_affected())
+    changes.effects |= res.rows_affected() > 0;
+    Ok(changes)
 }
 
 /// Resume all frozen active effects in `game_id` by anchoring `started_at = now`.
@@ -161,7 +127,8 @@ pub async fn resume_game_effects_tx(
     let res = sqlx::query(
         "UPDATE timed_effects
          SET started_at = ?
-         WHERE game_id = ? AND status = 'active' AND started_at IS NULL AND duration_secs > 0",
+         WHERE game_id = ? AND status = 'active' AND started_at IS NULL AND duration_secs > 0
+           AND NOT awaiting_notice",
     )
     .bind(now)
     .bind(game_id)
@@ -175,8 +142,8 @@ pub async fn cancel_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
-) -> Result<u64, sqlx::Error> {
-    expire_due_game_effects_tx(tx, game_id, now).await?;
+) -> Result<Changes, ServerFnError> {
+    let mut changes = expire_due_game_effects_tx(tx, game_id, now).await?;
     let res = sqlx::query(
         "UPDATE timed_effects
          SET remaining_secs = CASE
@@ -184,6 +151,7 @@ pub async fn cancel_game_effects_tx(
                  ELSE remaining_secs
              END,
              started_at = NULL,
+             awaiting_notice = 0,
              status = 'cancelled',
              ended_at = ?
          WHERE game_id = ? AND status = 'active'",
@@ -193,7 +161,8 @@ pub async fn cancel_game_effects_tx(
     .bind(game_id)
     .execute(&mut **tx)
     .await?;
-    Ok(res.rows_affected())
+    changes.effects |= res.rows_affected() > 0;
+    Ok(changes)
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -324,6 +293,17 @@ pub fn project_effect_view(
 mod tests {
     use super::*;
     use sqlx::sqlite::SqlitePoolOptions;
+
+    /// Expire what's due at `now`, as the scheduler does, and say in which games.
+    async fn expire_due_effects(pool: &sqlx::SqlitePool, now: i64) -> Result<Vec<i64>, ServerFnError> {
+        let games = cards::games_due(pool, now).await?;
+        for &game in &games {
+            let mut tx = pool.begin().await?;
+            expire_due_game_effects_tx(&mut tx, game, now).await?;
+            tx.commit().await?;
+        }
+        Ok(games)
+    }
 
     #[test]
     fn a_seal_only_replaces_the_hud_notice_for_the_card_holder() {

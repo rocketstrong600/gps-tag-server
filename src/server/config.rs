@@ -35,6 +35,10 @@ pub struct ServerConfig {
     pub decision_api_key: Option<String>,
     /// Base URL of the Gemini API. Tests point it at a stub server.
     pub decision_api_base: String,
+    /// Overpass-compatible API that *Take-Out* asks for the nearest place.
+    pub places_api_url: String,
+    /// How long a place lookup may take before the play fails.
+    pub places_timeout_secs: u64,
     /// Set `true` behind HTTPS so session cookies include `Secure` (forced `true` when `dev_mode = false`).
     pub secure_cookies: bool,
     /// Development-only fallback: print 6-digit confirmation codes to stderr (forced `false` when `dev_mode = false`).
@@ -60,6 +64,8 @@ impl Default for ServerConfig {
             decision_model: "gemini-decision-2".to_string(),
             decision_api_key: None,
             decision_api_base: "https://generativelanguage.googleapis.com".to_string(),
+            places_api_url: "https://overpass-api.de/api/interpreter".to_string(),
+            places_timeout_secs: 8,
             secure_cookies: false,
             dev_log_conf_codes: true,
             time_zone: "UTC".to_string(),

@@ -7,6 +7,7 @@ pub mod games;
 pub mod hand;
 pub mod ledger;
 pub mod packs;
+pub mod play;
 pub mod review;
 pub mod spectator;
 pub mod submissions;

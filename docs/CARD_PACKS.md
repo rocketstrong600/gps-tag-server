@@ -300,7 +300,7 @@ deadline_secs = 180        # only when the target must send proof (see below)
 | `"any_team"` | Any other team the player picks | yes | yes |
 | `"all_hunters"` | Every Hunter team at once (e.g. *Radar*) | — | yes |
 
-**Backfire.** A curse bought in the Curse Shop can backfire on the buyer only when `can_backfire` is on and its `target` could hit the buyer's role. A Hunter buying a `"hunted"`-only curse such as *Fragile Box* is never cursed with it.
+**Backfire.** A curse bought in the Curse Shop can backfire on the buyer only when `can_backfire` is on and its `target` could hit the buyer's role. A Hunter buying a `"hunted"`-only curse such as *Fragile Box* is never cursed with it. A backfire has no caster, so a curse with `play_inputs` or one that trades with the caster (`swap_hands`, `assign_challenge`) must set `can_backfire = false`. Otherwise a backfire plays the curse on the buyer as if another team had cast it.
 
 **Deadlines.** A curse or power-up that asks its target for proof (it has `[cards.verify]`, `[[cards.checkpoints]]` or an `assign_challenge` effect) needs a target and `deadline_secs`. That is how long the target has to send proof. Proof sent in time counts even if it's approved after the deadline (a rejection then misses it, unless an appeal of that attempt wins); proof sent later doesn't count. The countdown starts once there is evidence the team has seen the card: a text gets through, a call is answered, or someone on the team has the app open. With `all_hunters`, each team's countdown starts separately. A deadline on a card with nothing to prove is an error. Effects keep their own `duration_secs`, which is how long the effect lasts.
 

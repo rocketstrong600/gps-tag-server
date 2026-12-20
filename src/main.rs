@@ -97,7 +97,6 @@ async fn main() {
         box_mgr.clone(),
         event_bus.clone(),
     );
-    let effects_mgr = EffectsManager::start(pool.clone(), event_bus.clone());
 
     let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
 
@@ -108,10 +107,11 @@ async fn main() {
         events: event_bus,
         boxes: box_mgr,
         comms: comms_queue,
-        effects: effects_mgr,
+        effects: EffectsManager::new(),
         decisions: ai::Decisions::new(),
     };
     app_state.decisions.start(app_state.clone());
+    app_state.effects.start(app_state.clone());
 
     // Only registered Boxes may download game logic and voice clips.
     let box_routes = Router::<AppState>::new()

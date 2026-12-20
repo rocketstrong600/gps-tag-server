@@ -293,6 +293,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
             .await?;
 
     let mut auto_paused_id: Option<i64> = None;
+    let mut paused_changes = crate::server::cards::Changes::default();
     if let Some((prev_id, prev_status)) = prev_active {
         if Some(prev_id) != game_id && prev_status == GameStatus::Running {
             sqlx::query("UPDATE game_sessions SET status = 'paused' WHERE id = ?")
@@ -300,7 +301,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
                 .execute(&mut *tx)
                 .await?;
             close_open_hold_tx(&mut tx, prev_id, now, HoldEndReason::Paused).await?;
-            pause_game_effects_tx(&mut tx, prev_id, now).await?;
+            paused_changes = pause_game_effects_tx(&mut tx, prev_id, now).await?;
             auto_paused_id = Some(prev_id);
         }
     }
@@ -331,8 +332,9 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
         boxes()?.clear_recent_events();
         crate::api::comms()?.notify_changed();
     }
-    if auto_paused_id.is_some() {
+    if let Some(paused) = auto_paused_id {
         effects_mgr()?.notify();
+        crate::server::cards::publish_game(&crate::api::app_state()?, paused, &paused_changes);
     }
     if let Some(code) = activated_claim_code {
         boxes()?.sync_claim_nfc_all(&code);
@@ -476,11 +478,12 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
     .ok_or_else(|| ServerFnError::new("Only a running game can be paused"))?;
 
     close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::Paused).await?;
-    pause_game_effects_tx(&mut tx, game.id, now).await?;
+    let changes = pause_game_effects_tx(&mut tx, game.id, now).await?;
 
     tx.commit().await?;
 
     effects_mgr()?.notify();
+    crate::server::cards::publish_game(&crate::api::app_state()?, game.id, &changes);
     emit_game_changed(updated.id, updated.is_active)?;
     Ok(updated)
 }
@@ -612,7 +615,7 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
     .ok_or_else(|| ServerFnError::new("Only a running or paused game can be completed"))?;
 
     close_open_hold_tx(&mut tx, game.id, now, HoldEndReason::Completed).await?;
-    cancel_game_effects_tx(&mut tx, game.id, now).await?;
+    let changes = cancel_game_effects_tx(&mut tx, game.id, now).await?;
     sqlx::query(
         "UPDATE comms_queue SET status = 'failed', last_error = 'Game completed'
          WHERE game_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
@@ -625,6 +628,7 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
     crate::api::comms()?.notify_changed();
 
     effects_mgr()?.notify();
+    crate::server::cards::publish_game(&crate::api::app_state()?, game.id, &changes);
     emit_game_changed(updated.id, updated.is_active)?;
     Ok(updated)
 }

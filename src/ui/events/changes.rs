@@ -23,6 +23,11 @@ pub enum Feed {
     /// card-backed effects and the game phase.
     Decks(i64),
     CardNotices(i64),
+    /// What one team has learned from its cards.
+    Intel {
+        game_id: i64,
+        team_id: i64,
+    },
     /// Evidence waiting for the Gamemaster.
     ReviewQueue(i64),
     Boxes,
@@ -125,6 +130,10 @@ impl Changes {
                 // Finishing or picking a mandatory challenge can unblock a claim.
                 changed(&[Hand { game_id, team_id }, Claim]);
                 "hand_changed"
+            }
+            ServerEvent::IntelChanged { game_id, team_id } => {
+                changed(&[Intel { game_id, team_id }]);
+                "intel_changed"
             }
             ServerEvent::CardNoticesChanged { game_id } => {
                 changed(&[CardNotices(game_id)]);

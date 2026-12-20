@@ -1,0 +1,503 @@
+//! Playing curses and power-ups, using them in play, and how their effects
+//! end. Blue holds The Box.
+use super::*;
+use card_studio::{
+    card_table::{ChannelState, Countdown, InPlay, SealKind, TableState},
+    gps::{self, Position},
+};
+
+const CHANNELS: &str = "INSERT INTO game_curse_channels
+    (game_id, channel_key, name, description, color, applies_to, max_active, cooldown_secs, clears_on_handoff)
+    VALUES (1, 'box_movement', 'Box Movement', '', 'red', 'hunted', 1, 180, 1),
+           (1, 'disruption', 'Disruption', '', 'blue', 'hunted', 1, 120, 0),
+           (1, 'task_prompt', 'Photo & Task', '', 'green', 'all', 1, 60, 0);";
+
+const THE_BOX: Position = Position {
+    lat: -16.9186,
+    lon: 145.7781,
+    accuracy_m: 5.0,
+};
+
+fn at(lat: f64, lon: f64) -> Position {
+    Position {
+        lat,
+        lon,
+        accuracy_m: 5.0,
+    }
+}
+
+fn power(id: &str, used_by: &str, extra: Value) -> Value {
+    let mut extra = extra;
+    extra["used_by"] = used_by.into();
+    extra["economy"] = json!({ "cost_cash": 10 });
+    card(id, "powerup", extra)
+}
+
+fn play(instance_id: i64, target: Option<i64>) -> PlayRequest {
+    PlayRequest {
+        instance_id,
+        target_team_id: target,
+        ..PlayRequest::default()
+    }
+}
+
+fn located(instance_id: i64, fix: Position) -> PlayRequest {
+    PlayRequest {
+        fix: Some(fix),
+        ..play(instance_id, None)
+    }
+}
+
+fn token(team: i64) -> &'static str {
+    match team {
+        RED => "red",
+        BLUE => "blue",
+        _ => "green",
+    }
+}
+
+impl Game {
+    async fn play_with(&self, team: i64, req: PlayRequest, field: Field) -> Result<Changes> {
+        self.act(token(team), team, Action::Play(req, field)).await
+    }
+
+    async fn play(&self, team: i64, req: PlayRequest) -> Result<Changes> {
+        let field = Field {
+            box_fix: Some(THE_BOX),
+            place: None,
+        };
+        self.play_with(team, req, field).await
+    }
+
+    async fn played(&self, team: i64, req: PlayRequest) -> String {
+        self.play(team, req).await.unwrap().played.unwrap()
+    }
+
+    async fn play_refused(&self, team: i64, req: PlayRequest, message: &str) {
+        let error = self.play(team, req).await.unwrap_err().to_string();
+        assert!(error.contains(message), "expected {message:?}, got {error:?}");
+    }
+
+    async fn run_sql(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned())).execute(&self.pool).await.unwrap();
+    }
+
+    async fn table_of(&self, team: i64) -> TableState {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        table(&mut conn, &session, team).await.unwrap()
+    }
+
+    /// Run every clock `secs` further on, then expire what's due, as the
+    /// scheduler would.
+    async fn run_clock(&self, secs: i64) -> Changes {
+        sqlx::query(
+            "UPDATE timed_effects SET started_at = started_at - ?
+             WHERE status = 'active' AND started_at IS NOT NULL",
+        )
+        .bind(secs)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let changes = expire_due(&mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now())
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        changes
+    }
+
+    /// Active effects as (effect type, target team), oldest first.
+    async fn active(&self) -> Vec<(String, Option<i64>)> {
+        sqlx::query_as(
+            "SELECT effect_type, target_team_id FROM timed_effects WHERE status = 'active' ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn effect_id(&self, effect_type: &str, team: i64) -> i64 {
+        sqlx::query_scalar(
+            "SELECT id FROM timed_effects WHERE effect_type = ? AND target_team_id = ?
+             AND status = 'active'",
+        )
+        .bind(effect_type)
+        .bind(team)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    /// Where an instance's copy is now, and why it closed.
+    async fn fate(&self, instance: i64) -> (String, Option<String>) {
+        sqlx::query_as(
+            "SELECT c.location, i.closed_reason FROM game_card_instances i
+             JOIN game_card_copies c ON c.id = i.copy_id WHERE i.id = ?",
+        )
+        .bind(instance)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn intel(&self, team: i64) -> Vec<String> {
+        sqlx::query_scalar("SELECT summary FROM team_intel_reports WHERE team_id = ? ORDER BY id")
+            .bind(team)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
+    let game = start(
+        &[
+            curse("fragile", 50, json!({"channel": "box_movement", "copies": 2,
+                "targeting": {"target": "hunted"},
+                "effects": [{"type": "box_fragile", "warmup_secs": 10, "duration_secs": 60, "max_accel_mg": 1200}]})),
+            curse("lethargy", 30, json!({"channel": "disruption", "copies": 2,
+                "effects": [{"type": "lethargy", "duration_secs": 60}]})),
+            curse("lava", 40, json!({"channel": "task_prompt", "copies": 2,
+                "targeting": {"target": "any_team", "deadline_secs": 120},
+                "verify": {"capture": "photo", "reviewer": "gm_only"}})),
+        ],
+        CHANNELS,
+    )
+    .await;
+
+    // Box Movement protects the Hunted: one curse at a time on Blue.
+    let first = game.grant(RED, "fragile").await;
+    let second = game.grant(GREEN, "fragile").await;
+    let changes = game.play(RED, play(first, Some(BLUE))).await.unwrap();
+    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(job)] if job.warmup_secs == 10));
+    assert_eq!(changes.teams, [BLUE].into());
+    game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is already busy")
+        .await;
+
+    // Anyone can see the channel is busy, but not with what or by whom.
+    let mut conn = game.pool.acquire().await.unwrap();
+    let statuses = channels::statuses(&mut conn, 1, BLUE, Some(BLUE)).await.unwrap();
+    drop(conn);
+    let movement = statuses.iter().find(|s| s.key == "box_movement").unwrap();
+    assert!(matches!(movement.state, ChannelState::Busy(_)));
+    let json = serde_json::to_string(&statuses).unwrap();
+    assert!(!json.contains("fragile") && !json.contains("Red"), "{json}");
+
+    // Disruption only protects the Hunted, so curses stack on a Hunter.
+    for caster in [RED, BLUE] {
+        let lethargy = game.grant(caster, "lethargy").await;
+        game.play(caster, play(lethargy, Some(GREEN))).await.unwrap();
+    }
+
+    // Photo & Task protects everyone.
+    let lava = game.grant(BLUE, "lava").await;
+    let again = game.grant(GREEN, "lava").await;
+    game.play(BLUE, play(lava, Some(RED))).await.unwrap();
+    game.play_refused(GREEN, play(again, Some(RED)), "Photo & Task is already busy")
+        .await;
+
+    // Once the curse runs out its card is discarded, The Box isn't told
+    // twice, and the channel cools down.
+    let fragile_on_blue = game.hand(BLUE).await.into_iter().find(|c| c.1 == "fragile").unwrap().0;
+    let curse_id = game.effect_id("box_fragile", BLUE).await;
+    let changes = game.run_clock(71).await;
+    assert!(changes.effects && changes.teams.contains(&BLUE));
+    // The Box also times it, but its clock may lag the server's.
+    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
+    assert_eq!(game.fate(fragile_on_blue).await, ("discard".into(), Some("expired".into())));
+    game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is cooling down")
+        .await;
+    game.run_clock(180).await;
+    game.play(GREEN, play(second, Some(BLUE))).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_handoff_clears_box_curses_and_spoofs_but_not_proof_requests() {
+    let game = start(
+        &[
+            curse("fragile", 50, json!({"channel": "box_movement", "targeting": {"target": "hunted"},
+                "effects": [{"type": "box_fragile", "duration_secs": 300}]})),
+            power("projection", "hunted", json!({
+                "effects": [{"type": "box_projection", "duration_secs": 300, "bearing_deg": 90, "distance_m": 400}]})),
+            power("scrying", "hunter", json!({"targeting": {"target": "hunted", "deadline_secs": 180},
+                "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"}})),
+        ],
+        CHANNELS,
+    )
+    .await;
+    let fragile = game.grant(RED, "fragile").await;
+    let projection = game.grant(BLUE, "projection").await;
+    let scrying = game.grant(RED, "scrying").await;
+    game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+    game.play(BLUE, play(projection, None)).await.unwrap();
+    game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+    let curse_id = game.effect_id("box_fragile", BLUE).await;
+
+    let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let changes = handoff_tx(&mut tx, 1, RED, unix_now(), "claim", &mut StdRng::seed_from_u64(3))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
+    assert_eq!(game.fate(projection).await, ("spent".into(), Some("removed".into())));
+    // No cooldown follows a handoff, and the proof request still stands.
+    assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
+    assert!(game.hand(BLUE).await.iter().any(|c| c.1 == "scrying"));
+    assert!(!game.hand(BLUE).await.iter().any(|c| c.1 == "fragile"));
+}
+
+#[tokio::test]
+async fn lethargy_not_it_blockers_and_swaps() {
+    let game = start(
+        &[
+            challenge("task", json!({"copies": 6})),
+            curse("lethargy", 25, json!({"channel": "disruption",
+                "effects": [{"type": "lethargy", "duration_secs": 60}]})),
+            power("radius", "hunter", json!({"effects": [{"type": "within_radius", "radius_m": 50}]})),
+            curse("not-it", 45, json!({"channel": "task_prompt", "can_backfire": false,
+                "targeting": {"target": "any_team", "deadline_secs": 180},
+                "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                "effects": [{"type": "assign_challenge", "input": "card"}],
+                "on_expire": [{"type": "add_time_secs", "delta": -90, "reason": "Missed Not It"}]})),
+            curse("blocker", 40, json!({"targeting": {"target": "any_team"},
+                "effects": [{"type": "replace_hand_card_blocker", "remove_cost_cash": 50}]})),
+            power("swap", "any", json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
+        ],
+        "UPDATE game_sessions SET starting_challenges = 1, challenge_hand_limit = 2;
+         INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+         VALUES (1, 3, 'time_secs', 300, 'Seed', 'admin');",
+    )
+    .await;
+    game.sql(CHANNELS).await;
+
+    // Lethargy stops Red's power-ups until it runs out.
+    let lethargy = game.grant(BLUE, "lethargy").await;
+    let radius = game.grant(RED, "radius").await;
+    game.play(BLUE, play(lethargy, Some(RED))).await.unwrap();
+    assert!(game.table_of(RED).await.powerups_blocked);
+    game.play_refused(RED, located(radius, THE_BOX), "Lethargy").await;
+    game.run_clock(61).await;
+    assert!(!game.table_of(RED).await.powerups_blocked);
+    let answer = game.played(RED, located(radius, THE_BOX)).await;
+    assert!(answer.starts_with("Yes"), "{answer}");
+    assert_eq!(game.intel(RED).await, [answer]);
+
+    // Not It passes Red's challenge to Green, whose clock waits to be seen.
+    let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+    let not_it = game.grant(RED, "not-it").await;
+    let mut req = play(not_it, Some(GREEN));
+    req.inputs.insert("card".into(), task.to_string());
+    game.play(RED, req).await.unwrap();
+    let passed = game.table_of(GREEN).await;
+    let card = passed.cards.iter().find(|c| c.face.card().title == "task" && c.status.seal.is_some()).unwrap();
+    let seal = card.status.seal.as_ref().unwrap();
+    assert_eq!(seal.kind, SealKind::Assigned { by: "not-it".into() });
+    assert_eq!(seal.countdown, Countdown::WaitingForNotice { duration_secs: 180 });
+    assert_eq!(game.fate(not_it).await, ("discard".into(), Some("completed".into())));
+
+    // Once seen, missing the deadline runs Not It's on_expire on Green.
+    let assigned = game.effect_id("assign_challenge", GREEN).await;
+    game.run_sql(&format!(
+        "UPDATE timed_effects SET awaiting_notice = 0, started_at = {} WHERE id = {assigned}",
+        unix_now()
+    ))
+    .await;
+    game.run_clock(181).await;
+    assert_eq!(game.balance(GREEN, "time_secs").await, 210);
+    // The challenge stays with Green, off the clock.
+    let kept = game.table_of(GREEN).await;
+    let kept = kept.cards.iter().find(|c| c.instance_id == card.instance_id).unwrap();
+    assert_eq!(kept.status.seal, None);
+
+    // A blocker takes a challenge's place and fills its slot until paid off.
+    let blocker = game.grant(RED, "blocker").await;
+    let before = game.table_of(BLUE).await.challenges.held;
+    game.play(RED, play(blocker, Some(BLUE))).await.unwrap();
+    let blue = game.table_of(BLUE).await;
+    assert_eq!(blue.challenges.held, before, "one challenge discarded, one slot blocked");
+    let blocking = blue
+        .cards
+        .iter()
+        .find(|c| c.status.in_play == Some(InPlay::Blocker { cost: 50 }))
+        .unwrap()
+        .instance_id;
+    game.grant(BLUE, "task").await;
+    game.refused("blue", BLUE, Action::Draw, "Hand limit").await;
+    game.act("blue", BLUE, Action::ClearBlocker { instance_id: blocking })
+        .await
+        .unwrap();
+    assert_eq!(game.cash(BLUE).await, 150);
+    assert_eq!(game.fate(blocking).await, ("discard".into(), Some("removed".into())));
+    game.act("blue", BLUE, Action::Draw).await.unwrap();
+
+    // Swapping trades loose challenges, even with a claim lock waiting.
+    game.sql("INSERT INTO team_challenge_locks (game_id, team_id, reason, created_at) VALUES (1, 2, 'claim', 0)")
+        .await;
+    let red_before = game.keys(RED).await.into_iter().filter(|k| k == "task").count();
+    let blue_before = game.keys(BLUE).await.into_iter().filter(|k| k == "task").count();
+    let swap = game.grant(BLUE, "swap").await;
+    game.play(BLUE, play(swap, Some(RED))).await.unwrap();
+    assert_eq!(game.keys(RED).await.into_iter().filter(|k| k == "task").count(), blue_before);
+    assert_eq!(game.keys(BLUE).await.into_iter().filter(|k| k == "task").count(), red_before);
+}
+
+#[tokio::test]
+async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges() {
+    let game = start(
+        &[
+            power("decoy", "hunted", json!({
+                "effects": [{"type": "box_decoy", "duration_secs": 300, "bearing_deg": 90, "distance_m": 200, "speed_mps": 2.0}]})),
+            power("dowsing", "hunter", json!({"effects": [{"type": "bearing", "duration_secs": 120}]})),
+            power("farsighted", "hunter", json!({"effects": [{"type": "within_radius", "radius_m": 50}]})),
+            power("thermometer", "hunter", json!({
+                "usage": {"charges": 2, "cooldown_secs": 60, "expires_after_secs": 600},
+                "effects": [{"type": "hotter_colder"}]})),
+            power("takeout", "hunter", json!({"effects": [{"type": "nearest_place", "place_type": "restaurant"}]})),
+        ],
+        "",
+    )
+    .await;
+    let decoy = game.grant(BLUE, "decoy").await;
+    game.play(BLUE, play(decoy, None)).await.unwrap();
+
+    // 50 s on, the decoy has walked 100 m east while The Box went north.
+    game.run_clock(50).await;
+    let north = at(-16.91, 145.7781);
+    let mut conn = game.pool.acquire().await.unwrap();
+    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+    let signature = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
+    drop(conn);
+    assert!((gps::distance_m(THE_BOX, signature) - 100.0).abs() < 2.0);
+
+    // Standing on the real Box, Farsighted still says no.
+    let farsighted = game.grant(RED, "farsighted").await;
+    let field = || Field {
+        box_fix: Some(north),
+        place: None,
+    };
+    let answer = game.play_with(RED, located(farsighted, north), field()).await.unwrap();
+    assert!(answer.played.unwrap().starts_with("No"));
+
+    // Dowsing gives a bearing only, and stays live to read again.
+    let dowsing = game.grant(RED, "dowsing").await;
+    let reading = game.play_with(RED, located(dowsing, THE_BOX), field()).await.unwrap();
+    let reading = reading.played.unwrap();
+    assert!(reading.contains("° E"), "{reading}");
+    assert!(!reading.contains(" m"), "{reading}");
+    let dowsing_card = game.table_of(RED).await.cards.into_iter().find(|c| c.instance_id == dowsing).unwrap();
+    assert_eq!(dowsing_card.status.in_play, Some(InPlay::Bearing));
+
+    // The Thermometer takes its first reading, then waits a minute.
+    let thermometer = game.grant(RED, "thermometer").await;
+    game.play_with(RED, located(thermometer, at(-16.93, 145.7781)), field()).await.unwrap();
+    let card = game.table_of(RED).await.cards.into_iter().find(|c| c.instance_id == thermometer).unwrap();
+    assert!(matches!(card.status.in_play, Some(InPlay::Charges { used: 1, total: 2, next: Some(Countdown::Running { .. }) })));
+    assert!(matches!(card.status.seal, Some(ref s) if s.kind == SealKind::Benefit));
+    let press = || Action::Press {
+        instance_id: thermometer,
+        fix: THE_BOX,
+        field: field(),
+    };
+    game.refused("red", RED, press(), "Wait for the next reading").await;
+    game.run_clock(61).await;
+    let changes = game.act("red", RED, press()).await.unwrap();
+    assert!(changes.played.unwrap().starts_with("Hotter"));
+    assert_eq!(game.fate(thermometer).await, ("spent".into(), Some("expired".into())));
+
+    // Take-Out names the place looked up before the play.
+    let takeout = game.grant(RED, "takeout").await;
+    let place = Field {
+        box_fix: Some(north),
+        place: Some("Coral Diner".into()),
+    };
+    let named = game.play_with(RED, play(takeout, None), place).await.unwrap();
+    assert_eq!(named.played.unwrap(), "The nearest restaurant to The Box is Coral Diner.");
+}
+
+#[tokio::test]
+async fn each_hunters_radar_clock_waits_until_they_have_seen_it() {
+    let game = start(
+        &[power("radar", "hunted", json!({
+            "targeting": {"target": "all_hunters", "deadline_secs": 120},
+            "verify": {"capture": "gps", "reviewer": "auto_gps", "share_evidence_with": "caster"},
+            "on_expire": [{"type": "add_time_secs", "delta": -60, "reason": "Ignored Radar"}]}))],
+        "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+         VALUES (1, 1, 'time_secs', 300, 'Seed', 'admin'), (1, 3, 'time_secs', 300, 'Seed', 'admin');",
+    )
+    .await;
+    let radar = game.grant(BLUE, "radar").await;
+    let changes = game.play(BLUE, play(radar, None)).await.unwrap();
+    assert!(changes.comms, "each Hunter is texted");
+    assert_eq!(changes.teams, [RED, GREEN].into());
+
+    // Each Hunter gets their own copy and their own deadline, linked to
+    // the text that tells them.
+    let deadlines: Vec<(i64, bool, Option<i64>)> = sqlx::query_as(
+        "SELECT target_team_id, awaiting_notice, started_at FROM timed_effects
+         WHERE effect_type = 'deadline' ORDER BY target_team_id",
+    )
+    .fetch_all(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(deadlines, [(RED, true, None), (GREEN, true, None)]);
+    let linked: i64 = sqlx::query_scalar("SELECT count(DISTINCT effect_id) FROM comms_queue WHERE effect_id IS NOT NULL")
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+    assert_eq!(linked, 2);
+    for team in [RED, GREEN] {
+        let table = game.table_of(team).await;
+        let seal = table.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
+        assert_eq!(seal.kind, SealKind::Deadline);
+        assert_eq!(seal.countdown, Countdown::WaitingForNotice { duration_secs: 120 });
+    }
+
+    // A pause and resume doesn't start a clock nobody has seen.
+    let mut tx = game.pool.begin().await.unwrap();
+    crate::server::effects::pause_game_effects_tx(&mut tx, 1, unix_now()).await.unwrap();
+    crate::server::effects::resume_game_effects_tx(&mut tx, 1, unix_now()).await.unwrap();
+    tx.commit().await.unwrap();
+    assert!(!game.run_clock(1000).await.effects);
+
+    // Red sees it; only Red's clock runs out.
+    let red = game.effect_id("deadline", RED).await;
+    game.run_sql(&format!(
+        "UPDATE timed_effects SET awaiting_notice = 0, started_at = {} WHERE id = {red}",
+        unix_now()
+    ))
+    .await;
+    game.run_clock(121).await;
+    assert_eq!(game.balance(RED, "time_secs").await, 240);
+    assert_eq!(game.balance(GREEN, "time_secs").await, 300);
+    assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
+}
+
+#[tokio::test]
+async fn a_backfire_plays_the_curse_on_its_buyer() {
+    let game = start(
+        &[curse("slow", 20, json!({"channel": "disruption",
+            "effects": [{"type": "lethargy", "duration_secs": 60}],
+            "on_play": [{"type": "add_cash", "delta": 25, "to": "self"}]}))],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+    )
+    .await;
+    let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert_eq!(changes.backfires.len(), 1);
+    // No caster: nothing names one, and no caster's reward is paid.
+    let source: Option<i64> = sqlx::query_scalar("SELECT source_team_id FROM timed_effects WHERE effect_type = 'lethargy'")
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+    assert_eq!(source, None);
+    assert_eq!(game.cash(RED).await, 140);
+    assert!(game.table_of(RED).await.powerups_blocked);
+}
+
+#[test]
+fn the_channel_state_serialises_without_naming_a_curse() {
+    let busy = ChannelState::Busy(None);
+    assert_eq!(serde_json::to_string(&busy).unwrap(), r#"{"state":"busy","until":null}"#);
+}

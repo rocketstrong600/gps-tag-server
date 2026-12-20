@@ -62,7 +62,7 @@ pub struct GameCard {
     pub available: u32,
 }
 
-/// A backfire curse the Gamemaster enforces by hand until M6 runs it.
+/// A backfire curse still in play on the team that bought it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfireAlert {
     pub team_id: i64,

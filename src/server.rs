@@ -12,6 +12,7 @@ pub mod media;
 pub mod mqtt;
 pub mod pack_snapshot;
 pub mod packs;
+pub mod places;
 pub mod review;
 pub mod state;
 pub mod submissions;
