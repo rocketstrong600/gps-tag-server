@@ -197,15 +197,20 @@ impl TableState {
         self.cards.iter().map(|c| c.instance_id).collect()
     }
 
-    /// The hand's cards in `order`. Sorting is stable, so each type keeps the
-    /// order its cards were dealt in.
+    /// The hand's cards in `order`. By type, curses in effect on the holder
+    /// lead the curses. Sorting is stable, so each group keeps the order its
+    /// cards were dealt in.
     pub fn ordered_ids(&self, order: HandOrder) -> Vec<InstanceId> {
         let mut cards: Vec<&TableCard> = self.cards.iter().collect();
         if order == HandOrder::Type {
-            cards.sort_by_key(|c| match c.face.card().kind {
-                CardKind::Challenge => 0,
-                CardKind::Curse => 1,
-                CardKind::Powerup => 2,
+            cards.sort_by_key(|c| {
+                let active = c.status.seal.as_ref().is_some_and(|s| s.kind == SealKind::Curse);
+                match c.face.card().kind {
+                    CardKind::Challenge => 0,
+                    CardKind::Curse if active => 1,
+                    CardKind::Curse => 2,
+                    CardKind::Powerup => 3,
+                }
             });
         }
         cards.into_iter().map(|c| c.instance_id).collect()
@@ -582,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn sorting_by_type_keeps_each_type_in_dealt_order() {
+    fn sorting_by_type_puts_active_curses_first_and_keeps_dealt_order() {
         let card = |id, kind: &str| TableCard {
             instance_id: id,
             face: CardFace::new("p".into(), test_card(json!({ "kind": kind })), BTreeMap::new()),
@@ -596,11 +601,21 @@ mod tests {
                 card(3, "curse"),
                 card(4, "challenge"),
                 card(5, "powerup"),
+                TableCard {
+                    status: CardStatus {
+                        seal: Some(Seal {
+                            kind: SealKind::Curse,
+                            countdown: Countdown::Running { ends_at: 9 },
+                        }),
+                        ..CardStatus::default()
+                    },
+                    ..card(6, "curse")
+                },
             ],
             ..TableState::default()
         };
-        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5]);
-        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 4, 3, 1, 5]);
+        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 4, 6, 3, 1, 5]);
         assert_eq!(HandOrder::from_key(HandOrder::Type.key()), Some(HandOrder::Type));
     }
 
