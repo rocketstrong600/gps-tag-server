@@ -159,6 +159,14 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await expect(shop).toBeEnabled();
     await red.locator(".pile-action").first().tap();
     await expect(red.locator(".card-slot")).toHaveCount(2);
+    // The fan scrolls far enough to centre its last card.
+    const reach = await red.locator(".fan-track").evaluate(track => {
+      const last = [...track.querySelectorAll(".card-slot")].pop()!.getBoundingClientRect();
+      const box = track.getBoundingClientRect();
+      const centre = last.left - box.left + track.scrollLeft + last.width / 2 - track.clientWidth / 2;
+      return { centre, max: track.scrollWidth - track.clientWidth };
+    });
+    expect(reach.max).toBeGreaterThanOrEqual(reach.centre - 1);
     await red.locator(".card-slot").last().locator(".hand-pick").press("Enter");
     await red.getByRole("button", {name: /^Discard/}).tap();
     await red.locator(".inspect-actions .confirm").tap();

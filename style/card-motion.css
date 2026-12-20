@@ -32,9 +32,13 @@
     .card-fan.locked .fan-track { overflow-x: hidden; }
     .card-fan.locked .fan-nav { pointer-events: none; opacity: .35; }
     .fan-track::-webkit-scrollbar { display: none; }
+    /* Full height, not the zero height centring would give them: Firefox
+       leaves a zero-height box out of the scroll range, so the last card
+       couldn't reach the centre. */
     .fan-track::before, .fan-track::after {
         content: "";
         flex: 0 0 calc((100% - var(--step)) / 2);
+        align-self: stretch;
     }
     /* While a removed card's space closes to the left of the focused card, the
        leading spacer grows by the same amount so the focused card stays put. */
