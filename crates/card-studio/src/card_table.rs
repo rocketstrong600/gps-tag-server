@@ -196,8 +196,13 @@ pub fn HandTable(
     /// The table clears it once the card is open.
     #[prop(optional)]
     reveal: Option<RwSignal<Option<InstanceId>>>,
+    /// How the fan lays out the hand, for a host that remembers the choice.
+    /// Starts at the dealt order when the table owns it.
+    #[prop(optional)]
+    order: Option<RwSignal<HandOrder>>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
+    let order = order.unwrap_or_default();
     let spend =
         spend.unwrap_or_else(|| RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost)));
     let table = Table {
@@ -281,8 +286,9 @@ pub fn HandTable(
                 </div>
             </Show>
         </section>
+        <HandOrderToggle state=state order=order />
         <CardFan initial=initial>
-            <For each=move || state.with(TableState::ids) key=|id| *id
+            <For each=move || state.with(|s| s.ordered_ids(order.get())) key=|id| *id
                 children=move |id| view! { <HandCard table=table id=id arrival=arrival(id) /> } />
         </CardFan>
         {move || selection.get().map(|selected| match selected {
@@ -305,6 +311,21 @@ pub fn HandTable(
         })}
     }
     .into_any()
+}
+
+/// Dealt | Type, above the fan once there is more than one card to sort. The
+/// fan slides each card to its new place.
+#[component]
+fn HandOrderToggle(state: Signal<TableState>, order: RwSignal<HandOrder>) -> impl IntoView {
+    let sortable = move || state.with(|s| s.cards.len() > 1);
+    view! {
+        <div class="hand-order" role="group" aria-label="Sort hand" hidden=move || !sortable()>
+            {HandOrder::ALL.map(|choice| view! {
+                <button type="button" aria-pressed=move || (order.get() == choice).to_string()
+                    on:click=move |_| order.set(choice)>{choice.label()}</button>
+            })}
+        </div>
+    }
 }
 
 #[component]

@@ -109,6 +109,40 @@ pub struct PileBacks {
 
 pub use super::face::*;
 
+/// How the fan lays out the hand. Only the viewer's view changes; the server
+/// keeps cards in the order they were dealt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HandOrder {
+    /// The order the cards reached the hand.
+    #[default]
+    Dealt,
+    /// Challenges, then curses, then power-ups, each in dealt order.
+    Type,
+}
+
+impl HandOrder {
+    pub const ALL: [Self; 2] = [Self::Dealt, Self::Type];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Dealt => "Dealt",
+            Self::Type => "Type",
+        }
+    }
+
+    /// The name a device stores the choice under.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Dealt => "dealt",
+            Self::Type => "type",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|order| order.key() == key)
+    }
+}
+
 /// One team's cards, piles and shops.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TableState {
@@ -161,6 +195,20 @@ impl TableState {
 
     pub fn ids(&self) -> Vec<InstanceId> {
         self.cards.iter().map(|c| c.instance_id).collect()
+    }
+
+    /// The hand's cards in `order`. Sorting is stable, so each type keeps the
+    /// order its cards were dealt in.
+    pub fn ordered_ids(&self, order: HandOrder) -> Vec<InstanceId> {
+        let mut cards: Vec<&TableCard> = self.cards.iter().collect();
+        if order == HandOrder::Type {
+            cards.sort_by_key(|c| match c.face.card().kind {
+                CardKind::Challenge => 0,
+                CardKind::Curse => 1,
+                CardKind::Powerup => 2,
+            });
+        }
+        cards.into_iter().map(|c| c.instance_id).collect()
     }
 
     /// Whether this card is the one the team has to finish before claiming.
@@ -531,6 +579,29 @@ mod tests {
             CardStatus::for_card(&card, None, |_| false).checkpoint("c"),
             Open
         );
+    }
+
+    #[test]
+    fn sorting_by_type_keeps_each_type_in_dealt_order() {
+        let card = |id, kind: &str| TableCard {
+            instance_id: id,
+            face: CardFace::new("p".into(), test_card(json!({ "kind": kind })), BTreeMap::new()),
+            acquired_via: AcquiredVia::Deal,
+            status: CardStatus::default(),
+        };
+        let state = TableState {
+            cards: vec![
+                card(1, "powerup"),
+                card(2, "challenge"),
+                card(3, "curse"),
+                card(4, "challenge"),
+                card(5, "powerup"),
+            ],
+            ..TableState::default()
+        };
+        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5]);
+        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 4, 3, 1, 5]);
+        assert_eq!(HandOrder::from_key(HandOrder::Type.key()), Some(HandOrder::Type));
     }
 
     #[test]

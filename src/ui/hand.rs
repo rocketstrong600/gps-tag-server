@@ -5,7 +5,7 @@
 use std::{future::Future, time::Duration};
 
 use card_studio::card_table::{
-    CardCatalog, CatalogFonts, HandTable, InstanceId, SealKind, TableActions, TableCard,
+    CardCatalog, CatalogFonts, HandOrder, HandTable, InstanceId, SealKind, TableActions, TableCard,
     TableSelection, TableState,
 };
 use card_studio::schema::{CardKind, SINGLE_STEP_CHECKPOINT};
@@ -294,6 +294,7 @@ fn PlayerTable(
 ) -> impl IntoView {
     let state = table.state();
     let selection = RwSignal::new(None::<TableSelection>);
+    let order = remembered_order();
     let hand = ServerEvent::HandChanged { game_id, team_id };
     let decks = ServerEvent::DecksChanged { game_id };
     let scores = ServerEvent::ScoresChanged { game_id };
@@ -434,7 +435,7 @@ fn PlayerTable(
         <HandTable balance=balance state=state actions=actions selection=selection error=table.error
             paused=Signal::derive(move || paused.get() || table.busy.get())
             now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
-            card_actions=card_actions inspector_extra=inspector_extra
+            card_actions=card_actions inspector_extra=inspector_extra order=order
             on_close=Callback::new(move |()| confirm_discard.set(None)) />
         <p class="table-error" role="alert"
             hidden=move || selection.with(Option::is_some) || table.error.with(String::is_empty)>
@@ -442,6 +443,31 @@ fn PlayerTable(
         </p>
         <EvidenceSheet request=evidence table=table game_id=game_id team_id=team_id />
     }
+}
+
+/// How the player sorts their hand, kept on this device so the fan opens the
+/// same way next time. The table renders in the browser only, so the saved
+/// choice is in place before the fan first lays out.
+fn remembered_order() -> RwSignal<HandOrder> {
+    let order = RwSignal::new(HandOrder::default());
+    #[cfg(feature = "hydrate")]
+    {
+        const KEY: &str = "gps-tag.hand-order";
+        let storage = || web_sys::window()?.local_storage().ok().flatten();
+        if let Some(saved) = storage()
+            .and_then(|s| s.get_item(KEY).ok().flatten())
+            .and_then(|key| HandOrder::from_key(&key))
+        {
+            order.set(saved);
+        }
+        Effect::new(move |_| {
+            let key = order.get().key();
+            if let Some(s) = storage() {
+                let _ = s.set_item(KEY, key);
+            }
+        });
+    }
+    order
 }
 
 /// The step a row's tap names: one of the card's checkpoints, or else its

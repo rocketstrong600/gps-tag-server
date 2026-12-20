@@ -56,6 +56,8 @@
     .card-slot.gap-before { margin-left: var(--step); }
     .card-slot.gap-after { margin-right: var(--step); }
     .card-slot.closing { transition: margin calc(345ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1); }
+    /* A sorted card slides from its old place; see `reorder` in the fan controller. */
+    .card-slot.sorting { transition: left calc(420ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1); }
     /* Centre the opening card before the app loads where supported. */
     :is(.card-fan[data-initial="1"] .card-slot:nth-child(2),
         .card-fan[data-initial="2"] .card-slot:nth-child(3),
@@ -237,6 +239,32 @@
     }
     .active-seal.benefit { background: var(--color-teal-800); border-color: var(--color-teal-300); }
     .active-seal.deadline { background: var(--color-amber-950); border-color: var(--color-amber-300); }
+
+    /* Dealt | Type, between the piles and the fan. */
+    .hand-order {
+        display: flex;
+        width: max-content;
+        margin: .15rem auto .35rem;
+        padding: 2px;
+        border: 1px solid var(--color-slate-700);
+        border-radius: 999px;
+        background: color-mix(in oklab, var(--color-slate-900) 85%, transparent);
+    }
+    .hand-order[hidden] { display: none; }
+    .hand-order button {
+        min-height: 2.25rem;
+        padding: 0 .9rem;
+        border-radius: 999px;
+        font-size: .8rem;
+        font-weight: 600;
+        color: var(--color-slate-400);
+        cursor: pointer;
+    }
+    .hand-order button[aria-pressed="true"] {
+        color: var(--color-cyan-100);
+        background: color-mix(in oklab, var(--color-cyan-500) 28%, transparent);
+    }
+    .hand-order button:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
 
     /* Deck piles and shop stacks. */
     .table-piles {

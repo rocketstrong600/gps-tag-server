@@ -309,12 +309,54 @@ fn refresh(state: &Rc<RefCell<State>>) {
         return;
     }
 
+    if removed.is_empty() && old != s.slots {
+        return reorder(&mut s, &old, retained.unwrap_or(previous.min(len - 1)), speed);
+    }
+
     match (removed.as_slice(), speed > 0. && s.step > 0.) {
         ([r], true) => close_gap(&mut s, &old, *r, retained, previous),
         _ => {
             let index = retained.unwrap_or(previous.min(len - 1));
             s.align(index);
         }
+    }
+}
+
+/// The same cards in a new order, as when the hand is sorted. The focused card
+/// keeps its place on screen and the others slide from where they were to
+/// where they now belong. Each slot starts offset by `left`, which moves its
+/// layout box, so its scroll-driven pose follows it across the fan; the
+/// offset then eases to nothing.
+fn reorder(s: &mut State, old: &[HtmlElement], focus: usize, speed: f64) {
+    let before = old.iter().position(|el| *el == s.slots[focus]).unwrap_or(focus);
+    s.align(focus);
+    if speed == 0. || s.step == 0. {
+        return;
+    }
+    let step = s.step;
+    for (now, slot) in s.slots.clone().into_iter().enumerate() {
+        let Some(was) = old.iter().position(|el| *el == slot) else {
+            continue;
+        };
+        let shift = (was as f64 - before as f64) - (now as f64 - focus as f64);
+        if shift == 0. {
+            continue;
+        }
+        let style = slot.style();
+        let _ = style.set_property("left", &format!("{}px", shift * step));
+        // Commit the start before the transition takes over.
+        let _ = slot.offset_width();
+        let _ = slot.class_list().add_1("sorting");
+        let _ = style.set_property("left", "0px");
+        let done = once({
+            let slot = slot.clone();
+            move || {
+                let _ = slot.class_list().remove_1("sorting");
+                let _ = slot.style().remove_property("left");
+            }
+        });
+        s.pending.push(done.clone());
+        settle_after(slot.into(), done);
     }
 }
 
