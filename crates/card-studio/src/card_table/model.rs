@@ -32,8 +32,8 @@ pub struct OddsQuote {
 /// instance, with fresh vars and no progress.
 pub type InstanceId = i64;
 
-/// Everything needed to draw a game's faces. A game's packs never change once
-/// it starts, so a client fetches this once per game.
+/// Everything needed to draw a game's faces. It changes only when the
+/// Gamemaster refreshes a running game's packs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardCatalog {
     pub packs: BTreeMap<String, PackStyle>,

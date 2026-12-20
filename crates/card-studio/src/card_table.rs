@@ -758,10 +758,14 @@ fn CardInspector(
     let status = table.status(id);
     let back = RwSignal::new(false);
     let details = table.details;
-    let toggle = move || {
-        back.set(false);
-        details.update(|v| *v = !*v);
-    };
+    // Checkpoints open on the front, however they're opened: the button, or
+    // a refusal arriving while the card is flipped.
+    Effect::new(move |_| {
+        if details.get() {
+            back.set(false);
+        }
+    });
+    let toggle = move || details.update(|v| *v = !*v);
     let multi = !card.checkpoints.is_empty();
     // A card's single proof is the player's to send; the Gamemaster completes
     // it from the card's own actions.

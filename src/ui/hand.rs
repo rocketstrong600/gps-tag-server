@@ -37,10 +37,11 @@ pub fn hand_link(card: Option<InstanceId>) -> String {
 }
 
 /// Fetches a started game's card catalog, then renders `children` with it in
-/// context, as `HandTable` expects. The Gamemaster refreshing the packs
-/// fetches it again and redraws the tables; until it arrives the old one
-/// stays. The table is client-only: the server renders the page around it
-/// and the browser deals it after hydrating.
+/// context, as `HandTable` expects. It's fetched again when the packs feed
+/// changes, which includes every resync; only a catalog that differs, after
+/// the Gamemaster refreshes the packs, redraws the tables. Until it arrives
+/// the old one stays. The table is client-only: the server renders the page
+/// around it and the browser deals it after hydrating.
 #[component]
 pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
     let stored = StoredValue::new(CardCatalog::default());
@@ -53,7 +54,9 @@ pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
     let shown = RwSignal::new(None);
     Effect::new(move |_| {
         if let Some(fetched) = catalog.get() {
-            shown.set(Some(fetched));
+            if shown.with_untracked(|shown| shown.as_ref() != Some(&fetched)) {
+                shown.set(Some(fetched));
+            }
         }
     });
     let dealing = || view! { <p class="loading-text">"Dealing…"</p> };

@@ -437,10 +437,11 @@ pub async fn snapshot_game_packs_tx(
 ///
 /// Templates, fonts and artwork are replaced. Cards keep their identity, so
 /// copies in hands and checkpoint approvals carry on with the new text. New
-/// cards are shuffled into their piles; cards removed from a pack, and stock
-/// above a lowered `copies`, leave the piles but not the hands holding them.
+/// cards, and copies added to a card's stock, are shuffled into their piles.
 /// Channel names and colours follow the packs, but limits stay as the game
-/// started. A card that changed type can't be reconciled, so nothing changes.
+/// started. Edits the dealt copies can't follow (a card removed, its stock
+/// lowered, its type changed, or the checkpoints of a card a team holds
+/// changed) are refused, and nothing changes.
 pub async fn refresh_game_packs_tx(
     tx: &mut Transaction<'_, Sqlite>,
     game_id: i64,
@@ -487,7 +488,7 @@ pub async fn refresh_game_packs_tx(
         .map(|(id, pack, key, kind, copies, json)| ((pack, key), (id, kind, copies, json)))
         .collect();
 
-    let mut changed_kind = Vec::new();
+    let mut refused = Vec::new();
     let mut refresh = PackRefresh::default();
     for pack in &loaded_packs {
         let pack_id = &pack.manifest.pack.id;
@@ -498,12 +499,21 @@ pub async fn refresh_game_packs_tx(
             let stocked = card.kind != CardKind::Powerup;
             match existing.remove(&(pack_id.clone(), card.id.clone())) {
                 Some((_, old_kind, ..)) if old_kind != kind => {
-                    changed_kind.push(format!("{} ({old_kind} → {kind})", card.title));
+                    refused.push(format!("{} changed type ({old_kind} → {kind})", card.title));
+                }
+                Some((_, _, old_copies, _)) if stocked && i64::from(card.copies) < old_copies => {
+                    refused.push(format!("{} has fewer copies ({old_copies} → {})", card.title, card.copies));
                 }
                 Some((id, _, old_copies, old_json)) => {
                     let def_json = serde_json::to_string(&card)
                         .map_err(|e| format!("Serialize card '{}' failed: {e}", card.id))?;
                     if def_json == old_json {
+                        continue;
+                    }
+                    let old: CardDef = serde_json::from_str(&old_json)
+                        .map_err(|e| format!("Read snapshot card '{pack_id}/{}': {e}", card.id))?;
+                    if steps(&old) != steps(&card) && in_play(tx, id).await? {
+                        refused.push(format!("{}'s checkpoints changed while a team holds it", card.title));
                         continue;
                     }
                     sqlx::query(
@@ -523,73 +533,72 @@ pub async fn refresh_game_packs_tx(
                     .await
                     .map_err(|e| format!("Refresh card '{pack_id}/{}': {e}", card.id))?;
                     if stocked {
-                        restock(tx, game_id, id, kind, card.copies as i64 - old_copies).await?;
+                        add_stock(tx, game_id, id, kind, i64::from(card.copies) - old_copies).await?;
                     }
                     refresh.updated += 1;
                 }
                 None => {
                     let id = insert_card(tx, game_id, pack_id, &card).await?;
                     if stocked {
-                        restock(tx, game_id, id, kind, card.copies as i64).await?;
+                        add_stock(tx, game_id, id, kind, i64::from(card.copies)).await?;
                     }
                     refresh.added.push(card.title.clone());
                 }
             }
         }
     }
-    if !changed_kind.is_empty() {
-        return Err(format!(
-            "These cards changed type, which a game in progress can't follow. Change them back or add them as new cards:\n- {}",
-            changed_kind.join("\n- ")
-        ));
+    for (_, key) in existing.keys() {
+        refused.push(format!("{key} was removed from its pack"));
     }
-
-    for ((_, key), (id, kind, copies, _)) in existing {
-        restock(tx, game_id, id, &kind, -copies).await?;
-        refresh.retired.push(key);
+    if !refused.is_empty() {
+        return Err(format!(
+            "A game in progress can't follow these edits, because copies are already dealt. Undo them, or add the card under a new name:\n- {}",
+            refused.join("\n- ")
+        ));
     }
     Ok(refresh)
 }
 
-/// Shuffle `delta` more copies of a card into its draw pile, or take
-/// `-delta` out of the piles, deck first, as spent. Copies in hands stay.
-async fn restock(
+/// The checkpoints a card's approvals and submissions are filed under.
+fn steps(card: &CardDef) -> (Vec<&str>, bool) {
+    (card.checkpoints.iter().map(|c| c.id.as_str()).collect(), card.verify.is_some())
+}
+
+/// Whether a team holds a copy of the card or has it in play.
+async fn in_play(tx: &mut Transaction<'_, Sqlite>, game_card_id: i64) -> Result<bool, String> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM game_card_copies
+                       WHERE game_card_id = ? AND location IN ('held', 'active'))",
+    )
+    .bind(game_card_id)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|e| format!("Check card {game_card_id} in play: {e}"))
+}
+
+/// Shuffle `count` more copies of a card into its draw pile.
+async fn add_stock(
     tx: &mut Transaction<'_, Sqlite>,
     game_id: i64,
     game_card_id: i64,
     kind: &str,
-    delta: i64,
+    count: i64,
 ) -> Result<(), String> {
-    let result = if delta > 0 {
-        sqlx::query(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
-             INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
-             SELECT ?, ?, ?, 'deck' FROM n",
-        )
-        .bind(delta)
-        .bind(game_id)
-        .bind(game_card_id)
-        .bind(kind)
-        .execute(&mut **tx)
-        .await
-    } else if delta < 0 {
-        sqlx::query(
-            "UPDATE game_card_copies SET location = 'spent'
-             WHERE id IN (
-                 SELECT id FROM game_card_copies
-                 WHERE game_id = ? AND game_card_id = ? AND location IN ('deck', 'discard')
-                 ORDER BY location = 'discard', id LIMIT ?
-             )",
-        )
-        .bind(game_id)
-        .bind(game_card_id)
-        .bind(-delta)
-        .execute(&mut **tx)
-        .await
-    } else {
+    if count <= 0 {
         return Ok(());
-    };
-    result.map_err(|e| format!("Restock card {game_card_id}: {e}"))?;
+    }
+    sqlx::query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?)
+         INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
+         SELECT ?, ?, ?, 'deck' FROM n",
+    )
+    .bind(count)
+    .bind(game_id)
+    .bind(game_card_id)
+    .bind(kind)
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| format!("Restock card {game_card_id}: {e}"))?;
     Ok(())
 }
 
@@ -957,18 +966,18 @@ mod tests {
             }
         };
 
-        let mut cards = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
-        let total = cards.len();
-        let challenges: Vec<usize> = (0..total).filter(|&i| cards[i].kind == CardKind::Challenge).collect();
-        let (edited, removed) = (cards[challenges[0]].id.clone(), cards[challenges[1]].id.clone());
+        let original = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
+        let challenges: Vec<usize> =
+            (0..original.len()).filter(|&i| original[i].kind == CardKind::Challenge).collect();
+        let (edited, other) = (original[challenges[0]].id.clone(), original[challenges[1]].id.clone());
         let (before_id, _, before_stock) = row(edited.clone()).await;
+        let mut cards = original.clone();
         cards[challenges[0]].title = "Retitled".to_string();
         cards[challenges[0]].copies += 1;
         let mut added = cards[challenges[0]].clone();
         added.id = "added-card".to_string();
         added.title = "Added".to_string();
         added.copies = 1;
-        cards.retain(|c| c.id != removed);
         cards.push(added);
         packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
 
@@ -977,29 +986,65 @@ mod tests {
         tx.commit().await.unwrap();
         assert_eq!(refresh.updated, 1, "only the retitled card changed");
         assert_eq!(refresh.added, ["Added"]);
-        assert_eq!(refresh.retired, [removed.clone()]);
-
         let (after_id, def, after_stock) = row(edited.clone()).await;
         assert_eq!(after_id, before_id, "a card keeps its identity, so copies in hands follow it");
         assert_eq!(def.title, "Retitled");
         assert_eq!(after_stock, before_stock + 1);
         assert_eq!(row("added-card".to_string()).await.2, 1);
-        assert_eq!(row(removed).await.2, 0, "a removed card leaves the deck");
-        let templates: i64 = sqlx::query_scalar("SELECT count(*) FROM game_card_templates WHERE game_id = 1")
-            .fetch_one(&pool)
+
+        // Edits the dealt copies can't follow are refused, changing nothing.
+        let refused = |cards: Vec<CardDef>| {
+            let pool = pool.clone();
+            async move {
+                packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+                let mut tx = pool.begin().await.unwrap();
+                refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap_err()
+            }
+        };
+        let base = cards.clone();
+        let mut removed = base.clone();
+        removed.retain(|c| c.id != other);
+        assert!(refused(removed).await.contains(&format!("{other} was removed")));
+        let mut fewer = base.clone();
+        fewer[challenges[0]].copies -= 1;
+        assert!(refused(fewer).await.contains("Retitled has fewer copies"));
+        let mut swapped = base.clone();
+        let curse = swapped.iter().position(|c| c.kind == CardKind::Curse).unwrap();
+        let mut challenge = base[challenges[0]].clone();
+        challenge.id = swapped[curse].id.clone();
+        swapped[curse] = challenge;
+        let err = refused(swapped).await;
+        assert!(err.contains("changed type (curse → challenge)"), "{err}");
+
+        // A held card's checkpoints stay; one nobody holds can change them.
+        let (other_id, ..) = row(other.clone()).await;
+        sqlx::query("UPDATE game_card_copies SET location = 'held' WHERE game_card_id = ?")
+            .bind(other_id)
+            .execute(&pool)
             .await
             .unwrap();
-        assert!(templates > 0);
-
-        // A card can't change type under the copies already dealt.
-        let curse = cards.iter().position(|c| c.kind == CardKind::Curse).unwrap();
-        let mut swapped = cards[challenges[0]].clone();
-        swapped.id = cards[curse].id.clone();
-        cards[curse] = swapped;
-        packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+        let reshaped = |cards: &mut Vec<CardDef>, i: usize| {
+            let card = &mut cards[i];
+            match card.verify.take() {
+                Some(verify) => {
+                    card.checkpoints = vec![crate::card_packs::CheckpointDef {
+                        id: "new-step".to_string(),
+                        label: "New step".to_string(),
+                        reward_cash: None,
+                        verify,
+                    }]
+                }
+                None => card.checkpoints.iter_mut().for_each(|c| c.id.push_str("-renamed")),
+            }
+        };
+        let mut held = base.clone();
+        reshaped(&mut held, challenges[1]);
+        assert!(refused(held).await.contains("checkpoints changed while a team holds it"));
+        let mut loose = base.clone();
+        reshaped(&mut loose, challenges[0]);
+        packs::save_pack_cards(dir_str, "starter-pack", &loose).unwrap();
         let mut tx = pool.begin().await.unwrap();
-        let err = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap_err();
-        assert!(err.contains("changed type") && err.contains("curse → challenge"), "{err}");
+        assert_eq!(refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap().updated, 1);
         drop(tx);
         std::fs::remove_dir_all(&dir).unwrap();
     }

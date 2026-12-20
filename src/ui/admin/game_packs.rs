@@ -57,7 +57,7 @@ pub fn AdminGamePacksPanel(
 
 /// What a refresh changed, in a sentence.
 fn refresh_summary(refresh: &PackRefresh) -> String {
-    if refresh.updated == 0 && refresh.added.is_empty() && refresh.retired.is_empty() {
+    if refresh.updated == 0 && refresh.added.is_empty() {
         return "Artwork and layouts refreshed. No card changed.".to_string();
     }
     let mut parts = vec![format!(
@@ -67,12 +67,6 @@ fn refresh_summary(refresh: &PackRefresh) -> String {
     )];
     if !refresh.added.is_empty() {
         parts.push(format!("added {}", refresh.added.join(", ")));
-    }
-    if !refresh.retired.is_empty() {
-        parts.push(format!(
-            "stopped dealing {} (cards in hands stay until they're finished)",
-            refresh.retired.join(", ")
-        ));
     }
     format!("{}.", parts.join("; "))
 }

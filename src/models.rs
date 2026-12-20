@@ -563,9 +563,6 @@ pub struct SnapshottedCardItem {
 pub struct PackRefresh {
     pub updated: usize,
     pub added: Vec<String>,
-    /// Keys of cards no longer in their pack: no more are drawn, and copies
-    /// already in play stay until they're finished.
-    pub retired: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

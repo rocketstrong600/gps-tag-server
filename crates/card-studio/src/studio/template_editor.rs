@@ -206,6 +206,8 @@ pub fn PackTemplateEditor(
         });
         editing_details.set(details);
         selected_region.set(first);
+        // Show the face being edited, not the back.
+        show_back.set(false);
     };
     let font_keys_memo =
         Memo::new(move |_| manifest_sig.with(|m| m.fonts.keys().cloned().collect::<Vec<_>>()));
