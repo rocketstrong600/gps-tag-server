@@ -10,7 +10,7 @@ use leptos::prelude::*;
 
 use crate::schema::{
     is_builtin_font, is_valid_css_color, is_valid_css_font_style, is_valid_css_font_weight,
-    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, PackFontDef, TextAlign,
+    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, DETAILS_LIST_REGION, PackFontDef, TextAlign,
     TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
 };
 
@@ -329,6 +329,43 @@ fn ChannelIcon(icon: Option<String>, color: String) -> impl IntoView {
     .into_any()
 }
 
+/// One text region of a card face, outlined and labelled as a Studio guide.
+#[component]
+fn RegionBox(
+    region: String,
+    style: String,
+    guides: bool,
+    selected: Option<Signal<Option<String>>>,
+    /// Baked into the art: drawn only as a guide.
+    #[prop(optional)]
+    hidden: bool,
+    #[prop(optional)] class: &'static str,
+    children: Children,
+) -> impl IntoView {
+    let label = if hidden { format!("{region} (hidden)") } else { region.clone() };
+    let key = region.clone();
+    let guide = move || {
+        if !guides {
+            ""
+        } else if selected.and_then(|s| s.get()).as_deref() == Some(key.as_str()) {
+            "ring-2 ring-cyan-400 bg-cyan-400/15 rounded"
+        } else {
+            "outline outline-1 outline-dashed outline-cyan-400/60 rounded"
+        }
+    };
+    view! {
+        <div style=style data-region=region class=move || format!("{class} {}", guide())>
+            {guides.then(|| view! {
+                <span class="pointer-events-none absolute top-0 left-0 rounded-br bg-cyan-950/90 px-1 font-mono text-cyan-300"
+                    style="font-size: 1.7cqh; line-height: 1.2;">
+                    {label}
+                </span>
+            })}
+            {children()}
+        </div>
+    }
+}
+
 /// Reusable proportional game card renderer (front + back 3D flip).
 #[component]
 pub fn CardView(
@@ -351,6 +388,12 @@ pub fn CardView(
     /// Card Studio overlay: highlight one region key.
     #[prop(default = None)]
     selected_region: Option<Signal<Option<String>>>,
+    /// Show the template's details face over the front, if it has one.
+    #[prop(default = None)]
+    show_details: Option<Signal<bool>>,
+    /// What fills the details face's checkpoint region.
+    #[prop(default = None)]
+    details_content: Option<ViewFn>,
 ) -> impl IntoView {
     let local_flipped = RwSignal::new(false);
     let is_flipped = move || {
@@ -397,6 +440,51 @@ pub fn CardView(
         .collect();
     let baked_text = (!baked_text.is_empty()).then(|| baked_text.join(". "));
 
+    // The details face crossfades in over the front: its own art and regions,
+    // with the checkpoint list in its list region.
+    let details_layer = template.details.as_ref().map(|details| {
+        let url = resolve_asset_url(&pack_id, &details.image, asset_base_url.as_deref());
+        let shown = move || show_details.is_some_and(|s| s.get());
+        let regions = details
+            .regions
+            .iter()
+            .map(|(key, reg)| {
+                if key == DETAILS_LIST_REGION {
+                    let mut style = build_region_style(&pack_id, reg, "", aspect_w_over_h, &fonts);
+                    style.push_str(
+                        " justify-content: flex-start; overflow-x: hidden; overflow-y: auto; \
+                         overscroll-behavior: contain;",
+                    );
+                    let content = details_content.as_ref().map(ViewFn::run);
+                    view! {
+                        <RegionBox region=key.clone() style=style guides=show_region_guides
+                            selected=selected_region class="details-list">
+                            {content}
+                        </RegionBox>
+                    }
+                    .into_any()
+                } else {
+                    let text = region_text_for_card(key, &card, channel.as_ref(), &resolved_vars);
+                    let style = build_region_style(&pack_id, reg, &text, aspect_w_over_h, &fonts);
+                    view! {
+                        <RegionBox region=key.clone() style=style guides=show_region_guides
+                            selected=selected_region>
+                            <span class="w-full">{text}</span>
+                        </RegionBox>
+                    }
+                    .into_any()
+                }
+            })
+            .collect_view();
+        view! {
+            <div class="card-details" class:shown=shown inert=move || !shown()
+                aria-hidden=move || (!shown()).to_string()>
+                <img src=url alt="" class="absolute inset-0 h-full w-full object-cover pointer-events-none select-none" />
+                {regions}
+            </div>
+        }
+    });
+
     let can_flip = interactive_flip && show_back.is_none();
     let flip_label = format!("Flip {}", card.title);
 
@@ -429,50 +517,16 @@ pub fn CardView(
 
                     {rendered_regions
                         .into_iter()
-                        .map(|(reg_key, style, text, hidden)| {
-                            let rk_sel = reg_key.clone();
-                            let region = reg_key.clone();
-                            let rk_label = if hidden {
-                                format!("{reg_key} (hidden)")
-                            } else {
-                                reg_key
-                            };
-                            let text = (!hidden).then_some(text);
-                            view! {
-                                <div
-                                    style=style
-                                    data-region=region
-                                    class=move || {
-                                        if !show_region_guides {
-                                            ""
-                                        } else if selected_region
-                                            .and_then(|s| s.get())
-                                            .as_deref()
-                                            == Some(rk_sel.as_str())
-                                        {
-                                            "ring-2 ring-cyan-400 bg-cyan-400/15 rounded"
-                                        } else {
-                                            "outline outline-1 outline-dashed outline-cyan-400/60 rounded"
-                                        }
-                                    }
-                                >
-                                    {show_region_guides.then(|| {
-                                        view! {
-                                            <span
-                                                class="pointer-events-none absolute top-0 left-0 rounded-br bg-cyan-950/90 px-1 font-mono text-cyan-300"
-                                                style="font-size: 1.7cqh; line-height: 1.2;"
-                                            >
-                                                {rk_label}
-                                            </span>
-                                        }
-                                    })}
-                                    <span class="w-full">{text}</span>
-                                </div>
-                            }
+                        .map(|(region, style, text, hidden)| view! {
+                            <RegionBox region=region style=style guides=show_region_guides
+                                selected=selected_region hidden=hidden>
+                                <span class="w-full">{(!hidden).then_some(text)}</span>
+                            </RegionBox>
                         })
                         .collect_view()}
 
                     {baked_text.map(|t| view! { <span class="sr-only">{t}</span> })}
+                    {details_layer}
 
                     // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
                     {floating_channel.map(|ch| {

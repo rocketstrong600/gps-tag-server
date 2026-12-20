@@ -283,8 +283,7 @@ pub async fn snapshot_game_packs_tx(
         }
 
         for (tpl_key, tpl) in &pack.manifest.templates {
-            referenced_assets.insert(tpl.front_image.clone());
-            referenced_assets.insert(tpl.back_image.clone());
+            referenced_assets.extend(tpl.images().cloned());
             let layout_json = serde_json::to_string(tpl)
                 .map_err(|e| format!("Serialize template '{tpl_key}' failed: {e}"))?;
             sqlx::query(

@@ -664,6 +664,39 @@ valign = "middle"
 color = "#ffffff"
 overflow = "shrink"
 
+# The face a treasure hunt turns to for its checkpoints.
+[templates.challenge_treasure_hunt.details]
+image = "assets/illustrated/details_treasure_hunt.svg"
+
+[templates.challenge_treasure_hunt.details.regions.title]
+x = 12.0
+y = 9.0
+w = 76.0
+h = 6.0
+font = "inter_extrabold"
+size_cqh = 4.2
+min_size_cqh = 2.6
+weight = 800
+line_height = 1.0
+align = "center"
+valign = "middle"
+color = "#000000"
+shadow = "0 0 0.25em #fff, 0 0 0.1em #fff"
+overflow = "shrink"
+
+[templates.challenge_treasure_hunt.details.regions.checkpoints]
+x = 18.0
+y = 16.5
+w = 70.0
+h = 74.0
+font = "inter"
+size_cqh = 3.0
+min_size_cqh = 2.0
+line_height = 1.3
+color = "#000000"
+shadow = "0 0 0.25em #fff, 0 0 0.1em #fff"
+overflow = "scroll"
+
 [templates.curse]
 front_image = "assets/illustrated/front_curse.svg"
 back_image = "assets/illustrated/back_curse.svg"

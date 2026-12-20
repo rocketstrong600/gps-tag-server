@@ -4,12 +4,74 @@ use super::controls::{sample_vars, ColorField, EditorToolbar, FlipButton, Manife
 use leptos::prelude::*;
 
 use crate::{
+    card_table::{ChecklistSample, PlayerCard, PlayerCheckpoint},
     card_view::{CardView, PackFontsStyle},
     schema::{
-        CardDef, CardKind, CardTemplateDef, CheckpointMode, LoadedPack, TextAlign,
-        TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
+        CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, DetailsFaceDef,
+        LoadedPack, TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
+        DETAILS_LIST_REGION,
     },
 };
+
+/// The text regions of the face being edited: the front, or the details face.
+fn face_regions(t: &CardTemplateDef, details: bool) -> Option<&BTreeMap<String, TextRegionDef>> {
+    if details {
+        t.details.as_ref().map(|d| &d.regions)
+    } else {
+        Some(&t.regions)
+    }
+}
+
+fn face_regions_mut(
+    t: &mut CardTemplateDef,
+    details: bool,
+) -> Option<&mut BTreeMap<String, TextRegionDef>> {
+    if details {
+        t.details.as_mut().map(|d| &mut d.regions)
+    } else {
+        Some(&mut t.regions)
+    }
+}
+
+/// A new details face starts with just its checkpoint list, in dark text.
+fn new_details_face(image: String) -> DetailsFaceDef {
+    let list = TextRegionDef {
+        y: 12.0,
+        h: 76.0,
+        color: "#161923".to_string(),
+        overflow: TextOverflowMode::Scroll,
+        ..default_region()
+    };
+    DetailsFaceDef {
+        image,
+        regions: BTreeMap::from([(DETAILS_LIST_REGION.to_string(), list)]),
+    }
+}
+
+/// The steps the preview draws on the details face, and whether they're
+/// checkpoints: the sample card's own, or stand-in checkpoints.
+fn sample_steps(card: &CardDef) -> (Vec<PlayerCheckpoint>, bool) {
+    let player = PlayerCard::from(card.clone());
+    if !player.checkpoints.is_empty() {
+        return (player.checkpoints, true);
+    }
+    if let Some(proof) = player.proof {
+        return (vec![proof], false);
+    }
+    let stand_ins = ["First stop", "Second stop", "Third stop"]
+        .into_iter()
+        .map(|label| PlayerCheckpoint {
+            id: label.to_string(),
+            label: label.to_string(),
+            capture: CaptureMode::Photo,
+            require_gps: false,
+            label_prompt: None,
+            evidence: Some("Photo".to_string()),
+            reward: String::new(),
+        })
+        .collect();
+    (stand_ins, true)
+}
 
 fn is_image_asset(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
@@ -109,6 +171,8 @@ pub fn PackTemplateEditor(
     let manifest_sig = draft.value;
     let selected_tpl = RwSignal::new(first_tpl);
     let selected_region = RwSignal::new(first_region);
+    // Which face's regions are being edited: the front, or the details face.
+    let editing_details = RwSignal::new(false);
     let show_back = RwSignal::new(false);
     let show_guides = RwSignal::new(true);
     let ignore_card_overrides = RwSignal::new(true);
@@ -116,15 +180,38 @@ pub fn PackTemplateEditor(
     let new_tpl_key = RwSignal::new(String::new());
     let new_reg_key = RwSignal::new(String::new());
     let key_err = RwSignal::new(Option::<String>::None);
+    // The face is part of the key, so switching faces rebuilds the panel even
+    // when both faces have a region of the same name.
     let region_exists = Memo::new(move |_| {
         let tk = selected_tpl.get();
         let rk = selected_region.get()?;
-        Some(manifest_sig.with(|m| m.templates.get(&tk).is_some_and(|t| t.regions.contains_key(&rk))))
+        let details = editing_details.get();
+        Some((
+            details,
+            manifest_sig.with(|m| {
+                m.templates
+                    .get(&tk)
+                    .and_then(|t| face_regions(t, details))
+                    .is_some_and(|r| r.contains_key(&rk))
+            }),
+        ))
     });
+    let select_face = move |details: bool| {
+        let tk = selected_tpl.get_untracked();
+        let first = manifest_sig.with_untracked(|m| {
+            m.templates
+                .get(&tk)
+                .and_then(|t| face_regions(t, details))
+                .and_then(|r| r.keys().next().cloned())
+        });
+        editing_details.set(details);
+        selected_region.set(first);
+    };
     let font_keys_memo =
         Memo::new(move |_| manifest_sig.with(|m| m.fonts.keys().cloned().collect::<Vec<_>>()));
     let img_assets_new = image_assets.clone();
     let img_assets_front = image_assets.clone();
+    let img_assets_details = image_assets.clone();
     let img_assets_back = image_assets;
 
     view! {
@@ -142,14 +229,8 @@ pub fn PackTemplateEditor(
                                 class="input sm:w-56 font-mono"
                                 prop:value=move || selected_tpl.get()
                                 on:change=move |ev| {
-                                    let next = event_target_value(&ev);
-                                    let first_r = manifest_sig
-                                        .get_untracked()
-                                        .templates
-                                        .get(&next)
-                                        .and_then(|t| t.regions.keys().next().cloned());
-                                    selected_tpl.set(next);
-                                    selected_region.set(first_r);
+                                    selected_tpl.set(event_target_value(&ev));
+                                    select_face(false);
                                 }
                             >
                                 {move || {
@@ -190,11 +271,11 @@ pub fn PackTemplateEditor(
                                     .first()
                                     .cloned()
                                     .unwrap_or_else(|| "assets/front_challenge.svg".to_string());
-                                let cloned_regions = manifest_sig
+                                let (cloned_regions, cloned_details) = manifest_sig
                                     .get_untracked()
                                     .templates
                                     .get(&selected_tpl.get_untracked())
-                                    .map(|t| t.regions.clone())
+                                    .map(|t| (t.regions.clone(), t.details.clone()))
                                     .unwrap_or_default();
                                 manifest_sig.update(|m| {
                                     m.templates.insert(
@@ -204,16 +285,12 @@ pub fn PackTemplateEditor(
                                             back_image: default_img,
                                             aspect_ratio: "5:7".to_string(),
                                             regions: cloned_regions,
+                                            details: cloned_details,
                                         },
                                     );
                                 });
-                                let first_r = manifest_sig
-                                    .get_untracked()
-                                    .templates
-                                    .get(&key)
-                                    .and_then(|t| t.regions.keys().next().cloned());
                                 selected_tpl.set(key);
-                                selected_region.set(first_r);
+                                select_face(false);
                                 new_tpl_key.set(String::new());
                             }
                         >
@@ -253,7 +330,7 @@ pub fn PackTemplateEditor(
                                     .cloned()
                                     .unwrap_or_default();
                                 selected_tpl.set(next);
-                                selected_region.set(None);
+                                select_face(false);
                             }
                         >
                             "Remove template"
@@ -320,6 +397,40 @@ pub fn PackTemplateEditor(
                             </label>
 
                             <label class="field-label">
+                                "Details artwork"
+                                <select form="studio-save"
+                                    class="input font-mono"
+                                    prop:value=move || {
+                                        let tk = selected_tpl.get();
+                                        manifest_sig.with(|m| {
+                                            m.templates.get(&tk).and_then(|t| t.details.as_ref()).map(|d| d.image.clone())
+                                        }).unwrap_or_default()
+                                    }
+                                    on:change=move |ev| {
+                                        let v = event_target_value(&ev);
+                                        let tk = selected_tpl.get_untracked();
+                                        manifest_sig.update(|m| {
+                                            if let Some(t) = m.templates.get_mut(&tk) {
+                                                match (&mut t.details, v.is_empty()) {
+                                                    (_, true) => t.details = None,
+                                                    (Some(d), false) => d.image = v,
+                                                    (None, false) => t.details = Some(new_details_face(v)),
+                                                }
+                                            }
+                                        });
+                                        let has = manifest_sig.with_untracked(|m| m.templates.get(&tk).is_some_and(|t| t.details.is_some()));
+                                        select_face(has);
+                                    }
+                                >
+                                    <option value="">"None"</option>
+                                    {img_assets_details
+                                        .iter()
+                                        .map(|a| view! { <option value=a.clone()>{a.clone()}</option> })
+                                        .collect_view()}
+                                </select>
+                            </label>
+
+                            <label class="field-label">
                                 "Aspect ratio"
                                 <input form="studio-save"
                                     type="text"
@@ -341,20 +452,45 @@ pub fn PackTemplateEditor(
                                 />
                             </label>
                         </div>
+                        <p class="text-xs text-slate-400">
+                            "A card turns to its details artwork to show a challenge's checkpoints. Draw it with a large clear area, and place the "
+                            <code class="font-mono">{DETAILS_LIST_REGION}</code>
+                            " region over it. Without one, checkpoints show on a plain panel over the front."
+                        </p>
                     </section>
 
                     // Region selector & live inspector
                     <section class="card space-y-4">
                         <div class="flex flex-wrap items-center justify-between gap-2">
-                            <p class="field-label">"Text regions"</p>
+                            <div class="flex flex-wrap items-center gap-3">
+                                <p class="field-label">"Text regions"</p>
+                                <div class="flex gap-1" role="group" aria-label="Face">
+                                    <button type="button"
+                                        class=move || if editing_details.get() { "badge-muted cursor-pointer" } else { "badge-cyan cursor-pointer" }
+                                        aria-pressed=move || (!editing_details.get()).to_string()
+                                        on:click=move |_| select_face(false)>"Front"</button>
+                                    <button type="button"
+                                        class=move || if editing_details.get() { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                        aria-pressed=move || editing_details.get().to_string()
+                                        disabled=move || {
+                                            let tk = selected_tpl.get();
+                                            manifest_sig.with(|m| m.templates.get(&tk).is_none_or(|t| t.details.is_none()))
+                                        }
+                                        title="Choose details artwork first"
+                                        on:click=move |_| select_face(true)>"Details"</button>
+                                </div>
+                            </div>
                             <div class="flex flex-wrap items-end gap-2">
                                 <label class="field-label">
                                     "Card field"
                                     <select class="input" prop:value=new_reg_key on:change=move |ev| new_reg_key.set(event_target_value(&ev))>
                                         <option value="">"Choose a field"</option>
-                                        {["category", "title", "body", "badge", "channel", "rarity"].into_iter().map(|key| {
-                                            view! { <option value=key>{key}</option> }
-                                        }).collect_view()}
+                                        {move || {
+                                            let list = editing_details.get().then_some(DETAILS_LIST_REGION);
+                                            ["category", "title", "body", "badge", "channel", "rarity"].into_iter().chain(list).map(|key| {
+                                                view! { <option value=key>{key}</option> }
+                                            }).collect_view()
+                                        }}
                                     </select>
                                 </label>
                                 <button
@@ -367,9 +503,10 @@ pub fn PackTemplateEditor(
                                         if rk.is_empty() || tk.is_empty() {
                                             return;
                                         }
+                                        let details = editing_details.get_untracked();
                                         manifest_sig.update(|m| {
-                                            if let Some(t) = m.templates.get_mut(&tk) {
-                                                t.regions.entry(rk.clone()).or_insert_with(default_region);
+                                            if let Some(r) = m.templates.get_mut(&tk).and_then(|t| face_regions_mut(t, details)) {
+                                                r.entry(rk.clone()).or_insert_with(default_region);
                                             }
                                         });
                                         selected_region.set(Some(rk));
@@ -384,11 +521,13 @@ pub fn PackTemplateEditor(
                         <div class="flex flex-wrap gap-1.5">
                             {move || {
                                 let tk = selected_tpl.get();
+                                let details = editing_details.get();
                                 let keys: Vec<String> = manifest_sig
                                     .get()
                                     .templates
                                     .get(&tk)
-                                    .map(|t| t.regions.keys().cloned().collect())
+                                    .and_then(|t| face_regions(t, details))
+                                    .map(|r| r.keys().cloned().collect())
                                     .unwrap_or_default();
                                 keys.into_iter()
                                     .map(|rk| {
@@ -428,8 +567,9 @@ pub fn PackTemplateEditor(
                             // font list changes, never on field edits: a rebuild rewrites every
                             // input's value and moves the caret to the end mid-typing.
                             region_exists.with(|_| ());
+                            let details = editing_details.get_untracked();
                             let Some(reg) = manifest_sig.with_untracked(|m| {
-                                m.templates.get(&tk).and_then(|t| t.regions.get(&rk)).cloned()
+                                m.templates.get(&tk).and_then(|t| face_regions(t, details)?.get(&rk)).cloned()
                             }) else {
                                 return ().into_any();
                             };
@@ -441,7 +581,7 @@ pub fn PackTemplateEditor(
                                 manifest_sig.with(|m| {
                                     m.templates
                                         .get(&tk_color)
-                                        .and_then(|t| t.regions.get(&rk_color))
+                                        .and_then(|t| face_regions(t, details)?.get(&rk_color))
                                         .map(|r| r.color.clone())
                                         .unwrap_or_default()
                                 })
@@ -456,7 +596,7 @@ pub fn PackTemplateEditor(
                                     if let Some(r) = m
                                         .templates
                                         .get_mut(&tk_now)
-                                        .and_then(|t| t.regions.get_mut(&rk_now))
+                                        .and_then(|t| face_regions_mut(t, details)?.get_mut(&rk_now))
                                     {
                                         f(r);
                                     }
@@ -469,7 +609,7 @@ pub fn PackTemplateEditor(
                                 let (tk, rk) = (tk_live.clone(), rk_live.clone());
                                 move || {
                                     manifest_sig.with(|m| {
-                                        m.templates.get(&tk).and_then(|t| t.regions.get(&rk)).map(pick).unwrap_or_default()
+                                        m.templates.get(&tk).and_then(|t| face_regions(t, details)?.get(&rk)).map(pick).unwrap_or_default()
                                     })
                                 }
                             };
@@ -486,8 +626,8 @@ pub fn PackTemplateEditor(
                                             on:click=move |_| {
                                                 let tk_now = selected_tpl.get_untracked();
                                                 manifest_sig.update(|m| {
-                                                    if let Some(t) = m.templates.get_mut(&tk_now) {
-                                                        t.regions.remove(&rk_del);
+                                                    if let Some(r) = m.templates.get_mut(&tk_now).and_then(|t| face_regions_mut(t, details)) {
+                                                        r.remove(&rk_del);
                                                     }
                                                 });
                                                 selected_region.set(None);
@@ -817,6 +957,8 @@ pub fn PackTemplateEditor(
                         let channels = m.effective_channels();
                         let ch = sample.channel.as_ref().and_then(|ck| channels.get(ck)).cloned();
                         let guides = show_guides.get();
+                        let (steps, multi) = sample_steps(&sample);
+                        let checklist = ViewFn::from(move || view! { <ChecklistSample steps=steps.clone() multi=multi /> });
 
                         view! {
                             <div class="mx-auto max-w-[300px]">
@@ -831,6 +973,8 @@ pub fn PackTemplateEditor(
                                     show_back=Some(show_back.into())
                                     show_region_guides=guides
                                     selected_region=Some(selected_region.into())
+                                    show_details=Some(editing_details.into())
+                                    details_content=Some(checklist)
                                 />
                             </div>
                         }

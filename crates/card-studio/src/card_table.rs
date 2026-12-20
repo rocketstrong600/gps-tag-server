@@ -54,15 +54,24 @@ pub struct TableActions {
 pub fn CardFaceView(
     #[prop(into)] face: Signal<Option<CardFace>>,
     #[prop(default = None)] back: Option<Signal<bool>>,
+    /// Turn to the template's details face, filled with `details_content`.
+    #[prop(default = None)]
+    details: Option<Signal<bool>>,
+    #[prop(default = None)] details_content: Option<ViewFn>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
-    move || face.get().map(|face| render_face(catalog, face, back))
+    move || {
+        face.get()
+            .map(|face| render_face(catalog, face, back, details, details_content.clone()))
+    }
 }
 
 fn render_face(
     catalog: StoredValue<CardCatalog>,
     face: CardFace,
     back: Option<Signal<bool>>,
+    details: Option<Signal<bool>>,
+    details_content: Option<ViewFn>,
 ) -> AnyView {
     let CardFace { pack_id, card } = face;
     catalog.with_value(|catalog| {
@@ -79,7 +88,7 @@ fn render_face(
         view! {
             <CardView pack_id=pack_id card=card template=template fonts=style.fonts.clone()
                 channel=channel asset_base_url=style.asset_base_url.clone()
-                show_back=back />
+                show_back=back show_details=details details_content=details_content />
         }
         .into_any()
     })
@@ -269,7 +278,7 @@ pub fn HandTable(
                 <div class="pile market-pile">
                     <div node_ref=market id="power-shop" aria-hidden="true">
                         {move || offers.get().into_iter().take(3).rev().map(|offer| {
-                            render_face(catalog, offer.face, None)
+                            render_face(catalog, offer.face, None, None, None)
                         }).collect_view()}
                     </div>
                     <button class="pile-action" aria-label=move || match power_limit.get() {
@@ -660,7 +669,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                         let pick = card_id.clone();
                         view! {
                             <CardSlot anchor=CardAnchor::new()>
-                                {render_face(table.catalog, face, None)}
+                                {render_face(table.catalog, face, None, None, None)}
                                 <button class="hand-pick" aria-label=label data-center-on-pick
                                     on:click=move |ev| {
                                         ev.stop_propagation();
@@ -717,21 +726,43 @@ fn CardInspector(
     };
     let has_steps = !steps.is_empty();
     let steps_label = if multi { "Checkpoints" } else { "Proof" };
-    let fonts = table.catalog.with_value(|c| {
+    let (fonts, on_face) = table.catalog.with_value(|c| {
         c.style(&pack_id)
             .and_then(|style| {
                 let template = style.templates.get(&card.template)?;
-                Some(region_font_vars(&pack_id, template, &style.fonts))
+                Some((
+                    region_font_vars(&pack_id, template, &style.fonts),
+                    template.details_face().is_some(),
+                ))
             })
             .unwrap_or_default()
     });
+    // A template with a details face draws the steps on the card itself;
+    // otherwise they sit on a panel over the art.
+    let checklist = move || {
+        let steps = steps.clone();
+        view! { <Checklist table=table id=id steps=steps multi=multi /> }
+    };
+    let (face_steps, panel_steps) = if !has_steps {
+        (None, None)
+    } else if on_face {
+        (Some(ViewFn::from(checklist)), None)
+    } else {
+        (None, Some(checklist))
+    };
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
                 class:active-curse=is_curse(status)>
-                <CardFaceView face=face back=Some(back.into()) />
+                <CardFaceView face=face back=Some(back.into()) details=Some(details.into())
+                    details_content=face_steps />
+                {panel_steps.map(|checklist| view! {
+                    <div class="card-extra" style=fonts inert=move || !details.get()
+                        aria-hidden=move || (!details.get()).to_string()>
+                        {checklist()}
+                    </div>
+                })}
                 {has_steps.then(|| view! {
-                    <CheckpointList table=table id=id steps=steps multi=multi fonts=fonts details=details />
                     <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
                         aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
                 })}
@@ -757,23 +788,19 @@ fn CardInspector(
     .into_any()
 }
 
-/// The checkpoints on the back of a challenge, or its single proof, each a
-/// button that asks to complete it, with the latest attempt under it.
+/// A challenge's checkpoints, or its single proof, each a button that asks to
+/// complete it, with the latest attempt under it.
 #[component]
-fn CheckpointList(
+fn Checklist(
     table: Table,
     id: InstanceId,
     steps: Vec<PlayerCheckpoint>,
     /// The card has checkpoints, rather than a single proof.
     multi: bool,
-    fonts: String,
-    details: RwSignal<bool>,
 ) -> impl IntoView {
     let status = table.status(id);
     let locked = table.claim_lock(id);
     view! {
-        <div class="card-extra" style=fonts inert=move || !details.get()
-            aria-hidden=move || (!details.get()).to_string()>
             <Show when=move || locked.get()>
                 <p class="checkpoint-lock"><LockIcon />"Finish to unlock claims"</p>
             </Show>
@@ -786,7 +813,42 @@ fn CheckpointList(
             <ol class="checkpoint-list">
                 {steps.into_iter().map(|step| view! { <StepRow table=table id=id step=step /> }).collect_view()}
             </ol>
-        </div>
+    }
+}
+
+/// A still checklist for the Card Studio preview: the first step done, the
+/// rest open.
+#[component]
+pub fn ChecklistSample(
+    steps: Vec<PlayerCheckpoint>,
+    /// The card has checkpoints, rather than a single proof.
+    multi: bool,
+) -> impl IntoView {
+    let total = steps.len();
+    view! {
+        {multi.then(|| view! {
+            <p class="checkpoint-count">{format!("{} of {total} remaining", total.saturating_sub(1))}</p>
+        })}
+        <ol class="checkpoint-list">
+            {steps.into_iter().enumerate().map(|(i, step)| {
+                let done = i == 0;
+                let evidence = step.evidence.filter(|_| !done);
+                let reward = step.reward;
+                view! {
+                    <li class:complete=done>
+                        <button type="button" tabindex="-1">
+                            <CheckMark done=done />
+                            <CaptureIcon capture=step.capture />
+                            <span class="step">
+                                <span class="name">{step.label}</span>
+                                {evidence.map(|e| view! { <span class="evidence">{e}</span> })}
+                                {(!reward.is_empty()).then(|| view! { <span class="reward">{reward}</span> })}
+                            </span>
+                        </button>
+                    </li>
+                }
+            }).collect_view()}
+        </ol>
     }
 }
 

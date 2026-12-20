@@ -473,7 +473,7 @@
         background: color-mix(in srgb, var(--ink) 30%, transparent);
     }
     .checkpoint-list li.complete:not(:last-child)::before { background: var(--tick); }
-    .card-inspection .checkpoint-list button {
+    :is(.card-inspection, .details-list) .checkpoint-list button {
         display: grid;
         grid-template-columns: var(--mark) var(--icon) 1fr;
         align-items: center;
@@ -514,7 +514,7 @@
     .checkpoint-list .sent .check-mark { border-style: dashed; }
     .checkpoint-list .rejected .check-mark { border-color: #b4233a; }
     .checkpoint-list .rejected .attempt { color: #b4233a; }
-    .card-inspection .checkpoint-list button.appeal {
+    :is(.card-inspection, .details-list) .checkpoint-list button.appeal {
         display: block;
         width: auto;
         min-height: 36px;
@@ -527,11 +527,37 @@
     }
     .checkpoint-list button.appeal:not(:disabled):active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
     .show-details .card-extra { pointer-events: auto; }
-    .inspection-face [data-region="body"], .card-extra {
+    .inspection-face .game-card-face > [data-region="body"], .card-extra {
         transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
     }
-    .show-details [data-region="body"] { opacity: 0; transform: translateY(-6px); }
+    .show-details .game-card-face > [data-region="body"] { opacity: 0; transform: translateY(-6px); }
     .show-details .card-extra { opacity: 1; transform: none; transition-delay: calc(72ms * var(--card-tempo, 1)); }
+    /* A template's details face crossfades in over the front, and the steps
+       take the font and colour of its list region. */
+    .card-details {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity calc(180ms * var(--card-tempo, 1)) ease;
+    }
+    .card-details.shown { opacity: 1; pointer-events: auto; }
+    .card-details .details-list > * {
+        opacity: 0;
+        transform: translateY(.4em);
+        transition: opacity calc(160ms * var(--card-tempo, 1)), transform calc(220ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+    }
+    .card-details.shown .details-list > * {
+        opacity: 1;
+        transform: none;
+        transition-delay: calc(110ms * var(--card-tempo, 1));
+    }
+    .details-list { --ink: currentColor; --tick: #12805a; text-align: left; }
+    .details-list .checkpoint-list .check-mark { --ring-fill: transparent; }
+    .details-list .checkpoint-count { font-size: .8em; }
+    .details-list .checkpoint-list :is(.evidence, .reward, .attempt) { font-size: .8em; color: inherit; }
+    .details-list .checkpoint-list .evidence { opacity: .75; }
     .inspect-actions { display: flex; justify-content: space-evenly; flex-wrap: wrap; gap: .15rem .5rem; margin-top: .5rem; }
     .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
     /* A card with actions can outgrow a short screen, so the dialog scrolls,
@@ -619,7 +645,9 @@
         :is(.card-fan, .card-inspection) .game-card-flip,
         :is(.card-fan, .card-inspection) .game-card-face,
         .card-extra,
-        .inspection-face [data-region="body"] { transition: none; }
+        .card-details,
+        .card-details .details-list > *,
+        .inspection-face .game-card-face > [data-region="body"] { transition: none; }
         .card-leaf { transform: none !important; }
     }
 }

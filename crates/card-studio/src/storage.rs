@@ -1146,6 +1146,7 @@ fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
                 back_image: back.to_string(),
                 aspect_ratio: "5:7".to_string(),
                 regions,
+                details: None,
             },
         );
     }
@@ -2031,8 +2032,7 @@ reject = true
         };
         let mut assets = BTreeSet::new();
         for tpl in valid_manifest.templates.values() {
-            assets.insert(tpl.front_image.clone());
-            assets.insert(tpl.back_image.clone());
+            assets.extend(tpl.images().cloned());
         }
         let choice_report = validate_pack(&valid_manifest, &parsed.cards, &assets);
         assert!(choice_report.is_valid(), "{:?}", choice_report.errors);
@@ -2101,8 +2101,7 @@ reject = true
 
         let mut assets = BTreeSet::new();
         for tpl in manifest.templates.values() {
-            assets.insert(tpl.front_image.clone());
-            assets.insert(tpl.back_image.clone());
+            assets.extend(tpl.images().cloned());
         }
         let report = validate_pack(&manifest, &[], &assets);
         assert!(report.errors.iter().any(|e| e.contains("invalid color")));
@@ -2277,13 +2276,44 @@ reject = true
         assert!(parsed >= 8, "only {parsed} doc examples found");
     }
 
+    #[test]
+    fn a_details_face_is_checked_like_the_front() {
+        let mut manifest = starter_manifest();
+        let template = manifest.templates.get_mut("challenge_default").unwrap();
+        let mut list = template.regions["body"].clone();
+        list.h = 90.0;
+        template.details = Some(crate::schema::DetailsFaceDef {
+            image: "assets/details.svg".to_string(),
+            regions: BTreeMap::from([(crate::schema::DETAILS_LIST_REGION.to_string(), list)]),
+        });
+        let template = template.clone();
+        let mut assets: BTreeSet<String> = manifest
+            .templates
+            .values()
+            .flat_map(|t| [t.front_image.clone(), t.back_image.clone()])
+            .collect();
+
+        let report = validate_pack(&manifest, &[], &assets);
+        assert!(report.errors.iter().any(|e| e.contains("missing details image 'assets/details.svg'")));
+        assert!(report.errors.iter().any(|e| e.contains("details region 'checkpoints' bounds")));
+
+        assets.extend(template.images().cloned());
+        let details = manifest.templates.get_mut("challenge_default").unwrap().details.as_mut().unwrap();
+        details.regions.clear();
+        let report = validate_pack(&manifest, &[], &assets);
+        assert!(report.is_valid(), "{:?}", report.errors);
+        assert!(report.warnings.iter().any(|w| w.contains("details face has no 'checkpoints' region")));
+        assert!(manifest.templates["challenge_default"].details_face().is_none());
+        assert!(template.details_face().is_some());
+    }
+
     fn validate_toml(cards_toml: &str) -> crate::schema::ValidationReport {
         let parsed: CardsFile = toml::from_str(cards_toml).expect("cards TOML parses");
         let manifest = starter_manifest();
         let assets: BTreeSet<String> = manifest
             .templates
             .values()
-            .flat_map(|t| [t.front_image.clone(), t.back_image.clone()])
+            .flat_map(|t| t.images().cloned())
             .collect();
         validate_pack(&manifest, &parsed.cards, &assets)
     }

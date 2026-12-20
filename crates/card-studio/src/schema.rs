@@ -181,6 +181,38 @@ pub struct CardTemplateDef {
     pub aspect_ratio: String,
     #[serde(default)]
     pub regions: BTreeMap<String, TextRegionDef>,
+    /// A second front the card turns to when it shows more than the front fits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<DetailsFaceDef>,
+}
+
+/// The details face: its own art, with a larger clear area, and its own text
+/// regions. The [`DETAILS_LIST_REGION`] region holds a challenge's checkpoints
+/// or proof, and its font, size and colour style them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DetailsFaceDef {
+    pub image: String,
+    #[serde(default)]
+    pub regions: BTreeMap<String, TextRegionDef>,
+}
+
+/// The details face region that holds the checkpoint list.
+pub const DETAILS_LIST_REGION: &str = "checkpoints";
+
+impl CardTemplateDef {
+    /// The details face, if it has somewhere to put the checkpoint list.
+    pub fn details_face(&self) -> Option<&DetailsFaceDef> {
+        self.details
+            .as_ref()
+            .filter(|d| d.regions.contains_key(DETAILS_LIST_REGION))
+    }
+
+    /// Every image the template draws.
+    pub fn images(&self) -> impl Iterator<Item = &String> {
+        [&self.front_image, &self.back_image]
+            .into_iter()
+            .chain(self.details.as_ref().map(|d| &d.image))
+    }
 }
 
 fn default_aspect_ratio() -> String {
@@ -1294,6 +1326,63 @@ pub fn is_builtin_font(key: &str) -> bool {
 }
 
 /// Validate a parsed `PackManifest`, its `cards`, and its asset inventory.
+fn validate_regions(
+    report: &mut ValidationReport,
+    manifest: &PackManifest,
+    tpl_key: &str,
+    face: &str,
+    regions: &BTreeMap<String, TextRegionDef>,
+) {
+    for (reg_key, reg) in regions {
+        let finite_geom =
+            reg.x.is_finite() && reg.y.is_finite() && reg.w.is_finite() && reg.h.is_finite();
+        if !finite_geom
+            || !(0.0..=100.0).contains(&reg.x)
+            || !(0.0..=100.0).contains(&reg.y)
+            || reg.w <= 0.0
+            || reg.h <= 0.0
+            || reg.x + reg.w > 100.5
+            || reg.y + reg.h > 100.5
+        {
+            report.errors.push(format!(
+                "Template '{}' {face}region '{}' bounds ({},{},{}x{}) fall outside 0..=100%",
+                tpl_key, reg_key, reg.x, reg.y, reg.w, reg.h
+            ));
+        }
+        if !is_builtin_font(&reg.font) && !manifest.fonts.contains_key(&reg.font) {
+            report.errors.push(format!(
+                "Template '{}' {face}region '{}' references unknown font '{}'",
+                tpl_key, reg_key, reg.font
+            ));
+        }
+        if !reg.size_cqh.is_finite()
+            || !reg.min_size_cqh.is_finite()
+            || !reg.line_height.is_finite()
+            || reg.line_height <= 0.0
+            || reg.size_cqh <= 0.0
+            || reg.min_size_cqh <= 0.0
+            || reg.min_size_cqh > reg.size_cqh
+        {
+            report.errors.push(format!(
+                "Template '{}' {face}region '{}' has invalid font sizes/line_height (size_cqh={}, min_size_cqh={}, line_height={})",
+                tpl_key, reg_key, reg.size_cqh, reg.min_size_cqh, reg.line_height
+            ));
+        }
+        if !is_valid_css_color(&reg.color) {
+            report.errors.push(format!(
+                "Template '{}' {face}region '{}' has invalid color '{}'",
+                tpl_key, reg_key, reg.color
+            ));
+        }
+        if !(1..=1000).contains(&reg.weight) {
+            report.errors.push(format!(
+                "Template '{}' {face}region '{}' has invalid weight '{}' (must be 1..=1000)",
+                tpl_key, reg_key, reg.weight
+            ));
+        }
+    }
+}
+
 pub fn validate_pack(
     manifest: &PackManifest,
     cards: &[CardDef],
@@ -1381,27 +1470,20 @@ pub fn validate_pack(
             .push("Pack defines no card templates yet".to_string());
     }
     for (tpl_key, tpl) in &manifest.templates {
-        if !existing_assets.contains(&tpl.front_image) {
-            report.errors.push(format!(
-                "Template '{}' references missing front_image '{}'",
-                tpl_key, tpl.front_image
-            ));
-        } else if !is_image_asset_ext(&tpl.front_image) {
-            report.errors.push(format!(
-                "Template '{}' front_image '{}' must be an image (.svg, .png, .jpg, .jpeg, .webp)",
-                tpl_key, tpl.front_image
-            ));
+        let mut images = vec![("front_image", &tpl.front_image), ("back_image", &tpl.back_image)];
+        if let Some(details) = &tpl.details {
+            images.push(("details image", &details.image));
         }
-        if !existing_assets.contains(&tpl.back_image) {
-            report.errors.push(format!(
-                "Template '{}' references missing back_image '{}'",
-                tpl_key, tpl.back_image
-            ));
-        } else if !is_image_asset_ext(&tpl.back_image) {
-            report.errors.push(format!(
-                "Template '{}' back_image '{}' must be an image (.svg, .png, .jpg, .jpeg, .webp)",
-                tpl_key, tpl.back_image
-            ));
+        for (what, image) in images {
+            if !existing_assets.contains(image) {
+                report.errors.push(format!(
+                    "Template '{tpl_key}' references missing {what} '{image}'"
+                ));
+            } else if !is_image_asset_ext(image) {
+                report.errors.push(format!(
+                    "Template '{tpl_key}' {what} '{image}' must be an image (.svg, .png, .jpg, .jpeg, .webp)"
+                ));
+            }
         }
         if parse_aspect_ratio(&tpl.aspect_ratio).is_none() {
             report.errors.push(format!(
@@ -1409,53 +1491,12 @@ pub fn validate_pack(
                 tpl_key, tpl.aspect_ratio
             ));
         }
-        for (reg_key, reg) in &tpl.regions {
-            let finite_geom = reg.x.is_finite()
-                && reg.y.is_finite()
-                && reg.w.is_finite()
-                && reg.h.is_finite();
-            if !finite_geom
-                || !(0.0..=100.0).contains(&reg.x)
-                || !(0.0..=100.0).contains(&reg.y)
-                || reg.w <= 0.0
-                || reg.h <= 0.0
-                || reg.x + reg.w > 100.5
-                || reg.y + reg.h > 100.5
-            {
-                report.errors.push(format!(
-                    "Template '{}' region '{}' bounds ({},{},{}x{}) fall outside 0..=100%",
-                    tpl_key, reg_key, reg.x, reg.y, reg.w, reg.h
-                ));
-            }
-            if !is_builtin_font(&reg.font) && !manifest.fonts.contains_key(&reg.font) {
-                report.errors.push(format!(
-                    "Template '{}' region '{}' references unknown font '{}'",
-                    tpl_key, reg_key, reg.font
-                ));
-            }
-            if !reg.size_cqh.is_finite()
-                || !reg.min_size_cqh.is_finite()
-                || !reg.line_height.is_finite()
-                || reg.line_height <= 0.0
-                || reg.size_cqh <= 0.0
-                || reg.min_size_cqh <= 0.0
-                || reg.min_size_cqh > reg.size_cqh
-            {
-                report.errors.push(format!(
-                    "Template '{}' region '{}' has invalid font sizes/line_height (size_cqh={}, min_size_cqh={}, line_height={})",
-                    tpl_key, reg_key, reg.size_cqh, reg.min_size_cqh, reg.line_height
-                ));
-            }
-            if !is_valid_css_color(&reg.color) {
-                report.errors.push(format!(
-                    "Template '{}' region '{}' has invalid color '{}'",
-                    tpl_key, reg_key, reg.color
-                ));
-            }
-            if !(1..=1000).contains(&reg.weight) {
-                report.errors.push(format!(
-                    "Template '{}' region '{}' has invalid weight '{}' (must be 1..=1000)",
-                    tpl_key, reg_key, reg.weight
+        validate_regions(&mut report, manifest, tpl_key, "", &tpl.regions);
+        if let Some(details) = &tpl.details {
+            validate_regions(&mut report, manifest, tpl_key, "details ", &details.regions);
+            if !details.regions.contains_key(DETAILS_LIST_REGION) {
+                report.warnings.push(format!(
+                    "Template '{tpl_key}' details face has no '{DETAILS_LIST_REGION}' region, so checkpoints still show on a plain panel"
                 ));
             }
         }

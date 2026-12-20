@@ -162,6 +162,41 @@ color = "#34d399"
 | `shadow` | `string?` | `None` | Optional CSS `text-shadow` for contrast over artwork |
 | `overflow` | `enum` | `"shrink"` | `"shrink"` \| `"scroll"` \| `"ellipsis"` |
 
+
+### Details Face
+
+A challenge shows its checkpoints, or its single proof, when the player taps
+**Checkpoints**. A template can give it a details face to turn to: its own
+artwork, drawn with a large clear area, and its own text regions. The
+`checkpoints` region marks where the list goes. Its font, size, colour and
+shadow style the list, and the list scrolls when it doesn't fit. Without a
+details face, or without a `checkpoints` region, the list shows on a plain
+panel over the front.
+
+```toml
+[templates.challenge_tourist.details]
+image = "assets/details_tourist.svg"
+
+[templates.challenge_tourist.details.regions.title]
+x = 12; y = 9; w = 76; h = 6
+font = "inter_extrabold"
+size_cqh = 4.2
+align = "center"
+color = "#000000"
+
+[templates.challenge_tourist.details.regions.checkpoints]
+x = 18; y = 16.5; w = 70; h = 74
+font = "inter"
+size_cqh = 3.0
+color = "#000000"
+shadow = "0 0 0.25em #fff"
+overflow = "scroll"
+```
+
+In Card Studio, choose **Details artwork** on the Templates tab, then switch
+**Text regions** to **Details** to lay it out. The preview shows the sample
+card's steps.
+
 ---
 
 ## 4. `cards.toml` — Card Definitions & Effects

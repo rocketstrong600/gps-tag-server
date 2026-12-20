@@ -1747,7 +1747,7 @@
   .checkpoint-list li.complete:not(:last-child)::before {
     background: var(--tick);
   }
-  .card-inspection .checkpoint-list button {
+  :is(.card-inspection, .details-list) .checkpoint-list button {
     display: grid;
     grid-template-columns: var(--mark) var(--icon) 1fr;
     align-items: center;
@@ -1802,10 +1802,10 @@
   .show-details .card-extra {
     pointer-events: auto;
   }
-  .inspection-face [data-region="body"], .card-extra {
+  .inspection-face .game-card-face > [data-region="body"], .card-extra {
     transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
   }
-  .show-details [data-region="body"] {
+  .show-details .game-card-face > [data-region="body"] {
     opacity: 0;
     transform: translateY(-6px);
   }
@@ -1813,6 +1813,46 @@
     opacity: 1;
     transform: none;
     transition-delay: calc(72ms * var(--card-tempo, 1));
+  }
+  .card-details {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity calc(180ms * var(--card-tempo, 1)) ease;
+  }
+  .card-details.shown {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .card-details .details-list > * {
+    opacity: 0;
+    transform: translateY(.4em);
+    transition: opacity calc(160ms * var(--card-tempo, 1)), transform calc(220ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+  }
+  .card-details.shown .details-list > * {
+    opacity: 1;
+    transform: none;
+    transition-delay: calc(110ms * var(--card-tempo, 1));
+  }
+  .details-list {
+    --ink: currentColor;
+    --tick: #12805a;
+    text-align: left;
+  }
+  .details-list .checkpoint-list .check-mark {
+    --ring-fill: transparent;
+  }
+  .details-list .checkpoint-count {
+    font-size: .8em;
+  }
+  .details-list .checkpoint-list :is(.evidence, .reward, .attempt) {
+    font-size: .8em;
+    color: inherit;
+  }
+  .details-list .checkpoint-list .evidence {
+    opacity: .75;
   }
   .inspect-actions {
     display: flex;
@@ -1980,7 +2020,7 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    :is(.card-fan, .card-inspection) .game-card-flip, :is(.card-fan, .card-inspection) .game-card-face, .card-extra, .inspection-face [data-region="body"] {
+    :is(.card-fan, .card-inspection) .game-card-flip, :is(.card-fan, .card-inspection) .game-card-face, .card-extra, .card-details, .card-details .details-list > *, .inspection-face .game-card-face > [data-region="body"] {
       transition: none;
     }
     .card-leaf {
