@@ -1404,18 +1404,37 @@
   .card-lock svg {
     margin-right: .1rem;
   }
-  .card-lock span {
-    width: 1rem;
-    height: 1rem;
-    border: 1px solid var(--color-slate-500);
-    border-radius: 50%;
-    color: var(--color-slate-950);
-    font: bold .75rem/1rem system-ui;
-    text-align: center;
+  .card-lock .check-mark {
+    --mark: 1rem;
+    --ring: var(--color-slate-500);
+    --ring-fill: transparent;
   }
-  .card-lock .done {
-    background: var(--color-emerald-300);
-    border-color: var(--color-emerald-300);
+  .check-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    box-sizing: border-box;
+    width: var(--mark, 1rem);
+    height: var(--mark, 1rem);
+    border: .13em solid var(--ring, currentColor);
+    border-radius: 50%;
+    background: var(--ring-fill, transparent);
+  }
+  .check-mark svg {
+    width: 80%;
+    fill: none;
+    stroke: white;
+    stroke-width: 3.4;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    visibility: hidden;
+  }
+  .check-mark.done {
+    background: var(--tick, #12805a);
+    border-color: var(--tick, #12805a);
+  }
+  .check-mark.done svg {
+    visibility: visible;
   }
   :is(.active-curse, .card-flight.incoming) .game-card-face {
     border-radius: 14px;
@@ -1747,30 +1766,9 @@
       background: color-mix(in srgb, var(--ink) 8%, transparent);
     }
   }
-  .checkpoint-list .mark {
-    display: grid;
-    place-items: center;
-    width: var(--mark);
-    height: var(--mark);
-    border: .13em solid var(--ink);
-    border-radius: 50%;
-    background: white;
-  }
-  .checkpoint-list .mark svg {
-    width: 80%;
-    fill: none;
-    stroke: white;
-    stroke-width: 3.4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-    visibility: hidden;
-  }
-  .checkpoint-list .complete .mark {
-    background: var(--tick);
-    border-color: var(--tick);
-  }
-  .checkpoint-list .complete .mark svg {
-    visibility: visible;
+  .checkpoint-list .check-mark {
+    --ring: var(--ink);
+    --ring-fill: white;
   }
   .checkpoint-list .step {
     min-width: 0;

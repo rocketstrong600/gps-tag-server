@@ -377,8 +377,19 @@ fn Markers(table: Table, id: InstanceId) -> impl IntoView {
             </Show>
             {steps.into_iter().map(|step| {
                 let done = Memo::new(move |_| status.with(|s| s.checkpoint(&step) == CheckpointState::Approved));
-                view! { <span class:done=move || done.get()>{move || if done.get() { "✓" } else { "" }}</span> }
+                view! { <CheckMark done=done /> }
             }).collect_view()}
+        </span>
+    }
+}
+
+/// A checkpoint's ring, filled with a tick once it's done: the same mark in the
+/// checkpoint list and on the card's progress pill.
+#[component]
+fn CheckMark(#[prop(into)] done: Signal<bool>) -> impl IntoView {
+    view! {
+        <span class="check-mark" class:done=done aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M6 12.5 10.2 16.5 18 8"/></svg>
         </span>
     }
 }
@@ -837,9 +848,7 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
             <button disabled=move || state.get() != CheckpointState::Open || table.paused.get() || waiting()
                 aria-label=move || format!("{name}, {}", spoken_state())
                 on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>
-                <span class="mark" aria-hidden="true">
-                    <svg viewBox="0 0 24 24"><path d="M6 12.5 10.2 16.5 18 8"/></svg>
-                </span>
+                <CheckMark done=Signal::derive(move || state.get() == CheckpointState::Approved) />
                 <CaptureIcon capture=capture />
                 <span class="step">
                     <span class="name">{label}</span>
