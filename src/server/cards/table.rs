@@ -339,6 +339,7 @@ fn acquired_via(raw: &str) -> Result<AcquiredVia> {
         "shop" => AcquiredVia::Shop,
         "backfire" => AcquiredVia::Backfire,
         "gm" => AcquiredVia::Gm,
+        "incoming" => AcquiredVia::Incoming,
         other => return Err(ServerFnError::new(format!("Unknown acquisition '{other}'"))),
     })
 }
