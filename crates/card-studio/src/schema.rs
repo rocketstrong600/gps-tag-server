@@ -1849,9 +1849,23 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
     }
 }
 
+/// Played, a curse or power-up does what its effects, its proof and its
+/// `on_play` say; with none of them it's spent for nothing.
+pub const DOES_NOTHING: &str = "does nothing when played";
+
 fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
     let id = &card.id;
     let target = card.target();
+    let inert = matches!(card.kind, CardKind::Curse | CardKind::Powerup)
+        && card.effects.is_empty()
+        && card.verify.is_none()
+        && card.checkpoints.is_empty()
+        && card.on_play.is_empty();
+    if inert {
+        report.warnings.push(format!(
+            "Card '{id}' {DOES_NOTHING}: give it an effect, proof to send or an on_play action"
+        ));
+    }
     let single_target = matches!(
         target,
         TargetKind::Hunted | TargetKind::Hunter | TargetKind::AnyTeam

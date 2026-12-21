@@ -9,36 +9,65 @@ use super::play;
 pub(super) struct Buyer {
     /// Curses already in play on the buyer, by snapshot card.
     cursed_with: BTreeSet<i64>,
+    /// Channels that couldn't take another curse on the buyer, as a cast
+    /// on the buyer couldn't.
+    closed_channels: BTreeSet<String>,
     has_loose_challenge: bool,
     has_rival: bool,
 }
 
 impl Buyer {
     pub(super) async fn load(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Self> {
+        // A curse in play sits on the buyer's card, or on the challenge it
+        // put on the buyer's clock (*Not It*), whose own card is discarded.
         let cursed_with: Vec<i64> = sqlx::query_scalar(
-            "SELECT DISTINCT c.game_card_id FROM game_card_instances i
+            "SELECT c.game_card_id FROM game_card_instances i
              JOIN game_card_copies c ON c.id = i.copy_id
              WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
-             AND c.kind = 'curse' AND c.location = 'active'",
+             AND c.kind = 'curse' AND c.location = 'active'
+             UNION
+             SELECT c.game_card_id FROM timed_effects e
+             JOIN game_card_instances i ON i.id = e.source_instance_id
+             JOIN game_card_copies c ON c.id = i.copy_id
+             WHERE e.game_id = ? AND e.target_team_id = ? AND e.status = 'active' AND c.kind = 'curse'",
         )
+        .bind(game)
+        .bind(team)
         .bind(game)
         .bind(team)
         .fetch_all(&mut *conn)
         .await?;
+        let hunted: Option<i64> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
+            .bind(game)
+            .fetch_one(&mut *conn)
+            .await?;
+        let keys: Vec<String> = sqlx::query_scalar("SELECT channel_key FROM game_curse_channels WHERE game_id = ?")
+            .bind(game)
+            .fetch_all(&mut *conn)
+            .await?;
+        let mut closed_channels = BTreeSet::new();
+        for key in keys {
+            if super::channels::require_ready(conn, game, Some(&key), team, hunted).await.is_err() {
+                closed_channels.insert(key);
+            }
+        }
         Ok(Self {
             cursed_with: cursed_with.into_iter().collect(),
+            closed_channels,
             has_loose_challenge: !play::loose_challenges(conn, game, team).await?.is_empty(),
             has_rival: !play::other_teams(conn, game, team).await?.is_empty(),
         })
     }
 
     /// Whether a backfire of `card` could work on the buyer: never the same
-    /// curse twice, and only if what it picks at random exists.
+    /// curse twice, never into a channel that's full or cooling down on the
+    /// buyer, and only if what it picks at random exists.
     pub(super) fn can_take(&self, game_card: i64, card: &CardDef) -> bool {
         let Some(picks) = card.backfire_picks() else {
             return false;
         };
         !self.cursed_with.contains(&game_card)
+            && !card.channel.as_ref().is_some_and(|key| self.closed_channels.contains(key))
             && (!picks.own_challenge || self.has_loose_challenge)
             && (!picks.other_team || self.has_rival)
     }
@@ -128,7 +157,7 @@ impl Turn<'_, '_> {
             return Ok(None);
         };
         let card = self.definition(definition).await?;
-        self.acquire(copy, &card, via).await.map(Some)
+        self.acquire(copy, &card, via, 0).await.map(Some)
     }
 
     pub(super) async fn grant_specific(&mut self, id: i64) -> Result<()> {
@@ -140,7 +169,7 @@ impl Turn<'_, '_> {
         };
         self.refill(kind).await?;
         let copy = self.available_copy(id).await?;
-        self.acquire(copy, &card, "gm").await?;
+        self.acquire(copy, &card, "gm", 0).await?;
         Ok(())
     }
 
@@ -153,7 +182,7 @@ impl Turn<'_, '_> {
     pub(super) async fn power(&mut self, id: i64, card: &CardDef, via: &str) -> Result<i64> {
         let copy = sqlx::query("INSERT INTO game_card_copies(game_id,game_card_id,kind,location) VALUES (?,?,'powerup','held')")
             .bind(self.game).bind(id).execute(&mut **self.tx).await?.last_insert_rowid();
-        self.acquire(copy, card, via).await
+        self.acquire(copy, card, via, 0).await
     }
 
     /// The absence of a grant means a paid shop draw. A reward can narrow
@@ -206,10 +235,16 @@ impl Turn<'_, '_> {
             Err(e) => return Err(ServerFnError::new(e)),
         };
         let copy = self.available_copy(id).await?;
-        self.acquire(copy, card, via).await.map(Some)
+        let paid = match order {
+            CurseOrder::Purchase(spend) => spend,
+            CurseOrder::Reward { .. } => 0,
+        };
+        self.acquire(copy, card, via, paid).await.map(Some)
     }
 
-    async fn acquire(&mut self, copy: i64, card: &CardDef, via: &str) -> Result<i64> {
+    /// Put `copy` in the team's hand, paying `paid` for it first, so a
+    /// backfire's hooks see what the team has left.
+    async fn acquire(&mut self, copy: i64, card: &CardDef, via: &str, paid: i64) -> Result<i64> {
         let vars = roll_vars(card, self.rng).map_err(ServerFnError::new)?;
         let backfire = via == "backfire";
         if card.kind != CardKind::Powerup {
@@ -226,6 +261,7 @@ impl Turn<'_, '_> {
              VALUES (?,?,?,?,?,?)"
         ).bind(self.game).bind(copy).bind(self.team).bind(serde_json::to_string(&vars)?)
             .bind(via).bind(self.now).execute(&mut **self.tx).await?.last_insert_rowid();
+        self.charge(id, paid, "Mystery curse", LedgerSourceType::Shop).await?;
         if backfire {
             // A backfire's own hooks can draw cards that backfire in turn.
             Box::pin(self.backfire(id)).await?;

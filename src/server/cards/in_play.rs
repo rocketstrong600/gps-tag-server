@@ -18,16 +18,19 @@ async fn live(
     team: i64,
     instance: i64,
     effect_type: &str,
+    now: i64,
 ) -> Result<Option<(i64, String, String)>> {
     Ok(sqlx::query_as(
         "SELECT e.id, e.label, e.params_json FROM timed_effects e
          JOIN game_card_instances i ON i.id = e.card_instance_id
          WHERE e.game_id = ? AND e.card_instance_id = ? AND e.effect_type = ? AND e.status = 'active'
+         AND (e.started_at IS NULL OR e.started_at + e.remaining_secs > ?)
          AND i.team_id = ? AND i.closed_at IS NULL",
     )
     .bind(game)
     .bind(instance)
     .bind(effect_type)
+    .bind(now)
     .bind(team)
     .fetch_optional(conn)
     .await?)
@@ -42,10 +45,10 @@ impl Turn<'_, '_> {
         if !fix.is_valid() {
             return Err(ServerFnError::new("Share your location to take a reading"));
         }
-        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::HOTTER_COLDER)
+        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::HOTTER_COLDER, self.now)
             .await?
             .ok_or_else(|| ServerFnError::new("This card has no readings left"))?;
-        if live(self.tx, self.game, self.team, instance, effect::CHARGE_COOLDOWN).await?.is_some() {
+        if live(self.tx, self.game, self.team, instance, effect::CHARGE_COOLDOWN, self.now).await?.is_some() {
             return Err(ServerFnError::new("Wait for the next reading"));
         }
         let mut charges: Charges = effect::params(&json)?;
@@ -84,7 +87,7 @@ impl Turn<'_, '_> {
 
     /// Pay a blocker's price to clear it from the hand.
     pub(super) async fn clear_blocker(&mut self, instance: i64) -> Result<()> {
-        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::BLOCKER)
+        let (id, label, json) = live(self.tx, self.game, self.team, instance, effect::BLOCKER, self.now)
             .await?
             .ok_or_else(|| ServerFnError::new("Nothing to clear here"))?;
         let Blocker { remove_cost_cash } = effect::params(&json)?;
@@ -114,7 +117,10 @@ pub async fn dowse(
     if !fix.is_valid() {
         return Err(ServerFnError::new("Share your location to read the bearing"));
     }
-    live(conn, game.id, team, instance, effect::BEARING)
+    if super::play::powerups_blocked(conn, game.id, team, now).await? {
+        return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
+    }
+    live(conn, game.id, team, instance, effect::BEARING, now)
         .await?
         .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
     let signature = signature(conn, game, box_fix, now).await?;

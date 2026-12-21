@@ -2216,6 +2216,8 @@ reject = true
             let loaded = load_pack_from_dir(&entry.path(), None).expect("pack loads");
             for w in &loaded.validation.warnings {
                 eprintln!("{}: warning: {w}", loaded.manifest.pack.id);
+                // A shipped card that does nothing would be spent for nothing.
+                assert!(!w.contains(crate::schema::DOES_NOTHING), "{}: {w}", loaded.manifest.pack.id);
             }
             assert!(
                 loaded.validation.errors.is_empty(),

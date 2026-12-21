@@ -57,7 +57,7 @@ pub(crate) use stock::deal_tx;
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
 pub use in_play::dowse;
 pub use card_studio::card_table::PlayRequest;
-pub use play::Field;
+pub use play::{Field, Place};
 pub(crate) use play::signature;
 pub(crate) use prompt::{
     hold, notice, notice_tx, require_appeal_in_time, require_in_time, Notice, UPLOAD_GRACE_SECS,
@@ -363,12 +363,10 @@ async fn execute_with_rng(
                 return Err(ServerFnError::new("Below the minimum curse price"));
             }
             turn.require_cash(spend).await?;
-            let id = turn
-                .curse(settings.shop, role, stock::CurseOrder::Purchase(spend))
+            // The draw pays for the curse before a backfire's hooks run.
+            turn.curse(settings.shop, role, stock::CurseOrder::Purchase(spend))
                 .await?
                 .ok_or_else(|| ServerFnError::new("No curses left to draw"))?;
-            turn.charge(id, spend, "Mystery curse", LedgerSourceType::Shop)
-                .await?;
         }
         BuyPower { game_card_id } => {
             turn.capacity("powerup", settings.powerup_hand_limit)

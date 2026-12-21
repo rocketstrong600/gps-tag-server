@@ -243,7 +243,15 @@ pub(crate) async fn violation_tx(
         ..Changes::default()
     };
     changes.teams.extend(caught.target_team_id);
-    if let Some(card) = caught.card_instance_id {
+    if rule.ends_on_violation && caught.status == "active" {
+        // Ending it runs its on_violation. The channel's cooldown counts
+        // from the violation in game time, so a pause between it and the
+        // report doesn't use the cooldown up.
+        let at = at.min(now);
+        let paused = paused_secs(tx, game, at, now).await?;
+        let ended = end(tx, rng, game, at + paused, &[curse], Ending::Violated).await?;
+        changes.absorb_ending(ended);
+    } else if let Some(card) = caught.card_instance_id {
         let hooked = Hooked {
             card,
             caster: caught.source_team_id,
@@ -252,14 +260,6 @@ pub(crate) async fn violation_tx(
             at: at.min(now),
         };
         changes.absorb_ending(run_hook(tx, rng, game, hooked).await?);
-    }
-    if rule.ends_on_violation && caught.status == "active" {
-        // The channel's cooldown counts from the violation in game time, so
-        // a pause between it and the report doesn't use the cooldown up.
-        let at = at.min(now);
-        let paused = paused_secs(tx, game, at, now).await?;
-        let ended = end(tx, rng, game, at + paused, &[curse], Ending::Violated).await?;
-        changes.absorb_ending(ended);
     }
     bump(tx, game).await?;
     Ok(Some((game, changes)))

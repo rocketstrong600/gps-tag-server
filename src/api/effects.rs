@@ -18,7 +18,7 @@ use crate::{
         BoxHold, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason, HoldStartReason,
         LedgerCurrency, LedgerSourceType, ServerEvent, Team, TeamLedgerEntry, TimedEffectView,
     },
-    server::effects::{project_effect_view, EffectViewer, TimedEffectRow},
+    server::effects::{effect_hidden, project_effect_view, EffectViewer, TimedEffectRow},
 };
 
 #[cfg(feature = "ssr")]
@@ -267,6 +267,7 @@ pub async fn get_game_log(
 
     let active_effects: Vec<TimedEffectView> = active_effect_rows
         .iter()
+        .filter(|row| !effect_hidden(row, viewer))
         .map(|row| project_effect_view(row, &team_names, viewer))
         .collect();
 
@@ -289,6 +290,7 @@ pub async fn get_game_log(
     tx.commit().await?;
     let projected_effects: Vec<TimedEffectView> = effect_rows
         .iter()
+        .filter(|row| !effect_hidden(row, viewer))
         .map(|row| project_effect_view(row, &team_names, viewer))
         .collect();
 

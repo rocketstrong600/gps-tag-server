@@ -31,8 +31,20 @@ use crate::models::{GameSession, TimedEffectKind};
 #[derive(Clone, Debug, Default)]
 pub struct Field {
     pub box_fix: Option<Position>,
-    pub place: Option<String>,
+    pub place: Option<Place>,
 }
+
+/// *Take-Out*'s answer, looked up from an outside service.
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub name: String,
+    /// The signature it was looked up for.
+    pub near: Position,
+}
+
+/// How far the signature may move while *Take-Out* looks up a place, as a
+/// *Decoy* walks: a *Projection* that started meanwhile moves it further.
+const PLACE_DRIFT_M: f64 = 30.0;
 
 /// An effect stays on the table while it works; the rest answer at once.
 fn lasts(effect: &CardEffectSpec, card: &CardDef) -> bool {
@@ -71,10 +83,12 @@ pub(crate) async fn signature(
         "SELECT params_json, duration_secs, remaining_secs, started_at FROM timed_effects
          WHERE game_id = ? AND status = 'active' AND source_team_id IS ?
          AND effect_type IN ('box_projection', 'box_decoy')
+         AND (started_at IS NULL OR started_at + remaining_secs > ?)
          ORDER BY id DESC LIMIT 1",
     )
     .bind(game.id)
     .bind(game.hunted_team_id)
+    .bind(now)
     .fetch_optional(conn)
     .await?;
     Ok(match spoof {
@@ -82,6 +96,22 @@ pub(crate) async fn signature(
             .signature(real, effect::running_secs(duration, remaining, started, now)),
         None => real,
     })
+}
+
+/// Whether *Lethargy* stops `team` using power-ups at `now`, by its own
+/// clock rather than by whether the sweep has ended it yet.
+pub(super) async fn powerups_blocked(conn: &mut sqlx::SqliteConnection, game: i64, team: i64, now: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE game_id = ? AND target_team_id = ?
+         AND status = 'active' AND effect_type = ?
+         AND (started_at IS NULL OR started_at + remaining_secs > ?))",
+    )
+    .bind(game)
+    .bind(team)
+    .bind(effect::LETHARGY)
+    .bind(now)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Challenges a team holds that can change hands or go on the clock: not its
@@ -453,9 +483,15 @@ impl Turn<'_, '_> {
                 let place = play
                     .field
                     .place
-                    .as_deref()
-                    .filter(|p| !p.trim().is_empty())
+                    .as_ref()
+                    .filter(|p| !p.name.trim().is_empty())
                     .ok_or_else(|| ServerFnError::new("Couldn't find a place near The Box. Try again shortly."))?;
+                // The place must be near the signature now, not as it was.
+                let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
+                if gps::distance_m(signature, place.near) > PLACE_DRIFT_M {
+                    return Err(ServerFnError::new("The Box's signature moved while finding a place. Try again."));
+                }
+                let place = &place.name;
                 let summary = format!("The nearest {} to The Box is {place}.", place_type.replace('_', " "));
                 let payload = serde_json::json!({ "place_type": place_type, "name": place });
                 self.intel(Some(play.held.id), "nearest_place", &card.title, &summary, payload).await?;
@@ -665,10 +701,21 @@ impl Turn<'_, '_> {
         self.insert_instance(copy, team, &held.vars, "incoming").await
     }
 
-    /// Move a held card to another team's hand, as an incoming card.
+    /// Move a held card to another team's hand, as an incoming card. It
+    /// keeps the steps already approved, so they aren't done or paid twice;
+    /// the proof behind them stays the old team's.
     async fn move_card(&mut self, held: &Held, team: i64) -> Result<i64> {
         self.close_instance(held, "removed").await?;
-        self.insert_instance(held.copy, team, &held.vars, "incoming").await
+        let moved = self.insert_instance(held.copy, team, &held.vars, "incoming").await?;
+        sqlx::query(
+            "INSERT INTO checkpoint_approvals(instance_id, checkpoint_id, approved_at, approved_by)
+             SELECT ?, checkpoint_id, approved_at, approved_by FROM checkpoint_approvals WHERE instance_id = ?",
+        )
+        .bind(moved)
+        .bind(held.id)
+        .execute(&mut **self.tx)
+        .await?;
+        Ok(moved)
     }
 
     async fn insert_instance(&mut self, copy: i64, team: i64, vars: &BTreeMap<String, String>, via: &str) -> Result<i64> {
@@ -779,15 +826,7 @@ impl Turn<'_, '_> {
 
     /// Whether a *Lethargy* is in effect on the team.
     pub(super) async fn powerups_blocked(&mut self) -> Result<bool> {
-        Ok(sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE game_id = ? AND target_team_id = ?
-             AND status = 'active' AND effect_type = ?)",
-        )
-        .bind(self.game)
-        .bind(self.team)
-        .bind(effect::LETHARGY)
-        .fetch_one(&mut **self.tx)
-        .await?)
+        powerups_blocked(self.tx, self.game, self.team, self.now).await
     }
 
     fn card_kind(&self, card: &CardDef) -> TimedEffectKind {

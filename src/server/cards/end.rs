@@ -235,6 +235,11 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
     if missed {
         on_expire(turn, ended).await?;
     }
+    // Broken, by The Box's report or the Gamemaster's say: the card's
+    // penalty runs once, here.
+    if ending == Ending::Violated {
+        hook(turn, ended, ActionHook::OnViolation).await?;
+    }
     if ended.kind == TimedEffectKind::Curse && ending != Ending::Handoff {
         if let (Some(key), Some(team)) = (ended.channel_key.as_deref(), ended.target_team_id) {
             channels::cool_down(turn.tx, turn.game, team, key, ended.ended_at).await?;
@@ -245,6 +250,11 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
 
 /// A target missed its deadline: run the played card's `on_expire` for it.
 async fn on_expire(turn: &mut Ender<'_, '_>, ended: &Ended) -> Result<()> {
+    hook(turn, ended, ActionHook::OnExpire).await
+}
+
+/// Run the played card's `hook` for the effect that ended.
+async fn hook(turn: &mut Ender<'_, '_>, ended: &Ended, hook: ActionHook) -> Result<()> {
     let Some(card) = ended.source_instance_id.or(ended.card_instance_id) else {
         return Ok(());
     };
@@ -256,7 +266,7 @@ async fn on_expire(turn: &mut Ender<'_, '_>, ended: &Ended) -> Result<()> {
             card,
             caster: ended.source_team_id,
             target: ended.target_team_id,
-            hook: ActionHook::OnExpire,
+            hook,
             at: ended.ended_at,
         },
     )

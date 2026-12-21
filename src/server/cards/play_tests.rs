@@ -78,6 +78,11 @@ impl Game {
         assert!(error.contains(message), "expected {message:?}, got {error:?}");
     }
 
+    async fn play_refused_with(&self, team: i64, req: PlayRequest, field: Field, message: &str) {
+        let error = self.play_with(team, req, field).await.unwrap_err().to_string();
+        assert!(error.contains(message), "expected {message:?}, got {error:?}");
+    }
+
     async fn run_sql(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned())).execute(&self.pool).await.unwrap();
     }
@@ -373,9 +378,9 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let north = at(-16.91, 145.7781);
     let mut conn = game.pool.acquire().await.unwrap();
     let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
-    let signature = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
+    let spot = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
     drop(conn);
-    assert!((gps::distance_m(THE_BOX, signature) - 100.0).abs() < 2.0);
+    assert!((gps::distance_m(THE_BOX, spot) - 100.0).abs() < 2.0);
 
     // Standing on the real Box, Farsighted still says no.
     let farsighted = game.grant(RED, "farsighted").await;
@@ -412,13 +417,21 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     assert!(changes.played.unwrap().starts_with("Hotter"));
     assert_eq!(game.fate(thermometer).await, ("spent".into(), Some("expired".into())));
 
-    // Take-Out names the place looked up before the play.
+    // Take-Out names the place looked up before the play, unless the
+    // signature has moved off it since.
     let takeout = game.grant(RED, "takeout").await;
-    let place = Field {
+    let mut conn = game.pool.acquire().await.unwrap();
+    let near = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
+    drop(conn);
+    let place = |near| Field {
         box_fix: Some(north),
-        place: Some("Coral Diner".into()),
+        place: Some(Place {
+            name: "Coral Diner".into(),
+            near,
+        }),
     };
-    let named = game.play_with(RED, play(takeout, None), place).await.unwrap();
+    game.play_refused_with(RED, play(takeout, None), place(north), "signature moved").await;
+    let named = game.play_with(RED, play(takeout, None), place(near)).await.unwrap();
     assert_eq!(named.played.unwrap(), "The nearest restaurant to The Box is Coral Diner.");
 }
 
@@ -631,6 +644,129 @@ async fn a_backfired_swap_trades_with_a_random_team() {
     assert!(rival == BLUE || rival == GREEN);
     assert_eq!(game.closed(mine).await.as_deref(), Some("removed"));
     assert!(game.keys(rival).await.contains(&"task".to_string()));
+}
+
+#[tokio::test]
+async fn a_backfire_never_repeats_a_not_it_already_on_the_clock() {
+    let game = start(
+        &[
+            challenge("task", json!({"copies": 4})),
+            curse("not-it", 45, json!({"copies": 2,
+                "targeting": {"target": "any_team", "deadline_secs": 180},
+                "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                "effects": [{"type": "assign_challenge", "input": "card"}]})),
+        ],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 2;",
+    )
+    .await;
+    assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
+    // Not It's own card is in the discard, but its clock is on Red's
+    // challenge, so the other copy can't backfire on Red's spare one.
+    use card_studio::rules::RiskBand;
+    let quote = game.buy(RED, 60).await;
+    let Action::BuyCurse(ref odds) = quote else { unreachable!() };
+    assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
+    assert!(game.act("red", RED, quote).await.unwrap().backfires.is_empty());
+}
+
+#[tokio::test]
+async fn a_backfire_s_penalty_comes_out_of_what_the_purchase_left() {
+    let game = start(
+        &[curse("slow", 20, json!({"effects": [{"type": "lethargy", "duration_secs": 60}],
+            "on_play": [{"type": "add_cash", "delta": -20, "to": "target"}]}))],
+        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;
+         INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+         VALUES (1, 1, 'cash', -140, 'Spent', 'admin');",
+    )
+    .await;
+    // Red's last $60 buys the curse, so the backfire has nothing to take.
+    let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert_eq!(changes.backfires.len(), 1);
+    assert_eq!(game.cash(RED).await, 0);
+}
+
+#[tokio::test]
+async fn a_passed_challenge_keeps_the_steps_already_done() {
+    let steps = json!({"checkpoints": [
+        {"id": "one", "label": "One", "reward_cash": 10, "verify": {"capture": "photo"}},
+        {"id": "two", "label": "Two", "verify": {"capture": "photo"}}]});
+    let game = start(
+        &[
+            challenge("steps", steps),
+            curse("not-it", 45, json!({"can_backfire": false,
+                "targeting": {"target": "any_team", "deadline_secs": 180},
+                "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                "effects": [{"type": "assign_challenge", "input": "card"}]})),
+        ],
+        "UPDATE game_sessions SET starting_challenges = 0",
+    )
+    .await;
+    let task = game.grant(RED, "steps").await;
+    game.approve(RED, task, Some("one")).await.unwrap();
+    assert_eq!(game.cash(RED).await, 210);
+    let not_it = game.grant(RED, "not-it").await;
+    let mut req = play(not_it, Some(GREEN));
+    req.inputs.insert("card".into(), task.to_string());
+    game.play(RED, req).await.unwrap();
+
+    // Green picks up at step two: step one shows done and doesn't pay again.
+    let passed = game.hand(GREEN).await.into_iter().find(|c| c.1 == "steps").unwrap().0;
+    let table = game.table_of(GREEN).await;
+    let card = table.cards.iter().find(|c| c.instance_id == passed).unwrap();
+    assert_eq!(card.status.checkpoint("one"), card_studio::card_table::CheckpointState::Approved);
+    game.approve(GREEN, passed, Some("one")).await.unwrap();
+    assert_eq!(game.cash(GREEN).await, 200);
+    game.approve(GREEN, passed, Some("two")).await.unwrap();
+    assert_eq!(game.closed(passed).await.as_deref(), Some("completed"));
+    assert_eq!(game.cash(RED).await, 210, "Red keeps what step one paid");
+}
+
+#[tokio::test]
+async fn dowsing_and_spoofs_stop_at_their_own_end_before_the_sweep() {
+    let game = start(
+        &[
+            power("dowsing", "hunter", json!({"effects": [{"type": "bearing", "duration_secs": 120}]})),
+            power("decoy", "hunted", json!({
+                "effects": [{"type": "box_decoy", "duration_secs": 300, "bearing_deg": 90, "distance_m": 200, "speed_mps": 2.0}]})),
+            curse("lethargy", 25, json!({"effects": [{"type": "lethargy", "duration_secs": 60}]})),
+        ],
+        "",
+    )
+    .await;
+    let dowsing = game.grant(RED, "dowsing").await;
+    game.play(RED, located(dowsing, THE_BOX)).await.unwrap();
+    let now = unix_now();
+    game.dowsed(RED, dowsing, now).await.unwrap();
+
+    // Lethargy stops the reading, as it stops a play.
+    let lethargy = game.grant(BLUE, "lethargy").await;
+    game.play(BLUE, play(lethargy, Some(RED))).await.unwrap();
+    let error = game.dowsed(RED, dowsing, now).await.unwrap_err().to_string();
+    assert!(error.contains("Lethargy"), "{error}");
+    game.dowsed(RED, dowsing, now + 61).await.unwrap();
+    // Past its two minutes, Dowsing is over even if the sweep hasn't run.
+    let error = game.dowsed(RED, dowsing, now + 121).await.unwrap_err().to_string();
+    assert!(error.contains("run out"), "{error}");
+
+    // A decoy past its end no longer moves the signature.
+    let decoy = game.grant(BLUE, "decoy").await;
+    game.play(BLUE, play(decoy, None)).await.unwrap();
+    let mut conn = game.pool.acquire().await.unwrap();
+    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+    let now = unix_now();
+    let spoofed = signature(&mut conn, &session, Some(THE_BOX), now + 50).await.unwrap();
+    assert!(gps::distance_m(THE_BOX, spoofed) > 50.0);
+    let real = signature(&mut conn, &session, Some(THE_BOX), now + 301).await.unwrap();
+    assert_eq!(real, THE_BOX);
+}
+
+impl Game {
+    /// Read a *Dowsing* bearing at `now` from just south of The Box.
+    async fn dowsed(&self, team: i64, instance: i64, now: i64) -> Result<(f64, String)> {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), Some(THE_BOX), now).await
+    }
 }
 
 #[test]
@@ -1211,6 +1347,43 @@ mod box_curses {
         let changes = game.act("gm", BLUE, Action::Remove { instance_id: on_blue }).await.unwrap();
         assert_eq!(changes.boxes, [BoxOp::Cancel(curse)]);
         assert_eq!(game.active().await, [("channel_cooldown".into(), Some(BLUE))]);
+    }
+
+    #[tokio::test]
+    async fn the_gamemaster_calling_a_violation_runs_its_penalty_once() {
+        let game = start(&[fragile("fragile", false)], CHANNELS).await;
+        game.run_sql(SEED_TIME).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        for _ in 0..2 {
+            let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[curse], Ending::Violated)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+        }
+        assert_eq!(game.balance(BLUE, "time_secs").await, 270);
+        assert_eq!(game.active().await, [("channel_cooldown".into(), Some(BLUE))]);
+    }
+
+    #[tokio::test]
+    async fn a_backfire_keeps_out_of_a_full_channel() {
+        let game = start(
+            &[fragile("fragile", false), fragile("brittle", false)],
+            "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+        )
+        .await;
+        game.sql(CHANNELS).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        // Blue's Box Movement channel is full, so neither curse can backfire.
+        use card_studio::rules::RiskBand;
+        let quote = game.buy(BLUE, 60).await;
+        let Action::BuyCurse(ref odds) = quote else { unreachable!() };
+        assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
+        assert!(game.act("blue", BLUE, quote).await.unwrap().backfires.is_empty());
+        assert_eq!(game.active().await, [("box_fragile".into(), Some(BLUE))]);
     }
 
     #[tokio::test]

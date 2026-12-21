@@ -1252,7 +1252,7 @@ category = "Mixed"
 channel = "disruption"
 template = "curse"
 title = "Not It"
-body = "Choose a challenge from your hand for the target team to complete."
+body = "Choose a challenge from your hand for the target team to complete within 3 minutes, or they lose 5 minutes."
 rarity = 60
 checkpoint_mode = "any_order"
 
@@ -1272,6 +1272,11 @@ type = "own_hand_card"
 [[cards.effects]]
 type = "assign_challenge"
 input = "challenge"
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -300
+reason = "Missed Not It"
 
 [[cards]]
 id = "paparazzi"
@@ -1670,8 +1675,9 @@ reward_cash = 0
 reward_time_secs = 0
 cost_cash = 250
 
-[cards.targeting]
-target = "hunted"
+[[cards.effects]]
+type = "bearing"
+duration_secs = 60
 
 [[cards]]
 id = "echo"
@@ -1742,8 +1748,9 @@ reward_cash = 0
 reward_time_secs = 0
 cost_cash = 150
 
-[cards.targeting]
-target = "hunted"
+[[cards.effects]]
+type = "within_radius"
+radius_m = 1000
 
 [[cards]]
 id = "nearsighted"
@@ -1760,8 +1767,9 @@ reward_cash = 0
 reward_time_secs = 0
 cost_cash = 200
 
-[cards.targeting]
-target = "hunted"
+[[cards.effects]]
+type = "within_radius"
+radius_m = 100
 
 [[cards]]
 id = "thermometer"
@@ -1769,7 +1777,7 @@ kind = "powerup"
 category = "Hunter"
 template = "powerup"
 title = "Thermometer"
-body = "A button appears for 120 seconds, press it after moving to see if you are hotter or colder to the direction of the Hunted."
+body = "For 2 minutes, press up to 4 times, 20 seconds apart, to find out if you are getting hotter or colder."
 used_by = "hunter"
 checkpoint_mode = "any_order"
 
@@ -1777,6 +1785,14 @@ checkpoint_mode = "any_order"
 reward_cash = 0
 reward_time_secs = 0
 cost_cash = 150
+
+[cards.usage]
+charges = 4
+cooldown_secs = 20
+expires_after_secs = 120
+
+[[cards.effects]]
+type = "hotter_colder"
 
 [[cards]]
 id = "take-out"
@@ -1812,6 +1828,17 @@ reward_cash = 0
 reward_time_secs = 0
 cost_cash = 150
 
+[[cards.play_inputs]]
+key = "direction"
+label = "Direction"
+type = "direction"
+
+[[cards.effects]]
+type = "box_decoy"
+duration_secs = 30
+bearing_deg = { input = "direction" }
+distance_m = 40
+
 [[cards]]
 id = "projection"
 kind = "powerup"
@@ -1827,13 +1854,24 @@ reward_cash = 0
 reward_time_secs = 0
 cost_cash = 200
 
+[[cards.play_inputs]]
+key = "direction"
+label = "Direction"
+type = "direction"
+
+[[cards.effects]]
+type = "box_projection"
+duration_secs = 60
+bearing_deg = { input = "direction" }
+distance_m = 100
+
 [[cards]]
 id = "radar"
 kind = "powerup"
 category = "Hunted"
 template = "powerup"
 title = "Radar"
-body = "Force the hunters to open the website, you can see their locations for 60 seconds."
+body = "Every Hunter team must share its location within 2 minutes, or lose 2 minutes. You see where each one was."
 used_by = "hunted"
 checkpoint_mode = "any_order"
 
@@ -1844,6 +1882,17 @@ cost_cash = 150
 
 [cards.targeting]
 target = "all_hunters"
+deadline_secs = 120
+
+[cards.verify]
+capture = "gps"
+reviewer = "auto_gps"
+share_evidence_with = "caster"
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -120
+reason = "Ignored Radar"
 
 [[cards]]
 id = "change-of-plans"
@@ -1862,3 +1911,7 @@ cost_cash = 150
 
 [cards.targeting]
 target = "any_team"
+
+[[cards.effects]]
+type = "swap_hands"
+

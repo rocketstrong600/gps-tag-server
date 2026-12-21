@@ -272,7 +272,7 @@ For a timed task, get your proof approved before the countdown runs out or take 
 
 ### Not It
 
-**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it. If they run out of time, they take the penalty and keep the challenge.
+**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it. If they run out of time, they take the penalty and keep the challenge. Any steps you’d already finished stay finished, and you keep what they paid.
 
 ### Paparazzi
 
@@ -352,7 +352,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Change of Plans
 
-**Effect** — Swap hands with another team.
+**Effect** — Swap hands with another team. Steps already finished on a challenge stay finished, and the team that did them keeps what they paid.
 
 # Running the Game
 

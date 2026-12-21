@@ -211,6 +211,20 @@ pub enum EffectViewer {
     PublicCompleted,
 }
 
+/// Whether `viewer` may see effect `row` at all. A *Projection* or *Decoy*
+/// is the Hunted's secret for the whole game: knowing where the signature
+/// was moved to tells a Hunter where The Box really was. Only its team and
+/// the Gamemasters see it until the game is over.
+pub fn effect_hidden(row: &TimedEffectRow, viewer: EffectViewer) -> bool {
+    let spoof = matches!(row.effect_type.as_str(), "box_projection" | "box_decoy");
+    spoof
+        && match viewer {
+            EffectViewer::Admin | EffectViewer::PublicCompleted => false,
+            EffectViewer::Spectator => true,
+            EffectViewer::Player { team_id } => team_id.is_none() || team_id != row.target_team_id,
+        }
+}
+
 /// Project a raw `timed_effects` row into a viewer-safe `TimedEffectView`.
 ///
 /// Enforces **Curse Anonymity Until Expiry**:
@@ -319,6 +333,19 @@ mod tests {
             tx.commit().await?;
         }
         Ok(games)
+    }
+
+    #[test]
+    fn a_spoof_is_only_seen_by_its_team_until_the_game_is_over() {
+        let mut row = sample_curse_row(TimedEffectStatus::Expired);
+        row.kind = TimedEffectKind::Powerup;
+        row.effect_type = "box_projection".into();
+        let player = |team| EffectViewer::Player { team_id: Some(team) };
+        assert!(!effect_hidden(&row, player(100)));
+        assert!(effect_hidden(&row, player(200)));
+        assert!(effect_hidden(&row, EffectViewer::Spectator));
+        assert!(!effect_hidden(&row, EffectViewer::Admin));
+        assert!(!effect_hidden(&row, EffectViewer::PublicCompleted));
     }
 
     #[test]

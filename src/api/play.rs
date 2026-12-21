@@ -63,7 +63,7 @@ async fn act(seat: &Seat, action: Action) -> Result<PlayOutcome, ServerFnError> 
 /// signature, so look it up before the play's write transaction. The play
 /// checks everything again.
 #[cfg(feature = "ssr")]
-async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<Position>) -> Result<Option<String>, ServerFnError> {
+async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<Position>) -> Result<Option<cards::Place>, ServerFnError> {
     use card_studio::schema::{CardDef, CardEffectSpec};
     let mut tx = db()?.begin().await?;
     let json: Option<String> = sqlx::query_scalar(
@@ -93,10 +93,10 @@ async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<Position>)
     let signature = cards::signature(&mut tx, &game, box_fix, unix_now()).await?;
     drop(tx);
     let config = &app_state()?.server_config;
-    let place = places::find_nearest_place(&config.places_api_url, config.places_timeout_secs, signature, &kind)
+    let name = places::find_nearest_place(&config.places_api_url, config.places_timeout_secs, signature, &kind)
         .await
         .map_err(ServerFnError::new)?;
-    Ok(Some(place))
+    Ok(Some(cards::Place { name, near: signature }))
 }
 
 /// Play a curse or power-up from the calling player's hand.
