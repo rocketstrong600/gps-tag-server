@@ -338,11 +338,11 @@ The first phone run worked, but the screens need several rounds of back and fort
    - *Follow-ups:* a team's message history follows a player who changes team; a pack refresh fails when a removed channel was a merge target; an open card keeps its old checkpoint labels until reopened after a refresh; art replaced under the same file name needs a page reload.
 4. **Finish M5 step 7's phone checks** on an iPhone and an Android phone once the screens settle, and tick them off above.
 
-### M6 — Curses, Power-Ups & Curse Channels
+### M6 — Curses, Power-Ups & Curse Channels *(Ported onto M5.5 on `m6-port`, 21 December 2026; under review)*
 Build out the rest of the game systems from [`GPS_Tag_Rules_Example.md`](GPS_Tag_Rules_Example.md): playing the cards M4 puts in hands, on top of the [`docs/CARD_PACKS.md`](docs/CARD_PACKS.md) pack system:
 - [ ] Link card-backed effects in “Active on Your Team” to a readable view of the original card from the game snapshot. Preserve the viewer’s existing visibility permissions.
-- **Curse Channels & Per-Channel Cooldowns (Configurable per Game):** Curses belong to pack-defined channels (`[channels.*]` in `pack.toml`, e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`) with user-friendly names, `applies_to` (`"hunted"` default | `"all"` | `"none"` — GM-overridable per game on Setup to suit small vs. large games), `max_active`, and pause-aware per-channel `cooldown_secs` tracked via `timed_effects` — preserving cross-channel combos with clear Ready / Active (anonymised) / Cooling Down status rows in the player UI and Cast Modal. Channels and per-game overrides are already snapshotted (`game_curse_channels`); `max_active` and `cooldown_secs` are not yet enforced.
-- **Handoff Clears Box Movement Restrictions:** When The Box changes hands, cancel any active Box Movement channel curse on the old Hunted team and its channel cooldown (and disarm the matching guard on The Box), so the new Hunted never inherit movement restrictions. Claims currently leave existing effects untouched.
+- **Curse Channels & Per-Channel Cooldowns (Configurable per Game):** Curses belong to pack-defined channels (`[channels.*]` in `pack.toml`, e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`) with user-friendly names, `applies_to` (`"hunted"` default | `"all"` | `"none"` — GM-overridable per game on Setup to suit small vs. large games), `max_active`, and pause-aware per-channel `cooldown_secs` tracked via `timed_effects` — preserving cross-channel combos with clear Ready / Active (anonymised) / Cooling Down status rows in the player UI and Cast Modal. Channels and per-game overrides are snapshotted (`game_curse_channels`), and the port enforces `max_active` and `cooldown_secs`; the play tray shows each team's channel as Ready, Busy or Cooling.
+- **Handoff Clears Box Movement Restrictions:** When The Box changes hands, cancel any active Box Movement channel curse on the old Hunted team and its channel cooldown (and disarm the matching guard on The Box), so the new Hunted never inherit movement restrictions. The port does this through the shared ending path (`Ending::Handoff`), with no cooldown after it.
 - **Curse Anonymity Until Expiry:** Server-side DTO projection redacts active curses so other teams only see that a team is cursed (not *what* curse or *who* cast it), the cursed team sees the curse details but not the caster, and the caster/GM see full details — revealing both the curse and caster in the Game Log once the curse expires.
 - **Hardware-Backed Hunted Curses:**
   - *Fragile Box:* Warning countdown + buzzer cue → arm STM32 `shock` guard → IMU violation triggers penalty + alert.
@@ -354,6 +354,25 @@ Build out the rest of the game systems from [`GPS_Tag_Rules_Example.md`](GPS_Tag
   - *Hunter:* *Dowsing* (bearing), *Echo* (names the Gamemaster-drawn sector holding the signature), *Scrying* (prompt Hunted photo), *Farsighted* / *Nearsighted* (radius check), *Thermometer* (hotter/colder with cooldown & press count), *Take-Out* (nearest restaurant lookup).
   - *Hunted:* *Decoy* (synthetic moving signature overriding reported box coordinates for Hunter intel), *Projection* (offset reported signature), *Radar* (`ExceptTeam` SSE + SMS summon requiring Hunters to report phone GPS before deadline).
   - *Mixed:* *Change of Plans* (swap hands with another team).
+
+#### M6 port
+The original M6 (`m6-curses-powerups`, a7f7287) was written against M4's screens. It was ported onto main in slices, inside main's `Turn`/`Action` engine and M5.5's screens, keeping M5.5's UI rather than M6's own panels:
+1. **Migration and signature maths** (ae08eed): `incoming` card instances, notice-gated deadlines (`awaiting_notice`), `comms_queue.effect_id`, `team_intel_reports`; bearings, destinations and the *Projection* / *Decoy* spoofs in `card_studio::gps`.
+2. **Play engine** (58c6045): `Action::Play` with targets, channel limits and `on_play`; every effect kind; one ending path in `src/server/cards/end.rs` for expiry, violation, the Gamemaster, payoff, spent charges and handoff.
+3. **Backfires** (4555874): a backfire makes the curse's choices at random and never repeats a curse already on the buyer.
+4. **Proof** (67c1064): cards played on a team take proof through M5's submissions; a deadline starts when its text gets through or the card is on a visible screen; proof sent in time holds the deadline (10 minutes for an upload, 2 to appeal an automatic rejection).
+5. **Box curses** (05ce626): violations run `on_violation`, dropped during pauses and after the curse; The Box's list follows pause, resume, completion and reconnects.
+6. **Swipe up to play** (e2cc95b): one `SwipeUp` gesture plays a card or buys a power-up; a tray for targets and inputs; in-play buttons; Intel in the History drawer.
+7. **Echo's drawn sectors** (da3beed): the Gamemaster draws named sectors on the Setup tab (MapLibre GL and Terra Draw, vendored under `public/vendor/`), and Echo names the one holding the signature.
+
+Review (21 December 2026): three reviewers, on the play engine, proof and Box curses, and the UI and Echo. Fixes so far (3459003):
+- Box events are applied by the curse worker in the commit that marks them applied (`box_events.applied_at`), so none is lost on a restart or charged twice. Every Box curse change goes through that worker in order and reads the game as it is then.
+- A curse that ends on a violation counts one, however late it's reported; a late report's cooldown counts from the violation in game time.
+- A message only starts its own team's clock, in the same commit as its delivery. Upload and appeal grace get back the time a pause took, and an appeal after its window is refused.
+- Intel shows shared proof's typed answer, and where it was sent from on the map, never from the team holding The Box. Each step's proof goes where that step says.
+- History keeps a curse in play anonymous in the ledger as well.
+
+Still to do: the other reviewers' findings, then the phone checks of M5 step 7 and M5.5 step 4 with cards being played.
 
 ### M7 — Browser Geolocation, Map UI & Field Readiness
 - **Player Geolocation (`ui/geo.rs` + `api/location.rs`):** WASM wrapper around `navigator.geolocation.getCurrentPosition` for *Radar*, *Thermometer*, *Dowsing*, and distance checks.
