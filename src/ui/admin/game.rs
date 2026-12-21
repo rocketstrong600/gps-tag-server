@@ -168,9 +168,6 @@ pub fn AdminGamePage() -> impl IntoView {
             matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status != GameStatus::Setup)
         })
     });
-    let authorized = Memo::new(move |_| {
-        state.with(|result| matches!(result, Some(Ok(AdminGameState::Authorized { .. }))))
-    });
     let dev_mode = Resource::new(|| (), |_| get_dev_mode());
     let dev = Signal::derive(move || matches!(dev_mode.get(), Some(Ok(true))));
     let query = use_query_map();
@@ -531,9 +528,16 @@ pub fn AdminGamePage() -> impl IntoView {
                 }}
                 <AdminGamePanels state=state tab=current review_count=review_count />
                 // Mounted when an authorized Dev tab opens, so its read
-                // happens after any sign-in on this page.
-                {move || (authorized.get() && current.get() == Some(GmTab::Dev))
-                    .then(|| view! { <AdminDevDiagnosticsPanel /> })}
+                // happens after any sign-in on this page. The memo keeps a
+                // refetch from remounting it, and lives in here so its read
+                // of `state` is the transition's.
+                {
+                    let authorized = Memo::new(move |_| {
+                        state.with(|result| matches!(result, Some(Ok(AdminGameState::Authorized { .. }))))
+                    });
+                    move || (authorized.get() && current.get() == Some(GmTab::Dev))
+                        .then(|| view! { <AdminDevDiagnosticsPanel /> })
+                }
             </Transition>
         </div>
     }
