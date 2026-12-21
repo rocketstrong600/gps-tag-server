@@ -338,7 +338,7 @@ The first phone run worked, but the screens need several rounds of back and fort
    - *Follow-ups:* a team's message history follows a player who changes team; a pack refresh fails when a removed channel was a merge target; an open card keeps its old checkpoint labels until reopened after a refresh; art replaced under the same file name needs a page reload.
 4. **Finish M5 step 7's phone checks** on an iPhone and an Android phone once the screens settle, and tick them off above.
 
-### M6 — Curses, Power-Ups & Curse Channels *(Ported onto M5.5 on `m6-port`, 21 December 2026; under review)*
+### M6 — Curses, Power-Ups & Curse Channels *(Ported onto M5.5 on `m6-port`, 21 December 2026; reviewed and fixed)*
 Build out the rest of the game systems from [`GPS_Tag_Rules_Example.md`](GPS_Tag_Rules_Example.md): playing the cards M4 puts in hands, on top of the [`docs/CARD_PACKS.md`](docs/CARD_PACKS.md) pack system:
 - [ ] Link card-backed effects in “Active on Your Team” to a readable view of the original card from the game snapshot. Preserve the viewer’s existing visibility permissions.
 - **Curse Channels & Per-Channel Cooldowns (Configurable per Game):** Curses belong to pack-defined channels (`[channels.*]` in `pack.toml`, e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`) with user-friendly names, `applies_to` (`"hunted"` default | `"all"` | `"none"` — GM-overridable per game on Setup to suit small vs. large games), `max_active`, and pause-aware per-channel `cooldown_secs` tracked via `timed_effects` — preserving cross-channel combos with clear Ready / Active (anonymised) / Cooling Down status rows in the player UI and Cast Modal. Channels and per-game overrides are snapshotted (`game_curse_channels`), and the port enforces `max_active` and `cooldown_secs`; the play tray shows each team's channel as Ready, Busy or Cooling.
@@ -365,14 +365,36 @@ The original M6 (`m6-curses-powerups`, a7f7287) was written against M4's screens
 6. **Swipe up to play** (e2cc95b): one `SwipeUp` gesture plays a card or buys a power-up; a tray for targets and inputs; in-play buttons; Intel in the History drawer.
 7. **Echo's drawn sectors** (da3beed): the Gamemaster draws named sectors on the Setup tab (MapLibre GL and Terra Draw, vendored under `public/vendor/`), and Echo names the one holding the signature.
 
-Review (21 December 2026): three reviewers, on the play engine, proof and Box curses, and the UI and Echo. Fixes so far (3459003):
+Review (21 December 2026): three reviewers, on the play engine, proof and Box curses, and the UI and Echo. Their findings were fixed in three commits.
+
+Proof and Box curses (3459003):
 - Box events are applied by the curse worker in the commit that marks them applied (`box_events.applied_at`), so none is lost on a restart or charged twice. Every Box curse change goes through that worker in order and reads the game as it is then.
 - A curse that ends on a violation counts one, however late it's reported; a late report's cooldown counts from the violation in game time.
 - A message only starts its own team's clock, in the same commit as its delivery. Upload and appeal grace get back the time a pause took, and an appeal after its window is refused.
 - Intel shows shared proof's typed answer, and where it was sent from on the map, never from the team holding The Box. Each step's proof goes where that step says.
 - History keeps a curse in play anonymous in the ledger as well.
 
-Still to do: the other reviewers' findings, then the phone checks of M5 step 7 and M5.5 step 4 with cards being played.
+Play engine (f157b66):
+- Cairns City's location power-ups, spoofs, Radar, Not It and Change of Plans get the effects they promise. Card Studio warns about a curse or power-up that does nothing when played, and the shipped packs must have none.
+- Dowsing, Thermometer, Lethargy and spoofs stop at their own end, before the sweep settles them. Lethargy stops a Dowsing read as it stops a play. Take-Out refuses a place looked up for a signature that has moved more than 30 m since.
+- *Projection* and *Decoy* stay hidden from everyone but their team and the Gamemasters until the game is over.
+- A backfire keeps out of a full or cooling channel and spots a *Not It* already on the buyer's clock. The purchase is paid before the backfire's hooks run, so a penalty can't put the buyer in debt.
+- `on_violation` runs once, from the common ending, whether The Box reports the violation or the Gamemaster calls it.
+- A challenge passed by *Not It* or *Change of Plans* keeps its finished steps, and the team that did them keeps what they paid.
+- The card-play migration is in two parts: a table rebuild that can run again if an upgrade is cut off, and keeps the id sequence, then the new columns in sqlx's own transaction.
+
+Swipe UI and Echo's map (06ed673):
+- A map belongs to its owner from the moment it's made. Leaving the Setup tab or the History drawer while it opens, or a style that can't load, removes it. Async replies don't touch a map, sector editor or inspector that has gone.
+- Sector edits go to the server one at a time. Renaming and reshaping are separate, each checks the sector's `revision`, and an edit from an older tab gets the sector as it is now. A new sector saves the outline shown at Save.
+- An Echo report keeps every sector as Echo saw it, so its map stays right if the sectors are redrawn. Sectors can't cross the 180° meridian.
+- A card waiting to be seen is acknowledged only when it's on screen, not under a drawer, the camera sheet, the shop or another card (the rules say the website has to show the prompt).
+- In-play power-ups can't be used under Lethargy. A swipe checks again when it's let go, and a lost pointer settles the card back.
+- The tray's directions and distances start inside the card's range, can reach every value in it and take exact numbers. Arrow keys move through its choices, and channel states refresh when effects change.
+- Static files vary by encoding, a 404 isn't cached, and the vendored adapter's folder names Terra Draw's version as well as its own.
+
+Left for later: games don't name their Box yet, so location power-ups use the freshest fix any registered Box has sent, however old. With one Box per game, that's the game's Box. When a game can have more than one, or in M7's field checks, bind each game to its Box and decide how stale a fix may be.
+
+Still to do: the phone checks of M5 step 7 and M5.5 step 4 with cards being played. A phone-test game started before f157b66 has the old Cairns City definitions frozen in it, so start it again (`end2end/phone_test.py --reset`) or refresh its pack.
 
 ### M7 — Browser Geolocation, Map UI & Field Readiness
 - **Player Geolocation (`ui/geo.rs` + `api/location.rs`):** WASM wrapper around `navigator.geolocation.getCurrentPosition` for *Radar*, *Thermometer*, *Dowsing*, and distance checks.
