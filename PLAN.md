@@ -392,6 +392,8 @@ Swipe UI and Echo's map (06ed673):
 - The tray's directions and distances start inside the card's range, can reach every value in it and take exact numbers. Arrow keys move through its choices, and channel states refresh when effects change.
 - Static files vary by encoding, a 404 isn't cached, and the vendored adapter's folder names Terra Draw's version as well as its own.
 
+Left as it is (decided 21 December 2026): a Gamemaster's tab learns of another tab's sector changes only from the replies to its own edits, so with two tabs editing at once one map can show an old stack until it reloads. Echo always reads the server's. Two Gamemasters editing the map at the same time isn't likely.
+
 Left for later: games don't name their Box yet, so location power-ups use the freshest fix any registered Box has sent, however old. With one Box per game, that's the game's Box. When a game can have more than one, or in M7's field checks, bind each game to its Box.
 
 How old a fix may be (decided 21 December 2026): any age counts, and every reading says how old The Box's fix was ("Based on where The Box was 3 min ago."). It's in the result, the Intel report's summary and its payload (`box_fixed_at`). Under a spoof it's still the real fix's age, so it can't give the spoof away. The other choices behind the port (the 10-minute upload hold and 2-minute appeal, sectors editable until the game ends, a passed challenge keeping its steps, spoofs hidden all game, and the Cairns City numbers) stand for the first test game and will be tuned as it's balanced.
