@@ -30,8 +30,42 @@ use crate::models::{GameSession, TimedEffectKind};
 /// nearest place to the signature.
 #[derive(Clone, Debug, Default)]
 pub struct Field {
-    pub box_fix: Option<Position>,
+    pub box_fix: Option<BoxFix>,
     pub place: Option<Place>,
+}
+
+/// Where The Box last said it was, and when its receiver took that fix.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BoxFix {
+    pub position: Position,
+    pub fixed_at: i64,
+}
+
+/// What a location power-up reads: the signature, and when The Box took the
+/// fix behind it. The Box can go a while without a fix (indoors, or deep in a
+/// bag), so a reading says how old its fix was. Under a spoof the age is
+/// still the real fix's, so it can't give the spoof away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Signature {
+    pub position: Position,
+    pub fixed_at: i64,
+}
+
+impl Signature {
+    /// `summary`, then how old The Box's fix was at `now`.
+    pub fn aged(&self, summary: &str, now: i64) -> String {
+        format!("{summary} Based on where The Box was {} ago.", age_text(now - self.fixed_at))
+    }
+}
+
+/// "8 s", "3 min" or "1 h 5 min". At least a second: The Box's receiver and
+/// the server keep slightly different clocks.
+fn age_text(secs: i64) -> String {
+    match secs.max(1) {
+        s @ ..60 => format!("{s} s"),
+        s @ 60..3600 => format!("{} min", s / 60),
+        s => format!("{} h {} min", s / 3600, s % 3600 / 60),
+    }
 }
 
 /// *Take-Out*'s answer, looked up from an outside service.
@@ -69,15 +103,16 @@ fn asks_proof(card: &CardDef) -> bool {
             .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
 }
 
-/// The newest *Projection* or *Decoy* the holder of The Box has running.
+/// Where The Box reads as being: its fix, moved by the newest *Projection*
+/// or *Decoy* the holder of The Box has running.
 pub(crate) async fn signature(
     conn: &mut sqlx::SqliteConnection,
     game: &GameSession,
-    box_fix: Option<Position>,
+    box_fix: Option<BoxFix>,
     now: i64,
-) -> Result<Position> {
+) -> Result<Signature> {
     let real = box_fix
-        .filter(|p| p.is_valid())
+        .filter(|f| f.position.is_valid())
         .ok_or_else(|| ServerFnError::new("The Box hasn't reported its position yet"))?;
     let spoof: Option<(String, i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT params_json, duration_secs, remaining_secs, started_at FROM timed_effects
@@ -91,10 +126,14 @@ pub(crate) async fn signature(
     .bind(now)
     .fetch_optional(conn)
     .await?;
-    Ok(match spoof {
+    let position = match spoof {
         Some((json, duration, remaining, started)) => effect::params::<Spoof>(&json)?
-            .signature(real, effect::running_secs(duration, remaining, started, now)),
-        None => real,
+            .signature(real.position, effect::running_secs(duration, remaining, started, now)),
+        None => real.position,
+    };
+    Ok(Signature {
+        position,
+        fixed_at: real.fixed_at,
     })
 }
 
@@ -402,6 +441,7 @@ impl Turn<'_, '_> {
                 let origin = play
                     .field
                     .box_fix
+                    .map(|f| f.position)
                     .filter(|p| p.is_valid())
                     .ok_or_else(|| ServerFnError::new("The Box hasn't reported its position yet"))?;
                 let spoof = Spoof::Decoy {
@@ -421,9 +461,9 @@ impl Turn<'_, '_> {
                 match play.fix {
                     Some(fix) => {
                         let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
-                        let (deg, text) = bearing_text(fix, signature);
-                        let summary = format!("The Box is {text} from you.");
-                        let payload = serde_json::json!({ "bearing_deg": deg });
+                        let (deg, text) = bearing_text(fix, signature.position);
+                        let summary = signature.aged(&format!("The Box is {text} from you."), self.now);
+                        let payload = serde_json::json!({ "bearing_deg": deg, "box_fixed_at": signature.fixed_at });
                         self.intel(Some(instance), "bearing", &card.title, &summary, payload).await?;
                         play.messages.push(summary);
                     }
@@ -434,12 +474,13 @@ impl Turn<'_, '_> {
                 let fix = play.need_fix()?;
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                 let radius = format!("{:.0} m", radius_m);
-                let summary = match gps::judge(fix, signature, *radius_m).outcome {
+                let summary = match gps::judge(fix, signature.position, *radius_m).outcome {
                     CheckOutcome::Pass => format!("Yes: The Box is within {radius} of you."),
                     CheckOutcome::Fail => format!("No: The Box is more than {radius} from you."),
                     CheckOutcome::Unsure => format!("Too close to call: The Box is about {radius} from you."),
                 };
-                let payload = serde_json::json!({ "radius_m": radius_m });
+                let summary = signature.aged(&summary, self.now);
+                let payload = serde_json::json!({ "radius_m": radius_m, "box_fixed_at": signature.fixed_at });
                 self.intel(Some(play.held.id), "within_radius", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -455,6 +496,7 @@ impl Turn<'_, '_> {
                     true => format!("Starting reading taken (1 of {}). Move, then press again.", usage.charges),
                     false => "Starting reading taken.".to_string(),
                 };
+                let summary = signature.aged(&summary, self.now);
                 let instance = match lasts(spec, card) {
                     true => {
                         let (_, instance) = play.seat()?;
@@ -466,8 +508,8 @@ impl Turn<'_, '_> {
                             used: 1,
                             total: usage.charges,
                             cooldown_secs: usage.cooldown_secs,
-                            last_m: gps::distance_m(fix, signature),
-                            last_accuracy_m: fix.accuracy_m + signature.accuracy_m,
+                            last_m: gps::distance_m(fix, signature.position),
+                            last_accuracy_m: fix.accuracy_m + signature.position.accuracy_m,
                         })?;
                         self.start(e).await?;
                         self.charge_cooldown(card, instance, usage.cooldown_secs).await?;
@@ -475,7 +517,7 @@ impl Turn<'_, '_> {
                     }
                     false => play.held.id,
                 };
-                let payload = serde_json::json!({ "reading": "start" });
+                let payload = serde_json::json!({ "reading": "start", "box_fixed_at": signature.fixed_at });
                 self.intel(Some(instance), "temperature", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -488,12 +530,13 @@ impl Turn<'_, '_> {
                     .ok_or_else(|| ServerFnError::new("Couldn't find a place near The Box. Try again shortly."))?;
                 // The place must be near the signature now, not as it was.
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
-                if gps::distance_m(signature, place.near) > PLACE_DRIFT_M {
+                if gps::distance_m(signature.position, place.near) > PLACE_DRIFT_M {
                     return Err(ServerFnError::new("The Box's signature moved while finding a place. Try again."));
                 }
                 let place = &place.name;
                 let summary = format!("The nearest {} to The Box is {place}.", place_type.replace('_', " "));
-                let payload = serde_json::json!({ "place_type": place_type, "name": place });
+                let summary = signature.aged(&summary, self.now);
+                let payload = serde_json::json!({ "place_type": place_type, "name": place, "box_fixed_at": signature.fixed_at });
                 self.intel(Some(play.held.id), "nearest_place", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -507,11 +550,15 @@ impl Turn<'_, '_> {
                 }
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                 // Where sectors overlap, the one on top holds the signature.
-                let top = crate::server::sectors::on_top(&sectors, signature);
-                let summary = crate::server::sectors::answer(top);
+                let top = crate::server::sectors::on_top(&sectors, signature.position);
+                let summary = signature.aged(&crate::server::sectors::answer(top), self.now);
                 // Every sector as it was drawn, so the report's map still shows
                 // what Echo looked at if the Gamemaster redraws them.
-                let payload = serde_json::json!({ "sectors": top.into_iter().collect::<Vec<_>>(), "drawn": sectors });
+                let payload = serde_json::json!({
+                    "sectors": top.into_iter().collect::<Vec<_>>(),
+                    "drawn": sectors,
+                    "box_fixed_at": signature.fixed_at,
+                });
                 self.intel(Some(play.held.id), "sector", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -937,5 +984,20 @@ fn distance(card: &CardDef, spec: &NumberOrInput, inputs: &BTreeMap<String, Stri
     match metres > 0.0 {
         true => Ok(metres),
         false => Err(ServerFnError::new("The distance must be more than 0 m")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::age_text;
+
+    #[test]
+    fn ages_read_in_seconds_minutes_then_hours() {
+        assert_eq!(age_text(-3), "1 s");
+        assert_eq!(age_text(0), "1 s");
+        assert_eq!(age_text(59), "59 s");
+        assert_eq!(age_text(60), "1 min");
+        assert_eq!(age_text(3599), "59 min");
+        assert_eq!(age_text(3900), "1 h 5 min");
     }
 }

@@ -7,7 +7,7 @@ use sqlx::SqliteConnection;
 use super::{
     effect::{self, Blocker, Charges},
     end::Ending,
-    play::{bearing_text, signature, Field},
+    play::{bearing_text, signature, BoxFix, Field},
 };
 use crate::models::GameSession;
 
@@ -54,8 +54,8 @@ impl Turn<'_, '_> {
         let mut charges: Charges = effect::params(&json)?;
         let session = self.session().await?;
         let signature = signature(self.tx, &session, field.box_fix, self.now).await?;
-        let now_m = gps::distance_m(fix, signature);
-        let accuracy = fix.accuracy_m + signature.accuracy_m;
+        let now_m = gps::distance_m(fix, signature.position);
+        let accuracy = fix.accuracy_m + signature.position.accuracy_m;
         let reading = gps::temperature(charges.last_m, now_m, accuracy.max(charges.last_accuracy_m));
         charges.used += 1;
         charges.last_m = now_m;
@@ -70,8 +70,8 @@ impl Turn<'_, '_> {
             Temperature::Colder => "Colder",
             Temperature::Same => "About the same",
         };
-        let summary = format!("{word} (reading {} of {}).", charges.used, charges.total);
-        let payload = serde_json::json!({ "reading": reading });
+        let summary = signature.aged(&format!("{word} (reading {} of {}).", charges.used, charges.total), self.now);
+        let payload = serde_json::json!({ "reading": reading, "box_fixed_at": signature.fixed_at });
         self.intel(Some(instance), "temperature", &label, &summary, payload).await?;
         if charges.used >= charges.total {
             self.end(&[id], Ending::Spent).await?;
@@ -101,14 +101,15 @@ impl Turn<'_, '_> {
 }
 
 /// *Dowsing*: the bearing from `fix` to the signature, while the team has a
-/// *Dowsing* running on `instance`. Reads only; nothing is recorded.
+/// *Dowsing* running on `instance`, and in words with the age of The Box's
+/// fix. Reads only; nothing is recorded.
 pub async fn dowse(
     conn: &mut SqliteConnection,
     game: &GameSession,
     team: i64,
     instance: i64,
     fix: Position,
-    box_fix: Option<Position>,
+    box_fix: Option<BoxFix>,
     now: i64,
 ) -> Result<(f64, String)> {
     if game.status != GameStatus::Running {
@@ -124,5 +125,6 @@ pub async fn dowse(
         .await?
         .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
     let signature = signature(conn, game, box_fix, now).await?;
-    Ok(bearing_text(fix, signature))
+    let (deg, text) = bearing_text(fix, signature.position);
+    Ok((deg, signature.aged(&format!("The Box is {text} from you."), now)))
 }

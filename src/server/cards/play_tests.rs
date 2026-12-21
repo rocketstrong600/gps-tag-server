@@ -18,6 +18,19 @@ const THE_BOX: Position = Position {
     accuracy_m: 5.0,
 };
 
+/// The Box's fix at `position`, taken just now.
+fn fixed(position: Position) -> Option<BoxFix> {
+    Some(BoxFix {
+        position,
+        fixed_at: unix_now(),
+    })
+}
+
+/// A reading's `summary` from a fix taken just now.
+fn fresh(summary: &str) -> String {
+    format!("{summary} Based on where The Box was 1 s ago.")
+}
+
 fn at(lat: f64, lon: f64) -> Position {
     Position {
         lat,
@@ -63,7 +76,7 @@ impl Game {
 
     async fn play(&self, team: i64, req: PlayRequest) -> Result<Changes> {
         let field = Field {
-            box_fix: Some(THE_BOX),
+            box_fix: fixed(THE_BOX),
             place: None,
         };
         self.play_with(team, req, field).await
@@ -378,14 +391,14 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let north = at(-16.91, 145.7781);
     let mut conn = game.pool.acquire().await.unwrap();
     let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
-    let spot = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
+    let spot = signature(&mut conn, &session, fixed(north), unix_now()).await.unwrap().position;
     drop(conn);
     assert!((gps::distance_m(THE_BOX, spot) - 100.0).abs() < 2.0);
 
     // Standing on the real Box, Farsighted still says no.
     let farsighted = game.grant(RED, "farsighted").await;
     let field = || Field {
-        box_fix: Some(north),
+        box_fix: fixed(north),
         place: None,
     };
     let answer = game.play_with(RED, located(farsighted, north), field()).await.unwrap();
@@ -421,10 +434,10 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     // signature has moved off it since.
     let takeout = game.grant(RED, "takeout").await;
     let mut conn = game.pool.acquire().await.unwrap();
-    let near = signature(&mut conn, &session, Some(north), unix_now()).await.unwrap();
+    let near = signature(&mut conn, &session, fixed(north), unix_now()).await.unwrap().position;
     drop(conn);
     let place = |near| Field {
-        box_fix: Some(north),
+        box_fix: fixed(north),
         place: Some(Place {
             name: "Coral Diner".into(),
             near,
@@ -432,7 +445,46 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     };
     game.play_refused_with(RED, play(takeout, None), place(north), "signature moved").await;
     let named = game.play_with(RED, play(takeout, None), place(near)).await.unwrap();
-    assert_eq!(named.played.unwrap(), "The nearest restaurant to The Box is Coral Diner.");
+    assert_eq!(named.played.unwrap(), fresh("The nearest restaurant to The Box is Coral Diner."));
+}
+
+#[tokio::test]
+async fn a_reading_says_how_old_the_boxs_fix_was() {
+    let game = start(
+        &[
+            power("farsighted", "hunter", json!({"effects": [{"type": "within_radius", "radius_m": 50}]})),
+            power("dowsing", "hunter", json!({"effects": [{"type": "bearing", "duration_secs": 120}]})),
+        ],
+        "",
+    )
+    .await;
+    // The Box last had a fix five minutes ago, say under a roof.
+    let fixed_at = unix_now() - 5 * 60;
+    let stale = || Field {
+        box_fix: Some(BoxFix {
+            position: THE_BOX,
+            fixed_at,
+        }),
+        place: None,
+    };
+    let farsighted = game.grant(RED, "farsighted").await;
+    let answer = game.play_with(RED, located(farsighted, THE_BOX), stale()).await.unwrap().played.unwrap();
+    assert_eq!(answer, "Yes: The Box is within 50 m of you. Based on where The Box was 5 min ago.");
+    assert_eq!(game.intel(RED).await, [answer]);
+    let kept: i64 = sqlx::query_scalar("SELECT json_extract(payload_json, '$.box_fixed_at') FROM team_intel_reports")
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, fixed_at);
+
+    // Dowsing's later readings say so too.
+    let dowsing = game.grant(RED, "dowsing").await;
+    game.play_with(RED, play(dowsing, None), stale()).await.unwrap();
+    let mut conn = game.pool.acquire().await.unwrap();
+    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+    let box_fix = stale().box_fix;
+    let (_, text) = dowse(&mut conn, &session, RED, dowsing, at(-16.93, 145.7781), box_fix, unix_now()).await.unwrap();
+    assert_eq!(text, "The Box is 0° N from you. Based on where The Box was 5 min ago.");
 }
 
 #[tokio::test]
@@ -450,18 +502,18 @@ async fn echo_names_the_gamemasters_sector_that_holds_the_signature() {
     assert_eq!(game.fate(echo).await.1, None);
 
     game.run_sql(&sector("Esplanade", -16.9176)).await;
-    assert_eq!(game.played(RED, play(echo, None)).await, "The Box is in Lagoon.");
+    assert_eq!(game.played(RED, play(echo, None)).await, fresh("The Box is in Lagoon."));
     // A sector drawn over it is on top where they overlap.
     game.run_sql(&sector("Pier", -16.9190)).await;
     let echo = game.grant(RED, "echo").await;
-    assert_eq!(game.played(RED, play(echo, None)).await, "The Box is in Pier.");
+    assert_eq!(game.played(RED, play(echo, None)).await, fresh("The Box is in Pier."));
     let away = Field {
-        box_fix: Some(at(-16.95, 145.7781)),
+        box_fix: fixed(at(-16.95, 145.7781)),
         place: None,
     };
     let echo = game.grant(RED, "echo").await;
     let answer = game.play_with(RED, play(echo, None), away).await.unwrap();
-    assert_eq!(answer.played.unwrap(), "The Box is outside every sector.");
+    assert_eq!(answer.played.unwrap(), fresh("The Box is outside every sector."));
     // The answer keeps the sector as it was drawn.
     let kept: String = sqlx::query_scalar(
         "SELECT json_extract(payload_json, '$.sectors[0].name') FROM team_intel_reports WHERE kind = 'sector' ORDER BY id LIMIT 1",
@@ -758,9 +810,9 @@ async fn dowsing_and_spoofs_stop_at_their_own_end_before_the_sweep() {
     let mut conn = game.pool.acquire().await.unwrap();
     let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
     let now = unix_now();
-    let spoofed = signature(&mut conn, &session, Some(THE_BOX), now + 50).await.unwrap();
+    let spoofed = signature(&mut conn, &session, fixed(THE_BOX), now + 50).await.unwrap().position;
     assert!(gps::distance_m(THE_BOX, spoofed) > 50.0);
-    let real = signature(&mut conn, &session, Some(THE_BOX), now + 301).await.unwrap();
+    let real = signature(&mut conn, &session, fixed(THE_BOX), now + 301).await.unwrap().position;
     assert_eq!(real, THE_BOX);
 }
 
@@ -769,7 +821,7 @@ impl Game {
     async fn dowsed(&self, team: i64, instance: i64, now: i64) -> Result<(f64, String)> {
         let mut conn = self.pool.acquire().await.unwrap();
         let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
-        dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), Some(THE_BOX), now).await
+        dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), fixed(THE_BOX), now).await
     }
 }
 

@@ -57,7 +57,7 @@ pub(crate) use stock::deal_tx;
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
 pub use in_play::dowse;
 pub use card_studio::card_table::PlayRequest;
-pub use play::{Field, Place};
+pub use play::{BoxFix, Field, Place};
 pub(crate) use play::signature;
 pub(crate) use prompt::{
     hold, notice, notice_tx, require_appeal_in_time, require_in_time, Notice, UPLOAD_GRACE_SECS,

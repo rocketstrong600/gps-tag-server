@@ -298,7 +298,7 @@ Power-ups never run out. Any number of teams can buy the same one.
 
 ## Hunter
 
-When you need a direction or distance, the website uses your phone’s GPS. The answer goes to your team. The **signature** is the location The Box reports to Hunters. Usually that’s where it really is. *Decoy* and *Projection* can fool power-ups that use the signature.
+When you need a direction or distance, the website uses your phone’s GPS. The answer goes to your team. The **signature** is the location The Box reports to Hunters. Usually that’s where it really is. *Decoy* and *Projection* can fool power-ups that use the signature. The Box can lose its GPS for a while, say indoors or at the bottom of a bag, so every answer also says how old The Box’s last fix was: *Based on where The Box was 3 min ago.*
 
 ### Dowsing
 
