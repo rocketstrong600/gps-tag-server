@@ -40,6 +40,8 @@ extern "C" {
     fn get_source(this: &Map, id: &str) -> JsValue;
     #[wasm_bindgen(method, catch, js_name = addLayer)]
     fn add_layer(this: &Map, layer: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = setLayoutProperty)]
+    fn set_layout_property(this: &Map, layer: &str, name: &str, value: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = addControl)]
     fn add_control(this: &Map, control: &JsValue, position: &str);
     #[wasm_bindgen(method, js_name = fitBounds)]
@@ -464,8 +466,8 @@ impl SectorDraw {
             Ok(Self { draw, listeners, map })
         };
         let editor = start().map_err(describe)?;
-        for sector in sectors {
-            editor.add(sector);
+        for (stack, sector) in sectors.iter().enumerate() {
+            editor.add(sector, stack);
         }
         editor.label(sectors);
         let outlines: Vec<&[LonLat]> = sectors.iter().map(|s| s.outline.as_slice()).collect();
@@ -494,13 +496,13 @@ impl SectorDraw {
         self.outline(&feature_id(sector))
     }
 
-    /// Show a saved sector.
-    pub fn add(&self, sector: &Sector) {
+    /// Show a saved sector, `stack` places up from the bottom.
+    pub fn add(&self, sector: &Sector, stack: usize) {
         let feature = json!({
             "type": "Feature",
             "id": feature_id(sector.id),
             "geometry": polygon(&sector.outline),
-            "properties": { "mode": "polygon" },
+            "properties": { "mode": "polygon", "stack": stack },
         });
         let _ = self.draw.add_features(&js(json!([feature])));
     }
@@ -528,11 +530,9 @@ impl SectorDraw {
                 }
             }
         }
-        // Terra Draw draws them in the order they're added.
-        for sector in sectors {
-            self.add(sector);
+        for (stack, sector) in sectors.iter().enumerate() {
+            self.add(sector, stack);
         }
-        self.label(sectors);
         if let Some(id) = selected {
             self.select(id);
         }
@@ -617,6 +617,12 @@ fn terra_draw(map: &Map, terra: &JsValue, adapter: &JsValue) -> Result<TerraDraw
     Reflect::set(&options, &"modes".into(), &Array::of2(&select, &polygon))?;
     let draw: TerraDraw = construct(terra, "TerraDraw", &options)?.unchecked_into();
     draw.start();
+    // Terra Draw gives every polygon the same sort key, and its adapter puts
+    // changed features first, so the order sectors are added in doesn't last.
+    // Draw them by their place in the stack, with a new outline above them all.
+    let stack = js(json!(["coalesce", ["get", "stack"], 1_000_000]));
+    map.set_layout_property("td-polygon", "fill-sort-key", &stack)?;
+    map.set_layout_property("td-polygon-outline", "line-sort-key", &stack)?;
     draw.set_mode("select")?;
     Ok(draw)
 }

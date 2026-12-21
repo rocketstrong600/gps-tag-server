@@ -305,8 +305,8 @@ required = true
 [[cards.verify.checks]]
 id = "public"
 question = "Is the performance in a public place, such as a street, mall, market or park?"
-yes_means = "Outdoors or in a public space where passers-by can watch for free."
-no_means = "A private home, or a ticketed or indoor venue such as a theatre, pub stage or concert."
+yes_means = "A public space, indoors or out, where passers-by can watch for free, such as a street, shopping centre, market or park."
+no_means = "A private home, or a ticketed or paid venue such as a theatre, pub stage or concert."
 required = true
 
 [[cards]]
@@ -1537,9 +1537,9 @@ required = true
 
 [[cards.verify.checks]]
 id = "off-ground"
-question = "Is everyone in the photo off the ground?"
-yes_means = "Each person stands, sits or hangs on something raised, such as a bench, wall, rock, playground or tree, with no feet on the ground or floor."
-no_means = "Someone has a foot on the ground or floor."
+question = "Is everyone posing for the photo off the ground?"
+yes_means = "Each person posing stands, sits or hangs on something raised, such as a bench, wall, rock, playground or tree, with no feet on the ground or floor. Passers-by in the background don't count."
+no_means = "Someone posing has a foot on the ground or floor."
 required = true
 
 [cards.targeting]
@@ -1813,8 +1813,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-1"
-question = "Is the object in the photo red?"
+id = "red"
+question = "Is the main object in the photo red?"
+yes_means = "The object the photo is of is mostly red."
+no_means = "The main object is mostly another colour, or red is only in the background or a small part of it."
 required = true
 
 [[cards.checkpoints]]
@@ -1831,8 +1833,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-1"
-question = "Is the object in the photo Orange?"
+id = "orange"
+question = "Is the main object in the photo orange?"
+yes_means = "The object the photo is of is mostly orange."
+no_means = "The main object is mostly another colour, or orange is only in the background or a small part of it."
 required = true
 
 [[cards.checkpoints]]
@@ -1849,8 +1853,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-2"
-question = "Is the object in the photo yellow?"
+id = "yellow"
+question = "Is the main object in the photo yellow?"
+yes_means = "The object the photo is of is mostly yellow."
+no_means = "The main object is mostly another colour, or yellow is only in the background or a small part of it."
 required = true
 
 [[cards.checkpoints]]
@@ -1867,8 +1873,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-1"
-question = "Is the object in the photo green?"
+id = "green"
+question = "Is the main object in the photo green?"
+yes_means = "The object the photo is of is mostly green."
+no_means = "The main object is mostly another colour, or green is only in the background or a small part of it."
 required = true
 
 [[cards.checkpoints]]
@@ -1885,8 +1893,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-1"
-question = "Is the object in the photo blue?"
+id = "blue"
+question = "Is the main object in the photo blue?"
+yes_means = "The object the photo is of is mostly blue."
+no_means = "The main object is mostly another colour, or blue is only in the background or a small part of it."
 required = true
 
 [[cards.checkpoints]]
@@ -1903,8 +1913,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.checkpoints.verify.checks]]
-id = "check-1"
-question = "Is the object in the photo purple?"
+id = "purple"
+question = "Is the main object in the photo purple?"
+yes_means = "The object the photo is of is mostly purple."
+no_means = "The main object is mostly another colour, or purple is only in the background or a small part of it."
 required = true
 
 [[cards]]
@@ -1967,7 +1979,7 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-anti_spoof = true
+anti_spoof = false
 allow_appeal = true
 share_evidence_with = "caster"
 
@@ -1976,6 +1988,13 @@ id = "man-made"
 question = "Is the photo of a man-made object?"
 yes_means = "The subject is something people made, such as a bin, pole, sign, bench, railing, letterbox or tap."
 no_means = "The subject is nature, a person, the sky, or there's no clear subject at all."
+required = true
+
+[[cards.verify.checks]]
+id = "real"
+question = "Was the photo taken of a real object in front of the camera?"
+yes_means = "A real object, including printed things such as a sign, poster or label."
+no_means = "It's a picture on a screen, such as a phone, tablet or computer showing a photo."
 required = true
 
 [[cards.verify.checks]]

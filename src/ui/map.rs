@@ -579,15 +579,23 @@ impl Tools {
                 return;
             }
         };
-        self.sectors.try_update(|l| l.push(sector.clone()));
+        // A new sector goes on top of the stack.
+        let stack = self.sectors.try_update(|l| {
+            l.push(sector.clone());
+            l.len() - 1
+        });
         if self.fresh.try_get_untracked().flatten().as_ref() == Some(&feature) {
             self.fresh.try_set(None);
         }
         #[cfg(feature = "hydrate")]
-        self.map(|e| {
-            e.remove_feature(&feature);
-            e.add(&sector);
-        });
+        if let Some(stack) = stack {
+            self.map(|e| {
+                e.remove_feature(&feature);
+                e.add(&sector, stack);
+            });
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = stack;
         #[cfg(not(feature = "hydrate"))]
         let _ = feature;
     }
@@ -663,6 +671,23 @@ impl Tools {
                 return;
             }
         };
+        // A sector changed in another tab meanwhile: edits waiting for it were
+        // made to the old copy, so drop them, as `changed` does.
+        let stale: Vec<&Sector> = list
+            .iter()
+            .filter(|s| self.saved(s.id).is_some_and(|mine| mine.revision != s.revision))
+            .collect();
+        if let Some(first) = stale.first() {
+            self.waiting
+                .try_update_value(|w| w.retain(|w| w.sector().is_none_or(|id| stale.iter().all(|s| s.id != id))));
+            if let Some(mine) = stale.iter().find(|s| self.selected.try_get_untracked().flatten() == Some(s.id)) {
+                self.name.try_set(mine.name.clone());
+            }
+            self.error.try_set(Some(format!(
+                "{} was changed in another tab, so this is how it is now.",
+                first.name
+            )));
+        }
         #[cfg(feature = "hydrate")]
         {
             let selected = self.selected.try_get_untracked().flatten();
