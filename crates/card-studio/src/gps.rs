@@ -177,6 +177,130 @@ pub fn temperature(previous_m: f64, current_m: f64, accuracy_m: f64) -> Temperat
     }
 }
 
+/// A corner of an outline on the map, `[lon, lat]` in GeoJSON's order.
+pub type LonLat = [f64; 2];
+
+/// The most corners a sector's outline may have.
+pub const MAX_OUTLINE_CORNERS: usize = 500;
+
+/// The smallest area a sector may cover, in square metres: anything smaller
+/// is a slip of the finger.
+pub const MIN_SECTOR_AREA_M2: f64 = 100.0;
+
+/// Tidy a drawn outline into an open ring (corners to the centimetre, no
+/// repeated closing corner, no repeated neighbours), or say why it can't be a
+/// sector: too few or too many corners, a corner off the map, too small, or
+/// edges that cross.
+pub fn tidy_outline(corners: &[LonLat]) -> Result<Vec<LonLat>, &'static str> {
+    // Seven decimal places of a degree is about a centimetre. The map editor
+    // refuses corners with more than nine.
+    let round = |v: f64| (v * 1e7).round() / 1e7;
+    let mut ring: Vec<LonLat> = Vec::with_capacity(corners.len());
+    for &p in corners {
+        let on_map = p.iter().all(|v| v.is_finite())
+            && (-180.0..=180.0).contains(&p[0])
+            && (-90.0..=90.0).contains(&p[1]);
+        if !on_map {
+            return Err("A corner is off the map");
+        }
+        let p = [round(p[0]), round(p[1])];
+        if ring.last() != Some(&p) {
+            ring.push(p);
+        }
+    }
+    while ring.len() > 1 && ring.first() == ring.last() {
+        ring.pop();
+    }
+    if ring.len() < 3 {
+        return Err("A sector needs at least three corners");
+    }
+    if ring.len() > MAX_OUTLINE_CORNERS {
+        return Err("A sector can have at most 500 corners");
+    }
+    if self_crossing(&ring) {
+        return Err("A sector's edges can't cross each other");
+    }
+    if outline_area_m2(&ring) < MIN_SECTOR_AREA_M2 {
+        return Err("That sector is too small");
+    }
+    Ok(ring)
+}
+
+/// Whether `at` lies inside the ring. A point exactly on an edge may count
+/// either way. The ring is treated as flat, which is exact enough across a town.
+pub fn outline_contains(ring: &[LonLat], at: Position) -> bool {
+    let (x, y) = (at.lon, at.lat);
+    let mut inside = false;
+    let mut j = ring.len().wrapping_sub(1);
+    for (i, a) in ring.iter().enumerate() {
+        let b = ring[j];
+        if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The south-west and north-east corners of a box around every outline.
+pub fn outline_bounds<'a>(rings: impl IntoIterator<Item = &'a [LonLat]>) -> Option<[LonLat; 2]> {
+    rings.into_iter().flatten().fold(None, |bounds, p| {
+        let [lo, hi] = bounds.unwrap_or([*p, *p]);
+        Some([[lo[0].min(p[0]), lo[1].min(p[1])], [hi[0].max(p[0]), hi[1].max(p[1])]])
+    })
+}
+
+/// The ring's area in square metres, measured flat around its middle latitude.
+fn outline_area_m2(ring: &[LonLat]) -> f64 {
+    let mid = ring.iter().map(|p| p[1]).sum::<f64>() / ring.len() as f64;
+    let (kx, ky) = (EARTH_RADIUS_M.to_radians() * mid.to_radians().cos(), EARTH_RADIUS_M.to_radians());
+    let twice: f64 = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(a, b)| a[0] * kx * b[1] * ky - b[0] * kx * a[1] * ky)
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// Whether any two edges of the ring cross, touch or fold back on each other.
+fn self_crossing(ring: &[LonLat]) -> bool {
+    let n = ring.len();
+    let edge = |i: usize| (ring[i], ring[(i + 1) % n]);
+    (0..n).any(|i| {
+        let (a, b) = edge(i);
+        // The next edge shares a corner: it only crosses by doubling back.
+        let (_, c) = edge((i + 1) % n);
+        let doubles_back = turn(a, b, c) == 0.0 && (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0.0;
+        doubles_back
+            || (i + 2..n)
+                .filter(|&j| !(i == 0 && j == n - 1))
+                .any(|j| {
+                    let (c, d) = edge(j);
+                    segments_meet(a, b, c, d)
+                })
+    })
+}
+
+/// Which side of `a`→`b` the point `c` is on: positive for left, zero on the line.
+fn turn(a: LonLat, b: LonLat, c: LonLat) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+/// Whether segments `a`–`b` and `c`–`d` share any point.
+fn segments_meet(a: LonLat, b: LonLat, c: LonLat, d: LonLat) -> bool {
+    let within = |p: LonLat, q: LonLat, r: LonLat| {
+        r[0] >= p[0].min(q[0]) && r[0] <= p[0].max(q[0]) && r[1] >= p[1].min(q[1]) && r[1] <= p[1].max(q[1])
+    };
+    let (d1, d2, d3, d4) = (turn(c, d, a), turn(c, d, b), turn(a, b, c), turn(a, b, d));
+    if ((d1 > 0.0 && d2 < 0.0) || (d1 < 0.0 && d2 > 0.0)) && ((d3 > 0.0 && d4 < 0.0) || (d3 < 0.0 && d4 > 0.0)) {
+        return true;
+    }
+    (d1 == 0.0 && within(c, d, a))
+        || (d2 == 0.0 && within(c, d, b))
+        || (d3 == 0.0 && within(a, b, c))
+        || (d4 == 0.0 && within(a, b, d))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +427,71 @@ mod tests {
         assert!(!Position { lat: 91.0, ..LAGOON }.is_valid());
         assert!(!Position { lon: f64::NAN, ..LAGOON }.is_valid());
         assert!(!Position { accuracy_m: -1.0, ..LAGOON }.is_valid());
+    }
+
+    /// A square about `side_m` across, its south-west corner at the lagoon.
+    fn square(side_m: f64) -> Vec<LonLat> {
+        let d = side_m / 111_195.0;
+        let (x, y) = (LAGOON.lon, LAGOON.lat);
+        vec![[x, y], [x + d, y], [x + d, y + d], [x, y + d]]
+    }
+
+    #[test]
+    fn outlines_are_tidied_into_open_rings() {
+        let mut drawn = square(200.0);
+        drawn.insert(1, drawn[0]);
+        drawn.push(drawn[0]);
+        assert_eq!(tidy_outline(&drawn), tidy_outline(&square(200.0)));
+        let tidied = tidy_outline(&drawn).unwrap();
+        assert_eq!(tidied.len(), 4);
+        // To the centimetre, so a float's noise never reaches the map.
+        let noisy: Vec<LonLat> = square(200.0).iter().map(|p| [p[0] + 1e-12, p[1] - 3e-13]).collect();
+        assert_eq!(tidy_outline(&noisy), Ok(tidied.clone()));
+        assert!(tidied.iter().flatten().all(|v| (v * 1e7 - (v * 1e7).round()).abs() < 1e-6));
+    }
+
+    #[test]
+    fn outlines_that_cannot_be_sectors_are_refused() {
+        let s = square(200.0);
+        assert_eq!(tidy_outline(&s[..2]), Err("A sector needs at least three corners"));
+        assert_eq!(tidy_outline(&square(5.0)), Err("That sector is too small"));
+        let bowtie = vec![s[0], s[2], s[1], s[3]];
+        assert_eq!(tidy_outline(&bowtie), Err("A sector's edges can't cross each other"));
+        let spike = vec![s[0], s[1], [s[1][0] + 0.001, s[1][1]], s[1], s[2], s[3]];
+        assert_eq!(tidy_outline(&spike), Err("A sector's edges can't cross each other"));
+        let mut off = s.clone();
+        off[2] = [181.0, 0.0];
+        assert_eq!(tidy_outline(&off), Err("A corner is off the map"));
+        off[2] = [f64::NAN, 0.0];
+        assert_eq!(tidy_outline(&off), Err("A corner is off the map"));
+    }
+
+    #[test]
+    fn outlines_hold_the_points_inside_them() {
+        let s = tidy_outline(&square(200.0)).unwrap();
+        let east = |m: f64| Position {
+            lon: LAGOON.lon + m / 111_195.0 / LAGOON.lat.to_radians().cos(),
+            ..LAGOON
+        };
+        assert!(outline_contains(&s, at(100.0, 0.0)));
+        assert!(!outline_contains(&s, at(300.0, 0.0)));
+        assert!(!outline_contains(&s, at(-10.0, 0.0)));
+        // An L-shape: the notch is outside.
+        let d = 100.0 / 111_195.0;
+        let (x, y) = (LAGOON.lon, LAGOON.lat);
+        let ell = [[x, y], [x + 2.0 * d, y], [x + 2.0 * d, y + d], [x + d, y + d], [x + d, y + 2.0 * d], [x, y + 2.0 * d]];
+        assert!(outline_contains(&ell, Position { lat: y + 0.5 * d, lon: x + 1.5 * d, ..LAGOON }));
+        assert!(!outline_contains(&ell, Position { lat: y + 1.5 * d, lon: x + 1.5 * d, ..LAGOON }));
+        assert!(!outline_contains(&s, east(-1.0)));
+    }
+
+    #[test]
+    fn bounds_cover_every_outline() {
+        let a = square(100.0);
+        let b: Vec<LonLat> = square(100.0).iter().map(|p| [p[0] - 0.01, p[1] + 0.02]).collect();
+        let [lo, hi] = outline_bounds([a.as_slice(), b.as_slice()]).unwrap();
+        assert_eq!(lo, [LAGOON.lon - 0.01, LAGOON.lat]);
+        assert!((hi[0] - a[1][0]).abs() < 1e-12 && (hi[1] - b[2][1]).abs() < 1e-12);
+        assert_eq!(outline_bounds(std::iter::empty()), None);
     }
 }

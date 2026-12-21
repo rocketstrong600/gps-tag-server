@@ -1,6 +1,7 @@
 @import "tailwindcss";
 @import "./card-motion.css";
 @import "./game-table.css";
+@import "./map.css";
 
 @layer base {
     html {

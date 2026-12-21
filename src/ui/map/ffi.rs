@@ -1,0 +1,497 @@
+//! Thin bindings to the vendored MapLibre GL and Terra Draw (`public/vendor`,
+//! fetched by `scripts/vendor-map.sh`). They load with a dynamic `import()`
+//! the first time a map opens, so pages without a map never fetch them.
+//!
+//! Dropping a [`SectorView`] or [`SectorDraw`] removes its map: phones,
+//! iPhones above all, only allow a few WebGL contexts and don't free them
+//! for detached canvases.
+use js_sys::{Array, Function, Promise, Reflect, JSON};
+use serde_json::{json, Value};
+use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
+use wasm_bindgen_futures::JsFuture;
+
+use card_studio::gps::{outline_bounds, LonLat};
+
+use crate::models::Sector;
+
+const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
+const MAPLIBRE_CSS: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.css";
+const TERRA_DRAW: &str = "/vendor/terra-draw-1.41.0/terra-draw.modern.js";
+const ADAPTER: &str = "/vendor/terra-draw-maplibre-gl-adapter-1.5.0/terra-draw-maplibre-gl-adapter.modern.js";
+/// OpenFreeMap's dark style: free vector tiles that need no key.
+const STYLE: &str = "https://tiles.openfreemap.org/styles/dark";
+/// The only font OpenFreeMap's dark style uses, so its glyphs are there.
+const FONT: &str = "Noto Sans Regular";
+
+const SECTOR: &str = "#22d3ee";
+const ANSWER: &str = "#fbbf24";
+const SELECTED: &str = "#f472b6";
+
+#[wasm_bindgen]
+extern "C" {
+    type Map;
+    #[wasm_bindgen(method, catch, js_name = addSource)]
+    fn add_source(this: &Map, id: &str, source: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = getSource)]
+    fn get_source(this: &Map, id: &str) -> JsValue;
+    #[wasm_bindgen(method, catch, js_name = addLayer)]
+    fn add_layer(this: &Map, layer: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = addControl)]
+    fn add_control(this: &Map, control: &JsValue, position: &str);
+    #[wasm_bindgen(method, js_name = fitBounds)]
+    fn fit_bounds(this: &Map, bounds: &JsValue, options: &JsValue);
+    #[wasm_bindgen(method, js_name = jumpTo)]
+    fn jump_to(this: &Map, options: &JsValue);
+    #[wasm_bindgen(method)]
+    fn once(this: &Map, event: &str, listener: &Function);
+    #[wasm_bindgen(method)]
+    fn remove(this: &Map);
+
+    type GeoJsonSource;
+    #[wasm_bindgen(method, js_name = setData)]
+    fn set_data(this: &GeoJsonSource, data: &JsValue);
+
+    type TerraDraw;
+    #[wasm_bindgen(method)]
+    fn start(this: &TerraDraw);
+    #[wasm_bindgen(method)]
+    fn stop(this: &TerraDraw);
+    #[wasm_bindgen(method, catch, js_name = setMode)]
+    fn set_mode(this: &TerraDraw, mode: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = addFeatures)]
+    fn add_features(this: &TerraDraw, features: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(method, catch, js_name = removeFeatures)]
+    fn remove_features(this: &TerraDraw, ids: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, js_name = getSnapshotFeature)]
+    fn snapshot_feature(this: &TerraDraw, id: &str) -> JsValue;
+    #[wasm_bindgen(method, catch, js_name = updateFeatureGeometry)]
+    fn update_feature_geometry(this: &TerraDraw, id: &str, geometry: &JsValue) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = selectFeature)]
+    fn select_feature(this: &TerraDraw, id: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method, catch, js_name = deselectFeature)]
+    fn deselect_feature(this: &TerraDraw, id: &str) -> Result<(), JsValue>;
+    #[wasm_bindgen(method)]
+    fn on(this: &TerraDraw, event: &str, listener: &Function);
+}
+
+/// `import()` each module, together. The page has no bundler, and a function
+/// made here never changes, unlike a wasm-bindgen snippet file that a
+/// long-cached page might miss.
+async fn import(urls: &[&str]) -> Result<Vec<JsValue>, JsValue> {
+    let import = Function::new_with_args("url", "return import(url)");
+    let pending = Array::new();
+    for url in urls {
+        pending.push(&import.call1(&JsValue::NULL, &(*url).into())?);
+    }
+    let modules = JsFuture::from(Promise::all(&pending)).await?;
+    Ok(modules.unchecked_into::<Array>().iter().collect())
+}
+
+/// Add MapLibre's stylesheet to the page, once.
+fn add_stylesheet() -> Result<(), JsValue> {
+    let document = web_sys::window().and_then(|w| w.document()).ok_or("no document")?;
+    if document.query_selector("link[data-maplibre]")?.is_some() {
+        return Ok(());
+    }
+    let link = document.create_element("link")?;
+    link.set_attribute("rel", "stylesheet")?;
+    link.set_attribute("href", MAPLIBRE_CSS)?;
+    link.set_attribute("data-maplibre", "")?;
+    document.query_selector("head")?.ok_or("no head")?.append_child(&link)?;
+    Ok(())
+}
+
+fn js(value: Value) -> JsValue {
+    JSON::parse(&value.to_string()).unwrap_or(JsValue::UNDEFINED)
+}
+
+fn rust(value: &JsValue) -> Option<Value> {
+    let text: String = JSON::stringify(value).ok()?.into();
+    serde_json::from_str(&text).ok()
+}
+
+fn get(object: &JsValue, key: &str) -> Result<JsValue, JsValue> {
+    Reflect::get(object, &key.into())
+}
+
+/// `new module[class](options)`.
+fn construct(module: &JsValue, class: &str, options: &JsValue) -> Result<JsValue, JsValue> {
+    let class: Function = get(module, class)?.dyn_into()?;
+    Reflect::construct(&class, &Array::of1(options))
+}
+
+fn describe(error: JsValue) -> String {
+    let message = error
+        .dyn_ref::<js_sys::Error>()
+        .map(|e| String::from(e.message()))
+        .or_else(|| error.as_string())
+        .unwrap_or_default();
+    if message.contains("WebGL") {
+        "this browser can't draw maps (it needs WebGL2)".to_string()
+    } else if message.is_empty() {
+        "something went wrong".to_string()
+    } else {
+        message
+    }
+}
+
+/// A closed GeoJSON ring from an open outline.
+fn ring(outline: &[LonLat]) -> Vec<LonLat> {
+    let mut ring = outline.to_vec();
+    if let Some(&first) = outline.first() {
+        ring.push(first);
+    }
+    ring
+}
+
+fn polygon(outline: &[LonLat]) -> Value {
+    json!({ "type": "Polygon", "coordinates": [ring(outline)] })
+}
+
+/// Sectors as GeoJSON, `answer` marking the ones Echo named.
+fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsValue {
+    let features: Vec<Value> = sectors
+        .into_iter()
+        .map(|(s, answer)| {
+            json!({
+                "type": "Feature",
+                "geometry": polygon(&s.outline),
+                "properties": { "name": s.name, "answer": answer },
+            })
+        })
+        .collect();
+    js(json!({ "type": "FeatureCollection", "features": features }))
+}
+
+/// Where a map opens: around `outlines`, else at `fallback`, else the world.
+fn place(map: &Map, outlines: &[&[LonLat]], fallback: Option<LonLat>) {
+    match (outline_bounds(outlines.iter().copied()), fallback) {
+        (Some(bounds), _) => {
+            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": 32, "animate": false, "maxZoom": 16 })))
+        }
+        (None, Some(at)) => map.jump_to(&js(json!({ "center": at, "zoom": 15 }))),
+        (None, None) => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
+    }
+}
+
+/// A map in `container`, once its style has loaded.
+async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperative: bool) -> Result<Map, JsValue> {
+    add_stylesheet()?;
+    let options = js(json!({
+        "style": STYLE,
+        "center": [0, 20],
+        "zoom": 1,
+        "attributionControl": { "compact": true },
+        "dragRotate": false,
+        "pitchWithRotate": false,
+        "touchPitch": false,
+        "maxPitch": 0,
+        // Inside a scrolling drawer, one finger scrolls the page and two move the map.
+        "cooperativeGestures": cooperative,
+    }));
+    Reflect::set(&options, &"container".into(), container)?;
+    let map: Map = construct(maplibre, "Map", &options)?.unchecked_into();
+    if let Ok(touch) = get(&map, "touchZoomRotate") {
+        if let Ok(disable) = get(&touch, "disableRotation").and_then(|f| f.dyn_into::<Function>()) {
+            disable.call0(&touch)?;
+        }
+    }
+    let navigation = construct(maplibre, "NavigationControl", &js(json!({ "showCompass": false })))?;
+    map.add_control(&navigation, "top-right");
+    let loaded = Promise::new(&mut |resolve, _| map.once("load", &resolve));
+    JsFuture::from(loaded).await?;
+    Ok(map)
+}
+
+/// Sector names, drawn over their outlines.
+fn add_names(map: &Map) -> Result<(), JsValue> {
+    map.add_layer(&js(json!({
+        "id": "sector-names",
+        "type": "symbol",
+        "source": "sectors",
+        "layout": {
+            "text-field": ["get", "name"],
+            "text-font": [FONT],
+            "text-size": 13,
+            "text-max-width": 8,
+        },
+        "paint": {
+            "text-color": "#e2e8f0",
+            "text-halo-color": "#020617",
+            "text-halo-width": 1.5,
+        },
+    })))
+}
+
+fn sectors_source(map: &Map) -> GeoJsonSource {
+    map.get_source("sectors").unchecked_into()
+}
+
+/// A map that shows the game's sectors, Echo's answer picked out.
+pub struct SectorView {
+    map: Map,
+}
+
+impl SectorView {
+    pub async fn open(container: &web_sys::HtmlElement) -> Result<Self, String> {
+        let modules = import(&[MAPLIBRE]).await.map_err(describe)?;
+        let map = open_map(&modules[0], container, true).await.map_err(describe)?;
+        // Small enough that the credits would cover the map: fold them behind
+        // their ⓘ button until asked for.
+        if let Ok(Some(credits)) = container.query_selector(".maplibregl-compact-show") {
+            credits.set_class_name(&credits.class_name().replace("maplibregl-compact-show", ""));
+        }
+        let view = Self { map };
+        view.layers().map_err(describe)?;
+        Ok(view)
+    }
+
+    fn layers(&self) -> Result<(), JsValue> {
+        let map = &self.map;
+        map.add_source("sectors", &js(json!({ "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } })))?;
+        let colour = json!(["case", ["get", "answer"], ANSWER, SECTOR]);
+        map.add_layer(&js(json!({
+            "id": "sector-fill",
+            "type": "fill",
+            "source": "sectors",
+            "paint": { "fill-color": colour, "fill-opacity": ["case", ["get", "answer"], 0.3, 0.08] },
+        })))?;
+        map.add_layer(&js(json!({
+            "id": "sector-line",
+            "type": "line",
+            "source": "sectors",
+            "paint": { "line-color": colour, "line-width": ["case", ["get", "answer"], 3, 1.5] },
+        })))?;
+        add_names(map)
+    }
+
+    /// Show `sectors`, and `answer` (as Echo saw them) over them, framed.
+    pub fn show(&self, sectors: &[Sector], answer: &[Sector]) {
+        let others = sectors.iter().filter(|s| !answer.iter().any(|a| a.id == s.id));
+        let all = others.map(|s| (s, false)).chain(answer.iter().map(|s| (s, true)));
+        sectors_source(&self.map).set_data(&collection(all));
+        let framed: Vec<&[LonLat]> = match answer.is_empty() {
+            true => sectors.iter().map(|s| s.outline.as_slice()).collect(),
+            false => answer.iter().map(|s| s.outline.as_slice()).collect(),
+        };
+        place(&self.map, &framed, None);
+    }
+}
+
+impl Drop for SectorView {
+    fn drop(&mut self) {
+        self.map.remove();
+    }
+}
+
+/// What the Gamemaster did on a [`SectorDraw`].
+pub enum DrawEvent {
+    /// Finished drawing a new outline, under this Terra Draw id.
+    Drawn(String),
+    /// Reshaped a saved sector.
+    Reshaped(i64),
+    Selected(i64),
+    Deselected,
+}
+
+/// The Terra Draw id of a saved sector. Terra Draw's default ids are 36
+/// characters long, and it checks every id it's given against that.
+fn feature_id(sector: i64) -> String {
+    format!("sector-{sector:029}")
+}
+
+fn sector_of(feature: &str) -> Option<i64> {
+    feature.strip_prefix("sector-")?.parse().ok()
+}
+
+/// A map the Gamemaster draws sectors on.
+pub struct SectorDraw {
+    map: Map,
+    draw: TerraDraw,
+    _listeners: Vec<Closure<dyn FnMut(JsValue, JsValue)>>,
+}
+
+impl SectorDraw {
+    pub async fn open(
+        container: &web_sys::HtmlElement,
+        sectors: &[Sector],
+        fallback: Option<LonLat>,
+        on_event: impl Fn(DrawEvent) + 'static,
+    ) -> Result<Self, String> {
+        let modules = import(&[MAPLIBRE, TERRA_DRAW, ADAPTER]).await.map_err(describe)?;
+        let [maplibre, terra, adapter] = &modules[..] else {
+            return Err("the map didn't load".to_string());
+        };
+        let map = open_map(maplibre, container, false).await.map_err(describe)?;
+        let start = || -> Result<Self, JsValue> {
+            let locate = construct(
+                maplibre,
+                "GeolocateControl",
+                &js(json!({ "positionOptions": { "enableHighAccuracy": true } })),
+            )?;
+            map.add_control(&locate, "top-right");
+            map.add_source("sectors", &js(json!({ "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } })))?;
+            add_names(&map)?;
+            let draw = terra_draw(&map, terra, adapter)?;
+            let on_event = std::rc::Rc::new(on_event);
+            let finish = {
+                let on_event = on_event.clone();
+                Closure::<dyn FnMut(JsValue, JsValue)>::new(move |id: JsValue, context: JsValue| {
+                    let Some(id) = id.as_string() else { return };
+                    let mode = get(&context, "mode").ok().and_then(|m| m.as_string());
+                    match (mode.as_deref(), sector_of(&id)) {
+                        (Some("polygon"), _) => on_event(DrawEvent::Drawn(id)),
+                        (Some("select"), Some(sector)) => on_event(DrawEvent::Reshaped(sector)),
+                        _ => {}
+                    }
+                })
+            };
+            let select = {
+                let on_event = on_event.clone();
+                Closure::<dyn FnMut(JsValue, JsValue)>::new(move |id: JsValue, _| {
+                    if let Some(sector) = id.as_string().as_deref().and_then(sector_of) {
+                        on_event(DrawEvent::Selected(sector));
+                    }
+                })
+            };
+            let deselect = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |_, _| on_event(DrawEvent::Deselected));
+            draw.on("finish", finish.as_ref().unchecked_ref());
+            draw.on("select", select.as_ref().unchecked_ref());
+            draw.on("deselect", deselect.as_ref().unchecked_ref());
+            Ok(Self {
+                map,
+                draw,
+                _listeners: vec![finish, select, deselect],
+            })
+        };
+        let editor = start().map_err(describe)?;
+        for sector in sectors {
+            editor.add(sector);
+        }
+        editor.label(sectors);
+        let outlines: Vec<&[LonLat]> = sectors.iter().map(|s| s.outline.as_slice()).collect();
+        place(&editor.map, &outlines, fallback);
+        Ok(editor)
+    }
+
+    /// Show the sectors' names.
+    pub fn label(&self, sectors: &[Sector]) {
+        sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
+    }
+
+    /// Draw a new outline, or go back to choosing sectors.
+    pub fn drawing(&self, on: bool) {
+        let _ = self.draw.set_mode(if on { "polygon" } else { "select" });
+    }
+
+    /// The corners of a drawn feature, open-ended.
+    pub fn outline(&self, feature: &str) -> Option<Vec<LonLat>> {
+        let feature = rust(&self.draw.snapshot_feature(feature))?;
+        let ring: Vec<LonLat> = serde_json::from_value(feature["geometry"]["coordinates"][0].clone()).ok()?;
+        Some(ring)
+    }
+
+    pub fn sector_outline(&self, sector: i64) -> Option<Vec<LonLat>> {
+        self.outline(&feature_id(sector))
+    }
+
+    /// Show a saved sector.
+    pub fn add(&self, sector: &Sector) {
+        let feature = json!({
+            "type": "Feature",
+            "id": feature_id(sector.id),
+            "geometry": polygon(&sector.outline),
+            "properties": { "mode": "polygon" },
+        });
+        let _ = self.draw.add_features(&js(json!([feature])));
+    }
+
+    /// Take away a feature: a saved sector, or a new outline.
+    pub fn remove_feature(&self, feature: &str) {
+        let _ = self.draw.remove_features(&js(json!([feature])));
+    }
+
+    pub fn remove(&self, sector: i64) {
+        self.deselect(sector);
+        self.remove_feature(&feature_id(sector));
+    }
+
+    /// Put a sector back as it was saved.
+    pub fn reset(&self, sector: &Sector) {
+        let _ = self.draw.update_feature_geometry(&feature_id(sector.id), &js(polygon(&sector.outline)));
+    }
+
+    pub fn select(&self, sector: i64) {
+        let _ = self.draw.select_feature(&feature_id(sector));
+    }
+
+    pub fn deselect(&self, sector: i64) {
+        let _ = self.draw.deselect_feature(&feature_id(sector));
+    }
+}
+
+impl Drop for SectorDraw {
+    fn drop(&mut self) {
+        self.draw.stop();
+        self.map.remove();
+    }
+}
+
+/// Terra Draw on `map`, choosing sectors until told to draw.
+fn terra_draw(map: &Map, terra: &JsValue, adapter: &JsValue) -> Result<TerraDraw, JsValue> {
+    // Under the names, so the outlines don't tint them.
+    let adapter_options = js(json!({ "renderBelowLayerId": "sector-names" }));
+    Reflect::set(&adapter_options, &"map".into(), map)?;
+    let adapter = construct(adapter, "TerraDrawMapLibreGLAdapter", &adapter_options)?;
+    let select = construct(
+        terra,
+        "TerraDrawSelectMode",
+        &js(json!({
+            "flags": {
+                "polygon": {
+                    "feature": {
+                        "draggable": true,
+                        "coordinates": { "midpoints": true, "draggable": true, "deletable": true },
+                    },
+                },
+            },
+            // A sector is only removed with its Delete button.
+            "keyEvents": { "deselect": "Escape", "delete": null, "rotate": null, "scale": null },
+            "styles": {
+                "selectedPolygonColor": SELECTED,
+                "selectedPolygonFillOpacity": 0.25,
+                "selectedPolygonOutlineColor": SELECTED,
+                "selectedPolygonOutlineWidth": 3,
+                "selectionPointColor": SELECTED,
+                "selectionPointOutlineColor": "#020617",
+                "selectionPointWidth": 6,
+                "midPointColor": "#e2e8f0",
+                "midPointOutlineColor": "#020617",
+                "midPointWidth": 4,
+            },
+        })),
+    )?;
+    let polygon = construct(
+        terra,
+        "TerraDrawPolygonMode",
+        &js(json!({
+            "pointerDistance": 30,
+            "styles": {
+                "fillColor": SECTOR,
+                "fillOpacity": 0.12,
+                "outlineColor": SECTOR,
+                "outlineWidth": 2,
+                "closingPointColor": ANSWER,
+                "closingPointWidth": 7,
+                "closingPointOutlineColor": "#020617",
+            },
+        })),
+    )?;
+    let options = js(json!({}));
+    Reflect::set(&options, &"adapter".into(), &adapter)?;
+    Reflect::set(&options, &"modes".into(), &Array::of2(&select, &polygon))?;
+    let draw: TerraDraw = construct(terra, "TerraDraw", &options)?.unchecked_into();
+    draw.start();
+    draw.set_mode("select")?;
+    Ok(draw)
+}

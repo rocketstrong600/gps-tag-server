@@ -432,7 +432,7 @@ impl Lab {
             // Sample answers, no location data is requested in the lab.
             self.result.set(
                 if item.sample.card(self).id == "echo" {
-                    "Echo · Sector 3"
+                    "Echo · The Box is in Esplanade."
                 } else {
                     "The Box is within 500 metres"
                 }

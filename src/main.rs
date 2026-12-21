@@ -84,6 +84,7 @@ async fn main() {
     let ctx_leptos_options = leptos_options.clone();
     let pkg_path = format!("/{}", leptos_options.site_pkg_dir);
     let pkg_files = client_files(&leptos_options);
+    let vendor = vendor_files(&leptos_options);
 
     let event_bus = EventBus::new();
     let box_keys = box_keys::BoxKeys::load(pool.clone())
@@ -132,6 +133,7 @@ async fn main() {
         )
         .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
         .nest(&pkg_path, pkg_files)
+        .nest("/vendor", vendor)
         .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
         .layer(axum::Extension(studio_state))
         .with_state(app_state); // run our app with hyper
@@ -153,15 +155,27 @@ async fn main() {
 /// that check with a 304 when nothing changed, which Leptos's own file handler
 /// can't, as it drops the request's `If-Modified-Since`.
 fn client_files<S: Clone + Send + Sync + 'static>(options: &leptos::config::LeptosOptions) -> axum::Router<S> {
-    use axum::http::{header, HeaderValue, StatusCode};
-    use tower_http::services::ServeDir;
-
-    let cache = HeaderValue::from_static(if options.hash_files {
+    let cache = if options.hash_files {
         "public, max-age=31536000, immutable"
     } else {
         "no-cache"
-    });
-    let dir = format!("{}/{}", options.site_root, options.site_pkg_dir);
+    };
+    static_files(format!("{}/{}", options.site_root, options.site_pkg_dir), cache)
+}
+
+/// The vendored map libraries (`public/vendor`). Each sits in a directory
+/// named for its version, so a file never changes and browsers keep it.
+fn vendor_files<S: Clone + Send + Sync + 'static>(options: &leptos::config::LeptosOptions) -> axum::Router<S> {
+    static_files(format!("{}/vendor", options.site_root), "public, max-age=31536000, immutable")
+}
+
+/// Files under `dir`, precompressed where a `.br` or `.gz` copy exists, with
+/// `cache` as their `Cache-Control`.
+fn static_files<S: Clone + Send + Sync + 'static>(dir: String, cache: &'static str) -> axum::Router<S> {
+    use axum::http::{header, HeaderValue, StatusCode};
+    use tower_http::services::ServeDir;
+
+    let cache = HeaderValue::from_static(cache);
     axum::Router::new()
         .fallback_service(ServeDir::new(dir).precompressed_br().precompressed_gzip())
         .layer(axum::middleware::map_response(move |mut res: axum::response::Response| {

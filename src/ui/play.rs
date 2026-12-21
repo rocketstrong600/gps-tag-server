@@ -11,12 +11,17 @@ use card_studio::{
 use leptos::prelude::*;
 
 use crate::{
-    api::play::{clear_blocker, get_channel_statuses, get_team_intel, press_power_up, read_bearing},
+    api::{
+        map::get_sectors,
+        play::{clear_blocker, get_channel_statuses, get_team_intel, press_power_up, read_bearing},
+    },
+    models::Sector,
     ui::{
         error_text,
         events::{use_live_events, Feed},
         game_log::format_relative_age,
         hand::LiveTable,
+        map::SectorMap,
     },
 };
 
@@ -408,35 +413,70 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
         live.version(Feed::Intel { game_id, team_id });
         get_team_intel()
     });
+    // The Echo answer on the map, if one is open.
+    let mapped = RwSignal::new(None::<i64>);
     move || {
         reports.get().map(|result| match result {
             Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
             Ok(list) if list.is_empty() => ().into_any(),
-            Ok(list) => view! {
-                <section class="card space-y-3" aria-labelledby="team-intel">
-                    <h2 id="team-intel" class="section-title">"Intel"</h2>
-                    <div class="scroll-list log-list">
-                        {list.into_iter().map(|report| {
-                            let at = report.created_at;
-                            view! {
-                                <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
-                                    <div class="min-w-0 space-y-0.5">
-                                        <span class="font-medium text-slate-100">{report.title}</span>
-                                        <p class="meta-text">{report.summary}</p>
-                                        {report.submission_id.filter(|_| report.has_media).map(|s| view! {
-                                            <a class="intel-proof" href=format!("/api/media/{s}") target="_blank" rel="noopener">"See their proof"</a>
-                                        })}
+            Ok(list) => {
+                let answers: Vec<(i64, Vec<Sector>)> = list
+                    .iter()
+                    .filter(|r| r.kind == "sector")
+                    .map(|r| (r.id, r.sectors.clone()))
+                    .collect();
+                let map = move || {
+                    let id = mapped.get()?;
+                    let answer = answers.iter().find(|(r, _)| *r == id)?.1.clone();
+                    Some(view! { <EchoMap answer=answer /> })
+                };
+                view! {
+                    <section class="card space-y-3" aria-labelledby="team-intel">
+                        <h2 id="team-intel" class="section-title">"Intel"</h2>
+                        <div class="scroll-list log-list">
+                            {list.into_iter().map(|report| {
+                                let at = report.created_at;
+                                let id = report.id;
+                                let open = move || mapped.get() == Some(id);
+                                view! {
+                                    <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
+                                        <div class="min-w-0 space-y-0.5">
+                                            <span class="font-medium text-slate-100">{report.title}</span>
+                                            <p class="meta-text">{report.summary}</p>
+                                            {report.submission_id.filter(|_| report.has_media).map(|s| view! {
+                                                <a class="intel-proof" href=format!("/api/media/{s}") target="_blank" rel="noopener">"See their proof"</a>
+                                            })}
+                                            {(report.kind == "sector").then(|| view! {
+                                                <button
+                                                    type="button"
+                                                    class="intel-proof"
+                                                    aria-expanded=move || open().to_string()
+                                                    on:click=move |_| mapped.update(|m| *m = if *m == Some(id) { None } else { Some(id) })
+                                                >
+                                                    {move || if open() { "Hide the map" } else { "Show on map" }}
+                                                </button>
+                                            })}
+                                        </div>
+                                        <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                                            {move || format_relative_age(now.get(), at)}
+                                        </span>
                                     </div>
-                                    <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
-                                        {move || format_relative_age(now.get(), at)}
-                                    </span>
-                                </div>
-                            }
-                        }).collect_view()}
-                    </div>
-                </section>
+                                }
+                            }).collect_view()}
+                        </div>
+                        {map}
+                    </section>
+                }
+                .into_any()
             }
-            .into_any(),
         })
     }
+}
+
+/// The game's sectors with an *Echo* answer picked out.
+#[component]
+fn EchoMap(answer: Vec<Sector>) -> impl IntoView {
+    let current = LocalResource::new(get_sectors);
+    let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
+    view! { <SectorMap sectors=sectors answer=answer /> }
 }

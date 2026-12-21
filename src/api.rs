@@ -6,6 +6,7 @@ pub mod effects;
 pub mod games;
 pub mod hand;
 pub mod ledger;
+pub mod map;
 pub mod packs;
 pub mod play;
 pub mod review;

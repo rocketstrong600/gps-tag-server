@@ -14,6 +14,7 @@ pub mod pack_snapshot;
 pub mod packs;
 pub mod places;
 pub mod review;
+pub mod sectors;
 pub mod state;
 pub mod submissions;
 

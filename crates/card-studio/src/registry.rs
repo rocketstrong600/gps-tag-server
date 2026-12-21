@@ -309,15 +309,10 @@ pub static EFFECTS: &[EntryDef] = &[
     EntryDef {
         type_name: "sector",
         label: "Echo (sector)",
-        summary: "Shows which sector of the play area holds the signature.",
+        summary: "Names the sector of the game's map that holds the signature. The Gamemaster draws the sectors on the game's Setup tab.",
         kinds: POWERUP,
-        fields: &[field(
-            "sectors",
-            "Sectors",
-            "How many slices the play area is cut into.",
-            FieldKind::Int { min: 2, max: u8::MAX as i64 },
-        )],
-        default: || json(CardEffectSpec::Sector { sectors: 4 }),
+        fields: &[],
+        default: || json(CardEffectSpec::Sector {}),
     },
     EntryDef {
         type_name: "within_radius",
@@ -748,7 +743,7 @@ mod tests {
             | CardEffectSpec::BoxProjection { .. }
             | CardEffectSpec::BoxDecoy { .. }
             | CardEffectSpec::Bearing { .. }
-            | CardEffectSpec::Sector { .. }
+            | CardEffectSpec::Sector {}
             | CardEffectSpec::WithinRadius { .. }
             | CardEffectSpec::HotterColder {}
             | CardEffectSpec::NearestPlace { .. }

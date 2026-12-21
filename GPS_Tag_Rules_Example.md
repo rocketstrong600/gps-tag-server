@@ -306,7 +306,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Echo
 
-**Effect** — The map is divided into X sectors. Find out which sector The Box is in.
+**Effect** — The Gamemaster divides the map into named sectors. Find out which sector The Box is in, or whether it’s outside all of them. To see the sectors, tap **Show on map** beside the answer under Intel.
 
 ### Scrying
 

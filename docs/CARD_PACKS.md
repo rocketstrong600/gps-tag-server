@@ -610,7 +610,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 | `box_projection` | `duration_secs`, `bearing_deg`, `distance_m` | *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg` |
 | `box_decoy` | `duration_secs`, `bearing_deg`, `distance_m`, `speed_mps` (optional, default walking pace) | *Decoy*: the signature walks off and waits there |
 | `bearing` | `duration_secs` | *Dowsing*: the bearing from the player to the signature |
-| `sector` | `sectors` (2 or more) | *Echo*: which sector of the play area holds the signature |
+| `sector` | — | *Echo*: which of the sectors the Gamemaster drew on the game's map holds the signature, or that it's outside them all. It can't be played until there are at least two. |
 | `within_radius` | `radius_m` | *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player |
 | `hotter_colder` | — | *Thermometer*: hotter or colder than the last press (pair with `[cards.usage]`) |
 | `nearest_place` | `place_type` (e.g. `"restaurant"`) | *Take-Out*: the nearest such place to the signature |

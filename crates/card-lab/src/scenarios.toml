@@ -98,14 +98,13 @@ template = "powerup"
 used_by = "hunter"
 category = "(For the hunters)"
 title = "Echo"
-body = "Find out which of the eight sectors contains The Box."
+body = "Find out which of the Gamemaster's sectors holds The Box."
 
 [cards.economy]
 cost_cash = 45
 
 [[cards.effects]]
 type = "sector"
-sectors = 8
 
 [[cards]]
 id = "farsighted"

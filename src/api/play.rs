@@ -155,17 +155,32 @@ pub async fn acknowledge_card(instance_id: InstanceId) -> Result<(), ServerFnErr
 /// What the calling player's team has learned from its cards, newest first.
 #[server]
 pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        #[sqlx(flatten)]
+        report: IntelReport,
+        /// *Echo*'s answer, kept with the report in case the sectors change.
+        sectors: Option<String>,
+    }
     let seat = seat().await?;
-    Ok(sqlx::query_as(
+    let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.id, r.card_instance_id, r.submission_id, r.kind, r.title, r.summary, r.created_at,
-                coalesce(s.media_path IS NOT NULL, 0) AS has_media
+                coalesce(s.media_path IS NOT NULL, 0) AS has_media,
+                CASE WHEN r.kind = 'sector' THEN json_extract(r.payload_json, '$.sectors') END AS sectors
          FROM team_intel_reports r LEFT JOIN submissions s ON s.id = r.submission_id
          WHERE r.game_id = ? AND r.team_id = ? ORDER BY r.id DESC",
     )
     .bind(seat.game)
     .bind(seat.team)
     .fetch_all(&db()?)
-    .await?)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| IntelReport {
+            sectors: row.sectors.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
+            ..row.report
+        })
+        .collect())
 }
 
 /// Which curse channels are free on `team_id`, for choosing whom to curse.

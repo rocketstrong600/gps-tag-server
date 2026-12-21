@@ -1081,10 +1081,9 @@ pub enum CardEffectSpec {
     Bearing {
         duration_secs: u32,
     },
-    /// *Echo*: which of `sectors` sectors of the play area holds the signature.
-    Sector {
-        sectors: u8,
-    },
+    /// *Echo*: which of the sectors the Gamemaster drew on the game's map
+    /// holds the signature. (Older packs give a `sectors` count, which is ignored.)
+    Sector {},
     /// *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player.
     WithinRadius {
         radius_m: f64,
@@ -1145,7 +1144,7 @@ impl CardEffectSpec {
             CardEffectSpec::BoxProjection { .. } => "box_projection",
             CardEffectSpec::BoxDecoy { .. } => "box_decoy",
             CardEffectSpec::Bearing { .. } => "bearing",
-            CardEffectSpec::Sector { .. } => "sector",
+            CardEffectSpec::Sector {} => "sector",
             CardEffectSpec::WithinRadius { .. } => "within_radius",
             CardEffectSpec::HotterColder {} => "hotter_colder",
             CardEffectSpec::NearestPlace { .. } => "nearest_place",
@@ -1924,13 +1923,6 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             | CardEffectSpec::Stranded { duration_secs } => {
                 positive_duration(report, *duration_secs);
             }
-            CardEffectSpec::Sector { sectors } => {
-                if *sectors < 2 {
-                    report
-                        .errors
-                        .push(format!("Card '{id}' sector needs at least 2 sectors"));
-                }
-            }
             CardEffectSpec::WithinRadius { radius_m } => {
                 if !radius_m.is_finite() || *radius_m <= 0.0 {
                     report.errors.push(format!(
@@ -1970,7 +1962,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
                         .push(format!("Card '{id}' custom effect needs a handler"));
                 }
             }
-            CardEffectSpec::HotterColder {} | CardEffectSpec::SwapHands {} => {}
+            CardEffectSpec::HotterColder {} | CardEffectSpec::SwapHands {} | CardEffectSpec::Sector {} => {}
         }
 
         // Effects that only make sense for one side or need one target team.
@@ -1991,7 +1983,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
         let reads_signature = matches!(
             eff,
             CardEffectSpec::Bearing { .. }
-                | CardEffectSpec::Sector { .. }
+                | CardEffectSpec::Sector {}
                 | CardEffectSpec::WithinRadius { .. }
                 | CardEffectSpec::HotterColder {}
                 | CardEffectSpec::NearestPlace { .. }

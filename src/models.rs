@@ -660,4 +660,21 @@ pub struct IntelReport {
     /// The submission has a recording to play back.
     #[serde(default)]
     pub has_media: bool,
+    /// *Echo*'s answer: the sectors that held the signature, as they were
+    /// drawn then. Empty when it was outside them all.
+    #[serde(default)]
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub sectors: Vec<Sector>,
 }
+
+/// A named part of the game's map, drawn by the Gamemaster for *Echo*.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sector {
+    pub id: i64,
+    pub name: String,
+    /// `[lon, lat]` corners; the last joins back to the first.
+    pub outline: Vec<card_studio::gps::LonLat>,
+}
+
+/// The longest a sector's name may be.
+pub const MAX_SECTOR_NAME: usize = 40;

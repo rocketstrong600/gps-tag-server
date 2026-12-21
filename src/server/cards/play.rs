@@ -42,7 +42,7 @@ fn lasts(effect: &CardEffectSpec, card: &CardDef) -> bool {
         BoxProjection { .. } | BoxDecoy { .. } | Bearing { .. } => true,
         Lethargy { .. } | Stranded { .. } | ReplaceHandCardBlocker { .. } => true,
         HotterColder {} => card.usage.as_ref().is_some_and(|u| u.charges > 1),
-        Sector { .. } | WithinRadius { .. } | NearestPlace { .. } | SwapHands {} => false,
+        Sector {} | WithinRadius { .. } | NearestPlace { .. } | SwapHands {} => false,
         AssignChallenge { .. } | Custom { .. } => false,
     }
 }
@@ -461,8 +461,20 @@ impl Turn<'_, '_> {
                 self.intel(Some(play.held.id), "nearest_place", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
-            Sector { .. } => {
-                return Err(ServerFnError::new("Echo needs the Gamemaster to draw the game's sectors first"));
+            Sector {} => {
+                let sectors = crate::server::sectors::list(self.tx, self.game).await?;
+                if sectors.len() < 2 {
+                    return Err(ServerFnError::new(format!(
+                        "{} needs the Gamemaster to draw at least two sectors first",
+                        card.title
+                    )));
+                }
+                let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
+                let holding = crate::server::sectors::holding(&sectors, signature);
+                let summary = crate::server::sectors::answer(&holding);
+                let payload = serde_json::json!({ "sectors": holding });
+                self.intel(Some(play.held.id), "sector", &card.title, &summary, payload).await?;
+                play.messages.push(summary);
             }
             SwapHands {} => {
                 let other = play.only_target()?;

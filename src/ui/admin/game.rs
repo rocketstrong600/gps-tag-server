@@ -26,6 +26,7 @@ use crate::{
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{LiveGames, Viewer},
+        map::SectorEditor,
         scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
         hydrated, GameStatusBadge,
@@ -566,6 +567,11 @@ fn AdminGamePanels(
                 if matches!(game.status, GameStatus::Running | GameStatus::Paused))
         })
     });
+    let finished = Signal::derive(move || {
+        state.with(|result| {
+            matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status == GameStatus::Completed)
+        })
+    });
     // Separate, so saving settings doesn't rebuild the packs and teams panels.
     let settings = Memo::new(move |_| {
         state.with(|result| match result {
@@ -604,6 +610,7 @@ fn AdminGamePanels(
                     })}
                     <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
                     <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
+                    <SectorEditor game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Setup)) locked=finished />
                 </div>
             }
         })}

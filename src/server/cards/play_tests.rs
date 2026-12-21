@@ -419,6 +419,39 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
 }
 
 #[tokio::test]
+async fn echo_names_the_gamemasters_sector_that_holds_the_signature() {
+    let game = start(&[power("echo", "hunter", json!({"effects": [{"type": "sector"}]}))], "").await;
+    let sector = |name: &str, south: f64| {
+        let outline = json!([[145.777, south], [145.779, south], [145.779, south + 0.002], [145.777, south + 0.002]]);
+        format!("INSERT INTO game_sectors(game_id, name, outline_json) VALUES (1, '{name}', '{outline}');")
+    };
+    game.run_sql(&sector("Lagoon", -16.9196)).await;
+
+    // One sector can't tell the Hunters anything, so Echo waits.
+    let echo = game.grant(RED, "echo").await;
+    game.play_refused(RED, play(echo, None), "at least two sectors").await;
+    assert_eq!(game.fate(echo).await.1, None);
+
+    game.run_sql(&sector("Esplanade", -16.9176)).await;
+    assert_eq!(game.played(RED, play(echo, None)).await, "The Box is in Lagoon.");
+    let away = Field {
+        box_fix: Some(at(-16.95, 145.7781)),
+        place: None,
+    };
+    let echo = game.grant(RED, "echo").await;
+    let answer = game.play_with(RED, play(echo, None), away).await.unwrap();
+    assert_eq!(answer.played.unwrap(), "The Box is outside every sector.");
+    // The answer keeps the sector as it was drawn.
+    let kept: String = sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.sectors[0].name') FROM team_intel_reports WHERE kind = 'sector' ORDER BY id LIMIT 1",
+    )
+    .fetch_one(&game.pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, "Lagoon");
+}
+
+#[tokio::test]
 async fn each_hunters_radar_clock_waits_until_they_have_seen_it() {
     let game = start(
         &[power("radar", "hunted", json!({
