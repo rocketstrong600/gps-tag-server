@@ -752,8 +752,10 @@ A `choice` question is answered alongside the checks but only applied once they 
 
 ### Writing Good Questions
 
-- One fact per question, written in full and phrased so **yes means the challenge is done** ("Is a real pelican visible?", not "Is there no pelican?").
-- Spell out tricky cases with `yes_means` / `no_means` (e.g. a statue on a screen counts as no).
+- One fact per question, written in full and phrased so **yes means the challenge is done** ("Is a real pelican visible?", not "Is there no pelican?"). Split a task with several parts ("standing on one leg *next to water*") into one check per part. A combined question gets a lower probability than its parts, so it lands with the Gamemaster more often, and a rejection can't say which part was missing.
+- Spell out tricky cases with `yes_means` / `no_means` (e.g. a pelican statue counts as no).
+- The `live-capture` check already rejects screens, printouts and blank or covered frames, so a check doesn't need to repeat that. When the subject is itself printed, as with a menu, book cover or map, turn `anti_spoof` off and ask whether the subject is physical rather than on a screen.
+- The model can't tell who is on which team. If it has to know which person is the teammate, use a `label_prompt` to ask; for strangers or a team's own dog, say what to look for in `gm_notes`.
 - Keep `context` to trusted background the questions need (e.g. the city); unrelated text lowers accuracy.
 - Let the server compare numbers and GPS; ask the model only about what it can see or hear.
 

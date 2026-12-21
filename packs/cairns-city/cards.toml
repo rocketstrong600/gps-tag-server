@@ -21,10 +21,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a statue or a monument?"
-yes_means = "A physical statue or monument in a public place."
-no_means = "no statue or monument, or one on a screen."
+id = "statue"
+question = "Is there a statue or monument in the photo?"
+yes_means = "A statue, sculpture, monument or obelisk standing in a public place."
+no_means = "No statue or monument, or only a small ornament, figurine or a sign about one."
 required = true
 
 [[cards]]
@@ -50,10 +50,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a pelican?"
-yes_means = "A live pelican in a public place."
-no_means = "No pelican, or one on a screen."
+id = "pelican"
+question = "Is there a live pelican in the photo?"
+yes_means = "A real pelican, even a distant one, as long as its shape and long beak are clear."
+no_means = "No pelican, a different bird, or a pelican statue, toy or picture."
 required = true
 
 [[cards]]
@@ -79,10 +79,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain an Australian public barbecue?"
-yes_means = "A physical public barbecue."
-no_means = "No public barbecue, or one on a phone."
+id = "barbecue"
+question = "Is there a public barbecue in the photo?"
+yes_means = "A barbecue built into a park, beach or picnic area for anyone to use, usually a steel hotplate set into a bench."
+no_means = "No barbecue, or a private or portable one, such as in a backyard, on a balcony or for sale."
 required = true
 
 [[cards]]
@@ -108,10 +108,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a stuffed koala?"
-yes_means = "A  stuffed koala or koala plush."
-no_means = "no koala, or on a screen."
+id = "koala"
+question = "Is there a stuffed koala in the photo?"
+yes_means = "A koala soft toy or plush of any size, including a souvenir or keyring."
+no_means = "No koala toy, or only a live koala, or a koala statue, sticker or picture."
 required = true
 
 [[cards]]
@@ -137,10 +137,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain an information centre?"
-yes_means = "An information centre for tourists."
-no_means = "No information centre, or on a screen."
+id = "info-centre"
+question = "Is there a visitor information centre in the photo?"
+yes_means = "The building, kiosk or desk of a tourist information centre, usually marked with an 'i' sign or the words 'Visitor Information'."
+no_means = "No information centre, or only a sign pointing to one, or an information board or map on its own."
 required = true
 
 [[cards]]
@@ -166,10 +166,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a public gym?"
-yes_means = "A public gym outside."
-no_means = "No public gym, indoors, or on a screen."
+id = "outdoor-gym"
+question = "Is there public outdoor exercise equipment in the photo?"
+yes_means = "Fixed fitness equipment in a park or on a foreshore, such as pull-up bars, sit-up benches or exercise machines."
+no_means = "No exercise equipment, an indoor or commercial gym, or a children's playground."
 required = true
 
 [[cards]]
@@ -195,10 +195,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain graffiti?"
-yes_means = "Spray painted graffiti."
-no_means = "No graffiti, or on phone."
+id = "graffiti"
+question = "Is there graffiti in the photo?"
+yes_means = "Spray-painted writing, tags or pictures on a wall or other public surface, including spray-painted murals."
+no_means = "No graffiti, or only printed posters, stickers, advertising or official signs."
 required = true
 
 [[cards]]
@@ -227,10 +227,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does this recording contain the beeping sound of an Australian pedestrian crossing signal?"
-yes_means = "The beeping sound of Australian pedestrian crossings at traffic lights."
-no_means = "No beeping sound, or a beeping sound that isn't the Australian traffic light pedestrian crossing sound."
+id = "crossing-sound"
+question = "Can you hear a pedestrian crossing signal in the recording?"
+yes_means = "The ticking or beeping of an Australian pedestrian crossing: a slow tick while waiting, or a fast run of ticks when the walk signal is on."
+no_means = "No crossing signal sound, such as only traffic, voices or music, or a beep from something else, like a reversing truck or a shop door."
 required = true
 
 [[cards]]
@@ -250,11 +250,25 @@ reward_time_secs = 0
 capture = "photo"
 camera_facing = "any"
 require_gps = false
-reviewer = "gm_only"
+reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "Is there a clock with the current time in the photo?"
+gm_notes = "Public clocks are often a few minutes out, so allow a little leeway."
+
+[[cards.verify.checks]]
+id = "clock"
+question = "Is there a clock in the photo whose time can be read?"
+yes_means = "A clock face or digital clock, such as a wall, tower, street or shop clock or a watch, with hands or digits clear enough to read."
+no_means = "No clock, its time can't be read, or the time is on a phone or computer screen."
+required = true
+
+[[cards.verify.checks]]
+id = "time"
+question = "Does the clock show a time within 5 minutes of {{current_time}}?"
+yes_means = "It reads within 5 minutes of {{current_time}}, which is a 24-hour time. A 12-hour clock showing the same time counts."
+no_means = "It reads a time more than 5 minutes away from {{current_time}}."
+required = true
 
 [[cards]]
 id = "busker"
@@ -282,10 +296,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a busker performing live in a public place?"
-yes_means = "A live performer on the street."
-no_means = "No live performer, or on a screen."
+id = "performer"
+question = "Is someone performing live in the video?"
+yes_means = "A person playing music, singing, dancing, juggling or doing another act in person."
+no_means = "No one is performing, or there's only recorded music or a performance on a screen."
+required = true
+
+[[cards.verify.checks]]
+id = "public"
+question = "Is the performance in a public place, such as a street, mall, market or park?"
+yes_means = "Outdoors or in a public space where passers-by can watch for free."
+no_means = "A private home, or a ticketed or indoor venue such as a theatre, pub stage or concert."
 required = true
 
 [[cards]]
@@ -305,11 +326,26 @@ reward_time_secs = 0
 capture = "photo"
 camera_facing = "any"
 require_gps = false
-reviewer = "gm_only"
+reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
 gm_notes = "Is the photo of someone from this team wearing a hat they didn't have previously?"
+
+[[cards.verify.checks]]
+id = "hat"
+question = "Is a person wearing a hat in the photo?"
+yes_means = "A hat is on someone's head."
+no_means = "No one is wearing a hat, or a hat is only held or on a shelf."
+required = true
+
+[[cards.verify.checks]]
+id = "silly"
+question = "Is the hat a silly or novelty hat?"
+yes_means = "A hat that looks funny or over the top, such as a costume, novelty, party or oversized hat."
+no_means = "An ordinary hat, such as a plain cap, beanie or sun hat."
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "example-riddle"
@@ -353,10 +389,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a post box?"
-yes_means = "A physical post box in a public place."
-no_means = "No post box, or one on a screen."
+id = "post-box"
+question = "Is there a public post box in the photo?"
+yes_means = "A street post box for posting letters, such as a red or yellow Australia Post box."
+no_means = "No post box, or only a house letterbox, a parcel locker or a post office counter."
 required = true
 
 [[cards]]
@@ -382,10 +418,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a fire hydrant?"
-yes_means = "A physical fire hydrant in a public place"
-no_means = "No fire hydrant, or one on a screen."
+id = "hydrant"
+question = "Is there a fire hydrant in the photo?"
+yes_means = "A pillar or wall hydrant, a building's hydrant booster, or a street hydrant cover. Most Queensland hydrants are underground, under a cover that is usually painted yellow or marked 'FH' or 'Hydrant'."
+no_means = "No hydrant, or only a marker plate or post pointing to one, or a fire extinguisher, hose reel or water meter."
 required = true
 
 [[cards]]
@@ -411,10 +447,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a bus stop?"
-yes_means = "A physical bus stop or bus station."
-no_means = "No bus stop or bus station, or one on a screen."
+id = "bus-stop"
+question = "Is there a bus stop in the photo?"
+yes_means = "A bus stop sign, shelter or bus station, with or without a bus."
+no_means = "No bus stop, or only a bus away from any stop, or a taxi rank or train station."
 required = true
 
 [[cards]]
@@ -440,10 +476,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a bike rack?"
-yes_means = "A physical bike rack."
-no_means = "No bike rack, or one on a screen."
+id = "bike-rack"
+question = "Is there a bike rack in the photo?"
+yes_means = "A rack, rail or hoop made for parking or carrying bicycles, with or without bikes on it."
+no_means = "No bike rack, or only a bike leaning on a fence, pole or wall."
 required = true
 
 [[cards]]
@@ -469,10 +505,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a playground?"
-yes_means = "A physical playground people can play on."
-no_means = "No playground, or one on a screen."
+id = "playground"
+question = "Is there a playground in the photo?"
+yes_means = "Children's play equipment, such as a slide, swing, climbing frame or seesaw."
+no_means = "No play equipment, or only outdoor fitness equipment or a sports field."
 required = true
 
 [[cards]]
@@ -498,8 +534,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "memorial"
+question = "Is there a memorial in the photo?"
+yes_means = "A war memorial, cenotaph, memorial plaque or monument put up in memory of people or an event."
+no_means = "No memorial, or only a statue or sculpture that is just decoration."
 required = true
 
 [[cards]]
@@ -520,13 +558,22 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-anti_spoof = true
+anti_spoof = false
 allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "map"
+question = "Is there a map in the photo?"
+yes_means = "A map of a place, such as a street map on a sign or board, a printed map or a map in a brochure."
+no_means = "No map, or only a sign with directions or arrows."
+required = true
+
+[[cards.verify.checks]]
+id = "physical"
+question = "Is the map a physical one rather than on a screen?"
+yes_means = "It's printed, painted or drawn on a real surface, such as a board, sign, paper or wall."
+no_means = "It's shown on a phone, tablet, computer or other screen."
 required = true
 
 [[cards]]
@@ -552,8 +599,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "sun-lounge"
+question = "Is there a sun lounge in the photo?"
+yes_means = "A lounger or reclining deck chair for lying in the sun, such as by a pool or on a beach."
+no_means = "No sun lounge, or only an ordinary chair, bench or sofa."
 required = true
 
 [[cards]]
@@ -579,8 +628,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "flag"
+question = "Is the Australian, Aboriginal or Torres Strait Islander flag in the photo?"
+yes_means = "One of these flags, flying, hung up or painted: the Australian flag (Union Jack and white stars on blue), the Aboriginal flag (black over red with a yellow circle) or the Torres Strait Islander flag (green and blue bands, thin black lines, and a white headdress over a white star)."
+no_means = "No flag, or a different flag, such as New Zealand's, which has red stars."
 required = true
 
 [[cards]]
@@ -608,8 +659,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate using a public gym?"
+id = "outdoor-gym"
+question = "Is the video taken at public outdoor exercise equipment?"
+yes_means = "Fixed fitness equipment in a park or on a foreshore, such as pull-up bars, sit-up benches or exercise machines."
+no_means = "No exercise equipment, an indoor or commercial gym, or a children's playground."
+required = true
+
+[[cards.verify.checks]]
+id = "exercising"
+question = "Is a person exercising on the equipment in the video?"
+yes_means = "Someone does an exercise on it, such as pull-ups, sit-ups, dips or using a machine."
+no_means = "No one uses the equipment, or someone only stands or sits on it."
 required = true
 
 [[cards]]
@@ -636,8 +696,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate standing on one leg next to a body of water?"
+id = "one-leg"
+question = "Is a person standing on one leg in the video?"
+yes_means = "They stand on one foot with the other foot off the ground."
+no_means = "Both feet are on the ground, or no one is standing."
+required = true
+
+[[cards.verify.checks]]
+id = "water"
+question = "Is there a body of water right next to the person?"
+yes_means = "The sea, a river, creek, lake, lagoon, pond or pool beside them or just behind them."
+no_means = "No water close by, or only a puddle, fountain, tap or bottle of water."
 required = true
 
 [[cards.on_complete]]
@@ -671,8 +740,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate landing a bottle flip?"
+id = "flip"
+question = "Does a person flip a bottle in the video?"
+yes_means = "They toss a bottle so it turns end over end in the air."
+no_means = "No bottle is tossed, or it's only set down by hand."
+required = true
+
+[[cards.verify.checks]]
+id = "landed"
+question = "Does a flipped bottle land upright and stay standing?"
+yes_means = "After a flip, it lands on its base and stays standing."
+no_means = "Every flip falls over or lands on its side or lid, or no landing is shown."
 required = true
 
 [[cards]]
@@ -701,9 +779,19 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a shadow puppet that recognisably looks like what the team says it is?"
+id = "shadow"
+question = "Does the video show a shadow puppet?"
+yes_means = "A shadow cast on a surface by hands or objects, shaped into a figure."
+no_means = "No shadow figure, such as hands or a puppet shown without its shadow."
 required = true
+
+[[cards.verify.checks]]
+id = "looks-like"
+question = "Does the shadow look like what the team says it is?"
+yes_means = "Someone told what it is would agree it looks like it, even roughly."
+no_means = "It doesn't look like what the team says, or it's too vague to look like anything."
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "plane"
@@ -730,9 +818,19 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate throwing a paper plane 15 steps?"
+id = "plane"
+question = "Does a person throw a paper plane in the video?"
+yes_means = "A folded paper aeroplane is thrown and glides through the air."
+no_means = "No paper plane, or it's only held or dropped."
 required = true
+
+[[cards.verify.checks]]
+id = "distance"
+question = "Does the paper plane fly about 15 steps or more before it lands?"
+yes_means = "It lands about 15 steps (roughly 10 metres) or more from where it was thrown."
+no_means = "It lands clearly short of that, such as a few steps from the thrower."
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "sport"
@@ -757,10 +855,13 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate playing a team sport with strangers?"
+id = "game"
+question = "Are several people playing a team sport together in the video?"
+yes_means = "Three or more people in one game of a team sport, such as soccer, basketball, cricket, touch football or volleyball, including a casual kick-around."
+no_means = "No game, or only one or two people practising on their own."
 required = true
 
 [[cards]]
@@ -778,7 +879,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "photo"
-camera_facing = "any"
+camera_facing = "user"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
 anti_spoof = true
@@ -786,8 +887,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "santa"
+question = "Is someone dressed as Santa Claus in the photo?"
+yes_means = "A person in a Santa suit, with a red suit and hat and a white beard."
+no_means = "No Santa, or only a Santa decoration, statue, inflatable or picture."
+required = true
+
+[[cards.verify.checks]]
+id = "posing"
+question = "Is another person posing with Santa in the photo?"
+yes_means = "At least one other person is right next to Santa, in the same shot."
+no_means = "Santa is alone, or other people are only in the distance."
 required = true
 
 [[cards]]
@@ -805,6 +915,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "video"
+label_prompt = "Which player is your teammate? (For example, the one in the red shirt.)"
 camera_facing = "any"
 min_secs = 5
 max_secs = 60
@@ -813,10 +924,20 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate winning a game of rock-paper-scissors with a stranger?"
+id = "rps"
+question = "Are two people playing rock-paper-scissors in the video?"
+yes_means = "Two people throw hand shapes for rock, paper or scissors at the same moment."
+no_means = "No game of rock-paper-scissors is played."
+required = true
+
+[[cards.verify.checks]]
+id = "win"
+question = "Does the player the team says is their teammate win a round?"
+yes_means = "Their hand beats the other player's in a round: rock beats scissors, scissors beats paper and paper beats rock."
+no_means = "They lose or draw every round shown, or their hand can't be seen."
 required = true
 
 [[cards]]
@@ -842,10 +963,13 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate receiving a hi-five from a stranger?"
+id = "high-five"
+question = "Do two people high-five in the video?"
+yes_means = "Two people slap raised palms together."
+no_means = "No high five, or only a handshake, fist bump or wave."
 required = true
 
 [[cards]]
@@ -863,16 +987,19 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "photo"
-camera_facing = "any"
+camera_facing = "user"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "two-faces"
+question = "Are at least two people's faces in the photo?"
+yes_means = "Two or more people posing together close to the camera, with their faces visible."
+no_means = "Only one person, or the others are only in the background or have their faces hidden."
 required = true
 
 [[cards]]
@@ -890,7 +1017,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "photo"
-camera_facing = "any"
+camera_facing = "user"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
 anti_spoof = true
@@ -898,8 +1025,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "selfie"
+question = "Is a person close to the camera at the front of the photo, as in a selfie?"
+yes_means = "A person, or a few people, at the front of the photo, taking a selfie or posing for one."
+no_means = "No one is at the front of the photo, or it only shows a crowd."
+required = true
+
+[[cards.verify.checks]]
+id = "crowd"
+question = "Are at least 10 other people visible in the background?"
+yes_means = "Ten or more people behind the person at the front, even if small or partly hidden."
+no_means = "Fewer than ten people behind them."
 required = true
 
 [[cards]]
@@ -925,10 +1061,20 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell whose dog it is. When reviewing, check it isn't the team's own dog."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate petting a stranger’s dog?"
+id = "dog"
+question = "Is there a real dog in the video?"
+yes_means = "A live dog."
+no_means = "No dog, or only a toy, statue or picture of one."
+required = true
+
+[[cards.verify.checks]]
+id = "petting"
+question = "Does a person pet the dog in the video?"
+yes_means = "Someone strokes or pats the dog with a hand."
+no_means = "No one touches the dog, or someone only holds its lead."
 required = true
 
 [[cards]]
@@ -946,6 +1092,7 @@ reward_time_secs = 0
 
 [cards.verify]
 capture = "video"
+audio = true
 camera_facing = "any"
 min_secs = 5
 max_secs = 60
@@ -956,8 +1103,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show a teammate tipping a busker?"
+id = "busker"
+question = "Is a busker performing in the video?"
+yes_means = "A person playing music, singing or doing an act for passers-by in a public place."
+no_means = "No performer, or a performance on a stage or a screen."
+required = true
+
+[[cards.verify.checks]]
+id = "tip"
+question = "Does someone give the performer a tip in the video?"
+yes_means = "Someone puts coins or notes in the performer's case, hat or tip jar, or taps a card or phone on their payment reader."
+no_means = "No one gives money, or someone only walks past or claps."
 required = true
 
 [[cards]]
@@ -978,13 +1134,22 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-anti_spoof = true
+anti_spoof = false
 allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "menu"
+question = "Is there a menu from a restaurant, café or takeaway in the photo?"
+yes_means = "A printed menu, a menu board or chalkboard, or a shop's own digital menu screen."
+no_means = "No menu, or a menu on a phone, tablet or computer."
+required = true
+
+[[cards.verify.checks]]
+id = "barramundi"
+question = "Does the menu list barramundi?"
+yes_means = "Barramundi, or 'barra', is named on the menu as a dish or ingredient."
+no_means = "The menu's readable text doesn't mention barramundi or barra."
 required = true
 
 [[cards]]
@@ -1005,13 +1170,22 @@ capture = "photo"
 camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
-anti_spoof = true
+anti_spoof = false
 allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "book"
+question = "Is there a physical book in the photo?"
+yes_means = "A real printed book, for example in a shop, a library or someone's hands."
+no_means = "No book, or a book shown on a phone, tablet, e-reader, computer or poster."
+required = true
+
+[[cards.verify.checks]]
+id = "dragon"
+question = "Does the book's cover show a dragon?"
+yes_means = "A dragon is drawn, painted or pictured on its front or back cover or spine."
+no_means = "No dragon on the cover, such as only the word 'dragon' in the title, or a lizard or dinosaur."
 required = true
 
 [[cards]]
@@ -1037,8 +1211,17 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "plate"
+question = "Is a vehicle's number plate readable in the photo?"
+yes_means = "The plate's letters and numbers can be read."
+no_means = "No number plate, or it's too far away, blurred or covered to read."
+required = true
+
+[[cards.verify.checks]]
+id = "personalised"
+question = "Is the number plate personalised?"
+yes_means = "Its characters were chosen by the owner, such as a word, name or phrase, or letters and numbers that read as one, like 'GR8 M8'."
+no_means = "A standard plate whose letters and numbers don't spell or say anything, even in a custom colour or design."
 required = true
 
 [[cards]]
@@ -1064,8 +1247,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "dachshund"
+question = "Is there a dachshund in the photo?"
+yes_means = "A real dachshund or dachshund cross: a long-bodied, short-legged sausage dog, of any coat or colour."
+no_means = "No dog, a different breed, or a dachshund toy, statue or picture."
 required = true
 
 [[cards]]
@@ -1091,8 +1276,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "merch"
+question = "Is there basketball merchandise in the photo?"
+yes_means = "Clothing or goods branded for a basketball team or league, such as an NBA, NBL or Cairns Taipans jersey, cap, scarf or ball."
+no_means = "No basketball merchandise, such as only a plain basketball, or gear for a different sport."
 required = true
 
 [[cards]]
@@ -1118,8 +1305,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "number-28"
+question = "Is 28 shown as a street number in the photo?"
+yes_means = "28 on a house, building, gate, letterbox or address sign, alone or in an address such as '28 Lake St', '28A' or '5/28'."
+no_means = "No 28, a different number such as 128 or 280, or a 28 that isn't an address, such as a price, speed sign or bus number."
 required = true
 
 [[cards]]
@@ -1301,10 +1490,13 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell who's a Hunter. When reviewing, check the person is a Hunter, and isn't on the team that took the photo."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "person"
+question = "Is a person clearly visible in the photo?"
+yes_means = "Someone's face or body can be clearly made out."
+no_means = "No one is in the photo, or they're too far away or blurred to make out."
 required = true
 
 [cards.targeting]
@@ -1334,10 +1526,20 @@ reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+gm_notes = "The model can't tell who's on the team. When reviewing, check the people shown are from it."
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "people"
+question = "Is at least one person in the photo?"
+yes_means = "One or more people can be clearly made out."
+no_means = "No one is in the photo."
+required = true
+
+[[cards.verify.checks]]
+id = "off-ground"
+question = "Is everyone in the photo off the ground?"
+yes_means = "Each person stands, sits or hangs on something raised, such as a bench, wall, rock, playground or tree, with no feet on the ground or floor."
+no_means = "Someone has a foot on the ground or floor."
 required = true
 
 [cards.targeting]
@@ -1394,9 +1596,19 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo show a drawing made from things around the team (such as lines in sand or arranged sticks) that recognisably shows what the team says it does?"
+id = "drawing"
+question = "Does the photo show a picture made from things found nearby?"
+yes_means = "A picture drawn in sand or dirt, or made by laying out sticks, stones, leaves or other found objects."
+no_means = "No picture, a drawing on paper or a screen, or a heap of objects that isn't arranged into a picture."
 required = true
+
+[[cards.verify.checks]]
+id = "looks-like"
+question = "Does the picture look like what the team says it is?"
+yes_means = "Someone told what it is would agree it looks like it, even roughly."
+no_means = "It doesn't look like what the team says, or it's too vague to look like anything."
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "sand-castle"
@@ -1421,10 +1633,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a sand castle?"
-yes_means = "A physical, man-made sand castle."
-no_means = "No sand castle, or one on a screen."
+id = "sand-castle"
+question = "Is there a sand castle in the photo?"
+yes_means = "A castle or tower built up from sand, by hand or with a bucket."
+no_means = "No sand castle, or only marks or writing in the sand, a plain pile of sand, or a castle made of something else."
 required = true
 
 [[cards]]
@@ -1452,9 +1664,19 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the video show someone acting out the movie or TV show the team names, recognisably enough that someone who knows it could guess it?"
+id = "acting"
+question = "Is a person acting something out in the video?"
+yes_means = "Someone mimes or acts out a scene, character or action with gestures and movement."
+no_means = "No one acts anything out, or someone only talks to the camera or holds up a sign or a screen."
 required = true
+
+[[cards.verify.checks]]
+id = "recognisable"
+question = "Could someone who knows the movie or TV show the team names recognise it from the acting?"
+yes_means = "The acting copies a well-known scene, character, pose or line from it closely enough to guess."
+no_means = "Nothing in the acting points to that movie or show in particular."
+required = true
+pass_confidence = 0.75
 
 [[cards]]
 id = "you-rock"
@@ -1479,8 +1701,10 @@ allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Is the requirement clearly visible in the photo?"
+id = "cairn"
+question = "Is there a cairn in the photo?"
+yes_means = "A pile of stones deliberately stacked on top of one another, such as a trail marker or a balanced rock stack."
+no_means = "No stacked stones, or only a loose heap of rocks, a rock wall or a single rock."
 required = true
 
 [[cards]]
@@ -1502,10 +1726,24 @@ camera_facing = "any"
 min_secs = 15
 max_secs = 60
 require_gps = false
-reviewer = "gm_only"
+reviewer = "ai_with_gm_fallback"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "on-head"
+question = "Is a person balancing an object on their head in the video?"
+yes_means = "Something rests on top of their head with no hands holding it."
+no_means = "Nothing is on their head, a hand holds it there, or it's something worn, like a hat or headband."
+required = true
+
+[[cards.verify.checks]]
+id = "fifteen-secs"
+question = "Does the object stay on their head, without being held, for at least 15 seconds in a row?"
+yes_means = "It stays balanced for 15 seconds or more without falling or being touched."
+no_means = "It falls off, or is touched or held, before 15 seconds have passed."
+required = true
 
 [[cards]]
 id = "heart"
@@ -1526,15 +1764,24 @@ camera_facing = "any"
 require_gps = false
 reviewer = "ai_with_gm_fallback"
 anti_spoof = true
-pass_confidence = 0.95
-fail_confidence = 0.51
 allow_appeal = true
 share_evidence_with = "none"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo contain a natural object that is shaped like a heart?"
+id = "natural"
+question = "Is the main subject a natural object?"
+yes_means = "Something from nature, such as a leaf, rock, shell, cloud, flower, piece of coral or tree."
+no_means = "Something people made, such as a drawing, sign, food or ornament."
 required = true
+
+[[cards.verify.checks]]
+id = "heart"
+question = "Is the natural object shaped like a heart?"
+yes_means = "Its outline clearly looks like a heart, as it was found and not cut, bent or arranged into that shape."
+no_means = "It isn't heart-shaped, only looks like one with a lot of imagination, or was shaped by someone."
+required = true
+pass_confidence = 0.95
+fail_confidence = 0.51
 
 [[cards]]
 id = "rainbows"
@@ -1725,8 +1972,17 @@ allow_appeal = true
 share_evidence_with = "caster"
 
 [[cards.verify.checks]]
-id = "check-1"
-question = "Does the photo clearly show a man-made object you can recognise? A dark, blurred or covered photo, or one too close to tell what the object is, doesn't count. Framing it so little of the surroundings shows is fine."
+id = "man-made"
+question = "Is the photo of a man-made object?"
+yes_means = "The subject is something people made, such as a bin, pole, sign, bench, railing, letterbox or tap."
+no_means = "The subject is nature, a person, the sky, or there's no clear subject at all."
+required = true
+
+[[cards.verify.checks]]
+id = "recognisable"
+question = "Can you tell what the object is?"
+yes_means = "You could name the object, even if the photo shows little or nothing of its surroundings."
+no_means = "It's too dark, too close or too cropped to tell what it is, such as a plain patch of a surface."
 required = true
 
 [cards.targeting]

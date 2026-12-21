@@ -94,7 +94,7 @@ Some details are picked when you draw the card. If you draw *Find a red postbox*
 
 Open the challenge on the website and take the photo or record the clip there. You can’t pick an old photo from your gallery or reuse one submission for another challenge.
 
-Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. A clip stops by itself when it reaches the card’s time limit. When you choose what to make, as in *Pictionary*, the card asks you to type what it shows before you send it, and the AI checks the photo against what you typed. Others just check that you’re within X metres of a landmark, or work on the honour system. If your phone’s location is too rough to tell whether you’re close enough, the Gamemaster checks it instead.
+Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. A clip stops by itself when it reaches the card’s time limit. When you choose what to make, as in *Pictionary*, the card asks you to type what it shows before you send it, and the AI checks the photo against what you typed. A card can also ask which person in the clip is your teammate, as in *I Win!*. Others just check that you’re within X metres of a landmark, or work on the honour system. If your phone’s location is too rough to tell whether you’re close enough, the Gamemaster checks it instead.
 
 A decision AI checks the evidence against the instructions on the card. For example, *Strike a Pose* pays $50 for a photo of at least two teammates copying a public statue.
 
