@@ -851,18 +851,12 @@ camera_facing = "any"
 min_secs = 5
 max_secs = 60
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
+gm_notes = "Is someone on the team playing a team sport with strangers? A casual kick-around counts."
 
-[[cards.verify.checks]]
-id = "game"
-question = "Are several people playing a team sport together in the video?"
-yes_means = "Three or more people in one game of a team sport, such as soccer, basketball, cricket, touch football or volleyball, including a casual kick-around."
-no_means = "No game, or only one or two people practising on their own."
-required = true
 
 [[cards]]
 id = "santa"
@@ -920,25 +914,12 @@ camera_facing = "any"
 min_secs = 5
 max_secs = 60
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
+gm_notes = "Does the teammate they name win a round of rock-paper-scissors against a stranger?"
 
-[[cards.verify.checks]]
-id = "rps"
-question = "Are two people playing rock-paper-scissors in the video?"
-yes_means = "Two people throw hand shapes for rock, paper or scissors at the same moment."
-no_means = "No game of rock-paper-scissors is played."
-required = true
-
-[[cards.verify.checks]]
-id = "win"
-question = "Does the player the team says is their teammate win a round?"
-yes_means = "Their hand beats the other player's in a round: rock beats scissors, scissors beats paper and paper beats rock."
-no_means = "They lose or draw every round shown, or their hand can't be seen."
-required = true
 
 [[cards]]
 id = "highfive"
@@ -959,18 +940,12 @@ camera_facing = "any"
 min_secs = 5
 max_secs = 60
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
+gm_notes = "Does a stranger high-five someone on the team?"
 
-[[cards.verify.checks]]
-id = "high-five"
-question = "Do two people high-five in the video?"
-yes_means = "Two people slap raised palms together."
-no_means = "No high five, or only a handshake, fist bump or wave."
-required = true
 
 [[cards]]
 id = "selfie"
@@ -989,18 +964,12 @@ reward_time_secs = 0
 capture = "photo"
 camera_facing = "user"
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell strangers from teammates. When reviewing, check the other person isn't on the team."
+gm_notes = "Is it a selfie of someone on the team with a stranger, both faces showing?"
 
-[[cards.verify.checks]]
-id = "two-faces"
-question = "Are at least two people's faces in the photo?"
-yes_means = "Two or more people posing together close to the camera, with their faces visible."
-no_means = "Only one person, or the others are only in the background or have their faces hidden."
-required = true
 
 [[cards]]
 id = "crowded"
@@ -1057,25 +1026,12 @@ camera_facing = "any"
 min_secs = 5
 max_secs = 60
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell whose dog it is. When reviewing, check it isn't the team's own dog."
+gm_notes = "Is someone on the team patting a stranger's dog, not the team's own?"
 
-[[cards.verify.checks]]
-id = "dog"
-question = "Is there a real dog in the video?"
-yes_means = "A live dog."
-no_means = "No dog, or only a toy, statue or picture of one."
-required = true
-
-[[cards.verify.checks]]
-id = "petting"
-question = "Does a person pet the dog in the video?"
-yes_means = "Someone strokes or pats the dog with a hand."
-no_means = "No one touches the dog, or someone only holds its lead."
-required = true
 
 [[cards]]
 id = "tipping"
@@ -1486,18 +1442,11 @@ reward_time_secs = 0
 capture = "photo"
 camera_facing = "any"
 require_gps = false
-reviewer = "ai_with_gm_fallback"
+reviewer = "gm_only"
 anti_spoof = true
 allow_appeal = true
 share_evidence_with = "none"
-gm_notes = "The model can't tell who's a Hunter. When reviewing, check the person is a Hunter, and isn't on the team that took the photo."
-
-[[cards.verify.checks]]
-id = "person"
-question = "Is a person clearly visible in the photo?"
-yes_means = "Someone's face or body can be clearly made out."
-no_means = "No one is in the photo, or they're too far away or blurred to make out."
-required = true
+gm_notes = "Is a Hunter from another team clearly in the photo? Not someone from the team that took it."
 
 [cards.targeting]
 target = "any_team"
