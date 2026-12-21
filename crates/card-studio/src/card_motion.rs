@@ -180,10 +180,20 @@ pub fn SwipeUp(
     /// card falls back if this clears while it's still here.
     #[prop(optional, into)]
     thrown: Signal<bool>,
+    /// For a card in a row that scrolls sideways, as in the shop: whether
+    /// it's the row's chosen card. Every card in the row swipes, chosen or
+    /// not, and a sideways flick still scrolls the row; only the chosen one
+    /// shows its cue and button. Without it, the card is always the chosen
+    /// one.
+    #[prop(optional, into)]
+    chosen: Option<Signal<bool>>,
     on_commit: Callback<()>,
     children: Children,
 ) -> impl IntoView {
     let root = CardAnchor::new();
+    let in_row = chosen.is_some();
+    let chosen = chosen.unwrap_or(Signal::stored(true));
+    let shown = move || chosen.get() && action.with(Option::is_some);
     let ready = move || action.with(Option::is_some) && blocked.with(Option::is_none);
     let live = move || ready() && !raised.get() && !thrown.get();
     #[cfg(feature = "hydrate")]
@@ -209,14 +219,15 @@ pub fn SwipeUp(
     });
     let cue = move || match (action.get(), blocked.get()) {
         (None, _) => None,
+        _ if !chosen.get() => None,
         (Some(_), Some(reason)) => Some(reason),
         (Some(action), None) => Some(format!("Swipe up to {}", action.to_lowercase())),
     };
     view! {
-        <div class="swipe-up" node_ref=root class:chosen=move || action.with(Option::is_some)
+        <div class="swipe-up" node_ref=root class:chosen=shown class:in-row=in_row
             class:live=live class:raised=raised class:thrown=thrown>
             {children()}
-            <button type="button" class="swipe-commit" hidden=move || action.with(Option::is_none)
+            <button type="button" class="swipe-commit" hidden=move || !shown()
                 disabled=move || !live() on:click=move |ev| {
                     ev.stop_propagation();
                     on_commit.run(());

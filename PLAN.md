@@ -392,6 +392,11 @@ Swipe UI and Echo's map (06ed673):
 - The tray's directions and distances start inside the card's range, can reach every value in it and take exact numbers. Arrow keys move through its choices, and channel states refresh when effects change.
 - Static files vary by encoding, a 404 isn't cached, and the vendored adapter's folder names Terra Draw's version as well as its own.
 
+Swiping on phones (decided 21 December 2026):
+- A touch starts captured to whatever is under the finger, so the card takes the capture over and only its own loss of it settles the drag back.
+- A shop card swipes up without a tap first; a sideways flick still scrolls the fan (`touch-action: pan-x`). A tap still chooses a card, to show its cue, and a swipe on one that can't be bought chooses it so the cue says why.
+- The cue takes a swipe too, though half of it hangs below the card. The move that starts a drag counts, and so does where it's let go, for a flick a busy page sees as one move.
+
 Left as it is (decided 21 December 2026): a Gamemaster's tab learns of another tab's sector changes only from the replies to its own edits, so with two tabs editing at once one map can show an old stack until it reloads. Echo always reads the server's. Two Gamemasters editing the map at the same time isn't likely.
 
 Left for later: games don't name their Box yet, so location power-ups use the freshest fix any registered Box has sent, however old. With one Box per game, that's the game's Box. When a game can have more than one, or in M7's field checks, bind each game to its Box.

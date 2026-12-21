@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import path from "node:path";
@@ -59,6 +59,18 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
       return response.json();
     };
     const changeHolder = (team_id: number) => call("admin_set_hunted", {team_id});
+    // A finger on a touch screen. A touch starts captured to whatever is
+    // under it, which a mouse never is. Chromium only: it goes through CDP.
+    const finger = async (page: Page, x: number, y: number) => {
+      const cdp = await page.context().newCDPSession(page);
+      const send = (type: string, dx = 0, dy = 0) => cdp.send("Input.dispatchTouchEvent",
+        { type, touchPoints: type === "touchEnd" ? [] : [{ x: x + dx, y: y + dy, id: 1 }] });
+      await send("touchStart");
+      return {
+        move: async (...path: [number, number][]) => { for (const [dx, dy] of path) await send("touchMove", dx, dy); },
+        up: async () => { await send("touchEnd"); await cdp.detach(); },
+      };
+    };
     const shop = red.locator(".pile-action").nth(1);
     const draw = red.locator(".wager button");
     await expect(shop).toBeEnabled();
@@ -138,33 +150,50 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await red.keyboard.press("Escape");
     await red.getByLabel("Shop for power-ups").tap();
     const market = red.getByRole("dialog");
+    const track = market.locator(".fan-track");
+    const scrolled = () => track.evaluate(el => el.scrollLeft);
+    if (browserName === "chromium") {
+      // A card swipes without a tap first. Lifted, it follows the finger;
+      // brought back down, it settles without being bought or chosen.
+      const card = market.locator(".swipe-up").first();
+      const box = (await card.boundingBox())!;
+      const lift = () => card.evaluate(el => parseFloat((el as HTMLElement).style.getPropertyValue("--lift")) || 0);
+      const cash = await red.locator(".hud-cash").textContent();
+      const touch = await finger(red, box.x + box.width / 2, box.y + box.height / 2);
+      await touch.move([0, -10], [0, -20], [0, -40], [0, -60]);
+      await expect(card).toHaveClass(/dragging/);
+      // Moves reach the page a frame later.
+      await expect.poll(lift).toBeGreaterThan(50);
+      await touch.move([0, -40], [0, -20], [0, 0]);
+      await touch.up();
+      await expect(card).not.toHaveClass(/dragging/);
+      expect(await lift()).toBe(0);
+      await expect(red.locator(".hud-cash")).toHaveText(cash!);
+      await expect(market.locator(".swipe-up.chosen")).toHaveCount(0);
+      // A sideways flick on a card still scrolls the fan.
+      const flick = await finger(red, box.x + box.width * 0.75, box.y + box.height / 2);
+      await flick.move(...[1, 2, 3, 4, 5, 6, 7, 8].map(i => [-25 * i, 0] as [number, number]));
+      await expect.poll(scrolled).toBeGreaterThan(0);
+      await flick.up();
+      // Let the fling and its snap finish.
+      let last = -1;
+      await expect.poll(async () => last === (last = await scrolled()), { intervals: [200] }).toBe(true);
+    }
     const power = market.getByRole("button", {name: /^Choose Dowsing/});
     await power.focus();
     await power.press("Enter");
     await expect(market.locator(".swipe-up.chosen .swipe-commit")).toHaveText(/^Buy · \$/);
     if (browserName === "chromium") {
-      // A finger lifts the card and it follows, then brings it back down
-      // and it settles without buying. A touch starts captured to the
-      // card's button, which a mouse never is.
+      // Half the cue hangs below the chosen card, and a swipe can start on it.
+      await expect.poll(scrolled).toBe(0);
       const card = market.locator(".swipe-up.chosen");
-      const box = (await card.boundingBox())!;
-      const cdp = await red.context().newCDPSession(red);
-      const touch = (type: string, up = 0) => cdp.send("Input.dispatchTouchEvent", {
-        type, touchPoints: type === "touchEnd" ? [] : [{ x: box.x + box.width / 2, y: box.y + box.height / 2 - up, id: 1 }],
-      });
-      const lift = () => card.evaluate(el => parseFloat((el as HTMLElement).style.getPropertyValue("--lift")) || 0);
-      const cash = await red.locator(".hud-cash").textContent();
-      await touch("touchStart");
-      for (const up of [10, 20, 40, 60]) await touch("touchMove", up);
+      const cue = (await card.locator(".swipe-cue").boundingBox())!;
+      const touch = await finger(red, cue.x + cue.width / 2, cue.y + cue.height * 0.8);
+      await touch.move([0, -10], [0, -30], [0, -50]);
       await expect(card).toHaveClass(/dragging/);
-      // Moves reach the page a frame later.
-      await expect.poll(lift).toBeGreaterThan(50);
-      for (const up of [40, 20, 0]) await touch("touchMove", up);
-      await touch("touchEnd");
+      await touch.move([0, 0]);
+      await touch.up();
       await expect(card).not.toHaveClass(/dragging/);
-      expect(await lift()).toBe(0);
-      await expect(red.locator(".hud-cash")).toHaveText(cash!);
-      await cdp.detach();
     }
     await changeHolder(buyer.team);
     await expect(market.locator(".swipe-up.chosen")).toHaveCount(0);
@@ -231,6 +260,20 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await sections.getByRole("tab", {name: "Log"}).click();
     await sections.getByRole("tab", {name: "Cards"}).click();
     await expect(gm).toHaveURL(new RegExp(`tab=cards&team=${other.team}$`));
+
+    if (browserName === "chromium") {
+      // Hunting again, the buyer buys a power-up with one swipe, no tap.
+      await red.getByLabel("Shop for power-ups").tap();
+      const card = red.getByRole("dialog").locator(".swipe-up").first();
+      const box = (await card.boundingBox())!;
+      const cash = await red.locator(".hud-cash").textContent();
+      const bought = red.waitForResponse(r => r.url().endsWith(routes.buy_power_up));
+      const touch = await finger(red, box.x + box.width / 2, box.y + box.height / 2);
+      await touch.move([0, -30], [0, -80], [0, -140]);
+      await touch.up();
+      expect((await bought).ok()).toBeTruthy();
+      await expect(red.locator(".hud-cash")).not.toHaveText(cash!);
+    }
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.stdin.end();

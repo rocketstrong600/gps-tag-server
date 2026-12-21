@@ -1606,6 +1606,8 @@
       opacity calc(200ms * var(--card-tempo, 1)) ease-out;
   }
   .swipe-up.live { touch-action: none; cursor: grab; }
+  .swipe-up.live.in-row { touch-action: pan-x; }
+  .swipe-up.live .swipe-cue { pointer-events: auto; }
   .swipe-up.dragging { transition: none; cursor: grabbing; }
   .swipe-up.raised { transform: scale(.55); }
   .swipe-up.thrown {

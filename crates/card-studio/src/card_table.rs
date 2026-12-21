@@ -729,8 +729,11 @@ fn PowerShop(table: Table) -> impl IntoView {
                             Memo::new(move |_| chosen.with(|c| c.as_ref() == Some(&id)))
                         };
                         let pick = card_id.clone();
-                        let action = Signal::derive(move || picked.get().then(|| format!("Buy · ${price}")));
-                        let blocked = Signal::derive(move || {
+                        // Any card swipes until one is chosen; then only that one.
+                        let action = Signal::derive(move || {
+                            (picked.get() || chosen.with(Option::is_none)).then(|| format!("Buy · ${price}"))
+                        });
+                        let reason = Memo::new(move |_| {
                             if table.state.with(TableState::power_full) {
                                 Some("Your power-ups are full".to_string())
                             } else if table.balance.get().is_none_or(|cash| cash < price) {
@@ -741,16 +744,22 @@ fn PowerShop(table: Table) -> impl IntoView {
                                 None
                             }
                         });
+                        // Only the chosen card says why it can't be bought, so a
+                        // swipe on one that can't just chooses it.
+                        let blocked = Signal::derive(move || picked.get().then(|| reason.get()).flatten());
                         let buy = Callback::new({
                             let id = card_id.clone();
-                            move |()| if let Some(buy) = table.actions.buy_power {
-                                buying.set(true);
-                                buy.run(id.clone());
+                            move |()| {
+                                chosen.set(Some(id.clone()));
+                                if let (None, Some(buy)) = (reason.get_untracked(), table.actions.buy_power) {
+                                    buying.set(true);
+                                    buy.run(id.clone());
+                                }
                             }
                         });
                         view! {
                             <CardSlot anchor=CardAnchor::new()>
-                                <SwipeUp action=action blocked=blocked
+                                <SwipeUp action=action blocked=blocked chosen=picked
                                     thrown=Signal::derive(move || picked.get() && buying.get()) on_commit=buy>
                                     {render_face(table.catalog, face, None, None, None)}
                                     <button class="hand-pick" aria-label=label data-center-on-pick

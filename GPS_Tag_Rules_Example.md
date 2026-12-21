@@ -292,7 +292,7 @@ For a timed task, get your proof approved before the countdown runs out or take 
 
 Buy power-ups with your team’s cash. Some give you an answer straight away, some last for X time and some give you a limited number of uses. The headings below tell you who can use them.
 
-To buy one, open the gold stack, tap the power-up you want and swipe it up. Use it later the same way, from your hand. A power-up that measures from where you are asks your phone for its location. Whatever it tells you is kept under Intel in the History drawer.
+To buy one, open the gold stack and swipe the power-up you want up. If you can’t buy it, it stays and says why. Use it later the same way, from your hand. A power-up that measures from where you are asks your phone for its location. Whatever it tells you is kept under Intel in the History drawer.
 
 Power-ups never run out. Any number of teams can buy the same one.
 

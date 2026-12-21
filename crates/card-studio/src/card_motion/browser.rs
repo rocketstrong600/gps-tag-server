@@ -983,6 +983,25 @@ struct Drag {
     speed: f64,
 }
 
+impl Drag {
+    /// How far up the pointer is from where it went down.
+    fn height(&self, ev: &web_sys::PointerEvent) -> f64 {
+        self.y - f64::from(ev.client_y())
+    }
+
+    /// Follow the pointer to `ev`, and return the height.
+    fn follow(&mut self, ev: &web_sys::PointerEvent) -> f64 {
+        let up = self.height(ev);
+        let (last, at) = self.last;
+        let dt = ev.time_stamp() - at;
+        if dt > 0. {
+            self.speed = 0.6 * ((up - last) / dt) + 0.4 * self.speed;
+        }
+        self.last = (up, ev.time_stamp());
+        up
+    }
+}
+
 /// The swipe behind [`SwipeUp`](super::SwipeUp). The card follows the finger
 /// through `--lift`, upwards freely and downwards with resistance. CSS
 /// settles it back, raises it or throws it.
@@ -1054,25 +1073,24 @@ impl Swipe {
                 let Some(drag) = guard.as_mut().filter(|g| g.pointer == ev.pointer_id()) else {
                     return;
                 };
-                let dx = f64::from(ev.client_x()) - drag.x;
-                let up = drag.y - f64::from(ev.client_y());
                 if !drag.dragging {
+                    let dx = f64::from(ev.client_x()) - drag.x;
+                    let up = drag.height(&ev);
                     if up.abs() > SLOP && up.abs() > dx.abs() {
                         drag.dragging = true;
                         let _ = el.set_pointer_capture(ev.pointer_id());
                         let _ = el.class_list().add_1("dragging");
-                    } else if dx.abs() > SLOP {
-                        *guard = None;
+                    } else {
+                        if dx.abs() > SLOP {
+                            *guard = None;
+                        }
+                        return;
                     }
-                    return;
                 }
+                // A busy page gets a fast flick as one or two moves, so the
+                // move that starts the drag counts too.
                 ev.prevent_default();
-                let (last, at) = drag.last;
-                let dt = ev.time_stamp() - at;
-                if dt > 0. {
-                    drag.speed = 0.6 * ((up - last) / dt) + 0.4 * drag.speed;
-                }
-                drag.last = (up, ev.time_stamp());
+                let up = drag.follow(&ev);
                 to(if up > 0. { up } else { up * 0.25 });
             }),
         );
@@ -1088,16 +1106,24 @@ impl Swipe {
                         _ => None,
                     }
                 };
-                let Some(drag) = ended.filter(|g| g.dragging) else {
+                let Some(mut drag) = ended.filter(|g| g.dragging) else {
                     return;
                 };
                 swallow.set(true);
                 let _ = el.class_list().remove_1("dragging");
                 to(0.);
+                if cancelled {
+                    return;
+                }
+                // The pointer can be let go further on than its last move,
+                // which a busy page may not have seen.
+                if drag.height(&ev) != drag.last.0 {
+                    drag.follow(&ev);
+                }
                 let up = drag.last.0;
                 let far = up > f64::from(el.offset_height()) * COMMIT_SHARE;
                 let fast = drag.speed > COMMIT_SPEED && up > 3. * SLOP;
-                if !cancelled && (far || fast) && live() {
+                if (far || fast) && live() {
                     commit();
                 }
             }

@@ -374,6 +374,11 @@
             opacity calc(200ms * var(--card-tempo, 1)) ease-out;
     }
     .swipe-up.live { touch-action: none; cursor: grab; }
+    /* The browser keeps sideways flicks for the row and leaves the rest to
+       the swipe. */
+    .swipe-up.live.in-row { touch-action: pan-x; }
+    /* Half the cue hangs below the card, and a swipe can start on it. */
+    .swipe-up.live .swipe-cue { pointer-events: auto; }
     .swipe-up.dragging { transition: none; cursor: grabbing; }
     .swipe-up.raised { transform: scale(.55); }
     .swipe-up.thrown {
