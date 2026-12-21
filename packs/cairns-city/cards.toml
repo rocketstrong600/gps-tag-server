@@ -1706,7 +1706,7 @@ kind = "powerup"
 category = "Hunter"
 template = "powerup"
 title = "Scrying"
-body = "The Hunted must send you a live photo of a man-made object near them within 90 seconds, or lose 2 minutes."
+body = "The Hunted must send you a live photo of a man-made object near them within 90 seconds, or lose 5 minutes."
 used_by = "hunter"
 checkpoint_mode = "any_order"
 
@@ -1726,7 +1726,7 @@ share_evidence_with = "caster"
 
 [[cards.verify.checks]]
 id = "check-1"
-question = "Does the photo show a man-made object? A close-up that gives little away still counts."
+question = "Does the photo clearly show a man-made object you can recognise? A dark, blurred or covered photo, or one too close to tell what the object is, doesn't count. Framing it so little of the surroundings shows is fine."
 required = true
 
 [cards.targeting]
@@ -1735,7 +1735,7 @@ deadline_secs = 90
 
 [[cards.on_expire]]
 type = "add_time_secs"
-delta = -120
+delta = -300
 reason = "Ignored Scrying"
 
 [[cards]]

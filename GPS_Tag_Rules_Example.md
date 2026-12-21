@@ -310,9 +310,9 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Scrying
 
-**Effect** — The Hunted have to take a live photo of a man-made object near them, and it’s sent to your team once approved. See if you can work out where it was taken. The Hunted choose what to photograph, so expect them to pick something that gives as little away as they can. It’s a cheaper, vaguer clue than *Take-Out*.
+**Effect** — The Hunted have to take a live photo of a man-made object near them, and it’s sent to your team once approved. See if you can work out where it was taken. The Hunted choose what to photograph, so expect them to pick something that gives as little away as they can. It’s a cheaper, vaguer clue than *Take-Out*. The object has to be clear enough to tell what it is: a dark, blurred or covered photo doesn’t count.
 
-**Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to get a photo approved or lose 2 minutes of time.
+**Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to get a photo approved or lose 5 minutes of time.
 
 ### Farsighted
 
