@@ -422,6 +422,50 @@ impl BoxManager {
         Ok(())
     }
 
+    /// Note that `box_id` was heard from at `now` and run `update` on its entry.
+    /// Returns whether it had been taken for offline, so missed what was sent.
+    fn heard_from(&self, box_id: &str, now: i64, update: impl FnOnce(&mut TrackedBox)) -> bool {
+        let mut boxes = self.inner.boxes.write().unwrap();
+        let entry = boxes
+            .entry(box_id.to_string())
+            .or_insert_with(|| TrackedBox::new(now));
+        let missed = !entry.online;
+        entry.online = true;
+        entry.last_seen_unix = now;
+        update(entry);
+        missed
+    }
+
+    /// Give `box_id` what it should hold now: the active game's curses and
+    /// claim code. For a Box that reconnected, or was taken for offline (a
+    /// late disconnect notice can arrive after its next connection's status)
+    /// while curses were started or claim codes changed.
+    fn catch_up(&self, box_id: &str) {
+        self.report(BoxReport::Online {
+            box_id: box_id.to_string(),
+        });
+        let mgr = self.clone();
+        let target_box = box_id.to_string();
+        tokio::spawn(async move {
+            let code: Option<String> = sqlx::query_scalar(
+                "SELECT claim_code FROM game_sessions WHERE is_active = 1 LIMIT 1",
+            )
+            .fetch_optional(&mgr.inner.pool)
+            .await
+            .ok()
+            .flatten();
+            if let Some(claim_code) = code {
+                let cmd = BoxCommand::SetClaimNfc {
+                    uri: mgr.build_claim_uri(&claim_code),
+                    code: claim_code,
+                };
+                if let Err(e) = mgr.send_command_no_wait(&target_box, cmd) {
+                    eprintln!("MQTT reconnect NFC sync to '{target_box}' failed: {e}");
+                }
+            }
+        });
+    }
+
     fn handle_message(&self, topic: &str, payload: &[u8], events: &EventBus) {
         let Some((box_id, channel)) = parse_topic(topic) else {
             return;
@@ -450,47 +494,18 @@ impl BoxManager {
                         box_id: box_id.to_string(),
                     });
 
-                    // Whenever a box comes online/reconnects, sync the active game's
-                    // curses and rolling NFC claim code.
+                    // A reconnect starts a clean session, so it gets everything again.
                     if online {
-                        self.report(BoxReport::Online {
-                            box_id: box_id.to_string(),
-                        });
-                        let mgr = self.clone();
-                        let target_box = box_id.to_string();
-                        tokio::spawn(async move {
-                            let code: Option<String> = sqlx::query_scalar(
-                                "SELECT claim_code FROM game_sessions WHERE is_active = 1 LIMIT 1",
-                            )
-                            .fetch_optional(&mgr.inner.pool)
-                            .await
-                            .ok()
-                            .flatten();
-                            if let Some(claim_code) = code {
-                                let cmd = BoxCommand::SetClaimNfc {
-                                    uri: mgr.build_claim_uri(&claim_code),
-                                    code: claim_code,
-                                };
-                                if let Err(e) = mgr.send_command_no_wait(&target_box, cmd) {
-                                    eprintln!("MQTT reconnect NFC sync to '{target_box}' failed: {e}");
-                                }
-                            }
-                        });
+                        self.catch_up(box_id);
                     }
                 }
                 Err(e) => eprintln!("MQTT bad status JSON from '{box_id}': {e}"),
             },
             BoxChannel::Telemetry => match serde_json::from_slice::<BoxTelemetry>(payload) {
                 Ok(telemetry) => {
-                    let mut boxes = self.inner.boxes.write().unwrap();
-                    let entry = boxes
-                        .entry(box_id.to_string())
-                        .or_insert_with(|| TrackedBox::new(now));
-                    entry.online = true;
-                    entry.last_seen_unix = now;
-                    entry.telemetry = Some(telemetry);
-                    drop(boxes);
-
+                    if self.heard_from(box_id, now, |entry| entry.telemetry = Some(telemetry)) {
+                        self.catch_up(box_id);
+                    }
                     events.emit_admins_and_spectators(ServerEvent::BoxUpdated {
                         box_id: box_id.to_string(),
                     });
@@ -534,16 +549,10 @@ impl BoxManager {
                                 // this is a resend of one it hasn't reached yet.
                                 mgr.report(BoxReport::Events);
 
-                                let is_new = {
-                                    let mut boxes = mgr.inner.boxes.write().unwrap();
-                                    let entry = boxes
-                                        .entry(box_id_owned.clone())
-                                        .or_insert_with(|| TrackedBox::new(now));
-                                    entry.online = true;
-                                    entry.last_seen_unix = now;
-                                    let mem_new = entry.record_event(env.clone());
-                                    done.rows_affected() > 0 || mem_new
-                                };
+                                let mut is_new = done.rows_affected() > 0;
+                                if mgr.heard_from(&box_id_owned, now, |entry| is_new |= entry.record_event(env.clone())) {
+                                    mgr.catch_up(&box_id_owned);
+                                }
 
                                 if is_new {
                                     // Redact private payloads (SMS sender/body, rolling NFC claim URI) in logs (C4).
@@ -580,13 +589,9 @@ impl BoxManager {
             },
             BoxChannel::Ack => match serde_json::from_slice::<CommandAck>(payload) {
                 Ok(ack) => {
-                    let mut boxes = self.inner.boxes.write().unwrap();
-                    let entry = boxes
-                        .entry(box_id.to_string())
-                        .or_insert_with(|| TrackedBox::new(now));
-                    entry.online = true;
-                    entry.last_seen_unix = now;
-                    drop(boxes);
+                    if self.heard_from(box_id, now, |_| {}) {
+                        self.catch_up(box_id);
+                    }
 
                     let waiter = {
                         let mut pending = self.inner.pending_acks.lock().unwrap();
@@ -682,5 +687,71 @@ mod tests {
         assert!(check_login(&keys, "gpstag-box-1", "box-1", &token, now + 3600).is_err());
         let stranger = BoxKey::generate().unwrap().0.mint("box-1", now);
         assert!(check_login(&keys, "gpstag-box-1", "box-1", &stranger, now).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_box_taken_for_offline_catches_up_when_heard_from() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let keys = BoxKeys::load(pool.clone()).await.unwrap();
+        let key = BoxKey::generate().unwrap().0;
+        keys.register("box-1", &key.public_key().to_string()).await.unwrap();
+        let cfg = ServerConfig {
+            mqtt_bind: "127.0.0.1:0".into(),
+            ..ServerConfig::default()
+        };
+        let events = EventBus::new();
+        let mgr = BoxManager::start(&cfg, pool, events.clone(), keys).unwrap();
+        let mut reports = mgr.inner.unserved.lock().unwrap().take().unwrap();
+        let mut caught_up = move || {
+            let mut n = 0;
+            while let Ok(report) = reports.try_recv() {
+                assert!(matches!(report, BoxReport::Online { ref box_id } if box_id == "box-1"));
+                n += 1;
+            }
+            n
+        };
+
+        let status = |status: &BoxOnlineStatus| serde_json::to_vec(status).unwrap();
+        let online = status(&BoxOnlineStatus::Online {
+            protocol_version: 1,
+            firmware: None,
+            imei: None,
+            power_on: None,
+            stm32_link_up: true,
+            wasm_sha256: None,
+        });
+        let offline = status(&BoxOnlineStatus::Offline { reason: None });
+        let telemetry = serde_json::to_vec(&BoxTelemetry {
+            ts_unix: 0,
+            fix: None,
+            rsrp_dbm: None,
+            operator: None,
+            stm32_link_up: true,
+            stm32_uptime_s: None,
+            ribbon_pulled: false,
+            active_curse_ids: Vec::new(),
+        })
+        .unwrap();
+        let send = |channel, payload: &[u8]| mgr.handle_message(&topic_for("box-1", channel), payload, &events);
+
+        // Every connection's status gets the curses, even one the server thought was up.
+        send(BoxChannel::Status, &online);
+        send(BoxChannel::Status, &online);
+        assert_eq!(caught_up(), 2);
+        // Telemetry from a Box known to be online changes nothing.
+        send(BoxChannel::Telemetry, &telemetry);
+        assert_eq!(caught_up(), 0);
+        // The old connection's disconnect notice lands after the new one's status:
+        // the next telemetry shows it's up, and it gets what it missed meanwhile.
+        send(BoxChannel::Status, &offline);
+        assert_eq!(caught_up(), 0);
+        send(BoxChannel::Telemetry, &telemetry);
+        send(BoxChannel::Telemetry, &telemetry);
+        assert_eq!(caught_up(), 1);
     }
 }

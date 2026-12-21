@@ -246,7 +246,7 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 **Effect** — Keep The Box below X acceleration for X time. A sharp bump can set it off.
 
-**Example** — You have 15 seconds to settle The Box, then 5 minutes to carry it carefully. A sharp bump costs your team 2 minutes of time.
+**Example** — You have 15 seconds to settle The Box, then 5 minutes to carry it carefully. A sharp bump costs your team 2 minutes of time. The Box counts at most one bump every 5 seconds, so a drop costs you once, not once for every bounce.
 
 ### Don’t Move
 

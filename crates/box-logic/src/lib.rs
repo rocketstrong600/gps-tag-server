@@ -13,7 +13,10 @@ use box_proto::{
     GuardThreshold,
 };
 
-const SPEED_VIOLATION_HOLDOFF_SECS: i64 = 5;
+/// Least time between two violations one curse counts, and between two
+/// pull-ribbon alarm reports. The board reports motion up to once a second,
+/// so without it a few seconds of rough handling would cost a penalty each.
+const VIOLATION_HOLDOFF_SECS: i64 = 5;
 const GNSS_STALE_SECS: i64 = 30;
 
 /// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
@@ -110,7 +113,14 @@ struct ActiveCurse {
     arm_at_unix: i64,
     armed: bool,
     violation_count: u32,
-    last_violation_unix: i64,
+    last_violation_unix: Option<i64>,
+}
+
+impl ActiveCurse {
+    /// Whether a violation at `now_unix` counts, given the last one this curse counted.
+    fn past_holdoff(&self, now_unix: i64) -> bool {
+        past_holdoff(self.last_violation_unix, now_unix)
+    }
 }
 
 #[derive(Default)]
@@ -128,6 +138,14 @@ pub struct BoxLogic {
     last_shock_guard: Option<Vec<GuardThreshold>>,
     last_led: Option<BoxLedMode>,
     manual_led_override: Option<BoxLedMode>,
+    /// When the last pull-ribbon alarm was reported, if one has been.
+    last_ribbon_violation_unix: Option<i64>,
+}
+
+/// Whether a violation at `now_unix` is far enough from the last one counted
+/// to count too. A clock that went backwards counts it rather than wait.
+fn past_holdoff(last_unix: Option<i64>, now_unix: i64) -> bool {
+    last_unix.is_none_or(|last| now_unix < last || now_unix - last >= VIOLATION_HOLDOFF_SECS)
 }
 
 impl BoxLogic {
@@ -291,8 +309,13 @@ impl BoxLogic {
             let tripped = (self.ribbon_cfg.accel_mg > 0 && accel_mg >= self.ribbon_cfg.accel_mg)
                 || (self.ribbon_cfg.gyro_dps > 0 && gyro_dps >= self.ribbon_cfg.gyro_dps);
             if tripped {
+                // The alarm sounds every time; the report waits out the holdoff
+                // so a Box carried off doesn't flood its outbox.
                 alarm = true;
-                ctx.emit_event(BoxEvent::RibbonViolation { accel_mg, gyro_dps });
+                if past_holdoff(self.last_ribbon_violation_unix, now_unix) {
+                    self.last_ribbon_violation_unix = Some(now_unix);
+                    ctx.emit_event(BoxEvent::RibbonViolation { accel_mg, gyro_dps });
+                }
             }
         }
 
@@ -307,9 +330,10 @@ impl BoxLogic {
             {
                 let tripped =
                     (max_a > 0 && accel_mg >= max_a) || (max_g > 0 && gyro_dps >= max_g);
-                if tripped {
+                if tripped && curse.past_holdoff(now_unix) {
                     alarm = true;
                     curse.violation_count += 1;
+                    curse.last_violation_unix = Some(now_unix);
                     ctx.emit_event(BoxEvent::CurseViolation {
                         curse_id: curse.job.curse_id,
                         accel_mg: Some(accel_mg),
@@ -339,9 +363,10 @@ impl BoxLogic {
             {
                 let tripped = (max_accel_mg > 0 && accel_mg >= max_accel_mg)
                     || (max_gyro_dps > 0 && gyro_dps >= max_gyro_dps);
-                if tripped {
+                if tripped && curse.past_holdoff(now_unix) {
                     alarm = true;
                     curse.violation_count += 1;
+                    curse.last_violation_unix = Some(now_unix);
                     ctx.emit_event(BoxEvent::CurseViolation {
                         curse_id: curse.job.curse_id,
                         accel_mg: Some(accel_mg),
@@ -397,12 +422,10 @@ impl BoxLogic {
                 // Require at least 2 samples so a single GPS jump doesn't false-trip.
                 if count >= 2 {
                     let avg = sum / count as f32;
-                    if avg > max_speed_mps
-                        && now_unix - curse.last_violation_unix >= SPEED_VIOLATION_HOLDOFF_SECS
-                    {
+                    if avg > max_speed_mps && curse.past_holdoff(now_unix) {
                         alarm = true;
                         curse.violation_count += 1;
-                        curse.last_violation_unix = now_unix;
+                        curse.last_violation_unix = Some(now_unix);
                         ctx.emit_event(BoxEvent::CurseViolation {
                             curse_id: curse.job.curse_id,
                             accel_mg: None,
@@ -567,7 +590,7 @@ impl BoxLogic {
             arm_at_unix,
             armed,
             violation_count: 0,
-            last_violation_unix: 0,
+            last_violation_unix: None,
         });
 
         ctx.play_sound(if armed { "go" } else { "alert" }, 0);
@@ -1195,5 +1218,89 @@ mod tests {
         assert!(!logic.curses[0].armed);
         assert_eq!(logic.curses[0].arm_at_unix, 1210);
         assert_eq!(logic.curses[0].job.expires_at_unix, 1250);
+    }
+
+    fn violations(acts: &[HostAction]) -> usize {
+        acts.iter()
+            .filter(|a| matches!(a, HostAction::EmitEvent { event: BoxEvent::CurseViolation { .. }, .. }))
+            .count()
+    }
+
+    #[test]
+    fn a_curse_counts_one_violation_per_holdoff() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 6000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        for (curse_id, kind) in [
+            (21, BoxCurseKind::FragileBox { max_accel_mg: 1200, max_gyro_dps: 0 }),
+            (22, BoxCurseKind::DontMove { accel_mg: 250, gyro_dps: 0 }),
+        ] {
+            logic.handle(GuestInput::Command {
+                now_unix: 6000,
+                req_id: format!("h{curse_id}"),
+                cmd: BoxCommand::StartCurse(CurseJob {
+                    curse_id,
+                    kind,
+                    warmup_secs: 0,
+                    duration_secs: 120,
+                    expires_at_unix: 6120,
+                }),
+            });
+        }
+        let shock = |logic: &mut BoxLogic, now_unix| {
+            logic.handle(GuestInput::ImuShock { now_unix, level: 0, accel_mg: 2000, gyro_dps: 0 })
+        };
+        let moved = |logic: &mut BoxLogic, now_unix| {
+            logic.handle(GuestInput::ImuMoved { now_unix, level: 0, accel_mg: 400, gyro_dps: 0 })
+        };
+
+        // The board reports once a second while the Box is handled roughly.
+        assert_eq!(violations(&shock(&mut logic, 6010)), 1);
+        assert_eq!(violations(&moved(&mut logic, 6010)), 1);
+        for now in 6011..6015 {
+            let acts = shock(&mut logic, now);
+            assert_eq!(violations(&acts), 0, "shock at {now}");
+            assert!(acts.is_empty(), "a bump that doesn't count doesn't sound either");
+            assert_eq!(violations(&moved(&mut logic, now)), 0, "move at {now}");
+        }
+        assert_eq!(violations(&shock(&mut logic, 6015)), 1);
+        assert_eq!(violations(&moved(&mut logic, 6015)), 1);
+        assert_eq!(logic.curses.iter().map(|c| c.violation_count).collect::<Vec<_>>(), [2, 2]);
+
+        // A clock set back doesn't hold violations off until it catches up.
+        assert_eq!(violations(&shock(&mut logic, 5000)), 1);
+    }
+
+    #[test]
+    fn the_ribbon_alarm_sounds_every_time_but_reports_once_per_holdoff() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 7000,
+            ribbon_pulled: true,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        let reports = |acts: &[HostAction]| {
+            acts.iter()
+                .filter(|a| matches!(a, HostAction::EmitEvent { event: BoxEvent::RibbonViolation { .. }, .. }))
+                .count()
+        };
+        let sounds = |acts: &[HostAction]| {
+            acts.iter()
+                .filter(|a| matches!(a, HostAction::PlaySound { name, .. } if name == "error"))
+                .count()
+        };
+        let mut total = 0;
+        for now in 7001..=7012 {
+            let acts = logic.handle(GuestInput::ImuMoved { now_unix: now, level: 0, accel_mg: 500, gyro_dps: 0 });
+            assert_eq!(sounds(&acts), 1, "alarm at {now}");
+            total += reports(&acts);
+        }
+        // Reported at 7001, 7006 and 7011.
+        assert_eq!(total, 3);
     }
 }
