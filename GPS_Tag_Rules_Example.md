@@ -54,9 +54,15 @@ If the game is paused with 30 seconds of immunity left, they still have 30 secon
 
 ## Photo tags (optional)
 
-Take a live photo through the website showing the Hunted holding The Box. Once the photo is verified, the Hunted get *Don’t Move* for X seconds.
+When the Gamemaster turns photo tags on, every team holds a *Photo Tag* card for the whole game. Swipe it up and take a live photo of the Hunted holding The Box. Your location goes with it. Once the photo is approved, the Hunted get *Don’t Move* for X seconds, with the usual countdown to put The Box down. The card stays in your hand for next time.
 
 This gives you a chance to walk over and claim The Box without having to race them down the street. You still have to make a valid claim. Taking the photo doesn’t reserve The Box for your team.
+
+The AI checks the photo for The Box, a purple case a little bigger than a phone with a pink ribbon. If it isn’t sure, or your location puts you well away from The Box, the Gamemaster decides instead.
+
+A photo tag counts as a Box Movement curse. You can’t send one while a movement curse is running on the Hunted or the channel is cooling down, and a tag that lands starts the cooldown like any other. You can’t photo tag during tag immunity either. A mandatory challenge doesn’t stop you.
+
+The tag has to be approved within 2 minutes of the photo, not counting time paused, and the same team must still hold The Box. Otherwise the photo is approved but the tag doesn’t land, and you’re told it came too late.
 
 ## Mandatory challenges
 

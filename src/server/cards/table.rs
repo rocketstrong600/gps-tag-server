@@ -159,7 +159,8 @@ pub async fn table(
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
         let card: CardDef = serde_json::from_str(&json)?;
-        if location == "held" {
+        // A standing card is in every hand, so it fills no slot.
+        if location == "held" && card.standing.is_none() {
             held.push(card.kind);
         }
         let mine: Vec<&EffectRow> = effects.iter().filter(|e| e.instance == id).collect();
@@ -168,6 +169,9 @@ pub async fn table(
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
         status.in_play = in_play(&mine)?;
+        if location == "held" && card.standing.is_some() {
+            status.blocked = super::standing::blocked(conn, game.id, team, &card, unix_now()).await?;
+        }
         for attempt in attempts.iter().filter(|a| a.instance_id == id) {
             let stage = match attempt.status.as_str() {
                 "pending" => AttemptStage::Checking,
@@ -180,6 +184,11 @@ pub async fn table(
                         && card
                             .verify_step(&attempt.checkpoint_id)
                             .is_some_and(|v| v.allow_appeal),
+                },
+                // A standing card stays in the hand, and its last play's
+                // outcome with it.
+                "approved" if card.proof_to_play() => AttemptStage::Approved {
+                    note: attempt.reason.clone(),
                 },
                 _ => continue,
             };
@@ -466,7 +475,7 @@ pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<Ga
         "SELECT d.id, d.pack_id, d.definition_json,
                 (SELECT count(*) FROM game_card_copies c WHERE c.game_card_id = d.id AND ",
         in_draw_pile!(),
-        ") FROM game_cards d WHERE d.game_id = ? ORDER BY d.kind, d.pack_id, d.id"
+        ") FROM game_cards d WHERE d.game_id = ? AND d.standing IS NULL ORDER BY d.kind, d.pack_id, d.id"
     ))
     .bind(game)
     .fetch_all(conn)

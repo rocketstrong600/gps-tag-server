@@ -133,6 +133,11 @@ impl Turn<'_, '_> {
         if held.closed.is_some() || !matches!(held.location.as_str(), "held" | "active") {
             return Err(ServerFnError::new("Card is no longer in play"));
         }
+        if held.card.standing.is_some() && held.location == "held" {
+            return Err(ServerFnError::new(
+                "Every team holds this card all game; switch it off in Setup to leave it out",
+            ));
+        }
         if held.card.kind == CardKind::Challenge {
             let lock = open_lock(self.tx, self.game, self.team).await?;
             if lock == Some(Lock::Picked(id)) || lock == Some(Lock::Pending) {

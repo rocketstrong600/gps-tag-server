@@ -38,7 +38,6 @@ pub struct GameSession {
     pub max_teams_rule: Option<i64>,
     pub hunted_team_id: Option<i64>,
     pub tag_immunity_secs: i64,
-    pub photo_tag_freeze_secs: Option<i64>,
     pub starting_cash: i64,
     pub challenge_hand_limit: i64,
     pub curse_hand_limit: i64,
@@ -568,6 +567,19 @@ pub struct GamePackSetupState {
     pub available_packs: Vec<PackSummary>,
     pub enabled_pack_ids: Vec<String>,
     pub channels: Vec<GameChannelConfig>,
+    /// The enabled packs' standing cards, which the game can leave out.
+    pub standing_cards: Vec<StandingCardSetup>,
+}
+
+/// A standing card in an enabled pack: every team holds it all game, unless
+/// the Gamemaster leaves it out of this game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StandingCardSetup {
+    pub pack_id: String,
+    pub card_id: String,
+    pub title: String,
+    pub body: String,
+    pub included: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

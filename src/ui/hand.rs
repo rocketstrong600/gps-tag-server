@@ -8,7 +8,7 @@ use card_studio::card_table::{
     CardCatalog, CatalogFonts, Countdown, HandOrder, HandTable, InPlay, InstanceId, PlayRequest, SealKind,
     TableActions, TableCard, TableSelection, TableState, Throw,
 };
-use card_studio::schema::{CardKind, TargetKind, SINGLE_STEP_CHECKPOINT};
+use card_studio::schema::{CardKind, StandingRule, TargetKind, SINGLE_STEP_CHECKPOINT};
 use leptos::{context::Provider, prelude::*};
 
 use crate::{
@@ -750,7 +750,8 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     let def = card.face.card();
     let seal = card.status.seal.as_ref();
     let active = seal.is_some() || card.status.in_play.is_some();
-    let asks_proof = def.proof.is_some() || !def.checkpoints.is_empty();
+    // A standing card's proof is how it's played, not something it asks.
+    let asks_proof = (def.proof.is_some() || !def.checkpoints.is_empty()) && def.standing.is_none();
     if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) {
         return "Your proof is being checked. The clock waits for the verdict.";
     }
@@ -768,6 +769,9 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
         (CardKind::Challenge, _) if def.proof.is_some() => "Send your proof when it's done to collect the reward.",
         (CardKind::Challenge, _) => "Show the Gamemaster when it's done to collect the reward.",
         (CardKind::Curse, _) if active => "This curse is on your team. Stick to it until it ends.",
+        (CardKind::Curse, _) if def.standing == Some(StandingRule::PhotoTag) => {
+            "Swipe it up and photograph the Hunted with The Box. It stays in your hand."
+        }
         (CardKind::Powerup, _) if active => "This power-up is working for your team.",
         (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => "Swipe it up to play it on the team with The Box.",
         (CardKind::Curse, _) => "Swipe it up to play it on another team.",

@@ -249,17 +249,23 @@ fn GmHand(
                 card.checkpoints.is_empty() && (card.kind == CardKind::Challenge || prompt)
             })
         });
+        // A standing card stays in every hand; one in play on the team can go.
+        let removable = state.with_untracked(|s| {
+            s.card(id).is_some_and(|c| c.face.card().standing.is_none() || c.status.seal.is_some())
+        });
         let removing = move || confirm_remove.get() == Some(id);
         view! {
             {completable.then(|| view! {
                 <button disabled=blocked on:click=move |_| approve(id, None)>"Mark complete"</button>
             })}
-            <button class:confirm=removing disabled=blocked on:click=move |_| if removing() {
-                confirm_remove.set(None);
-                table.run(admin_remove_card(game_id, team_id, id), report, events());
-            } else {
-                confirm_remove.set(Some(id));
-            }>{move || if removing() { "Confirm remove" } else { "Remove" }}</button>
+            {removable.then(|| view! {
+                <button class:confirm=removing disabled=blocked on:click=move |_| if removing() {
+                    confirm_remove.set(None);
+                    table.run(admin_remove_card(game_id, team_id, id), report, events());
+                } else {
+                    confirm_remove.set(Some(id));
+                }>{move || if removing() { "Confirm remove" } else { "Remove" }}</button>
+            })}
         }
         .into_any()
     });

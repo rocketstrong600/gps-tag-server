@@ -63,7 +63,6 @@ pub async fn create_game(
     team_alloc_rule: TeamAllocRule,
     max_teams_rule: Option<i64>,
     tag_immunity_secs: Option<i64>,
-    photo_tag_freeze_secs: Option<i64>,
     starting_cash: Option<i64>,
 ) -> Result<GameSession, ServerFnError> {
     require_admin().await?;
@@ -72,19 +71,18 @@ pub async fn create_game(
     let spectator_code = generate_spectator_code();
     let claim_code = generate_claim_code();
     let immunity = tag_immunity_secs.unwrap_or(0).max(0);
-    let photo_freeze = photo_tag_freeze_secs.filter(|&s| s > 0);
     let cash = starting_cash.unwrap_or(0).max(0);
 
     let mut tx = pool.begin().await?;
     let game = sqlx::query_as::<_, GameSession>(
         "INSERT INTO game_sessions (
              game_name, team_alloc_rule, max_teams_rule,
-             spectator_code, claim_code, tag_immunity_secs, photo_tag_freeze_secs,
+             spectator_code, claim_code, tag_immunity_secs,
              starting_cash, time_zone
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   hunted_team_id, tag_immunity_secs,
                    starting_cash, challenge_hand_limit, curse_hand_limit,
                    powerup_hand_limit, time_zone",
     )
@@ -94,7 +92,6 @@ pub async fn create_game(
     .bind(&spectator_code)
     .bind(&claim_code)
     .bind(immunity)
-    .bind(photo_freeze)
     .bind(cash)
     .bind(&cfg.time_zone)
     .fetch_one(&mut *tx)
@@ -120,7 +117,7 @@ pub(crate) async fn game_on<'e>(
 ) -> Result<Option<GameSession>, ServerFnError> {
     let game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                hunted_team_id, tag_immunity_secs,
                 starting_cash, challenge_hand_limit, curse_hand_limit,
                 powerup_hand_limit, time_zone
          FROM game_sessions
@@ -142,7 +139,7 @@ pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
 
     let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                hunted_team_id, tag_immunity_secs,
                 starting_cash, challenge_hand_limit, curse_hand_limit,
                 powerup_hand_limit, time_zone
          FROM game_sessions
@@ -428,7 +425,7 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
 
     let updated = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                hunted_team_id, tag_immunity_secs,
                 starting_cash, challenge_hand_limit, curse_hand_limit,
                 powerup_hand_limit, time_zone
          FROM game_sessions
@@ -468,7 +465,7 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
          SET status = 'paused'
          WHERE id = ? AND status = 'running'
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   hunted_team_id, tag_immunity_secs,
                    starting_cash, challenge_hand_limit, curse_hand_limit,
                    powerup_hand_limit, time_zone",
     )
@@ -561,7 +558,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
 
     let updated = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                hunted_team_id, tag_immunity_secs,
                 starting_cash, challenge_hand_limit, curse_hand_limit,
                 powerup_hand_limit, time_zone
          FROM game_sessions
@@ -606,7 +603,7 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
          SET status = 'completed'
          WHERE id = ? AND status IN ('running', 'paused')
          RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                   hunted_team_id, tag_immunity_secs,
                    starting_cash, challenge_hand_limit, curse_hand_limit,
                    powerup_hand_limit, time_zone",
     )
@@ -646,7 +643,7 @@ pub(crate) async fn active_game_on<'e>(
 ) -> Result<Option<GameSession>, ServerFnError> {
     let active_game = sqlx::query_as::<_, GameSession>(
         "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs, photo_tag_freeze_secs,
+                hunted_team_id, tag_immunity_secs,
                 starting_cash, challenge_hand_limit, curse_hand_limit,
                 powerup_hand_limit, time_zone
          FROM game_sessions

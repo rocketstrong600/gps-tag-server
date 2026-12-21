@@ -38,6 +38,7 @@ const SPOT: i64 = 3;
 const NEAR_BOX: i64 = 4;
 const TRANSPORT: i64 = 5;
 const PLAIN: i64 = 6;
+const BOX_PHOTO: i64 = 7;
 const JPEG: &[u8] = b"\xff\xd8\xff\xe0 a photo of a statue";
 
 /// The stub's replies, in order, and everything it was sent.
@@ -197,6 +198,12 @@ async fn game() -> Game {
         challenge(
             "plain",
             json!({ "verify": { "capture": "photo", "anti_spoof": false } }),
+        ),
+        challenge(
+            "box-photo",
+            json!({ "verify": { "capture": "photo", "anti_spoof": false, "require_gps": true,
+                "gps_rule": { "kind": "within_box_m", "radius_m": 150.0 },
+                "checks": [{ "id": "box", "question": "Is The Box in the photo?" }] } }),
         ),
     ];
     for (n, card) in cards.iter().enumerate() {
@@ -705,6 +712,51 @@ async fn gps_rules_judge_the_fix() {
         .await
         .unwrap();
     assert_eq!(game.status(stale).await.0, "approved");
+}
+
+#[tokio::test]
+async fn a_photo_far_from_the_box_goes_to_the_gamemaster_even_when_the_model_approves() {
+    let game = game().await;
+    let the_box = Position {
+        lat: -16.9190,
+        lon: 145.7781,
+        accuracy_m: 10.0,
+    };
+    let north = |m: f64| the_box.lat + m / 111_195.0;
+    let sent_from = |id: i64, metres: f64| {
+        format!(
+            "UPDATE submissions SET lat = {}, lon = {}, accuracy_m = 8, located_at = {NOW} WHERE id = {id}",
+            north(metres),
+            the_box.lon
+        )
+    };
+    let approves = || answered(json!({ "box": noul(0.96) }));
+    let photo = game.photo(BOX_PHOTO, JPEG).await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sent_from(photo, 900.0))).execute(&game.pool).await.unwrap();
+
+    // Both fixes fresh, and the player clearly elsewhere.
+    game.reply(approves());
+    match game.ruling(photo, Some((the_box, NOW - 20))).await {
+        Ruling::Settle {
+            settle: Settle::Review { note: Some(note) },
+            record: Some(_),
+            ..
+        } => assert_eq!(note, "The model approved it, but the player's location was more than 150 m from The Box"),
+        other => panic!("{other:?}"),
+    }
+    // The Box's fix too old to compare: the model's word stands.
+    game.reply(approves());
+    assert!(matches!(
+        game.ruling(photo, Some((the_box, NOW - 600))).await,
+        Ruling::Settle { settle: Settle::Approve { .. }, .. }
+    ));
+    // Near enough.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sent_from(photo, 60.0))).execute(&game.pool).await.unwrap();
+    game.reply(approves());
+    assert!(matches!(
+        game.ruling(photo, Some((the_box, NOW - 20))).await,
+        Ruling::Settle { settle: Settle::Approve { .. }, .. }
+    ));
 }
 
 #[tokio::test]

@@ -18,7 +18,7 @@ use crate::{
     card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::CurseOdds,
-    schema::{CaptureMode, CardKind},
+    schema::{CaptureMode, CardKind, StandingRule, SINGLE_STEP_CHECKPOINT},
 };
 
 /// What the inspector is showing.
@@ -476,9 +476,10 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     // where the note says why. Refusals already there on arrival aren't news.
     if !table.gm {
         let refused = move |s: &CardStatus| {
+            // A standing card's approval is news too: it says how the play went.
             s.attempts
                 .values()
-                .filter(|a| matches!(a.stage, AttemptStage::Rejected { .. }))
+                .filter(|a| matches!(a.stage, AttemptStage::Rejected { .. } | AttemptStage::Approved { .. }))
                 .map(|a| a.submission_id)
                 .collect::<BTreeSet<_>>()
         };
@@ -807,8 +808,15 @@ fn CardInspector(
     let toggle = move || details.update(|v| *v = !*v);
     let multi = !card.checkpoints.is_empty();
     // A curse or power-up asks for proof only while it's in play on this
-    // team, not in the hand of the team that plays it.
-    let provable = card.kind == CardKind::Challenge || status.with_untracked(|s| s.seal.is_some());
+    // team, not in the hand of the team that plays it, unless the proof is
+    // how it's played: a standing card.
+    let standing = card.standing;
+    let sealed = status.with_untracked(|s| s.seal.is_some());
+    let provable = match standing {
+        // The player's own copy; the one in play on the Hunted asks nothing.
+        Some(_) => !sealed,
+        None => card.kind == CardKind::Challenge || sealed,
+    };
     // A card's single proof is the player's to send; the Gamemaster completes
     // it from the card's own actions.
     let steps = if !provable {
@@ -861,22 +869,34 @@ fn CardInspector(
             <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
         }
     };
-    // A held curse or power-up is played by swiping it up, face up.
+    // A held curse or power-up is played by swiping it up, face up. A
+    // standing card's swipe opens the camera for the proof that plays it.
     let inspected = match table.actions.play {
-        Some(play) if table.state.with_untracked(|s| s.play_check(id).is_some()) => {
-            let check = Memo::new(move |_| table.state.with(|s| s.play_check(id)));
-            let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| "Play".to_string()));
+        Some(play) if table.state.with_untracked(|s| s.play_check(id, 0).is_some()) => {
+            let check = Memo::new(move |_| {
+                let now = table.now.get();
+                table.state.with(|s| s.play_check(id, now))
+            });
+            let verb = match standing {
+                Some(StandingRule::PhotoTag) => "Tag",
+                None => "Play",
+            };
+            let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| verb.to_string()));
             let blocked = Signal::derive(move || match check.get() {
-                Some(Err(reason)) => Some(reason.to_string()),
+                Some(Err(reason)) => Some(reason),
                 _ if table.paused.get() => Some("Paused".to_string()),
                 _ => None,
             });
             let throw = table.throw;
+            let commit = move |()| match standing {
+                Some(_) => table.actions.checkpoint.run((id, SINGLE_STEP_CHECKPOINT.to_string())),
+                None => play.run(id),
+            };
             view! {
                 <SwipeUp action=action blocked=blocked
                     raised=Signal::derive(move || throw.get() == Some(Throw::Aiming(id)))
                     thrown=Signal::derive(move || throw.get() == Some(Throw::Flying(id)))
-                    on_commit=Callback::new(move |()| play.run(id))>
+                    on_commit=Callback::new(commit)>
                     {surface()}
                 </SwipeUp>
             }
@@ -1072,7 +1092,7 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
                     "not accepted{}, tap to try again",
                     reason.map(|r| format!(": {r}")).unwrap_or_default()
                 ),
-                stage => stage.label().to_string(),
+                stage => stage.summary(),
             },
             None => spoken.clone(),
         },
@@ -1094,10 +1114,7 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
                     {evidence.map(|e| view! { <span class="evidence">{e}</span> })}
                     {(!reward.is_empty()).then(|| view! { <span class="reward">{reward}</span> })}
                     {move || (state.get() == CheckpointState::Open).then(|| attempt.get()).flatten().map(|a| {
-                        let text = match a.stage {
-                            AttemptStage::Rejected { .. } => "Not accepted",
-                            stage => stage.label(),
-                        };
+                        let text = a.stage.summary();
                         view! { <span class="attempt">{text}</span> }
                     })}
                 </span>

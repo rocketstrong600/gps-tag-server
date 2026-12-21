@@ -314,6 +314,11 @@ pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, 
         )
         .await?;
     }
+    // A late team holds the standing cards too, such as photo tag.
+    if matches!(game.status, GameStatus::Running | GameStatus::Paused) {
+        crate::server::cards::deal_standing_tx(&mut tx, game.id, crate::api::ledger::unix_now())
+            .await?;
+    }
     tx.commit().await?;
     let bus = events()?;
     bus.emit_game(game.id, ServerEvent::TeamsChanged { game_id: game.id });

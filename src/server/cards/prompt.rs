@@ -15,14 +15,20 @@ pub(super) enum Proof {
     Challenge,
     /// A card played on the team, done before its deadline.
     Prompt,
+    /// A standing card in the hand, played by sending its proof.
+    Play,
 }
 
 impl Held {
-    /// Whether the card can take proof now: a held challenge, or a card in
-    /// play on this team that's waiting for its proof.
+    /// Whether the card can take proof now: a held challenge, a held
+    /// standing card, or a card in play on this team that's waiting for its
+    /// proof.
     pub(super) async fn provable(&self, conn: &mut sqlx::SqliteConnection) -> Result<Proof> {
         if self.closed.is_none() && self.location == "held" && self.card.kind == CardKind::Challenge {
             return Ok(Proof::Challenge);
+        }
+        if self.closed.is_none() && self.location == "held" && self.card.proof_to_play() {
+            return Ok(Proof::Play);
         }
         if self.closed.is_none() && self.location == "active" && self.card.asks_target_for_proof() {
             let waiting: bool = sqlx::query_scalar(

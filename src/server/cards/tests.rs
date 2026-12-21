@@ -85,8 +85,8 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
     for card in cards {
         sqlx::query(
             "INSERT INTO game_cards (game_id, pack_id, card_key, kind, category, rarity, can_backfire,
-                copies, template_key, definition_json)
-             VALUES (1, 'test', ?, ?, 'Test', ?, ?, ?, 't', ?)",
+                copies, template_key, definition_json, standing)
+             VALUES (1, 'test', ?, ?, 'Test', ?, ?, ?, 't', ?, ?)",
         )
         .bind(card["id"].as_str())
         .bind(card["kind"].as_str())
@@ -94,6 +94,7 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
         .bind(card["can_backfire"].as_bool().unwrap_or(true))
         .bind(card["copies"].as_i64().unwrap_or(1))
         .bind(card.to_string())
+        .bind(card["standing"].as_str())
         .execute(&pool)
         .await
         .unwrap();
@@ -1107,3 +1108,6 @@ async fn neither_draws_nor_offers_serialize_verification_or_script_data() {
 
 #[path = "play_tests.rs"]
 mod play_tests;
+
+#[path = "standing_tests.rs"]
+mod standing_tests;

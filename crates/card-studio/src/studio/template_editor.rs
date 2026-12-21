@@ -120,6 +120,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
         rarity: None,
         can_backfire: true,
         copies: 1,
+        standing: None,
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,

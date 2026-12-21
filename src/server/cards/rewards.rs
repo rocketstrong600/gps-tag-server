@@ -22,7 +22,15 @@ impl Turn<'_, '_> {
         }
         // A card played on the team pays nothing: doing it in time only
         // spares the team its penalty.
-        let challenge = held.provable(&mut *self.tx).await? == Proof::Challenge;
+        let challenge = match held.provable(&mut *self.tx).await? {
+            Proof::Challenge => true,
+            Proof::Prompt => false,
+            Proof::Play => {
+                return Err(ServerFnError::new(
+                    "This card is played by sending its proof, so there's nothing to mark complete",
+                ))
+            }
+        };
         let card = &held.card;
         let mut approved: BTreeSet<String> = sqlx::query_scalar(
             "SELECT checkpoint_id FROM checkpoint_approvals WHERE instance_id = ?",

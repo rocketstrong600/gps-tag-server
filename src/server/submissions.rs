@@ -115,6 +115,7 @@ pub async fn issue_token(
     running(&mut tx, game).await?;
     let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
     cards::require_in_time(&mut tx, instance, now).await?;
+    cards::require_playable(&mut tx, game, team, instance, now).await?;
     let profile = CaptureProfile::for_verify(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
@@ -170,6 +171,7 @@ pub async fn claim(
     check_label(&spec, meta.label.as_deref())?;
     // The clip counts from now, so its card's deadline waits for it.
     cards::require_in_time(&mut tx, row.instance, now).await?;
+    cards::require_playable(&mut tx, row.game, row.team, row.instance, now).await?;
     cards::hold(&mut tx, row.instance, now, now + cards::UPLOAD_GRACE_SECS).await?;
     tx.commit().await?;
     Ok(Claim {
@@ -240,6 +242,7 @@ pub async fn record_answer(
     running(&mut tx, game).await?;
     let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
     cards::require_in_time(&mut tx, instance, now).await?;
+    cards::require_playable(&mut tx, game, team, instance, now).await?;
     let text = match (spec.capture, answer.text.as_deref()) {
         (CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio, _) => {
             return Err(ServerFnError::new(

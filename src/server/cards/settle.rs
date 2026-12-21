@@ -134,7 +134,31 @@ pub(crate) async fn settle_tx(
                 TeamRole::Hunter
             };
             let mut turn = Turn::new(tx, rng, game, team, now);
-            let single = turn.held(instance).await?.card.checkpoints.is_empty();
+            let held = turn.held(instance).await?;
+            if held.card.proof_to_play() {
+                // A standing card's proof is a play: it stays in the hand, and
+                // the attempt shows how the play went.
+                let sent: i64 = sqlx::query_scalar("SELECT created_at FROM submissions WHERE id = ?")
+                    .bind(id)
+                    .fetch_one(&mut **turn.tx)
+                    .await?;
+                let note = turn.play_proved(&held, sent).await?;
+                changes = turn.changes;
+                changes.changed = true;
+                sqlx::query("UPDATE submissions SET reason = ? WHERE id = ?")
+                    .bind(note)
+                    .bind(id)
+                    .execute(&mut **tx)
+                    .await?;
+                bump(tx, game).await?;
+                changes.queue |= reviewing;
+                return Ok(Some(Settled {
+                    game,
+                    team,
+                    changes,
+                }));
+            }
+            let single = held.card.checkpoints.is_empty();
             let (step, step_option, completion_option) = if single {
                 (None, None, option.as_deref())
             } else {

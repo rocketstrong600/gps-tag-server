@@ -250,18 +250,27 @@ impl TableState {
         free.then_some(self.discard_fee?)
     }
 
-    /// Whether the held card `id` can be played from the hand: `None` for a
-    /// card that isn't played (a challenge, or a card already in play), else
-    /// why it can't go now.
-    pub fn play_check(&self, id: InstanceId) -> Option<Result<(), &'static str>> {
+    /// Whether the held card `id` can be played from the hand at `now`:
+    /// `None` for a card that isn't played (a challenge, or a card already in
+    /// play), else why it can't go now.
+    pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), String>> {
         let card = self.card(id)?;
         let kind = card.face.card.kind;
         let loose = card.status.seal.is_none() && card.status.in_play.is_none();
         if kind == CardKind::Challenge || !loose {
             return None;
         }
+        // A standing card is played by sending its proof, one at a time.
+        if card.face.card.standing.is_some() {
+            let waiting = card.status.attempts.values().any(|a| a.stage.in_flight());
+            return Some(match &card.status.blocked {
+                _ if waiting => Err("Waiting for a decision".into()),
+                Some(block) if block.holds(now) => Err(block.message(now)),
+                _ => Ok(()),
+            });
+        }
         Some(match kind {
-            CardKind::Powerup if self.powerups_blocked => Err("Lethargy: power-ups are blocked"),
+            CardKind::Powerup if self.powerups_blocked => Err("Lethargy: power-ups are blocked".into()),
             _ => Ok(()),
         })
     }
@@ -341,6 +350,43 @@ pub struct CardStatus {
     /// What a card in play still lets its holder do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_play: Option<InPlay>,
+    /// Why a standing card can't be played right now, such as a photo tag
+    /// while the Hunted are immune.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<PlayBlock>,
+}
+
+/// Why a card can't be played now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlayBlock {
+    pub reason: String,
+    /// When the block lifts by itself, in game-clock seconds: tag immunity
+    /// or a channel's cooldown running out. Any other block lasts until the
+    /// table changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
+}
+
+impl PlayBlock {
+    pub fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+            until: None,
+        }
+    }
+
+    /// Whether it still stands at `now`.
+    pub fn holds(&self, now: i64) -> bool {
+        self.until.is_none_or(|until| now < until)
+    }
+
+    /// The reason, with the time left when it runs out by itself.
+    pub fn message(&self, now: i64) -> String {
+        match self.until {
+            Some(until) => format!("{} · {}", self.reason, format_duration(until - now)),
+            None => self.reason.clone(),
+        }
+    }
 }
 
 /// The holder's actions on a power-up or curse that's in play.
@@ -384,6 +430,7 @@ impl CardStatus {
             checkpoints,
             attempts: BTreeMap::new(),
             in_play: None,
+            blocked: None,
         }
     }
 
@@ -414,12 +461,15 @@ pub enum AttemptStage {
     Appealed,
     /// Turned down. The team can send new evidence, and appeal when `appeal`.
     Rejected { reason: Option<String>, appeal: bool },
+    /// The proof of a standing card, approved. It stays in the hand, so
+    /// `note` says how the play went ("Tagged Red.").
+    Approved { note: Option<String> },
 }
 
 impl AttemptStage {
     /// Waiting on someone else; nothing new can be sent for the step.
     pub fn in_flight(&self) -> bool {
-        !matches!(self, Self::Rejected { .. })
+        matches!(self, Self::Checking | Self::WithGamemaster | Self::Appealed)
     }
 
     pub fn label(&self) -> &'static str {
@@ -428,6 +478,16 @@ impl AttemptStage {
             Self::WithGamemaster => "With the Gamemaster",
             Self::Appealed => "Appealed to the Gamemaster",
             Self::Rejected { .. } => "Not accepted",
+            Self::Approved { .. } => "Approved",
+        }
+    }
+
+    /// The line a step shows for this attempt: a standing card's note says
+    /// how its play went.
+    pub fn summary(&self) -> String {
+        match self {
+            Self::Approved { note: Some(note) } => note.clone(),
+            stage => stage.label().to_string(),
         }
     }
 }
@@ -637,7 +697,7 @@ pub fn format_duration(total_secs: i64) -> String {
 mod tests {
     use super::*;
     use crate::rules::test_card;
-    use crate::schema::PlayInputType;
+    use crate::schema::{PlayInputType, SINGLE_STEP_CHECKPOINT};
     use serde_json::json;
 
     #[test]
@@ -696,6 +756,44 @@ mod tests {
     }
 
     #[test]
+    fn a_standing_card_waits_for_its_photo_and_for_its_block_to_lift() {
+        let mut tag = TableCard {
+            instance_id: 1,
+            face: CardFace::new(
+                "p".into(),
+                test_card(json!({"kind": "curse", "standing": "photo_tag",
+                    "targeting": {"target": "hunted"}, "verify": {"capture": "photo"}})),
+                BTreeMap::new(),
+            ),
+            acquired_via: AcquiredVia::Deal,
+            status: CardStatus::default(),
+        };
+        tag.status.blocked = Some(PlayBlock {
+            reason: "Tag immunity".into(),
+            until: Some(100),
+        });
+        let mut state = TableState {
+            cards: vec![tag],
+            ..TableState::default()
+        };
+        assert_eq!(state.play_check(1, 30), Some(Err("Tag immunity · 01:10".into())));
+        assert_eq!(state.play_check(1, 100), Some(Ok(())));
+        state.cards[0].status.attempts.insert(
+            SINGLE_STEP_CHECKPOINT.into(),
+            Attempt {
+                submission_id: 9,
+                stage: AttemptStage::WithGamemaster,
+            },
+        );
+        assert_eq!(state.play_check(1, 100), Some(Err("Waiting for a decision".into())));
+        // An approved photo leaves the card free to tag again.
+        state.cards[0].status.attempts.get_mut(SINGLE_STEP_CHECKPOINT).unwrap().stage =
+            AttemptStage::Approved { note: Some("Tagged Blue.".into()) };
+        assert_eq!(state.play_check(1, 100), Some(Ok(())));
+        assert_eq!(state.cards[0].status.attempts[SINGLE_STEP_CHECKPOINT].stage.summary(), "Tagged Blue.");
+    }
+
+    #[test]
     fn only_loose_curses_and_power_ups_play_and_lethargy_blocks_power_ups() {
         let card = |id, def: serde_json::Value| TableCard {
             instance_id: id,
@@ -718,13 +816,13 @@ mod tests {
             ],
             ..TableState::default()
         };
-        assert_eq!(state.play_check(1), None);
-        assert_eq!(state.play_check(2), Some(Ok(())));
-        assert_eq!(state.play_check(3), Some(Ok(())));
-        assert_eq!(state.play_check(4), None, "a card in play isn't played again");
+        assert_eq!(state.play_check(1, 0), None);
+        assert_eq!(state.play_check(2, 0), Some(Ok(())));
+        assert_eq!(state.play_check(3, 0), Some(Ok(())));
+        assert_eq!(state.play_check(4, 0), None, "a card in play isn't played again");
         state.powerups_blocked = true;
-        assert!(matches!(state.play_check(3), Some(Err(_))));
-        assert_eq!(state.play_check(2), Some(Ok(())), "Lethargy leaves curses alone");
+        assert!(matches!(state.play_check(3, 0), Some(Err(_))));
+        assert_eq!(state.play_check(2, 0), Some(Ok(())), "Lethargy leaves curses alone");
 
         let curse = state.card(2).unwrap().face.card().play.clone().unwrap();
         assert!(curse.chooses_team && !curse.reads_position);
@@ -879,6 +977,10 @@ mod tests {
                         used: 1,
                         total: 3,
                         next: Some(Countdown::WaitingForNotice { duration_secs: 60 }),
+                    }),
+                    blocked: Some(PlayBlock {
+                        reason: "Tag immunity".into(),
+                        until: Some(12),
                     }),
                 },
             }],

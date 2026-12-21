@@ -6,6 +6,9 @@ use crate::{
 };
 
 #[cfg(feature = "ssr")]
+use crate::models::StandingCardSetup;
+
+#[cfg(feature = "ssr")]
 use crate::{
     api::{auth::require_admin, db, events, games::{game_on, get_game}, srv_cfg},
     card_packs::is_valid_pack_id,
@@ -35,13 +38,69 @@ pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupSta
         pack_snapshot::build_setup_channels(&pool, game_id, &cfg.packs_dir, &enabled_pack_ids)
             .await?;
 
+    let excluded: Vec<(String, String)> =
+        sqlx::query_as("SELECT pack_id, card_key FROM game_excluded_cards WHERE game_id = ?")
+            .bind(game_id)
+            .fetch_all(&pool)
+            .await?;
+    let mut standing_cards = Vec::new();
+    for pack_id in &enabled_pack_ids {
+        let Ok(pack) = packs::load_pack(&cfg.packs_dir, pack_id) else {
+            continue;
+        };
+        for card in pack.cards.into_iter().filter(|c| c.standing.is_some()) {
+            standing_cards.push(StandingCardSetup {
+                included: !excluded.iter().any(|(p, c)| p == pack_id && *c == card.id),
+                pack_id: pack_id.clone(),
+                card_id: card.id,
+                title: card.title,
+                body: card.body,
+            });
+        }
+    }
+
     Ok(GamePackSetupState {
         game_id: game.id,
         status: game.status,
         available_packs,
         enabled_pack_ids,
         channels,
+        standing_cards,
     })
+}
+
+/// Put a standing card of an enabled pack in a game still in `Setup`, or
+/// leave it out.
+#[server]
+pub async fn admin_set_game_card_included(
+    game_id: i64,
+    pack_id: String,
+    card_id: String,
+    included: bool,
+) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    if !is_valid_pack_id(&pack_id) || !is_valid_pack_id(&card_id) {
+        return Err(ServerFnError::new("Invalid card"));
+    }
+    let mut tx = begin_setup_edit(&db()?, game_id).await?;
+    if included {
+        sqlx::query("DELETE FROM game_excluded_cards WHERE game_id = ? AND pack_id = ? AND card_key = ?")
+            .bind(game_id)
+            .bind(&pack_id)
+            .bind(&card_id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        sqlx::query("INSERT OR IGNORE INTO game_excluded_cards (game_id, pack_id, card_key) VALUES (?, ?, ?)")
+            .bind(game_id)
+            .bind(&pack_id)
+            .bind(&card_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
+    Ok(())
 }
 
 /// Serialize setup changes with game start so edits cannot land after the snapshot.

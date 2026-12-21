@@ -329,17 +329,6 @@ pub fn AdminHome() -> impl IntoView {
                                                 class="input font-mono"
                                             />
                                         </label>
-
-                                        <label class="field-label">
-                                            "Photo tag freeze (seconds)"
-                                            <input
-                                                type="number"
-                                                name="photo_tag_freeze_secs"
-                                                min="1"
-                                                placeholder="Off"
-                                                class="input font-mono"
-                                            />
-                                        </label>
                                     </div>
 
                                     <button type="submit" disabled=pending class="btn-primary">

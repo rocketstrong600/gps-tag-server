@@ -86,7 +86,8 @@ pub(super) enum CurseOrder {
 pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdRng) -> Result<()> {
     sqlx::query(
         "WITH RECURSIVE stock(id,kind,n) AS (
-           SELECT id,kind,copies FROM game_cards WHERE game_id = ? AND kind IN ('challenge','curse')
+           SELECT id,kind,copies FROM game_cards
+           WHERE game_id = ? AND kind IN ('challenge','curse') AND standing IS NULL
            UNION ALL SELECT id,kind,n-1 FROM stock WHERE n > 1
          )
          INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
@@ -96,6 +97,7 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
     .bind(game)
     .execute(&mut **tx)
     .await?;
+    deal_standing_tx(tx, game, now).await?;
     let count: i64 =
         sqlx::query_scalar("SELECT starting_challenges FROM game_sessions WHERE id = ?")
             .bind(game)
@@ -122,6 +124,49 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
         }
     }
     bump(tx, game).await
+}
+
+/// Put each standing card the game includes into every team's hand that
+/// doesn't hold it yet: at the start, for a team added later and for a card
+/// a pack refresh adds. A standing card has no copies in the deck; each team
+/// holds one of its own.
+pub(crate) async fn deal_standing_tx(tx: &mut Tx<'_>, game: i64, now: i64) -> Result<()> {
+    let missing: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT g.id, t.id FROM game_cards g JOIN teams t ON t.game_id = g.game_id
+         WHERE g.game_id = ? AND g.standing IS NOT NULL
+         AND NOT EXISTS (
+             SELECT 1 FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+             WHERE i.team_id = t.id AND i.closed_at IS NULL AND c.game_card_id = g.id AND c.location = 'held'
+         )
+         ORDER BY g.id, t.id",
+    )
+    .bind(game)
+    .fetch_all(&mut **tx)
+    .await?;
+    for &(card, team) in &missing {
+        let copy = sqlx::query(
+            "INSERT INTO game_card_copies(game_id, game_card_id, kind, location) VALUES (?, ?, 'curse', 'held')",
+        )
+        .bind(game)
+        .bind(card)
+        .execute(&mut **tx)
+        .await?
+        .last_insert_rowid();
+        sqlx::query(
+            "INSERT INTO game_card_instances(game_id, copy_id, team_id, acquired_via, acquired_at)
+             VALUES (?, ?, ?, 'deal', ?)",
+        )
+        .bind(game)
+        .bind(copy)
+        .bind(team)
+        .bind(now)
+        .execute(&mut **tx)
+        .await?;
+    }
+    if !missing.is_empty() {
+        bump(tx, game).await?;
+    }
+    Ok(())
 }
 
 impl Turn<'_, '_> {
@@ -162,6 +207,9 @@ impl Turn<'_, '_> {
 
     pub(super) async fn grant_specific(&mut self, id: i64) -> Result<()> {
         let card = self.definition(id).await?;
+        if card.standing.is_some() {
+            return Err(ServerFnError::new("Every team already holds this card"));
+        }
         let kind = match card.kind {
             CardKind::Powerup => return self.power(id, &card, "gm").await.map(|_| ()),
             CardKind::Challenge => "challenge",

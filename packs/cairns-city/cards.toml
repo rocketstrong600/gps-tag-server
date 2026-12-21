@@ -1321,6 +1321,55 @@ max_gyro_dps = 0
 ends_on_violation = true
 
 [[cards]]
+id = "photo-tag"
+kind = "curse"
+category = "Hunted"
+channel = "box_movement"
+template = "curse"
+title = "Photo Tag"
+body = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
+standing = "photo_tag"
+checkpoint_mode = "any_order"
+
+[cards.targeting]
+target = "hunted"
+
+[cards.verify]
+capture = "photo"
+camera_facing = "environment"
+require_gps = true
+gps_rule = { kind = "within_box_m", radius_m = 150 }
+reviewer = "ai_with_gm_fallback"
+context = "The Box is a distinctive purple case, a little bigger than a smartphone, with a pink streamer or ribbon attached."
+anti_spoof = true
+# An appeal would be decided long after the tag could still land.
+allow_appeal = false
+share_evidence_with = "none"
+gm_notes = "Approve if The Box is clearly in the photo with the people carrying it. The tag only lands if it's approved within 2 minutes of the photo."
+
+[[cards.verify.checks]]
+id = "box"
+question = "Is The Box in the photo?"
+yes_means = "A purple case about the size of a smartphone, or a little bigger, with a pink streamer or ribbon, even if it's partly hidden by a hand or a bag."
+no_means = "No purple case with a pink ribbon, or only something of another colour, size or shape."
+required = true
+
+[[cards.verify.checks]]
+id = "held"
+question = "Is someone holding or carrying The Box?"
+yes_means = "A person has The Box in their hand, under their arm, or in a bag or pocket they're wearing with it clearly visible."
+no_means = "The Box is lying on its own, or nobody in the photo has it."
+required = true
+
+[[cards.effects]]
+type = "box_dont_move"
+warmup_secs = 15
+duration_secs = 60
+max_accel_mg = 250
+max_gyro_dps = 0
+ends_on_violation = true
+
+[[cards]]
 id = "speed-limit"
 kind = "curse"
 category = "Hunted"

@@ -263,9 +263,10 @@ Each card type uses some fields and not others. The validator warns about a fiel
 
 | Field | Challenge | Curse | Power-up |
 | --- | --- | --- | --- |
-| `rarity` (1..=100) | — | **required**: the Curse Shop's odds | — |
+| `rarity` (1..=100) | — | **required**: the Curse Shop's odds (not on a standing card) | — |
 | `copies` (default 1) | stock in the deck | stock in the deck | — (power-ups never run out) |
 | `can_backfire` (default `true`) | — | opt out of hitting a Curse Shop buyer | — |
+| `standing` | — | optional: `"photo_tag"` puts it in every team's hand instead of the deck ([Standing cards](#example-standing-card-photo-tag)) | — |
 | `channel` | — | optional [curse channel](#curse-channels--per-channel-cooldowns-anti-swamping) | — |
 | `used_by` | — | — | **required**: `"hunter"`, `"hunted"` or `"any"` |
 | `economy.cost_cash` | — | — (curses are bought through the Curse Shop) | the price |
@@ -314,6 +315,47 @@ deadline_secs = 180        # only when the target must send proof (see below)
 | `"all_hunters"` | Every Hunter team |
 
 Leave `to` out to use the default: `[[cards.on_complete]]` and `on_choose` go to `"self"`. `[[cards.on_play]]`, `[[cards.on_violation]]` and `[[cards.on_expire]]` go to `"target"` (or `"self"` on a card with no target). An `on_expire` penalty runs once for each target team that missed its deadline. Because recipients follow the play rather than a role, a penalty on *Scrying* still lands on the team that was asked, even if The Box has changed hands since.
+
+### Example: Standing Card (`Photo Tag`)
+
+A curse with `standing` isn't in the deck. When the game includes it, every team holds one copy all game, and playing it doesn't use it up. It has no rarity, stock or Curse Shop price, never backfires, doesn't count toward hand limits and can't be granted or removed. In Setup the Gamemaster can switch each standing card in the enabled packs off for that game.
+
+A standing card's `[cards.verify]` is how the player plays it. Swiping it up opens the camera, and the card's effects land on its target once the proof is approved. `photo_tag` is the one rule so far: the target must be `"hunted"`, the proof is a single photo, and the card needs an effect. Its `channel` works as for any curse, so the camera stays shut while that channel is busy or cooling down on the Hunted, and a tag that lands starts the cooldown. It also stays shut during tag immunity and for the team holding The Box. The tag lands only if the same team still holds The Box and the photo is approved within 2 minutes of game time after it was taken. Otherwise the attempt shows it came too late.
+
+```toml
+[[cards]]
+id       = "photo-tag"
+kind     = "curse"
+category = "Hunted"
+channel  = "box_movement"   # shares the movement curses' limit and cooldown
+template = "curse"
+title    = "Photo Tag"
+body     = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
+standing = "photo_tag"      # in every hand all game: no rarity, copies or shop
+
+[cards.targeting]
+target = "hunted"           # no deadline_secs: the proof is the player's own
+
+[cards.verify]
+capture      = "photo"
+require_gps  = true
+gps_rule     = { kind = "within_box_m", radius_m = 150.0 }
+reviewer     = "ai_with_gm_fallback"
+context      = "The Box is a purple case, a little bigger than a smartphone, with a pink streamer."
+allow_appeal = false        # an appeal would be decided too late to land
+
+[[cards.verify.checks]]
+id       = "box"
+question = "Is The Box in the photo?"
+
+[[cards.effects]]
+type          = "box_dont_move"
+warmup_secs   = 15
+duration_secs = 60          # the freeze
+max_accel_mg  = 250
+```
+
+With `gps_rule = within_box_m`, an AI approval goes to the Gamemaster instead when the player's location and The Box's fix are close enough in time to compare (as for `auto_gps`) and clearly put them more than `radius_m` apart.
 
 ### Example: Hardware-Backed Curse Card (`Fragile Box`)
 
@@ -891,14 +933,14 @@ To keep active and completed games immune to disk pack edits:
 2. When `admin_start_game` transitions `Setup → Running`, the server loads the enabled packs, validates them, and snapshots:
    - `game_curse_channels (id, game_id, channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs, clears_on_handoff)`
    - `game_card_templates (id, game_id, pack_id, template_key, layout_json)`
-   - `game_cards (id, game_id, pack_id, card_key, kind, category, channel_key, rarity, can_backfire, copies, template_key, definition_json)`: `rarity` is set for curses only
+   - `game_cards (id, game_id, pack_id, card_key, kind, category, channel_key, rarity, can_backfire, copies, template_key, definition_json, standing)`: `rarity` is set for curses only, apart from standing ones. A card switched off in Setup (`game_excluded_cards`) is left out. Each standing card is dealt to every team, including a team added later, instead of the deck
    - Pack asset files referenced by the snapshot remain addressable by content hash (or pack copy) so post-game history always renders the exact card artwork players saw.
 3. While the game is running or paused, **Refresh from Card Studio** on the game's admin page brings it up to date with the packs on disk (`admin_refresh_game_packs`):
    - Templates, fonts and artwork are replaced, and players' screens redraw with them.
    - Cards keep their identity (`pack_id` + `card_key`), so a card in a hand, with its checkpoint approvals, shows its new text at once.
-   - New cards are shuffled into their piles, and raising `copies` adds copies to the pile.
+   - New cards are shuffled into their piles, and raising `copies` adds copies to the pile. A new standing card goes into every team's hand.
    - Channel names, descriptions, icons and colours follow the packs; their limits stay as the game started. A new channel is added with its pack settings.
-   - Some edits can't follow the copies already dealt: removing a card from its pack, lowering its `copies`, changing its type (for example a challenge made into a curse), or changing the checkpoints of a card a team holds (their ids, their order mode, or whether it has a single proof), which its submissions and approvals are filed under. The refresh stops and names them, changing nothing. Undo the edit; to change a card anyway, restore its original entry and add the edited version under a new id.
+   - Some edits can't follow the copies already dealt: removing a card from its pack, lowering its `copies`, changing its type (for example a challenge made into a curse), making it standing or no longer standing, or changing the checkpoints of a card a team holds (their ids, their order mode, or whether it has a single proof), which its submissions and approvals are filed under. The refresh stops and names them, changing nothing. Undo the edit; to change a card anyway, restore its original entry and add the edited version under a new id.
 
 ---
 
@@ -909,4 +951,4 @@ A dedicated Gamemaster authoring page integrated into `gps-tag-server`:
 - **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, `cooldown_secs` and `clears_on_handoff`, with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
 - **Asset & Font Manager:** Upload/preview shared front images, back images, and `.woff2`/`.ttf` fonts into `packs/<id>/assets/`.
 - **Template Editor:** Live side-by-side preview of `CardView` (front & back flip toggle) with sliders/numeric inputs for region `x/y/w/h` and font hints (`font`, `size_cqh`, `weight`, `align`, `color`, `shadow`, `overflow`).
-- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[cards.usage]` charges for power-ups, and form editors for `[[cards.effects]]`, `[[cards.play_inputs]]` and each action list (`on_play`, `on_complete`, `on_violation`, `on_expire`). Those forms are drawn from the registry in `crates/card-studio/src/registry.rs`: each effect, action and play input type has a label, a summary, the card types it belongs on and typed fields, so nobody has to write effect JSON. Number fields can switch to a play input, and picking "New … input" creates one. Adding something that asks the target for proof fills in a 3-minute deadline. A raw JSON drawer stays available for `[cards.vars]` and anything the forms don't cover. Card Studio writes clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
+- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, **Where it lives** (in the deck, or in every hand as a standing card), `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[cards.usage]` charges for power-ups, and form editors for `[[cards.effects]]`, `[[cards.play_inputs]]` and each action list (`on_play`, `on_complete`, `on_violation`, `on_expire`). Those forms are drawn from the registry in `crates/card-studio/src/registry.rs`: each effect, action and play input type has a label, a summary, the card types it belongs on and typed fields, so nobody has to write effect JSON. Number fields can switch to a play input, and picking "New … input" creates one. Adding something that asks the target for proof fills in a 3-minute deadline. A raw JSON drawer stays available for `[cards.vars]` and anything the forms don't cover. Card Studio writes clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.

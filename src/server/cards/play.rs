@@ -15,12 +15,12 @@ use card_studio::{
     card_view::interpolate_vars,
     decision::CheckOutcome,
     gps::{self, Position, Spoof},
-    schema::{ActionHook, CardEffectSpec, NumberOrInput, TargetKind},
+    schema::{ActionHook, CardEffectSpec, NumberOrInput, StandingRule, TargetKind},
 };
 
 use super::{
     actions::Hook,
-    channels,
+    channels, standing,
     effect::{self, BoxCurse, Charges, Clock, NewEffect},
 };
 use crate::models::{GameSession, TimedEffectKind};
@@ -198,6 +198,9 @@ impl Turn<'_, '_> {
             return Err(ServerFnError::new("This card can't be played now"));
         }
         let card = held.card.clone();
+        if card.proof_to_play() {
+            return Err(ServerFnError::new("This card is played by sending its proof"));
+        }
         match card.kind {
             CardKind::Challenge => return Err(ServerFnError::new("Challenges are done, not played")),
             CardKind::Powerup if self.powerups_blocked().await? => {
@@ -252,6 +255,60 @@ impl Turn<'_, '_> {
         self.changes.played = Some(message);
         self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
         Ok(())
+    }
+
+    /// A standing card's proof, sent at `sent`, was approved: play it, if
+    /// the play still lands. The team's own copy stays in the hand, and each
+    /// target gets a copy of its own. Returns what the team is told, which
+    /// the card shows with the approved attempt.
+    pub(super) async fn play_proved(&mut self, held: &Held, sent: i64) -> Result<String> {
+        let card = held.card.clone();
+        let session = self.session().await?;
+        let mut late = standing::blocked(self.tx, self.game, self.team, &card, self.now)
+            .await?
+            .filter(|block| block.holds(self.now))
+            .map(|block| block.message(self.now));
+        if let (None, Some(StandingRule::PhotoTag), Some(hunted)) = (&late, card.standing, session.hunted_team_id) {
+            late = standing::photo_tag_late(self.tx, self.game, hunted, sent, self.now).await?;
+        }
+        if let Some(reason) = late {
+            return Ok(format!("Approved, but too late to tag: {reason}."));
+        }
+        let req = PlayRequest {
+            instance_id: held.id,
+            ..PlayRequest::default()
+        };
+        let field = Field::default();
+        let targets = self.targets(&card, None, &session).await?;
+        let mut play = Playing {
+            card: &card,
+            held,
+            caster: Some(held.team),
+            req: &req,
+            field: &field,
+            fix: None,
+            session: &session,
+            body: interpolate_vars(&card.body, &held.vars),
+            seats: Vec::new(),
+            notices: BTreeMap::new(),
+            messages: Vec::new(),
+        };
+        if card.effects.iter().any(|e| lasts(e, &card)) {
+            for &team in &targets {
+                let instance = self.deliver(held, team, false).await?;
+                play.seats.push((team, instance));
+            }
+        }
+        self.work(&mut play, &targets).await?;
+        self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
+        let names: Vec<String> = sqlx::query_scalar(
+            "SELECT team_name FROM teams WHERE game_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        )
+        .bind(self.game)
+        .bind(serde_json::to_string(&targets)?)
+        .fetch_all(&mut **self.tx)
+        .await?;
+        Ok(format!("Tagged {}.", names.join(", ")))
     }
 
     /// A Curse Shop backfire: the curse just bought, already in play on the

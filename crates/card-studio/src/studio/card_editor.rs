@@ -13,7 +13,7 @@ use crate::{
         ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
         CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
         GpsRuleSpec, LoadedPack, PlayInputType, Recipient, RelativeGpsKind, ReviewerMode,
-        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
+        StandingRule, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
         VerifyChoiceSpec, VerifySpec,
     },
 };
@@ -193,6 +193,7 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         rarity: None,
         can_backfire: true,
         copies: 1,
+        standing: None,
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
@@ -228,6 +229,7 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
             c.used_by = None;
             c.channel = None;
             c.targeting = None;
+            c.standing = None;
         }
         CardKind::Curse => {
             c.rarity.get_or_insert(25);
@@ -242,7 +244,24 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
             c.can_backfire = true;
             c.copies = 1;
             c.channel = None;
+            c.standing = None;
             c.used_by.get_or_insert(UsedBy::Hunter);
+        }
+    }
+}
+
+/// Make a curse a standing card, or put it back in the deck, clearing the
+/// Curse Shop fields a standing card doesn't use.
+fn set_standing(c: &mut CardDef, standing: Option<StandingRule>) {
+    c.standing = standing;
+    match standing {
+        Some(_) => {
+            c.rarity = None;
+            c.copies = 1;
+            c.can_backfire = true;
+        }
+        None => {
+            c.rarity.get_or_insert(25);
         }
     }
 }
@@ -778,7 +797,31 @@ pub fn PackCardEditor(
 
                                         // Fields that only apply to some card types.
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
-                                            {(card.kind == CardKind::Curse).then(|| {
+                                            {(card.kind == CardKind::Curse).then(|| view! {
+                                                <label class="field-label">
+                                                    "Where it lives"
+                                                    <select form="studio-save"
+                                                        class="input"
+                                                        title="A standing card is in every team's hand all game"
+                                                        prop:value=match card.standing {
+                                                            Some(StandingRule::PhotoTag) => "photo_tag",
+                                                            None => "",
+                                                        }
+                                                        on:change=move |ev| {
+                                                            let standing = match event_target_value(&ev).as_str() {
+                                                                "photo_tag" => Some(StandingRule::PhotoTag),
+                                                                _ => None,
+                                                            };
+                                                            update_selected(Box::new(move |c| set_standing(c, standing)));
+                                                        }
+                                                    >
+                                                        <option value="">"In the deck"</option>
+                                                        <option value="photo_tag">"Every hand: photo tag"</option>
+                                                    </select>
+                                                </label>
+                                            })}
+
+                                            {(card.kind == CardKind::Curse && card.standing.is_none()).then(|| {
                                                 // Live reads: rarity is left out of `form_shape`.
                                                 let rarity = move || {
                                                     cards_sig.with(|l| l.get(idx).and_then(|c| c.rarity)).unwrap_or(25)
@@ -802,7 +845,7 @@ pub fn PackCardEditor(
                                                 }
                                             })}
 
-                                            {(card.kind != CardKind::Powerup).then(|| view! {
+                                            {(card.kind != CardKind::Powerup && card.standing.is_none()).then(|| view! {
                                                 <label class="field-label">
                                                     "Stock"
                                                     <input form="studio-save"
@@ -821,7 +864,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse).then(|| view! {
+                                            {(card.kind == CardKind::Curse && card.standing.is_none()).then(|| view! {
                                                 <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
                                                     <input form="studio-save"
                                                         type="checkbox"

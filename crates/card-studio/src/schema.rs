@@ -327,6 +327,27 @@ pub enum CardKind {
     Powerup,
 }
 
+/// A card that every team holds all game, when the game includes it. Playing it
+/// doesn't use it up: it stays in the hand. It has no stock, rarity or Curse Shop
+/// price, it never backfires and it doesn't count toward hand limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StandingRule {
+    /// A Hunter photographs the Hunted with The Box. The card's
+    /// `[cards.verify]` is the photo, and its effects land on the Hunted once
+    /// the photo is approved, provided they still hold The Box.
+    PhotoTag,
+}
+
+impl StandingRule {
+    /// The rule's name in TOML and in the game snapshot.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StandingRule::PhotoTag => "photo_tag",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckpointMode {
@@ -367,6 +388,10 @@ pub struct CardDef {
     /// Challenges and curses: the card's stock for the whole game. Power-ups never run out.
     #[serde(default = "default_copies", skip_serializing_if = "is_one")]
     pub copies: u16,
+    /// Curses only: instead of sitting in the deck, the card is in every
+    /// team's hand for the whole game. See [`StandingRule`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<StandingRule>,
     /// Power-ups only: which side can use the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<UsedBy>,
@@ -470,12 +495,19 @@ impl CardDef {
     /// an assigned challenge) before `targeting.deadline_secs` runs out.
     pub fn asks_target_for_proof(&self) -> bool {
         self.kind != CardKind::Challenge
+            && !self.proof_to_play()
             && (self.verify.is_some()
                 || !self.checkpoints.is_empty()
                 || self
                     .effects
                     .iter()
                     .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
+    }
+
+    /// Whether the player sends this card's `[cards.verify]` proof to play
+    /// it, and the play lands only once the proof is approved: a standing card.
+    pub fn proof_to_play(&self) -> bool {
+        self.standing.is_some() && self.verify.is_some()
     }
 
     /// Whether playing this card measures from the player's own position.
@@ -516,6 +548,7 @@ impl CardDef {
     /// at random, and never opted-out ones.
     pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
         self.kind == CardKind::Curse
+            && self.standing.is_none()
             && self.can_backfire
             && self.can_target_role(buyer_role)
             && self.backfire_picks().is_some()
@@ -556,6 +589,7 @@ impl CardDef {
     /// Short stock line for Studio lists, e.g. "Rarity 75 · Stock 2".
     pub fn stock_summary(&self) -> String {
         match self.kind {
+            _ if self.standing.is_some() => "Always in hand".to_string(),
             CardKind::Curse => match self.rarity {
                 Some(r) => format!("Rarity {r} · Stock {}", self.copies),
                 None => format!("No rarity · Stock {}", self.copies),
@@ -1772,6 +1806,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         }
     }
     match card.kind {
+        CardKind::Curse if card.standing.is_some() => validate_standing(card, report),
         CardKind::Curse => {
             if card.rarity.is_none() {
                 report.errors.push(format!(
@@ -1801,6 +1836,11 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 report
                     .warnings
                     .push(format!("Card '{id}': channel only applies to curses"));
+            }
+            if card.standing.is_some() {
+                report
+                    .errors
+                    .push(format!("Card '{id}': standing only applies to curses"));
             }
         }
     }
@@ -1862,10 +1902,78 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs"
             ));
         }
+    } else if deadline.is_some() && card.proof_to_play() {
+        report.errors.push(format!(
+            "Card '{id}' has targeting.deadline_secs, but a standing card's proof comes from the player and has no deadline"
+        ));
     } else if deadline.is_some() && card.kind != CardKind::Challenge {
         report.errors.push(format!(
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
+    }
+}
+
+/// A standing card lives in every hand, so the Curse Shop's fields don't
+/// apply, and its proof is the player's own.
+fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
+    let id = &card.id;
+    let mut ignored = |field: &str| {
+        report.warnings.push(format!(
+            "Standing card '{id}': {field} has no effect because every team holds the card all game"
+        ))
+    };
+    if card.rarity.is_some() {
+        ignored("rarity");
+    }
+    if card.copies != 1 {
+        ignored("copies");
+    }
+    if !card.can_backfire {
+        ignored("can_backfire");
+    }
+    if card.usage.is_some() {
+        report.errors.push(format!(
+            "Standing card '{id}' can't have [cards.usage]: it's played as often as its channel allows"
+        ));
+    }
+    if !card.play_inputs.is_empty() {
+        report.errors.push(format!(
+            "Standing card '{id}' can't ask for play inputs: it's played by sending its proof"
+        ));
+    }
+    if !card.vars.is_empty() {
+        report.errors.push(format!(
+            "Standing card '{id}' can't have vars: it's dealt once and played all game"
+        ));
+    }
+    match card.standing {
+        Some(StandingRule::PhotoTag) => {
+            if card.target() != TargetKind::Hunted {
+                report.errors.push(format!(
+                    "Photo tag '{id}' must target the Hunted (targeting.target = \"hunted\")"
+                ));
+            }
+            if !card.checkpoints.is_empty() {
+                report.errors.push(format!(
+                    "Photo tag '{id}' can't have checkpoints: its one photo goes in [cards.verify]"
+                ));
+            }
+            match &card.verify {
+                None => report.errors.push(format!(
+                    "Photo tag '{id}' needs [cards.verify] with capture = \"photo\" for the Hunter's photo"
+                )),
+                Some(v) if v.capture != CaptureMode::Photo => report.errors.push(format!(
+                    "Photo tag '{id}' must ask for a photo (capture = \"photo\")"
+                )),
+                Some(_) => {}
+            }
+            if card.effects.is_empty() {
+                report.errors.push(format!(
+                    "Photo tag '{id}' needs an effect to put on the Hunted, such as box_dont_move"
+                ));
+            }
+        }
+        None => {}
     }
 }
 
@@ -2344,6 +2452,12 @@ fn validate_verify(
             }
         }
     }
+    if v.gps_rule.is_some() && v.capture != CaptureMode::Gps && !v.require_gps {
+        report.errors.push(format!(
+            "Card '{}' {scope}: gps_rule needs a GPS fix with the evidence (require_gps = true)",
+            card_id
+        ));
+    }
     // With no gps_rule, auto_gps accepts any fresh fix (e.g. *Radar*), so it needs one.
     if v.reviewer == ReviewerMode::AutoGps && v.capture != CaptureMode::Gps && !v.require_gps {
         report.errors.push(format!(
@@ -2526,6 +2640,40 @@ mod tests {
             errors(121),
             ["Card 'clip' verify: max_secs (121) is over the 120 s limit for a clip"]
         );
+    }
+
+    #[test]
+    fn a_standing_photo_tag_needs_its_photo_and_no_shop_fields() {
+        let check = |extra: serde_json::Value| {
+            let mut card = serde_json::json!({
+                "id": "tag", "kind": "curse", "template": "t", "title": "Photo Tag", "body": "",
+                "standing": "photo_tag", "channel": "box_movement", "targeting": {"target": "hunted"},
+                "verify": {"capture": "photo", "require_gps": true,
+                    "gps_rule": {"kind": "within_box_m", "radius_m": 150.0}},
+                "effects": [{"type": "box_dont_move", "duration_secs": 60}],
+            });
+            card.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            let card: CardDef = serde_json::from_value(card).unwrap();
+            let mut report = ValidationReport::default();
+            validate_card_kind_fields(&card, &mut report);
+            (card, report)
+        };
+        let (card, report) = check(serde_json::json!({}));
+        assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
+        assert!(card.proof_to_play() && !card.asks_target_for_proof());
+        assert!(!card.backfire_eligible(TeamRole::Hunted));
+        assert_eq!(card.stock_summary(), "Always in hand");
+
+        let (_, report) = check(serde_json::json!({"rarity": 40, "copies": 3}));
+        assert_eq!(report.warnings.len(), 2, "{report:?}");
+        let (_, report) = check(serde_json::json!({"targeting": {"target": "hunter"}}));
+        assert_eq!(report.errors, ["Photo tag 'tag' must target the Hunted (targeting.target = \"hunted\")"]);
+        let (_, report) = check(serde_json::json!({"targeting": {"target": "hunted", "deadline_secs": 60}}));
+        assert!(report.errors[0].contains("a standing card's proof comes from the player"), "{report:?}");
+        let (_, report) = check(serde_json::json!({"verify": {"capture": "video"}}));
+        assert_eq!(report.errors, ["Photo tag 'tag' must ask for a photo (capture = \"photo\")"]);
+        let (_, report) = check(serde_json::json!({"kind": "powerup", "used_by": "hunter"}));
+        assert!(report.errors.contains(&"Card 'tag': standing only applies to curses".to_string()), "{report:?}");
     }
 
     #[test]

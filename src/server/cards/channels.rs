@@ -3,7 +3,7 @@
 //! says which teams the limit protects.
 use super::*;
 use card_studio::{
-    card_table::{ChannelState, ChannelStatus, Countdown},
+    card_table::{ChannelState, ChannelStatus, Countdown, PlayBlock},
     schema::ChannelScope,
 };
 use sqlx::SqliteConnection;
@@ -68,38 +68,51 @@ pub(super) async fn require_ready(
     team: i64,
     hunted: Option<i64>,
 ) -> Result<()> {
+    match closed(conn, game, key, team, hunted).await? {
+        Some(block) => Err(ServerFnError::new(block.reason)),
+        None => Ok(()),
+    }
+}
+
+/// Why channel `key` can't take another curse on `team`, if it can't: it's
+/// full or cooling down there.
+pub(super) async fn closed(
+    conn: &mut SqliteConnection,
+    game: i64,
+    key: Option<&str>,
+    team: i64,
+    hunted: Option<i64>,
+) -> Result<Option<PlayBlock>> {
     let Some(key) = key.filter(|k| !k.is_empty()) else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(ch) = channel(conn, game, key).await? else {
-        return Ok(());
+        return Ok(None);
     };
     if !protects(ch.scope, team, hunted) {
-        return Ok(());
+        return Ok(None);
     }
-    let cooling: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE game_id = ? AND effect_type = ?
-         AND status = 'active' AND target_team_id = ? AND channel_key = ?)",
+    // A cooldown that's running ends by itself; a paused one waits.
+    let cooling: Option<(Option<i64>,)> = sqlx::query_as(
+        "SELECT started_at + remaining_secs FROM timed_effects WHERE game_id = ? AND effect_type = ?
+         AND status = 'active' AND target_team_id = ? AND channel_key = ? LIMIT 1",
     )
     .bind(game)
     .bind(CHANNEL_COOLDOWN)
     .bind(team)
     .bind(key)
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await?;
-    if cooling {
-        return Err(ServerFnError::new(format!(
-            "{} is cooling down on that team",
-            ch.name
-        )));
+    if let Some((until,)) = cooling {
+        return Ok(Some(PlayBlock {
+            reason: format!("{} is cooling down on that team", ch.name),
+            until,
+        }));
     }
     if active(conn, game, team, key).await? >= ch.max_active {
-        return Err(ServerFnError::new(format!(
-            "{} is already busy on that team",
-            ch.name
-        )));
+        return Ok(Some(PlayBlock::new(format!("{} is already busy on that team", ch.name))));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Start channel `key`'s cooldown on `team` once its last curse there has

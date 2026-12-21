@@ -352,8 +352,52 @@ pub(crate) async fn rule(
         },
         ReviewerMode::AutoGps => rule_gps(spec, job.fix, box_fix),
         ReviewerMode::GmOnly => Ruling::review("Reviewed by the Gamemaster", None),
-        ReviewerMode::AiWithGmFallback => ask(client, config, job, spec).await,
+        ReviewerMode::AiWithGmFallback => {
+            let ruling = ask(client, config, job, spec).await;
+            far_from_box(spec, job.fix, box_fix, ruling)
+        }
     }
+}
+
+/// A photo the model approves goes to the Gamemaster instead when its card
+/// wants the player near The Box (`within_box_m`) and the location sent with
+/// it clearly puts them elsewhere: the photo may be old, or of something
+/// else. The two fixes must be close enough in time to trust, as for
+/// `auto_gps`; otherwise the model's word stands.
+fn far_from_box(
+    spec: &VerifySpec,
+    fix: Option<(Position, i64)>,
+    box_fix: impl FnOnce() -> Option<(Position, i64)>,
+    ruling: Ruling,
+) -> Ruling {
+    let Some(GpsRuleSpec::Relative {
+        kind: RelativeGpsKind::WithinBoxM,
+        radius_m,
+    }) = &spec.gps_rule
+    else {
+        return ruling;
+    };
+    let Ruling::Settle {
+        settle: Settle::Approve { .. },
+        record,
+        ..
+    } = &ruling
+    else {
+        return ruling;
+    };
+    let (Some((here, located_at)), Some((the_box, at))) = (fix, box_fix()) else {
+        return ruling;
+    };
+    if (at - located_at).abs() > BOX_FIX_MAX_GAP_SECS || judge(here, the_box, *radius_m).outcome != CheckOutcome::Fail {
+        return ruling;
+    }
+    Ruling::review(
+        format!(
+            "The model approved it, but the player's location was more than {} m from The Box",
+            radius_m.round() as i64
+        ),
+        record.clone(),
+    )
 }
 
 fn rule_gps(

@@ -246,23 +246,18 @@ pub fn AdminGamePage() -> impl IntoView {
                                 } else {
                                     String::new()
                                 };
-                                let photo_str = game
-                                    .photo_tag_freeze_secs
-                                    .map(|s| format!(" · {s}s photo-tag freeze"))
-                                    .unwrap_or_default();
                                 let econ_str = if game.starting_cash > 0 {
                                     format!(" · ${} start", game.starting_cash)
                                 } else {
                                     String::new()
                                 };
                                 let rules = format!(
-                                    "#{} · {} · {}{}{}{}",
+                                    "#{} · {} · {}{}{}",
                                     id,
                                     allocation_label(game.team_alloc_rule),
                                     team_limit_label(game.max_teams_rule),
                                     econ_str,
                                     immunity_str,
-                                    photo_str,
                                 );
                                 let show_codes = RwSignal::new(false);
 

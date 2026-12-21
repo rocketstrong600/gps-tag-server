@@ -26,6 +26,7 @@ mod play;
 mod prompt;
 mod rewards;
 mod settle;
+mod standing;
 mod stock;
 mod table;
 
@@ -53,7 +54,8 @@ use crate::{
 pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
 pub(crate) use locks::{handoff_tx, open_lock, Lock};
-pub(crate) use stock::deal_tx;
+pub(crate) use standing::require_playable;
+pub(crate) use stock::{deal_standing_tx, deal_tx};
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
 pub use in_play::dowse;
 pub use card_studio::card_table::PlayRequest;
@@ -455,7 +457,8 @@ impl<'a, 'db> Turn<'a, 'db> {
     /// Take a card out of its hand and out of play.
     async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
         self.close_instance(held, reason).await?;
-        let location = if held.card.kind == CardKind::Powerup {
+        // A standing card's played copy is its own, so it isn't stock either.
+        let location = if held.card.kind == CardKind::Powerup || held.card.standing.is_some() {
             "spent"
         } else {
             "discard"
@@ -520,7 +523,9 @@ impl<'a, 'db> Turn<'a, 'db> {
         let Some(limit) = limit else { return Ok(()) };
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
-             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'"
+             JOIN game_cards g ON g.id = c.game_card_id
+             WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'
+             AND g.standing IS NULL"
         ).bind(self.game).bind(self.team).bind(kind).fetch_one(&mut **self.tx).await?;
         // A blocker fills a challenge slot until it's paid off.
         let blockers: i64 = match kind {

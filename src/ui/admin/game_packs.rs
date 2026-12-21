@@ -6,10 +6,11 @@ use leptos_router::components::A;
 use crate::{
     api::packs::{
         admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminRefreshGamePacks,
-        AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminToggleGamePack,
+        AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminSetGameCardIncluded,
+        AdminToggleGamePack,
     },
     card_packs::ChannelScope,
-    models::{GameChannelConfig, PackRefresh, ServerEvent},
+    models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::error_text,
     ui::{
         card_view::{safe_css_color, CardView, PackFontsStyle},
@@ -113,14 +114,61 @@ fn RefreshPacks(game_id: i64) -> impl IntoView {
     }
 }
 
+/// The enabled packs' standing cards, such as *Photo Tag*: each is in every
+/// team's hand all game unless it's switched off here.
+#[component]
+fn StandingCards(
+    game_id: i64,
+    cards: Vec<StandingCardSetup>,
+    set_card: ServerAction<AdminSetGameCardIncluded>,
+) -> impl IntoView {
+    view! {
+        <div class="divider pt-4 space-y-3">
+            <div>
+                <p class="field-label">"Always in hand"</p>
+                <p class="field-hint">"Every team holds these all game. Switch one off to leave it out of this game."</p>
+            </div>
+            <div class="space-y-2">
+                {cards.into_iter().map(|card| {
+                    let StandingCardSetup { pack_id, card_id, title, body, included } = card;
+                    let row_cls = if included { "panel-row-active" } else { "panel-row" };
+                    view! {
+                        <div class=row_cls>
+                            <div class="min-w-0 space-y-0.5">
+                                <span class="font-semibold text-slate-100">{title.clone()}</span>
+                                <p class="meta-text">{body}</p>
+                            </div>
+                            <button type="button" disabled=set_card.pending()
+                                class=if included { "btn-secondary shrink-0" } else { "btn-primary w-auto shrink-0" }
+                                aria-label=format!("{title}: {}", if included { "on, switch off" } else { "off, switch on" })
+                                on:click=move |_| {
+                                    set_card.dispatch(AdminSetGameCardIncluded {
+                                        game_id,
+                                        pack_id: pack_id.clone(),
+                                        card_id: card_id.clone(),
+                                        included: !included,
+                                    });
+                                }>
+                                {if included { "On ✓" } else { "Off" }}
+                            </button>
+                        </div>
+                    }
+                }).collect_view()}
+            </div>
+        </div>
+    }
+}
+
 #[component]
 fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     let live = use_live_events();
     let toggle_pack = ServerAction::<AdminToggleGamePack>::new();
     let save_channel = ServerAction::<AdminSaveGameChannelOverride>::new();
     let reset_channel = ServerAction::<AdminResetGameChannelOverride>::new();
+    let set_card = ServerAction::<AdminSetGameCardIncluded>::new();
 
     live.after_write(toggle_pack.value(), ServerEvent::PacksChanged { game_id });
+    live.after_write(set_card.value(), ServerEvent::PacksChanged { game_id });
     live.after_write(save_channel.value(), ServerEvent::PacksChanged { game_id });
     live.after_write(reset_channel.value(), ServerEvent::PacksChanged { game_id });
     let setup = Resource::new(
@@ -152,6 +200,10 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
             }}
             {move || match reset_channel.value().get() {
                 Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
+                _ => ().into_any(),
+            }}
+            {move || match set_card.value().get() {
+                Some(Err(e)) => view! { <div class="alert-error">{error_text(&e)}</div> }.into_any(),
                 _ => ().into_any(),
             }}
 
@@ -302,7 +354,12 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                         }}
                                     </div>
 
-                                    // 2. Per-game Curse Channel overrides
+                                    // 2. Standing cards the game can leave out
+                                    {(!state.standing_cards.is_empty()).then(|| view! {
+                                        <StandingCards game_id=game_id cards=state.standing_cards.clone() set_card=set_card />
+                                    })}
+
+                                    // 3. Per-game Curse Channel overrides
                                     <div class="divider pt-4 space-y-3">
                                         <div>
                                             <p class="field-label">"Curse Channel Rules (Per-Game)"</p>

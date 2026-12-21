@@ -454,7 +454,7 @@ pub async fn admin_adjust_team_ledger(
 /// Returns remaining immunity seconds based on *running* hold time since the latest
 /// non-resume capture (pausing freezes immunity rather than consuming it).
 #[cfg(feature = "ssr")]
-async fn remaining_immunity_secs<'e, E>(
+pub(crate) async fn remaining_immunity_secs<'e, E>(
     executor: E,
     game_id: i64,
     tag_immunity_secs: i64,

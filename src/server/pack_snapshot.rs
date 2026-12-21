@@ -19,7 +19,7 @@ use crate::{
     card_packs::{
         default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CheckpointMode,
         CurseChannelDef,
-        LoadedPack, PackFontDef,
+        LoadedPack, PackFontDef, StandingRule,
     },
     models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
     server::{box_ota::hex_sha256, packs, state::AppState},
@@ -392,8 +392,8 @@ async fn insert_card(
     sqlx::query_scalar(
         "INSERT INTO game_cards
              (game_id, pack_id, card_key, kind, category, channel_key,
-              rarity, can_backfire, copies, template_key, definition_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              rarity, can_backfire, copies, template_key, definition_json, standing)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id",
     )
     .bind(game_id)
@@ -407,9 +407,24 @@ async fn insert_card(
     .bind(card.copies as i64)
     .bind(&card.template)
     .bind(def_json)
+    .bind(card.standing.map(StandingRule::as_str))
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| format!("Snapshot card '{pack_id}/{}' failed: {e}", card.id))
+}
+
+/// The cards a game leaves out of its enabled packs, by pack and card id.
+async fn excluded_cards(
+    tx: &mut Transaction<'_, Sqlite>,
+    game_id: i64,
+) -> Result<BTreeSet<(String, String)>, String> {
+    let rows: Vec<(String, String)> =
+        sqlx::query_as("SELECT pack_id, card_key FROM game_excluded_cards WHERE game_id = ?")
+            .bind(game_id)
+            .fetch_all(&mut **tx)
+            .await
+            .map_err(|e| format!("Failed to read excluded cards: {e}"))?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Load & validate all enabled packs for `game_id` and freeze channels, templates,
@@ -424,10 +439,14 @@ pub async fn snapshot_game_packs_tx(
     for (key, ch) in merged.canonical() {
         insert_channel(tx, game_id, key, ch).await?;
     }
+    let excluded = excluded_cards(tx, game_id).await?;
     for pack in &loaded_packs {
+        let pack_id = &pack.manifest.pack.id;
         snapshot_pack_style(tx, game_id, pack, packs_dir).await?;
         for card in &pack.cards {
-            insert_card(tx, game_id, &pack.manifest.pack.id, &merged.resolve_card(card)?).await?;
+            if !excluded.contains(&(pack_id.clone(), card.id.clone())) {
+                insert_card(tx, game_id, pack_id, &merged.resolve_card(card)?).await?;
+            }
         }
     }
     Ok(())
@@ -489,15 +508,20 @@ pub async fn refresh_game_packs_tx(
         .map(|(id, pack, key, kind, copies, json)| ((pack, key), (id, kind, copies, json)))
         .collect();
 
+    let excluded = excluded_cards(tx, game_id).await?;
     let mut refused = Vec::new();
     let mut refresh = PackRefresh::default();
     for pack in &loaded_packs {
         let pack_id = &pack.manifest.pack.id;
         snapshot_pack_style(tx, game_id, pack, packs_dir).await?;
         for card in &pack.cards {
+            if excluded.contains(&(pack_id.clone(), card.id.clone())) {
+                continue;
+            }
             let card = merged.resolve_card(card)?;
             let kind = kind_to_db(card.kind);
-            let stocked = card.kind != CardKind::Powerup;
+            // Standing cards are dealt to each team, not stocked.
+            let stocked = card.kind != CardKind::Powerup && card.standing.is_none();
             match existing.remove(&(pack_id.clone(), card.id.clone())) {
                 Some((_, old_kind, ..)) if old_kind != kind => {
                     refused.push(format!("{} changed type ({old_kind} → {kind})", card.title));
@@ -513,6 +537,10 @@ pub async fn refresh_game_packs_tx(
                     }
                     let old: CardDef = serde_json::from_str(&old_json)
                         .map_err(|e| format!("Read snapshot card '{pack_id}/{}': {e}", card.id))?;
+                    if old.standing != card.standing {
+                        refused.push(format!("{} changed whether every team holds it", card.title));
+                        continue;
+                    }
                     if steps(&old) != steps(&card) && in_play(tx, id).await? {
                         refused.push(format!("{}'s checkpoints changed while a team holds it", card.title));
                         continue;
@@ -557,6 +585,10 @@ pub async fn refresh_game_packs_tx(
             refused.join("\n- ")
         ));
     }
+    // A standing card the refresh added goes into every hand.
+    crate::server::cards::deal_standing_tx(tx, game_id, crate::api::ledger::unix_now())
+        .await
+        .map_err(|e| format!("Deal standing cards: {e}"))?;
     Ok(refresh)
 }
 
@@ -1051,6 +1083,91 @@ mod tests {
         packs::save_pack_cards(dir_str, "starter-pack", &loose).unwrap();
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap().updated, 1);
+        drop(tx);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_standing_card_left_out_in_setup_is_dealt_once_a_refresh_adds_it() {
+        let dir = std::env::temp_dir().join(format!("gps-tag-standing-test-{}", uuid::Uuid::new_v4()));
+        let dir_str = dir.to_str().unwrap();
+        packs::ensure_starter_pack(dir_str);
+        let mut cards = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
+        let template = cards.iter().find(|c| c.kind == CardKind::Curse).unwrap().template.clone();
+        let tag: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "photo-tag", "kind": "curse", "category": "Hunted", "channel": "box_movement",
+            "template": template, "title": "Photo Tag", "body": "Snap the Hunted with The Box.",
+            "standing": "photo_tag", "targeting": {"target": "hunted"},
+            "verify": {"capture": "photo", "reviewer": "gm_only"},
+            "effects": [{"type": "box_dont_move", "warmup_secs": 15, "duration_secs": 60, "max_accel_mg": 250}],
+        }))
+        .unwrap();
+        cards.push(tag);
+        packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
+                VALUES (1, 'Standing', 1, 'running', 'SPEC9999', 'CLAIM99999');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red'), (2, 1, 'Blue');
+             INSERT INTO game_excluded_cards (game_id, pack_id, card_key) VALUES (1, 'starter-pack', 'photo-tag');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        seed_default_enabled_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        snapshot_game_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        tx.commit().await.unwrap();
+        let held = || {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_as::<_, (i64, String)>(
+                    "SELECT i.team_id, g.standing FROM game_card_instances i
+                     JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards g ON g.id = c.game_card_id
+                     WHERE g.card_key = 'photo-tag' AND c.location = 'held' AND i.closed_at IS NULL ORDER BY i.team_id",
+                )
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let snapshotted: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_cards WHERE card_key = 'photo-tag')")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert!(!snapshotted, "left out in Setup");
+
+        // A refresh that finds it, once it's no longer left out, deals it to
+        // every team, and none of it to the deck.
+        sqlx::query("DELETE FROM game_excluded_cards").execute(&pool).await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let refresh = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!(refresh.added, ["Photo Tag"]);
+        assert_eq!(held().await, [(1, "photo_tag".to_string()), (2, "photo_tag".to_string())]);
+        let in_deck: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM game_card_copies c JOIN game_cards g ON g.id = c.game_card_id
+             WHERE g.card_key = 'photo-tag' AND c.location = 'deck'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(in_deck, 0);
+
+        // It can't stop standing while every team holds it.
+        let last = cards.last_mut().unwrap();
+        last.standing = None;
+        last.rarity = Some(50);
+        last.verify = None;
+        packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let err = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap_err();
+        assert!(err.contains("Photo Tag changed whether every team holds it"), "{err}");
         drop(tx);
         std::fs::remove_dir_all(&dir).unwrap();
     }

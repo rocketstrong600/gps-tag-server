@@ -9,7 +9,8 @@ use crate::{
     rules::{CardGrant, Payout, PayoutError},
     schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
-        EvidenceShareMode, PlayInputSpec, TargetKind, VerifySpec, SINGLE_STEP_CHECKPOINT,
+        EvidenceShareMode, PlayInputSpec, StandingRule, TargetKind, VerifySpec,
+        SINGLE_STEP_CHECKPOINT,
     },
 };
 
@@ -54,6 +55,9 @@ pub struct PlayerCard {
     /// challenge.
     #[serde(default)]
     pub play: Option<PlayShape>,
+    /// A card every team holds all game, played by sending its `proof`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<StandingRule>,
 }
 
 /// What a play asks for, so the table can ask it after the swipe.
@@ -147,6 +151,7 @@ impl PlayerCard {
             checkpoints,
             proof: single,
             play,
+            standing: card.standing,
         }
     }
 }
