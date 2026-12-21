@@ -72,6 +72,8 @@ extern "C" {
     fn remove_features(this: &TerraDraw, ids: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = getSnapshotFeature)]
     fn snapshot_feature(this: &TerraDraw, id: &str) -> JsValue;
+    #[wasm_bindgen(method, js_name = getSnapshot)]
+    fn snapshot(this: &TerraDraw) -> Array;
     #[wasm_bindgen(method, catch, js_name = updateFeatureGeometry)]
     fn update_feature_geometry(this: &TerraDraw, id: &str, geometry: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = selectFeature)]
@@ -511,6 +513,29 @@ impl SectorDraw {
     pub fn remove(&self, sector: i64) {
         self.deselect(sector);
         self.remove_feature(&feature_id(sector));
+    }
+
+    /// Show the saved sectors as `sectors` has them, bottom of the stack first,
+    /// with `selected` still chosen. Any other saved sector is taken away.
+    pub fn restack(&self, sectors: &[Sector], selected: Option<i64>) {
+        if let Some(id) = selected {
+            self.deselect(id);
+        }
+        for feature in self.draw.snapshot().iter() {
+            if let Some(id) = get(&feature, "id").ok().and_then(|id| id.as_string()) {
+                if sector_of(&id).is_some() {
+                    self.remove_feature(&id);
+                }
+            }
+        }
+        // Terra Draw draws them in the order they're added.
+        for sector in sectors {
+            self.add(sector);
+        }
+        self.label(sectors);
+        if let Some(id) = selected {
+            self.select(id);
+        }
     }
 
     /// Put a sector back as it was saved.

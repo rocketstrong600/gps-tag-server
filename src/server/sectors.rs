@@ -1,15 +1,18 @@
 //! The sectors *Echo* names: outlines the Gamemaster draws and names on the
 //! game's map. Hunters see the sectors, never where The Box is: the server
-//! works out which sector holds the signature.
+//! works out which sector holds the signature. Sectors stack, newest on top
+//! unless the Gamemaster moves one, and where they overlap the one on top
+//! holds it.
 use card_studio::gps::{self, LonLat, Position};
 use leptos::prelude::ServerFnError;
 
 use crate::models::{Sector, MAX_SECTOR_NAME};
 
-/// The game's sectors, oldest first.
+/// The game's sectors, bottom of the stack first.
 pub async fn list(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<Vec<Sector>, ServerFnError> {
-    let rows: Vec<(i64, String, String, i64)> =
-        sqlx::query_as("SELECT id, name, outline_json, revision FROM game_sectors WHERE game_id = ? ORDER BY id")
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, name, outline_json, revision, layer FROM game_sectors WHERE game_id = ? ORDER BY layer, id",
+    )
             .bind(game)
             .fetch_all(&mut *conn)
             .await?;
@@ -18,8 +21,8 @@ pub async fn list(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<Vec<Se
 
 /// One of the game's sectors, if it's still there.
 pub async fn get(conn: &mut sqlx::SqliteConnection, game: i64, id: i64) -> Result<Option<Sector>, ServerFnError> {
-    let row: Option<(i64, String, String, i64)> =
-        sqlx::query_as("SELECT id, name, outline_json, revision FROM game_sectors WHERE game_id = ? AND id = ?")
+    let row: Option<Row> =
+        sqlx::query_as("SELECT id, name, outline_json, revision, layer FROM game_sectors WHERE game_id = ? AND id = ?")
             .bind(game)
             .bind(id)
             .fetch_optional(&mut *conn)
@@ -27,12 +30,15 @@ pub async fn get(conn: &mut sqlx::SqliteConnection, game: i64, id: i64) -> Resul
     row.map(sector).transpose()
 }
 
-fn sector((id, name, outline, revision): (i64, String, String, i64)) -> Result<Sector, ServerFnError> {
+type Row = (i64, String, String, i64, i64);
+
+fn sector((id, name, outline, revision, layer): Row) -> Result<Sector, ServerFnError> {
     Ok(Sector {
         id,
         name,
         outline: serde_json::from_str(&outline)?,
         revision,
+        layer,
     })
 }
 
@@ -53,20 +59,19 @@ pub fn check_outline(outline: &[LonLat]) -> Result<Vec<LonLat>, &'static str> {
     gps::tidy_outline(outline)
 }
 
-/// The sectors that hold `at`.
-pub fn holding(sectors: &[Sector], at: Position) -> Vec<&Sector> {
-    sectors.iter().filter(|s| gps::outline_contains(&s.outline, at)).collect()
+/// The sector on top at `at`, if any holds it.
+pub fn on_top(sectors: &[Sector], at: Position) -> Option<&Sector> {
+    sectors
+        .iter()
+        .filter(|s| gps::outline_contains(&s.outline, at))
+        .max_by_key(|s| (s.layer, s.id))
 }
 
 /// *Echo*'s answer, in words for the Hunters.
-pub fn answer(holding: &[&Sector]) -> String {
-    match holding {
-        [] => "The Box is outside every sector.".to_string(),
-        [one] => format!("The Box is in {}.", one.name),
-        [rest @ .., last] => {
-            let rest: Vec<&str> = rest.iter().map(|s| s.name.as_str()).collect();
-            format!("The Box is where {} and {} overlap.", rest.join(", "), last.name)
-        }
+pub fn answer(on_top: Option<&Sector>) -> String {
+    match on_top {
+        Some(sector) => format!("The Box is in {}.", sector.name),
+        None => "The Box is outside every sector.".to_string(),
     }
 }
 
@@ -81,17 +86,25 @@ mod tests {
             name: name.to_string(),
             outline: vec![[west, 0.0], [west + 2.0 * d, 0.0], [west + 2.0 * d, d], [west, d]],
             revision: 1,
+            layer: 0,
         }
     }
 
     #[test]
-    fn echo_names_every_sector_holding_the_signature() {
-        let sectors = [sector(1, "Esplanade", 0.0), sector(2, "Lagoon", 0.001), sector(3, "Pier", 0.0015)];
+    fn where_sectors_overlap_echo_names_the_one_on_top() {
+        let mut sectors = vec![sector(1, "Esplanade", 0.0), sector(2, "Lagoon", 0.001), sector(3, "Pier", 0.0015)];
         let at = |lon: f64| Position { lat: 0.0005, lon, accuracy_m: 5.0 };
-        assert_eq!(answer(&holding(&sectors, at(0.0005))), "The Box is in Esplanade.");
-        assert_eq!(answer(&holding(&sectors, at(0.0012))), "The Box is where Esplanade and Lagoon overlap.");
-        assert_eq!(answer(&holding(&sectors, at(0.0018))), "The Box is where Esplanade, Lagoon and Pier overlap.");
-        assert_eq!(answer(&holding(&sectors, at(0.01))), "The Box is outside every sector.");
+        let named = |sectors: &[Sector], lon| answer(on_top(sectors, at(lon)));
+        assert_eq!(named(&sectors, 0.0005), "The Box is in Esplanade.");
+        // Level, the newer sector is on top.
+        assert_eq!(named(&sectors, 0.0012), "The Box is in Lagoon.");
+        assert_eq!(named(&sectors, 0.0018), "The Box is in Pier.");
+        assert_eq!(named(&sectors, 0.01), "The Box is outside every sector.");
+        // Brought to the front, Esplanade covers the others where they overlap.
+        sectors[0].layer = 1;
+        assert_eq!(named(&sectors, 0.0018), "The Box is in Esplanade.");
+        // Outside Esplanade, the order is as it was.
+        assert_eq!(named(&sectors, 0.0025), "The Box is in Pier.");
     }
 
     #[test]

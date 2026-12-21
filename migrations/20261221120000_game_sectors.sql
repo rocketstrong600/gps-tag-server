@@ -1,5 +1,5 @@
 -- M6: the sectors Echo names, drawn and named by the Gamemaster on the game's
--- map. Sectors may overlap; a place inside two is in both.
+-- map. Sectors may overlap: where they do, Echo names the one on top.
 CREATE TABLE game_sectors (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
@@ -11,6 +11,9 @@ CREATE TABLE game_sectors (
     -- Goes up with each change, so an edit made from an older copy (another
     -- Gamemaster's tab) is refused rather than undoing this one.
     revision INTEGER NOT NULL DEFAULT 1,
+    -- Stacking order: higher is on top. A new sector goes on top; ties go to
+    -- the newer one.
+    layer INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );

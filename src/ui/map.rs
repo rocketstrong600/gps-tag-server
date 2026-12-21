@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use crate::{
     api::map::{
         admin_add_sector, admin_delete_sector, admin_get_sectors, admin_rename_sector, admin_reshape_sector,
-        SectorWrite,
+        admin_restack_sector, SectorWrite,
     },
     models::{Sector, MAX_SECTOR_NAME},
     ui::error_text,
@@ -227,6 +227,15 @@ pub fn SectorEditor(
         let Some(id) = tools.selected.get_untracked() else { return };
         tools.send(Write::Delete { id });
     };
+    let restack = move |front: bool| {
+        let Some(id) = tools.selected.get_untracked() else { return };
+        tools.send(Write::Restack { id, front });
+    };
+    // The list runs from the bottom of the stack to the top.
+    let at_end = move |top: bool| {
+        let id = tools.selected.get();
+        sectors.with(|l| if top { l.last() } else { l.first() }.map(|s| s.id) == id)
+    };
     let done = move |_| {
         #[cfg(feature = "hydrate")]
         if let Some(id) = tools.selected.get_untracked() {
@@ -302,6 +311,15 @@ pub fn SectorEditor(
                 <form class="sector-form" on:submit=rename>
                     <label class="field-label">"Sector name" {name_input()}</label>
                     <p class="field-hint">"Drag a corner to move it, or the dot between two corners to add one."</p>
+                    <Show when=move || sectors.with(|l| l.len() > 1)>
+                        <div class="sector-tools">
+                            <p class="field-hint">"Where sectors overlap, Echo names the one on top."</p>
+                            <button type="button" class="btn-ghost" disabled=move || tools.busy.get() || at_end(true)
+                                on:click=move |_| restack(true)>"Bring to front"</button>
+                            <button type="button" class="btn-ghost" disabled=move || tools.busy.get() || at_end(false)
+                                on:click=move |_| restack(false)>"Send to back"</button>
+                        </div>
+                    </Show>
                     <div class="form-actions">
                         {confirm}
                         <button type="button" class="btn-ghost" on:click=done>"Done"</button>
@@ -341,6 +359,7 @@ pub fn SectorEditor(
                 <h2 id="echo-sectors" class="section-title">"Echo sectors"</h2>
                 <p class="text-sm text-slate-400">
                     "Echo tells Hunters which of these holds The Box, or that it's outside them all. "
+                    "Where sectors overlap, it names the one on top: the newest, unless you move one. "
                     "Their map shows the sectors, never The Box. Echo needs at least two."
                 </p>
             </div>
@@ -433,13 +452,20 @@ enum Write {
     Delete {
         id: i64,
     },
+    /// To the top of the stack (`front`), or the bottom.
+    Restack {
+        id: i64,
+        front: bool,
+    },
 }
 
 impl Write {
     fn sector(&self) -> Option<i64> {
         match self {
             Write::Add { .. } => None,
-            Write::Rename { id, .. } | Write::Reshape { id, .. } | Write::Delete { id } => Some(*id),
+            Write::Rename { id, .. } | Write::Reshape { id, .. } | Write::Delete { id } | Write::Restack { id, .. } => {
+                Some(*id)
+            }
         }
     }
 }
@@ -537,6 +563,7 @@ impl Tools {
                     self.changed(id, admin_reshape_sector(game, id, revision, outline).await)
                 }
                 Write::Delete { id } => self.deleted(id, admin_delete_sector(game, id).await),
+                Write::Restack { id, front } => self.restacked(admin_restack_sector(game, id, front).await),
             }
             self.relabel();
             self.next();
@@ -624,6 +651,24 @@ impl Tools {
         }
         #[cfg(feature = "hydrate")]
         self.map(|e| e.remove(id));
+    }
+
+    /// Take the server's stack of sectors, which also shows any change made
+    /// in another tab.
+    fn restacked(self, result: Result<Vec<Sector>, ServerFnError>) {
+        let list = match result {
+            Ok(list) => list,
+            Err(e) => {
+                self.error.try_set(Some(error_text(&e)));
+                return;
+            }
+        };
+        #[cfg(feature = "hydrate")]
+        {
+            let selected = self.selected.try_get_untracked().flatten();
+            self.map(|e| e.restack(&list, selected));
+        }
+        self.sectors.try_set(list);
     }
 
     /// Put the server's copy of a sector in the list.

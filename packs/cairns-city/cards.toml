@@ -1777,7 +1777,7 @@ kind = "powerup"
 category = "Hunter"
 template = "powerup"
 title = "Thermometer"
-body = "For 2 minutes, press up to 4 times, 20 seconds apart, to find out if you are getting hotter or colder."
+body = "Take up to 4 readings within 2 minutes, whenever you choose. Each one after the first tells you if you are getting hotter or colder."
 used_by = "hunter"
 checkpoint_mode = "any_order"
 
@@ -1788,7 +1788,6 @@ cost_cash = 150
 
 [cards.usage]
 charges = 4
-cooldown_secs = 20
 expires_after_secs = 120
 
 [[cards.effects]]

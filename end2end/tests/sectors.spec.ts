@@ -88,7 +88,12 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await gm.getByLabel("Sector name").fill("Harbour");
     await gm.getByRole("button", { name: "Rename" }).click();
     await expect(chips).toHaveText(["Harbour", "south"]);
+    // The newest is on top; the list runs from the bottom of the stack.
     await chips.filter({ hasText: "south" }).click();
+    await expect(gm.getByRole("button", { name: "Bring to front" })).toBeDisabled();
+    await gm.getByRole("button", { name: "Send to back" }).click();
+    await expect(chips).toHaveText(["south", "Harbour"]);
+    await expect(gm.getByRole("button", { name: "Send to back" })).toBeDisabled();
     await gm.getByRole("button", { name: "Delete…" }).click();
     await gm.getByRole("button", { name: "Delete", exact: true }).click();
     await expect(chips).toHaveText(["Harbour"]);

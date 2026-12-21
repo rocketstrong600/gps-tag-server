@@ -691,6 +691,9 @@ pub struct Sector {
     /// refused.
     #[serde(default)]
     pub revision: i64,
+    /// Stacking order: where sectors overlap, the higher one is on top.
+    #[serde(default)]
+    pub layer: i64,
 }
 
 /// The longest a sector's name may be.

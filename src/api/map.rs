@@ -56,19 +56,66 @@ pub async fn admin_add_sector(game_id: i64, name: String, outline: Vec<LonLat>) 
     let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
     editable(&mut tx, game_id).await?;
     name_free(&mut tx, game_id, &name, None).await?;
-    let id = sqlx::query_scalar("INSERT INTO game_sectors(game_id, name, outline_json) VALUES (?, ?, ?) RETURNING id")
-        .bind(game_id)
-        .bind(&name)
-        .bind(serde_json::to_string(&outline)?)
-        .fetch_one(&mut *tx)
-        .await?;
+    // On top of the others.
+    let (id, layer) = sqlx::query_as(
+        "INSERT INTO game_sectors(game_id, name, outline_json, layer)
+         VALUES (?, ?, ?, (SELECT coalesce(max(layer), 0) + 1 FROM game_sectors WHERE game_id = ?))
+         RETURNING id, layer",
+    )
+    .bind(game_id)
+    .bind(&name)
+    .bind(serde_json::to_string(&outline)?)
+    .bind(game_id)
+    .fetch_one(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(Sector {
         id,
         name,
         outline,
         revision: 1,
+        layer,
     })
+}
+
+/// Put a sector on top of the others (`front`), or under them all, and give
+/// back every sector in its new order. Where sectors overlap, *Echo* names the
+/// one on top.
+#[server]
+pub async fn admin_restack_sector(game_id: i64, id: i64, front: bool) -> Result<Vec<Sector>, ServerFnError> {
+    require_admin().await?;
+    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    editable(&mut tx, game_id).await?;
+    let list = restack(&mut tx, game_id, id, front).await?;
+    tx.commit().await?;
+    Ok(list)
+}
+
+#[cfg(feature = "ssr")]
+async fn restack(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+    id: i64,
+    front: bool,
+) -> Result<Vec<Sector>, ServerFnError> {
+    let moved = sqlx::query(
+        "UPDATE game_sectors SET updated_at = unixepoch(), layer = CASE WHEN ?
+             THEN (SELECT coalesce(max(layer), 0) + 1 FROM game_sectors WHERE game_id = ?)
+             ELSE (SELECT coalesce(min(layer), 0) - 1 FROM game_sectors WHERE game_id = ?) END
+         WHERE id = ? AND game_id = ?",
+    )
+    .bind(front)
+    .bind(game_id)
+    .bind(game_id)
+    .bind(id)
+    .bind(game_id)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if moved == 0 {
+        return Err(ServerFnError::new("That sector is gone. Reload the page."));
+    }
+    sectors::list(tx, game_id).await
 }
 
 /// Rename a sector, as of `revision`.
@@ -224,5 +271,30 @@ mod tests {
         assert!(matches!(stale, SectorWrite::Changed(ref s) if s.name == "Jetty" && s.revision == 2));
         let gone = change(&mut tx, 1, 6, 1, rename, "Quay".into()).await.unwrap_err();
         assert!(gone.to_string().contains("gone"));
+    }
+
+    #[tokio::test]
+    async fn restacking_moves_a_sector_to_the_top_or_bottom() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
+                VALUES (1, 'Test', 1, 'SPECTATE', 'CLAIM');
+             INSERT INTO game_sectors (id, game_id, name, outline_json, layer) VALUES
+                (1, 1, 'Pier', '[[0,0],[1,0],[1,1]]', 1), (2, 1, 'Lagoon', '[[0,0],[1,0],[1,1]]', 2),
+                (3, 1, 'Jetty', '[[0,0],[1,0],[1,1]]', 3);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let names = |list: Vec<Sector>| list.into_iter().map(|s| s.name).collect::<Vec<_>>();
+        assert_eq!(names(restack(&mut tx, 1, 1, true).await.unwrap()), ["Lagoon", "Jetty", "Pier"]);
+        assert_eq!(names(restack(&mut tx, 1, 3, false).await.unwrap()), ["Jetty", "Lagoon", "Pier"]);
+        assert!(restack(&mut tx, 1, 9, true).await.is_err());
     }
 }

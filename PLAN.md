@@ -363,7 +363,7 @@ The original M6 (`m6-curses-powerups`, a7f7287) was written against M4's screens
 4. **Proof** (67c1064): cards played on a team take proof through M5's submissions; a deadline starts when its text gets through or the card is on a visible screen; proof sent in time holds the deadline (10 minutes for an upload, 2 to appeal an automatic rejection).
 5. **Box curses** (05ce626): violations run `on_violation`, dropped during pauses and after the curse; The Box's list follows pause, resume, completion and reconnects.
 6. **Swipe up to play** (e2cc95b): one `SwipeUp` gesture plays a card or buys a power-up; a tray for targets and inputs; in-play buttons; Intel in the History drawer.
-7. **Echo's drawn sectors** (da3beed): the Gamemaster draws named sectors on the Setup tab (MapLibre GL and Terra Draw, vendored under `public/vendor/`), and Echo names the one holding the signature.
+7. **Echo's drawn sectors** (da3beed): the Gamemaster draws named sectors on the Setup tab (MapLibre GL and Terra Draw, vendored under `public/vendor/`), and Echo names the one holding the signature. Where sectors overlap it names the one on top: the newest, unless the Gamemaster brings one to the front or sends it to the back.
 
 Review (21 December 2026): three reviewers, on the play engine, proof and Box curses, and the UI and Echo. Their findings were fixed in three commits.
 

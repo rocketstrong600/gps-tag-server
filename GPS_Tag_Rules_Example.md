@@ -306,7 +306,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Echo
 
-**Effect** — The Gamemaster divides the map into named sectors. Find out which sector The Box is in, or whether it’s outside all of them. To see the sectors, tap **Show on map** beside the answer under Intel.
+**Effect** — The Gamemaster divides the map into named sectors. Find out which sector The Box is in, or whether it’s outside all of them. Sectors can overlap. If The Box is where two meet, you’re told the one on top, and the Gamemaster decides which that is. To see the sectors, tap **Show on map** beside the answer under Intel.
 
 ### Scrying
 
@@ -326,7 +326,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 **Effect** — Press once to get a starting reading. Move somewhere else and press again to find out if you’re hotter or colder. Hotter means you’re closer to the signature than you were on the last reading. The Hunted might have moved as well.
 
-**Example** — You get 5 presses, with 2 minutes between presses. Any unused presses expire 30 minutes after the first one.
+**Example** — You get 5 presses, and you choose when to take each one. Any unused presses expire 30 minutes after the first one.
 
 ### Take-Out
 

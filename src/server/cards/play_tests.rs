@@ -451,6 +451,10 @@ async fn echo_names_the_gamemasters_sector_that_holds_the_signature() {
 
     game.run_sql(&sector("Esplanade", -16.9176)).await;
     assert_eq!(game.played(RED, play(echo, None)).await, "The Box is in Lagoon.");
+    // A sector drawn over it is on top where they overlap.
+    game.run_sql(&sector("Pier", -16.9190)).await;
+    let echo = game.grant(RED, "echo").await;
+    assert_eq!(game.played(RED, play(echo, None)).await, "The Box is in Pier.");
     let away = Field {
         box_fix: Some(at(-16.95, 145.7781)),
         place: None,
