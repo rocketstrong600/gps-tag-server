@@ -138,12 +138,12 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await red.keyboard.press("Escape");
     await red.getByLabel("Shop for power-ups").tap();
     const market = red.getByRole("dialog");
-    const power = market.getByRole("button", {name: /^Buy Dowsing/});
+    const power = market.getByRole("button", {name: /^Choose Dowsing/});
     await power.focus();
     await power.press("Enter");
-    await expect(market.locator(".confirm-power button")).toHaveText("Buy");
+    await expect(market.locator(".swipe-up.chosen .swipe-commit")).toHaveText(/^Buy · \$/);
     await changeHolder(buyer.team);
-    await expect(market.locator(".confirm-power")).toHaveCount(0);
+    await expect(market.locator(".swipe-up.chosen")).toHaveCount(0);
     await expect(market.locator(".card-fan")).not.toHaveClass(/locked/);
     await red.keyboard.press("Escape");
     await expect(red.locator(".claim-lock-notice")).toContainText("next claim");

@@ -22,6 +22,7 @@ use crate::{
         game_log::GameLogUI,
         hand::{player_table, PlayerHand},
         live_game::{same_game_page, LiveGames, Viewer},
+        play::{Rival, TeamIntel},
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             hud::GameHud,
@@ -234,12 +235,31 @@ fn GameRunningUI(
                 })
         })
     });
+    let rivals = Memo::new(move |_| {
+        live.scores.with(|scores| {
+            let Some(Ok(scores)) = scores else {
+                return Vec::new();
+            };
+            scores
+                .teams
+                .iter()
+                .filter(|t| Some(t.team_id) != my_team_id)
+                .map(|t| Rival {
+                    id: t.team_id,
+                    name: t.team_name.clone(),
+                    hunted: t.is_hunted,
+                })
+                .collect::<Vec<_>>()
+        })
+    });
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
             <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
-                now=live.now reveal=reveal />
+                rivals=rivals now=live.now reveal=reveal />
         }
     });
+    let game_id = game.id;
+    let intel = move || my_team_id.map(|team_id| view! { <TeamIntel game_id=game_id team_id=team_id now=live.now /> });
 
     view! {
         <div class="game-screen">
@@ -249,6 +269,7 @@ fn GameRunningUI(
                 <ScoreboardUI game=live my_team_id=my_team_id />
             </SideDrawer>
             <SideDrawer side=Side::Right label="History">
+                {intel}
                 <GameLogUI game=live active_effects=false />
             </SideDrawer>
         </div>

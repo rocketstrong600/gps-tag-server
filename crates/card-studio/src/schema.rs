@@ -478,6 +478,25 @@ impl CardDef {
                     .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
     }
 
+    /// Whether playing this card measures from the player's own position.
+    pub fn reads_position(&self) -> bool {
+        self.effects.iter().any(|e| {
+            matches!(
+                e,
+                CardEffectSpec::Bearing { .. } | CardEffectSpec::WithinRadius { .. } | CardEffectSpec::HotterColder {}
+            )
+        })
+    }
+
+    /// Whether the player picks the team a play lands on: a curse or
+    /// power-up aimed at one Hunter or any team, or one whose effect works
+    /// against another team (*Change of Plans*).
+    pub fn chooses_team(&self) -> bool {
+        matches!(self.target(), TargetKind::Hunter | TargetKind::AnyTeam)
+            || self.play_inputs.iter().any(|i| i.input_type == PlayInputType::TargetTeam)
+            || self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {}))
+    }
+
     pub fn deadline_secs(&self) -> Option<u32> {
         self.targeting.as_ref().and_then(|t| t.deadline_secs)
     }

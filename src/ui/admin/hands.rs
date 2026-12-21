@@ -1,6 +1,6 @@
 //! The Gamemaster's view of the teams' cards: one team's table at a time in the
 //! players' own components, with approvals, grants and removals as its
-//! actions, and the backfires the Gamemaster enforces until M6 runs them.
+//! actions, and the backfires in play, a tap from the card.
 use std::collections::BTreeMap;
 
 use card_studio::{
@@ -100,7 +100,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
                     <ul class="space-y-2" aria-label="Backfires to enforce">
                         {alerts.into_iter().map(|alert| view! {
                             <li class="alert-warning flex items-center justify-between gap-3">
-                                <span>{format!("ϟ Backfire on {}: {}. Enforce it by hand.", name(alert.team_id), alert.title)}</span>
+                                <span>{format!("ϟ Backfire on {}: {}", name(alert.team_id), alert.title)}</span>
                                 <button type="button" class="btn-secondary shrink-0" on:click=move |_| {
                                     choose.run(alert.team_id);
                                     reveal.set(Some(alert.instance_id));
@@ -236,11 +236,17 @@ fn GmHand(
         buy_power: None,
         checkpoint: Callback::new(move |(id, key)| approve(id, Some(key))),
         appeal: None,
+        play: None,
     };
     let card_actions = Callback::new(move |id: InstanceId| {
+        // A challenge, or a card played on the team that asks it for proof,
+        // finishes with one approval when it has no checkpoints.
         let completable = state.with_untracked(|s| {
             s.card(id).is_some_and(|c| {
-                c.face.card().kind == CardKind::Challenge && c.face.card().checkpoints.is_empty()
+                let card = c.face.card();
+                let prompt = c.status.seal.is_some()
+                    && definitions.with_untracked(|d| d.get(&id).is_some_and(CardDef::asks_target_for_proof));
+                card.checkpoints.is_empty() && (card.kind == CardKind::Challenge || prompt)
             })
         });
         let removing = move || confirm_remove.get() == Some(id);

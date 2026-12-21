@@ -44,11 +44,6 @@ fn CardAction(lab: Lab, item: Held) -> impl IntoView {
                 _ => "Submit photo",
             }}</button>
         }.into_any(),
-        CardKind::Powerup => view! {
-            <Show when=move || lab.timer(item.id).is_none()>
-                <button disabled=paused on:click=move |_| lab.use_power(item)>"Use power-up"</button>
-            </Show>
-        }.into_any(),
         _ => ().into_any(),
     }
 }

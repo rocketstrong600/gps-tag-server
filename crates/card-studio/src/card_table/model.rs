@@ -249,6 +249,39 @@ impl TableState {
             && !self.pick_pending();
         free.then_some(self.discard_fee?)
     }
+
+    /// Whether the held card `id` can be played from the hand: `None` for a
+    /// card that isn't played (a challenge, or a card already in play), else
+    /// why it can't go now.
+    pub fn play_check(&self, id: InstanceId) -> Option<Result<(), &'static str>> {
+        let card = self.card(id)?;
+        let kind = card.face.card.kind;
+        let loose = card.status.seal.is_none() && card.status.in_play.is_none();
+        if kind == CardKind::Challenge || !loose {
+            return None;
+        }
+        Some(match kind {
+            CardKind::Powerup if self.powerups_blocked => Err("Lethargy: power-ups are blocked"),
+            _ => Ok(()),
+        })
+    }
+}
+
+/// A card on its way out of the hand, swiped up to be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Throw {
+    /// Held up while the player chooses what to play it on.
+    Aiming(InstanceId),
+    /// Its play is on its way to the server.
+    Flying(InstanceId),
+}
+
+impl Throw {
+    pub fn card(self) -> InstanceId {
+        match self {
+            Self::Aiming(id) | Self::Flying(id) => id,
+        }
+    }
 }
 
 /// A held card.
@@ -474,6 +507,9 @@ pub enum Countdown {
     },
     /// No clock: the effect lasts until the Gamemaster ends it.
     UntilCleared,
+    /// Proof sent in time is being checked, so the deadline can't run out
+    /// until it's turned down.
+    AwaitingVerdict,
 }
 
 impl Countdown {
@@ -497,7 +533,7 @@ impl Countdown {
             Self::Running { ends_at } => Some((ends_at - now).max(0)),
             Self::Paused { remaining_secs } => Some(remaining_secs.max(0)),
             Self::WaitingForNotice { duration_secs } => Some(duration_secs.max(0)),
-            Self::UntilCleared => None,
+            Self::UntilCleared | Self::AwaitingVerdict => None,
         }
     }
 
@@ -507,6 +543,7 @@ impl Countdown {
             Self::WaitingForNotice { duration_secs } => {
                 format!("{} once seen", format_duration(duration_secs))
             }
+            Self::AwaitingVerdict => "awaiting verdict".into(),
             _ => self
                 .remaining(now)
                 .map_or_else(|| "until cleared".into(), format_duration),
@@ -600,6 +637,7 @@ pub fn format_duration(total_secs: i64) -> String {
 mod tests {
     use super::*;
     use crate::rules::test_card;
+    use crate::schema::PlayInputType;
     use serde_json::json;
 
     #[test]
@@ -655,6 +693,47 @@ mod tests {
             CardStatus::for_card(&card, None, |_| false).checkpoint("c"),
             Open
         );
+    }
+
+    #[test]
+    fn only_loose_curses_and_power_ups_play_and_lethargy_blocks_power_ups() {
+        let card = |id, def: serde_json::Value| TableCard {
+            instance_id: id,
+            face: CardFace::new("p".into(), test_card(def), BTreeMap::new()),
+            acquired_via: AcquiredVia::Deal,
+            status: CardStatus::default(),
+        };
+        let mut sealed = card(4, json!({"kind": "curse"}));
+        sealed.status.seal = Some(Seal {
+            kind: SealKind::Curse,
+            countdown: Countdown::AwaitingVerdict,
+        });
+        let mut state = TableState {
+            cards: vec![
+                card(1, json!({"kind": "challenge"})),
+                card(2, json!({"kind": "curse", "targeting": {"target": "any_team"},
+                    "play_inputs": [{"key": "c", "label": "Challenge", "type": "own_hand_card"}]})),
+                card(3, json!({"kind": "powerup", "effects": [{"type": "within_radius", "radius_m": 500.0}]})),
+                sealed,
+            ],
+            ..TableState::default()
+        };
+        assert_eq!(state.play_check(1), None);
+        assert_eq!(state.play_check(2), Some(Ok(())));
+        assert_eq!(state.play_check(3), Some(Ok(())));
+        assert_eq!(state.play_check(4), None, "a card in play isn't played again");
+        state.powerups_blocked = true;
+        assert!(matches!(state.play_check(3), Some(Err(_))));
+        assert_eq!(state.play_check(2), Some(Ok(())), "Lethargy leaves curses alone");
+
+        let curse = state.card(2).unwrap().face.card().play.clone().unwrap();
+        assert!(curse.chooses_team && !curse.reads_position);
+        assert_eq!(curse.inputs[0].input_type, PlayInputType::OwnHandCard);
+        let radar = state.card(3).unwrap().face.card().play.clone().unwrap();
+        assert!(!radar.chooses_team && radar.reads_position);
+        assert_eq!(state.card(1).unwrap().face.card().play, None);
+        assert_eq!(Countdown::AwaitingVerdict.remaining(0), None);
+        assert_eq!(Countdown::AwaitingVerdict.text(0), "awaiting verdict");
     }
 
     #[test]

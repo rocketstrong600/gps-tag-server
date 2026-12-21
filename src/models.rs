@@ -657,4 +657,7 @@ pub struct IntelReport {
     pub title: String,
     pub summary: String,
     pub created_at: i64,
+    /// The submission has a recording to play back.
+    #[serde(default)]
+    pub has_media: bool,
 }

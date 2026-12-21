@@ -680,6 +680,8 @@ mod prompts {
         assert!(!game.run_clock(0).await.effects);
         assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
         assert_eq!(next_due(&game.pool).await.unwrap(), None, "the scheduler doesn't spin on it");
+        let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
+        assert_eq!(seal.countdown, Countdown::AwaitingVerdict, "the seal stops counting down");
 
         // Approval fulfils it: no penalty and no reward, and Red sees the proof.
         let done = game.settle(proof, "gm", Settle::Approve { option: None }).await;

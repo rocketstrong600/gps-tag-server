@@ -9,7 +9,7 @@ use crate::{
     rules::{CardGrant, Payout, PayoutError},
     schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
-        EvidenceShareMode, VerifySpec, SINGLE_STEP_CHECKPOINT,
+        EvidenceShareMode, PlayInputSpec, TargetKind, VerifySpec, SINGLE_STEP_CHECKPOINT,
     },
 };
 
@@ -50,6 +50,21 @@ pub struct PlayerCard {
     /// `"default"` key. `None` when the card asks for no proof.
     #[serde(default)]
     pub proof: Option<PlayerCheckpoint>,
+    /// What playing a curse or power-up asks of the player. `None` for a
+    /// challenge.
+    #[serde(default)]
+    pub play: Option<PlayShape>,
+}
+
+/// What a play asks for, so the table can ask it after the swipe.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayShape {
+    pub target: TargetKind,
+    /// The player picks the team it lands on.
+    pub chooses_team: bool,
+    /// It measures from the player's own location.
+    pub reads_position: bool,
+    pub inputs: Vec<PlayInputSpec>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,6 +119,19 @@ impl PlayerCard {
                 evidence: proof(verify),
                 reward: rewards(Some(verify), |option| card.completion_payout(option)),
             });
+        let play = (card.kind != CardKind::Challenge).then(|| PlayShape {
+            target: card.target(),
+            chooses_team: card.chooses_team(),
+            reads_position: card.reads_position(),
+            inputs: card
+                .play_inputs
+                .iter()
+                .map(|input| PlayInputSpec {
+                    label: text(&input.label),
+                    ..input.clone()
+                })
+                .collect(),
+        });
         Self {
             badge: card.display_badge().map(|s| text(&s)),
             kind: card.kind,
@@ -118,6 +146,7 @@ impl PlayerCard {
             rarity: card.rarity,
             checkpoints,
             proof: single,
+            play,
         }
     }
 }

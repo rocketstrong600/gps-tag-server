@@ -40,7 +40,7 @@ fn kind_badge_class(kind: TimedEffectKind) -> &'static str {
     }
 }
 
-fn format_relative_age(now: i64, ts: i64) -> String {
+pub(crate) fn format_relative_age(now: i64, ts: i64) -> String {
     let diff = (now - ts).max(0);
     if diff < 60 {
         format!("{diff}s ago")

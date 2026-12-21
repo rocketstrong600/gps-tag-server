@@ -441,6 +441,20 @@ impl Lab {
         }
     }
 
+    /// A card swiped up from the hand: a power-up goes to work, a curse
+    /// leaves as if played on another team.
+    pub fn play(self, id: InstanceId) {
+        let Some(item) = self.held(id) else { return };
+        let card = item.sample.card(self);
+        match card.kind {
+            CardKind::Powerup => self.use_power(item),
+            _ => {
+                self.remove(id);
+                self.notice.set(format!("{} played on another team.", card.title));
+            }
+        }
+    }
+
     pub fn receive(self) {
         if self.selected.with_untracked(Option::is_some) {
             self.pending.set(true);
@@ -658,6 +672,7 @@ impl Lab {
                 instance_id: Some(id),
             }),
             discard_fee: None,
+            powerups_blocked: false,
         }
     }
 
@@ -676,6 +691,7 @@ impl Lab {
                 }
             }),
             appeal: None,
+            play: Some(Callback::new(move |id| self.play(id))),
         }
     }
 }

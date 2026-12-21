@@ -191,6 +191,19 @@ pub async fn table(
                 },
             );
         }
+        // Proof sent in time holds a deadline until it's turned down (see
+        // `end::may_run_out`), and late proof is refused, so any in flight
+        // holds it.
+        let deadline = mine
+            .iter()
+            .any(|e| matches!(e.effect_type.as_str(), effect::DEADLINE | effect::ASSIGNED));
+        if deadline && status.attempts.values().any(|a| a.stage.in_flight()) {
+            if let Some(seal) = &mut status.seal {
+                if matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. }) {
+                    seal.countdown = Countdown::AwaitingVerdict;
+                }
+            }
+        }
         cards.push(TableCard {
             instance_id: id,
             face: CardFace::new(pack_id, card, serde_json::from_str(&vars)?),
@@ -470,8 +483,8 @@ pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<Ga
         .collect()
 }
 
-/// Backfire curses still in effect across the game, oldest first, for the
-/// Gamemaster to enforce until M6 runs them.
+/// Backfire curses still in effect across the game, oldest first, so the
+/// Gamemaster can see who is suffering their own curse.
 pub async fn backfires(conn: &mut SqliteConnection, game: i64) -> Result<Vec<BackfireAlert>> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT i.team_id, i.id, d.definition_json FROM game_card_instances i

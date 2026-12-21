@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
 
@@ -9,6 +9,19 @@ test.beforeEach(async ({ page }) => {
   await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "true");
   await expect(page.locator(".card-slot")).toHaveCount(3);
 });
+
+/** Drag `card` up past the commit line, as a finger throws it. */
+async function swipeUp(page: Page, card: Locator) {
+  const box = (await card.boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height * 0.6;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let step = 1; step <= 8; step++) {
+    await page.mouse.move(x, y - step * box.height * 0.06);
+  }
+  await page.mouse.up();
+}
 
 async function controls(page: Page, action: string) {
   const tools = page.locator("dialog[open]").locator(".lab-controls").or(
@@ -164,8 +177,8 @@ test("a narrow hand survives a burst, rotation and reset mid-deal", async ({ pag
   await expect(page.locator(".card-slot")).toHaveCount(3);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.getByRole("button", { name: "Shop for power-ups" }).tap();
-  await page.getByRole("button", { name: /Buy Dowsing/ }).tap();
-  await page.getByRole("button", { name: /^Buy · \$/ }).tap();
+  await page.getByRole("button", { name: /Choose Dowsing/ }).tap();
+  await swipeUp(page, page.locator(".swipe-up.chosen"));
   await expect(page.locator(".wallet")).toHaveText("$155");
   await expect(page.locator(".card-slot").last()).toContainText("Dowsing");
 });
@@ -225,24 +238,24 @@ test("power-ups share a shop fan, require confirmation and keep independent time
   await shop.tap();
   await expect(dialog.locator(".card-slot")).toHaveCount(3);
   await dialog.getByLabel("Next card").tap();
-  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
-  await expect(dialog.getByRole("button", { name: /^Buy · \$/ })).toBeVisible();
+  await dialog.getByRole("button", { name: /Choose Echo/ }).tap();
+  await expect(dialog.locator(".swipe-up.chosen .swipe-cue")).toBeVisible();
   await page.touchscreen.tap(4, 15);
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /^Buy · \$/ })).toHaveCount(0);
+  await expect(dialog.locator(".swipe-up.chosen")).toHaveCount(0);
   await expect(page.locator(".wallet")).toHaveText("$220");
-  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
-  await dialog.getByRole("button", { name: /^Buy · \$/ }).tap();
+  await dialog.getByRole("button", { name: /Choose Echo/ }).tap();
+  await swipeUp(page, dialog.locator(".swipe-up.chosen"));
   await expect(page.locator(".wallet")).toHaveText("$175");
   await expect(page.locator(".card-slot").last()).toContainText("Echo");
   for (let i = 0; i < 2; i++) {
     await shop.tap();
-    await dialog.getByRole("button", { name: /Buy Dowsing/ }).tap();
-    await dialog.getByRole("button", { name: /^Buy · \$/ }).tap();
+    await dialog.getByRole("button", { name: /Choose Dowsing/ }).tap();
+    await swipeUp(page, dialog.locator(".swipe-up.chosen"));
   }
   await expect(page.locator(".wallet")).toHaveText("$45");
   await page.locator(".card-slot").last().locator("button").tap();
-  await dialog.getByText("Use power-up").tap();
+  await swipeUp(page, dialog.locator(".swipe-up"));
   await expect(dialog.getByRole("timer")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.locator(".fan-track .benefit")).toHaveCount(1);
@@ -381,7 +394,7 @@ test("the wager clears the art and the draw shuffles only backs", async ({ page 
   await expect(page.locator(".lottery-back, .card-flight")).toHaveCount(0);
 });
 
-test("animated shop follows each snap and shows a bottom Buy pill until cancelled", async ({ page }) => {
+test("animated shop follows each snap and shows a bottom swipe cue until cancelled", async ({ page }) => {
   await page.getByLabel("Shop for power-ups").tap();
   const dialog = page.getByRole("dialog");
   const dots = dialog.locator(".fan-dots i");
@@ -392,15 +405,15 @@ test("animated shop follows each snap and shows a bottom Buy pill until cancelle
   await expect(dots.last()).toHaveClass(/current/);
   await dialog.getByLabel("Previous card").tap();
   await expect(dots.nth(1)).toHaveClass(/current/);
-  await dialog.getByRole("button", { name: /Buy Echo/ }).tap();
+  await dialog.getByRole("button", { name: /Choose Echo/ }).tap();
   const echo = dialog.locator(".card-leaf").filter({ hasText: "Echo" });
-  const buy = echo.getByRole("button", { name: /^Buy · \$/ });
+  const buy = echo.locator(".swipe-up.chosen .swipe-cue");
   await expect(buy).toBeVisible();
   await expect(echo.locator('[data-region="body"]')).toHaveCSS("opacity", "1");
   await expect(echo.locator('[data-region="badge"]')).toHaveText("$45");
   await expect.poll(() => echo.evaluate(el => {
     const card = el.getBoundingClientRect();
-    const action = el.querySelector(".confirm-power button")!.getBoundingClientRect();
+    const action = el.querySelector(".swipe-cue")!.getBoundingClientRect();
     const price = el.querySelector('[data-region="badge"]')!.getBoundingClientRect();
     const trackRect = el.closest(".fan-track")!.getBoundingClientRect();
     return Math.abs(card.left + card.width / 2 - innerWidth / 2) < 2 &&

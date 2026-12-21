@@ -157,8 +157,10 @@ pub async fn acknowledge_card(instance_id: InstanceId) -> Result<(), ServerFnErr
 pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
     let seat = seat().await?;
     Ok(sqlx::query_as(
-        "SELECT id, card_instance_id, submission_id, kind, title, summary, created_at
-         FROM team_intel_reports WHERE game_id = ? AND team_id = ? ORDER BY id DESC",
+        "SELECT r.id, r.card_instance_id, r.submission_id, r.kind, r.title, r.summary, r.created_at,
+                coalesce(s.media_path IS NOT NULL, 0) AS has_media
+         FROM team_intel_reports r LEFT JOIN submissions s ON s.id = r.submission_id
+         WHERE r.game_id = ? AND r.team_id = ? ORDER BY r.id DESC",
     )
     .bind(seat.game)
     .bind(seat.team)

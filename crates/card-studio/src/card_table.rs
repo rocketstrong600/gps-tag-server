@@ -15,7 +15,7 @@ use leptos::prelude::*;
 use std::collections::BTreeSet;
 
 use crate::{
-    card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot},
+    card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::CurseOdds,
     schema::{CaptureMode, CardKind},
@@ -47,6 +47,10 @@ pub struct TableActions {
     /// Appeal a rejected attempt, by submission ID. Rejected steps offer it
     /// only when this is set and the card allows appeals.
     pub appeal: Option<Callback<i64>>,
+    /// A held curse or power-up swiped up to play. The host plays it, or
+    /// first asks what to play it on, and reports where the card is through
+    /// the table's `throw`.
+    pub play: Option<Callback<InstanceId>>,
 }
 
 /// Renders a card face from the catalog, or nothing while `face` is `None`.
@@ -128,6 +132,7 @@ struct Table {
     on_close: Option<Callback<()>>,
     /// The open card shows its checkpoints rather than its front.
     details: RwSignal<bool>,
+    throw: Signal<Option<Throw>>,
 }
 
 impl Table {
@@ -223,6 +228,9 @@ pub fn HandTable(
     /// Starts at the dealt order when the table owns it.
     #[prop(optional)]
     order: Option<RwSignal<HandOrder>>,
+    /// The card being played, from the swipe until the server answers.
+    #[prop(optional, into)]
+    throw: Signal<Option<Throw>>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
     let order = order.unwrap_or_default();
@@ -243,6 +251,7 @@ pub fn HandTable(
         reveal,
         on_close,
         details: RwSignal::new(false),
+        throw,
     };
     // Cards on the first render, or in the first state of a new baseline, are
     // already in hand; only later ones arrive.
@@ -684,6 +693,9 @@ fn CursePurchase(table: Table) -> impl IntoView {
 #[component]
 fn PowerShop(table: Table) -> impl IntoView {
     let chosen = RwSignal::new(None::<String>);
+    // The chosen card flies off while its purchase is on its way, and falls
+    // back if it's refused.
+    let buying = RwSignal::new(false);
     let cancel = move || {
         chosen.set(None);
         table.error.set(String::new());
@@ -697,6 +709,11 @@ fn PowerShop(table: Table) -> impl IntoView {
             cancel();
         }
     });
+    Effect::new(move |_| {
+        if !table.paused.get() {
+            buying.set(false);
+        }
+    });
     view! {
         <div class="inspection-face power-market"
             data-disarm=move || chosen.with(Option::is_some).then_some("")
@@ -706,33 +723,46 @@ fn PowerShop(table: Table) -> impl IntoView {
                     {move || offers.get().into_iter().map(|offer| {
                         let PowerOffer { card_id, face, price } = offer;
                         let card = &face.card;
-                        let label = format!("Buy {}. {} · ${price}", card.title, card.body);
-                        let confirm = format!("Confirm purchase of {}", card.title);
+                        let label = format!("Choose {}. {} · ${price}", card.title, card.body);
                         let picked = {
                             let id = card_id.clone();
-                            move || chosen.with(|c| c.as_ref() == Some(&id))
+                            Memo::new(move |_| chosen.with(|c| c.as_ref() == Some(&id)))
                         };
                         let pick = card_id.clone();
+                        let action = Signal::derive(move || picked.get().then(|| format!("Buy · ${price}")));
+                        let blocked = Signal::derive(move || {
+                            if table.state.with(TableState::power_full) {
+                                Some("Your power-ups are full".to_string())
+                            } else if table.balance.get().is_none_or(|cash| cash < price) {
+                                Some(format!("Not enough cash · ${price}"))
+                            } else if table.paused.get() && !buying.get() {
+                                Some("Paused".to_string())
+                            } else {
+                                None
+                            }
+                        });
+                        let buy = Callback::new({
+                            let id = card_id.clone();
+                            move |()| if let Some(buy) = table.actions.buy_power {
+                                buying.set(true);
+                                buy.run(id.clone());
+                            }
+                        });
                         view! {
                             <CardSlot anchor=CardAnchor::new()>
-                                {render_face(table.catalog, face, None, None, None)}
-                                <button class="hand-pick" aria-label=label data-center-on-pick
-                                    on:click=move |ev| {
-                                        ev.stop_propagation();
-                                        if chosen.with_untracked(Option::is_some) { cancel(); }
-                                        else { chosen.set(Some(pick.clone())); }
-                                    }></button>
-                                <Show when=picked>
+                                <SwipeUp action=action blocked=blocked
+                                    thrown=Signal::derive(move || picked.get() && buying.get()) on_commit=buy>
+                                    {render_face(table.catalog, face, None, None, None)}
+                                    <button class="hand-pick" aria-label=label data-center-on-pick
+                                        aria-pressed=move || picked.get().to_string()
+                                        on:click=move |ev| {
+                                            ev.stop_propagation();
+                                            if chosen.with_untracked(Option::is_some) { cancel(); }
+                                            else { chosen.set(Some(pick.clone())); }
+                                        }></button>
+                                </SwipeUp>
+                                <Show when=move || picked.get()>
                                     <p class="power-error" role="alert" on:click=|ev| ev.stop_propagation()>{move || table.error.get()}</p>
-                                    <div class="purchase confirm-power" role="group" aria-label=confirm.clone()
-                                        on:click=|ev| ev.stop_propagation()>
-                                        <button disabled=move || table.paused.get() || table.state.with(TableState::power_full)
-                                            || table.balance.get().is_none_or(|cash| cash < price)
-                                            on:click={
-                                                let id = card_id.clone();
-                                                move |_| if let Some(buy) = table.actions.buy_power { buy.run(id.clone()); }
-                                            } >"Buy"</button>
-                                    </div>
                                 </Show>
                             </CardSlot>
                         }
@@ -805,6 +835,46 @@ fn CardInspector(
     } else {
         (None, Some(checklist))
     };
+    let surface = move || {
+        view! {
+            <CardFaceView face=face back=Some(back.into()) details=Some(details.into())
+                details_content=face_steps />
+            {panel_steps.map(|checklist| view! {
+                <div class="card-extra" style=fonts inert=move || !details.get()
+                    aria-hidden=move || (!details.get()).to_string()>
+                    {checklist()}
+                </div>
+            })}
+            {has_steps.then(|| view! {
+                <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
+                    aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
+            })}
+            <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
+        }
+    };
+    // A held curse or power-up is played by swiping it up, face up.
+    let inspected = match table.actions.play {
+        Some(play) if table.state.with_untracked(|s| s.play_check(id).is_some()) => {
+            let check = Memo::new(move |_| table.state.with(|s| s.play_check(id)));
+            let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| "Play".to_string()));
+            let blocked = Signal::derive(move || match check.get() {
+                Some(Err(reason)) => Some(reason.to_string()),
+                _ if table.paused.get() => Some("Paused".to_string()),
+                _ => None,
+            });
+            let throw = table.throw;
+            view! {
+                <SwipeUp action=action blocked=blocked
+                    raised=Signal::derive(move || throw.get() == Some(Throw::Aiming(id)))
+                    thrown=Signal::derive(move || throw.get() == Some(Throw::Flying(id)))
+                    on_commit=Callback::new(move |()| play.run(id))>
+                    {surface()}
+                </SwipeUp>
+            }
+            .into_any()
+        }
+        _ => surface().into_any(),
+    };
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
@@ -814,19 +884,7 @@ fn CardInspector(
                         details.set(false);
                     }
                 }>
-                <CardFaceView face=face back=Some(back.into()) details=Some(details.into())
-                    details_content=face_steps />
-                {panel_steps.map(|checklist| view! {
-                    <div class="card-extra" style=fonts inert=move || !details.get()
-                        aria-hidden=move || (!details.get()).to_string()>
-                        {checklist()}
-                    </div>
-                })}
-                {has_steps.then(|| view! {
-                    <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
-                        aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
-                })}
-                <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
+                {inspected}
             </div>
             <div class="inspect-actions">
                 {has_steps.then(|| view! {

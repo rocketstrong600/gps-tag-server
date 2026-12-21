@@ -965,3 +965,162 @@ impl Inspection {
         });
     }
 }
+
+/// How far, as a share of the card's height, or how fast, in px/ms, a card
+/// must go up to commit.
+const COMMIT_SHARE: f64 = 0.22;
+const COMMIT_SPEED: f64 = 0.5;
+/// Movement before a press becomes a drag, so taps still reach the card.
+const SLOP: f64 = 8.0;
+
+struct Drag {
+    pointer: i32,
+    x: f64,
+    y: f64,
+    dragging: bool,
+    /// The last move's height and time, and the speed up to it.
+    last: (f64, f64),
+    speed: f64,
+}
+
+/// The swipe behind [`SwipeUp`](super::SwipeUp). The card follows the finger
+/// through `--lift`, upwards freely and downwards with resistance. CSS
+/// settles it back, raises it or throws it.
+pub struct Swipe {
+    events: AbortController,
+    _callbacks: Vec<Closure<dyn FnMut(JsValue)>>,
+}
+
+impl Swipe {
+    pub fn mount(root: HtmlElement, live: impl Fn() -> bool + 'static, commit: impl Fn() + 'static) -> Self {
+        let events = AbortController::new().expect("abort controller");
+        let drag = Rc::new(RefCell::new(None::<Drag>));
+        // The click a drag ends with isn't a tap.
+        let swallow = Rc::new(std::cell::Cell::new(false));
+        let mut callbacks = Vec::new();
+        let mut listen = |name: &str, capture: bool, f: Box<dyn FnMut(JsValue)>| {
+            let options = AddEventListenerOptions::new();
+            options.set_signal(&events.signal());
+            options.set_capture(capture);
+            let callback = Closure::wrap(f);
+            let _ = root.add_event_listener_with_callback_and_add_event_listener_options(
+                name,
+                callback.as_ref().unchecked_ref(),
+                &options,
+            );
+            callbacks.push(callback);
+        };
+        let lift = {
+            let root = root.clone();
+            move |px: f64| set_vars(&root, &[("--lift", format!("{px:.1}px"))])
+        };
+
+        let (d, fresh) = (drag.clone(), swallow.clone());
+        listen(
+            "pointerdown",
+            false,
+            Box::new(move |ev| {
+                let ev: web_sys::PointerEvent = ev.unchecked_into();
+                // A drag that ended without a click leaves nothing to swallow.
+                fresh.set(false);
+                let on_control = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<Element>().ok())
+                    .and_then(|t| t.closest("a, input, select, textarea, .swipe-commit").ok().flatten())
+                    .is_some();
+                if !live() || on_control || !ev.is_primary() || ev.button() != 0 {
+                    return;
+                }
+                let at = (f64::from(ev.client_x()), f64::from(ev.client_y()));
+                *d.borrow_mut() = Some(Drag {
+                    pointer: ev.pointer_id(),
+                    x: at.0,
+                    y: at.1,
+                    dragging: false,
+                    last: (0., ev.time_stamp()),
+                    speed: 0.,
+                });
+            }),
+        );
+        let (d, el, to) = (drag.clone(), root.clone(), lift.clone());
+        listen(
+            "pointermove",
+            false,
+            Box::new(move |ev| {
+                let ev: web_sys::PointerEvent = ev.unchecked_into();
+                let mut guard = d.borrow_mut();
+                let Some(drag) = guard.as_mut().filter(|g| g.pointer == ev.pointer_id()) else {
+                    return;
+                };
+                let dx = f64::from(ev.client_x()) - drag.x;
+                let up = drag.y - f64::from(ev.client_y());
+                if !drag.dragging {
+                    if up.abs() > SLOP && up.abs() > dx.abs() {
+                        drag.dragging = true;
+                        let _ = el.set_pointer_capture(ev.pointer_id());
+                        let _ = el.class_list().add_1("dragging");
+                    } else if dx.abs() > SLOP {
+                        *guard = None;
+                    }
+                    return;
+                }
+                ev.prevent_default();
+                let (last, at) = drag.last;
+                let dt = ev.time_stamp() - at;
+                if dt > 0. {
+                    drag.speed = 0.6 * ((up - last) / dt) + 0.4 * drag.speed;
+                }
+                drag.last = (up, ev.time_stamp());
+                to(if up > 0. { up } else { up * 0.25 });
+            }),
+        );
+        let release = {
+            let (d, el, to, swallow) = (drag.clone(), root.clone(), lift.clone(), swallow.clone());
+            let commit = Rc::new(commit);
+            move |ev: JsValue, cancelled: bool| {
+                let ev: web_sys::PointerEvent = ev.unchecked_into();
+                let ended = {
+                    let mut guard = d.borrow_mut();
+                    match guard.as_ref() {
+                        Some(g) if g.pointer == ev.pointer_id() => guard.take(),
+                        _ => None,
+                    }
+                };
+                let Some(drag) = ended.filter(|g| g.dragging) else {
+                    return;
+                };
+                swallow.set(true);
+                let _ = el.class_list().remove_1("dragging");
+                to(0.);
+                let up = drag.last.0;
+                let far = up > f64::from(el.offset_height()) * COMMIT_SHARE;
+                let fast = drag.speed > COMMIT_SPEED && up > 3. * SLOP;
+                if !cancelled && (far || fast) {
+                    commit();
+                }
+            }
+        };
+        let r = release.clone();
+        listen("pointerup", false, Box::new(move |ev| r(ev, false)));
+        listen("pointercancel", false, Box::new(move |ev| release(ev, true)));
+        listen(
+            "click",
+            true,
+            Box::new(move |ev| {
+                if swallow.replace(false) {
+                    let ev: Event = ev.unchecked_into();
+                    ev.prevent_default();
+                    ev.stop_propagation();
+                }
+            }),
+        );
+        Self {
+            events,
+            _callbacks: callbacks,
+        }
+    }
+
+    pub fn dispose(self) {
+        self.events.abort();
+    }
+}

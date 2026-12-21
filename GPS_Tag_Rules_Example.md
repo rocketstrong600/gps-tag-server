@@ -216,6 +216,8 @@ A risk-free curse from a challenge skips the backfire roll altogether.
 
 Pick a curse from your inventory and a team it can be played on. The headings below tell you who can be cursed. Mixed curses can be played on either Hunters or the Hunted.
 
+To play a card, tap it in your hand and swipe it up. If it needs a team or another choice, pick it before the card flies off. A curse aimed at the Hunted goes straight to whoever holds The Box.
+
 The cursed team can see what they have to do, how long they have and what happens if they fail. They don’t get to see who did it. The team that played the curse and the Gamemaster know the full details.
 
 Everyone else can see that the team is cursed. When picking a target you can check which channels are busy without seeing the name of the curse. When it ends, whether it ran out, was broken or was cancelled, the game log reveals the curse and who played it.
@@ -289,6 +291,8 @@ For a timed task, get your proof approved before the countdown runs out or take 
 # Power-Ups
 
 Buy power-ups with your team’s cash. Some give you an answer straight away, some last for X time and some give you a limited number of uses. The headings below tell you who can use them.
+
+To buy one, open the gold stack, tap the power-up you want and swipe it up. Use it later the same way, from your hand. A power-up that measures from where you are asks your phone for its location. Whatever it tells you is kept under Intel in the History drawer.
 
 Power-ups never run out. Any number of teams can buy the same one.
 

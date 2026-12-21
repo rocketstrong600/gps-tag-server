@@ -42,7 +42,7 @@ pub struct GmCardOutcome {
     pub backfires: Vec<InstanceId>,
     /// Reward grants the stock couldn't fully cover.
     pub shortfalls: Vec<GrantShortfall>,
-    /// Completion actions that wait for M6, for the Gamemaster to run by hand.
+    /// Custom actions the server can't run, for the Gamemaster to run by hand.
     pub deferred: Vec<CardActionSpec>,
 }
 

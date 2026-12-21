@@ -158,3 +158,74 @@ pub fn CardInspection(
         </dialog>
     }
 }
+
+/// Swipe a card up to commit its main action: play it, or buy it. The card
+/// follows the finger, and settles back unless it's let go far or fast
+/// enough. A tap still reaches the card. The cue under the card says what a
+/// swipe does, or why it can't; keyboards and screen readers get the same
+/// action as a button, hidden until it's focused.
+#[component]
+pub fn SwipeUp(
+    /// What a swipe does, as the button says it ("Play", "Buy · $40"), or
+    /// `None` when the card has nothing to commit.
+    #[prop(into)]
+    action: Signal<Option<String>>,
+    /// Why the action can't go now, shown in the cue instead.
+    #[prop(optional, into)]
+    blocked: Signal<Option<String>>,
+    /// Hold the card up, as while the host asks what to play it on.
+    #[prop(optional, into)]
+    raised: Signal<bool>,
+    /// Throw the card off the top, as while its request is in flight. The
+    /// card falls back if this clears while it's still here.
+    #[prop(optional, into)]
+    thrown: Signal<bool>,
+    on_commit: Callback<()>,
+    children: Children,
+) -> impl IntoView {
+    let root = CardAnchor::new();
+    let ready = move || action.with(Option::is_some) && blocked.with(Option::is_none);
+    let live = move || ready() && !raised.get() && !thrown.get();
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        if let Some(el) = root.get() {
+            let live = move || {
+                action.with_untracked(Option::is_some)
+                    && blocked.with_untracked(Option::is_none)
+                    && !raised.get_untracked()
+                    && !thrown.get_untracked()
+            };
+            let swipe = StoredValue::new_local(Some(browser::Swipe::mount(el.into(), live, move || {
+                on_commit.run(())
+            })));
+            on_cleanup(move || {
+                swipe.update_value(|swipe| {
+                    if let Some(swipe) = swipe.take() {
+                        swipe.dispose();
+                    }
+                })
+            });
+        }
+    });
+    let cue = move || match (action.get(), blocked.get()) {
+        (None, _) => None,
+        (Some(_), Some(reason)) => Some(reason),
+        (Some(action), None) => Some(format!("Swipe up to {}", action.to_lowercase())),
+    };
+    view! {
+        <div class="swipe-up" node_ref=root class:chosen=move || action.with(Option::is_some)
+            class:live=live class:raised=raised class:thrown=thrown>
+            {children()}
+            <button type="button" class="swipe-commit" hidden=move || action.with(Option::is_none)
+                disabled=move || !live() on:click=move |ev| {
+                    ev.stop_propagation();
+                    on_commit.run(());
+                }>{move || action.get()}</button>
+            <p class="swipe-cue" aria-hidden="true" class:blocked=move || blocked.with(Option::is_some)
+                hidden=move || cue().is_none() || raised.get() || thrown.get()>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
+                {cue}
+            </p>
+        </div>
+    }
+}

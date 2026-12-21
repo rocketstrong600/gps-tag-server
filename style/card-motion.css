@@ -355,34 +355,95 @@
     .card-inspection:has(.power-market) { width: min(95vw, 40rem); }
     .market-browse { display: flex; height: min(100dvh - 74px, 124vw, 39rem); }
     .market-browse .fan-track { --leaf: min(71cqw, calc((100cqh - 66px) / 1.68)); }
-    /* Keep the card readable. The Buy pill sits half off the bottom edge of the
-       chosen card, inside its transform. Tapping anywhere else cancels. */
+    /* Keep the card readable. The chosen card's cue sits half off its bottom
+       edge, inside its transform. Tapping anywhere else cancels. */
     .market-browse .card-leaf { container-type: inline-size; }
-    .market-browse .card-fan.locked .card-slot:not(:has(.confirm-power)) .hand-pick {
+    .market-browse .card-fan.locked .card-slot:not(:has(.swipe-up.chosen)) .hand-pick {
         background: rgb(2 6 23 / 55%);
     }
-    .confirm-power {
+
+    /* Swipe up to commit. The card follows the finger through --lift and
+       settles back, holds up while the host asks what to play it on, or is
+       thrown off the top while its request is on its way. */
+    .swipe-up {
+        position: relative;
+        transform: translate3d(0, calc(var(--lift, 0px) * -1), 0);
+        transform-origin: 50% 0;
+        transition:
+            transform calc(200ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1),
+            opacity calc(200ms * var(--card-tempo, 1)) ease-out;
+    }
+    .swipe-up.live { touch-action: none; cursor: grab; }
+    .swipe-up.dragging { transition: none; cursor: grabbing; }
+    .swipe-up.raised { transform: scale(.55); }
+    .swipe-up.thrown {
+        transform: translate3d(0, -115dvh, 0) rotate(-5deg);
+        opacity: 0;
+        transition:
+            transform calc(260ms * var(--card-tempo, 1)) cubic-bezier(.5,0,.75,0),
+            opacity calc(260ms * var(--card-tempo, 1)) ease-in;
+    }
+    .swipe-cue {
         position: absolute;
         left: 50%;
         bottom: 0;
         transform: translate(-50%, 50%);
         z-index: 2;
         display: flex;
-        justify-content: center;
-    }
-    .confirm-power button {
-        width: auto;
-        min-width: 6.5rem;
-        padding: .55rem 1.75rem;
+        align-items: center;
+        gap: .3rem;
+        padding: .45rem 1.1rem .45rem .8rem;
+        white-space: nowrap;
+        pointer-events: none;
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+        font-weight: 700;
+        font-size: .9rem;
+        border-radius: 2rem;
         box-shadow: 0 8px 20px #000a;
+    }
+    .swipe-cue[hidden] { display: none; }
+    .swipe-cue svg {
+        width: 1.1rem;
+        height: 1.1rem;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 3;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+        animation: swipe-hint calc(900ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+    }
+    /* The cue sits over the card's print, so a faded one would show it through. */
+    .swipe-cue.blocked { background: var(--color-slate-700); color: var(--color-slate-300); padding-inline: 1.1rem; }
+    .swipe-cue.blocked svg { display: none; }
+    .swipe-up.dragging .swipe-cue { opacity: 0; transition: opacity 120ms; }
+    @keyframes swipe-hint { to { transform: translateY(-3px); } }
+    /* For keyboards and screen readers; it stands in for the cue once focused. */
+    .swipe-commit:not(:focus-visible) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        min-height: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
         white-space: nowrap;
     }
-    /* The pill sits over the card's print, so a faded one would show it through. */
-    .purchase.confirm-power button:disabled {
-        opacity: 1;
-        background: var(--color-slate-700);
-        color: var(--color-slate-300);
+    .swipe-commit:focus-visible {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        transform: translate(-50%, 50%);
+        z-index: 3;
+        padding: .45rem 1.6rem;
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+        font-weight: 700;
+        border-radius: 2rem;
     }
+    .swipe-commit[hidden] { display: none; }
+    /* While the card is held up, its play is chosen in the tray below. */
+    .card-inspection:has(.swipe-up.raised) .inspect-actions,
+    .card-inspection:has(.swipe-up.thrown) .inspect-actions { visibility: hidden; }
     .power-error:empty { display: none; }
     .power-error {
         position: absolute;
@@ -674,6 +735,8 @@
         .card-details .details-list > *,
         .inspection-face .game-card-face > [data-region="body"] { transition: none; }
         .card-leaf { transform: none !important; }
+        .swipe-cue svg { animation: none; }
+        .swipe-up:not(.dragging) { transition-duration: 1ms; }
     }
 }
 

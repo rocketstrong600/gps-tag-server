@@ -1587,33 +1587,95 @@
   .market-browse .fan-track {
     --leaf: min(71cqw, calc((100cqh - 66px) / 1.68));
   }
-  .market-browse .card-leaf {
-    container-type: inline-size;
-  }
-  .market-browse .card-fan.locked .card-slot:not(:has(.confirm-power)) .hand-pick {
+  /* Keep the card readable. The chosen card's cue sits half off its bottom
+   edge, inside its transform. Tapping anywhere else cancels. */
+  .market-browse .card-leaf { container-type: inline-size; }
+  .market-browse .card-fan.locked .card-slot:not(:has(.swipe-up.chosen)) .hand-pick {
     background: rgb(2 6 23 / 55%);
   }
-  .confirm-power {
+
+  /* Swipe up to commit. The card follows the finger through --lift and
+   settles back, holds up while the host asks what to play it on, or is
+   thrown off the top while its request is on its way. */
+  .swipe-up {
+    position: relative;
+    transform: translate3d(0, calc(var(--lift, 0px) * -1), 0);
+    transform-origin: 50% 0;
+    transition:
+      transform calc(200ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1),
+      opacity calc(200ms * var(--card-tempo, 1)) ease-out;
+  }
+  .swipe-up.live { touch-action: none; cursor: grab; }
+  .swipe-up.dragging { transition: none; cursor: grabbing; }
+  .swipe-up.raised { transform: scale(.55); }
+  .swipe-up.thrown {
+    transform: translate3d(0, -115dvh, 0) rotate(-5deg);
+    opacity: 0;
+    transition:
+      transform calc(260ms * var(--card-tempo, 1)) cubic-bezier(.5,0,.75,0),
+      opacity calc(260ms * var(--card-tempo, 1)) ease-in;
+  }
+  .swipe-cue {
     position: absolute;
     left: 50%;
     bottom: 0;
     transform: translate(-50%, 50%);
     z-index: 2;
     display: flex;
-    justify-content: center;
-  }
-  .confirm-power button {
-    width: auto;
-    min-width: 6.5rem;
-    padding: .55rem 1.75rem;
+    align-items: center;
+    gap: .3rem;
+    padding: .45rem 1.1rem .45rem .8rem;
+    white-space: nowrap;
+    pointer-events: none;
+    background: var(--color-cyan-500);
+    color: var(--color-slate-950);
+    font-weight: 700;
+    font-size: .9rem;
+    border-radius: 2rem;
     box-shadow: 0 8px 20px #000a;
+  }
+  .swipe-cue[hidden] { display: none; }
+  .swipe-cue svg {
+    width: 1.1rem;
+    height: 1.1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    animation: swipe-hint calc(900ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+  }
+  /* The cue sits over the card's print, so a faded one would show it through. */
+  .swipe-cue.blocked { background: var(--color-slate-700); color: var(--color-slate-300); padding-inline: 1.1rem; }
+  .swipe-cue.blocked svg { display: none; }
+  .swipe-up.dragging .swipe-cue { opacity: 0; transition: opacity 120ms; }
+  @keyframes swipe-hint { to { transform: translateY(-3px); } }
+  /* For keyboards and screen readers; it stands in for the cue once focused. */
+  .swipe-commit:not(:focus-visible) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
     white-space: nowrap;
   }
-  .purchase.confirm-power button:disabled {
-    opacity: 1;
-    background: var(--color-slate-700);
-    color: var(--color-slate-300);
+  .swipe-commit:focus-visible {
+    position: absolute;
+    left: 50%;
+    bottom: 0;
+    transform: translate(-50%, 50%);
+    z-index: 3;
+    padding: .45rem 1.6rem;
+    background: var(--color-cyan-500);
+    color: var(--color-slate-950);
+    font-weight: 700;
+    border-radius: 2rem;
   }
+  .swipe-commit[hidden] { display: none; }
+  /* While the card is held up, its play is chosen in the tray below. */
+  .card-inspection:has(.swipe-up.raised) .inspect-actions,
+  .card-inspection:has(.swipe-up.thrown) .inspect-actions { visibility: hidden; }
   .power-error:empty {
     display: none;
   }
@@ -2029,6 +2091,8 @@
     .card-leaf {
       transform: none !important;
     }
+    .swipe-cue svg { animation: none; }
+    .swipe-up:not(.dragging) { transition-duration: 1ms; }
   }
 }
 @property --lead {
@@ -2323,21 +2387,76 @@
   .inspect-actions button.confirm {
     color: var(--color-rose-300);
   }
-  .inspect-hint, .inspect-error, .table-error {
+  .inspect-hint, .inspect-note, .inspect-error, .table-note, .table-error {
     max-width: 23rem;
     margin: .6rem auto 0;
     text-align: center;
     font-size: .85rem;
   }
-  .inspect-hint {
-    color: var(--color-slate-400);
+  .inspect-hint { color: var(--color-slate-400); }
+  .inspect-note, .table-note { color: var(--color-cyan-200); font-weight: 600; }
+  .inspect-error, .table-error { color: var(--color-rose-300); }
+  .inspect-error:empty, .inspect-hint:empty, .inspect-note:empty { display: none; }
+
+  /* A swiped card's choices, in a tray under the raised card. */
+  .play-tray {
+    position: fixed;
+    inset: auto 0 0;
+    z-index: 4;
+    max-height: 58dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: grid;
+    gap: .7rem;
+    padding: 1rem max(1rem, calc((100vw - 26rem) / 2)) calc(1rem + env(safe-area-inset-bottom));
+    background: var(--color-slate-900);
+    border-top: 1px solid #fff2;
+    border-radius: 1.1rem 1.1rem 0 0;
+    box-shadow: 0 -12px 30px #000a;
+    animation: tray-in calc(200ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
   }
-  .inspect-error, .table-error {
-    color: var(--color-rose-300);
+  @keyframes tray-in { from { transform: translateY(100%); } }
+  .play-heading { font-weight: 700; text-align: center; color: var(--color-slate-100); }
+  .play-label { font-size: .85rem; color: var(--color-slate-400); margin-bottom: .35rem; }
+  .play-teams { display: grid; gap: .45rem; }
+  .play-teams button, .play-compass button, .play-buttons button {
+    min-height: 44px;
+    border-radius: .8rem;
+    background: var(--color-slate-800);
+    color: var(--color-slate-100);
+    font-weight: 600;
   }
-  .inspect-error:empty, .inspect-hint:empty {
-    display: none;
+  .play-teams button {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .75rem;
+    padding: .55rem .9rem;
+    text-align: left;
   }
+  .play-teams small { font-weight: 500; color: var(--color-slate-400); font-variant-numeric: tabular-nums; }
+  :is(.play-teams, .play-compass) button[aria-checked="true"] {
+    background: var(--color-cyan-500);
+    color: var(--color-slate-950);
+  }
+  :is(.play-teams, .play-compass) button[aria-checked="true"] small { color: var(--color-slate-900); }
+  .play-tray button:disabled { opacity: .45; cursor: not-allowed; }
+  .play-compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: .4rem; }
+  .play-tray input[type="range"] { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
+  .play-text { width: 100%; min-height: 44px; padding-inline: .7rem; border-radius: .7rem; background: var(--color-slate-800); }
+  .play-empty { font-size: .85rem; color: var(--color-amber-200); }
+  .play-buttons { display: flex; gap: .6rem; }
+  .play-buttons button { flex: 1; color: var(--color-cyan-200); }
+  .play-buttons .play-go { flex: 2; background: var(--color-cyan-500); color: var(--color-slate-950); font-weight: 700; }
+  @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+    .play-tray { inset: 0 0 0 auto; width: min(50vw, 26rem); max-height: none; padding: 1rem; border-radius: 1.1rem 0 0 1.1rem; }
+    @keyframes tray-in { from { transform: translateX(100%); } }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .play-tray { animation: none; }
+  }
+  .intel-proof { display: inline-block; margin-top: .2rem; color: var(--color-cyan-300); text-decoration: underline; }
+
   .hand-pane > .card-fan {
     min-height: 19rem;
   }

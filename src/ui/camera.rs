@@ -25,6 +25,17 @@ use crate::{
 #[cfg_attr(not(feature = "hydrate"), path = "camera/stub.rs")]
 mod device;
 
+/// A fresh, accurate fix of the phone's location, for a card that measures
+/// from the player.
+pub async fn locate() -> Result<card_studio::gps::Position, String> {
+    let fix = device::locate().await?;
+    Ok(card_studio::gps::Position {
+        lat: fix.lat,
+        lon: fix.lon,
+        accuracy_m: fix.accuracy_m,
+    })
+}
+
 /// The checkpoint a row asked to send evidence for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvidenceRequest {
