@@ -8,6 +8,9 @@ CREATE TABLE game_sectors (
     -- back to the first rather than repeating it.
     outline_json TEXT NOT NULL CHECK (json_valid(outline_json) AND json_type(outline_json) = 'array'
                                       AND json_array_length(outline_json) >= 3),
+    -- Goes up with each change, so an edit made from an older copy (another
+    -- Gamemaster's tab) is refused rather than undoing this one.
+    revision INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL DEFAULT (unixepoch()),
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );

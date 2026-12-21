@@ -8,24 +8,36 @@ use crate::models::{Sector, MAX_SECTOR_NAME};
 
 /// The game's sectors, oldest first.
 pub async fn list(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<Vec<Sector>, ServerFnError> {
-    let rows: Vec<(i64, String, String)> =
-        sqlx::query_as("SELECT id, name, outline_json FROM game_sectors WHERE game_id = ? ORDER BY id")
+    let rows: Vec<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT id, name, outline_json, revision FROM game_sectors WHERE game_id = ? ORDER BY id")
             .bind(game)
-            .fetch_all(conn)
+            .fetch_all(&mut *conn)
             .await?;
-    rows.into_iter()
-        .map(|(id, name, outline)| {
-            Ok(Sector {
-                id,
-                name,
-                outline: serde_json::from_str(&outline)?,
-            })
-        })
-        .collect()
+    rows.into_iter().map(sector).collect()
 }
 
-/// A sector's name and outline, tidied for saving, or why they can't be saved.
-pub fn check(name: &str, outline: &[LonLat]) -> Result<(String, Vec<LonLat>), &'static str> {
+/// One of the game's sectors, if it's still there.
+pub async fn get(conn: &mut sqlx::SqliteConnection, game: i64, id: i64) -> Result<Option<Sector>, ServerFnError> {
+    let row: Option<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT id, name, outline_json, revision FROM game_sectors WHERE game_id = ? AND id = ?")
+            .bind(game)
+            .bind(id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    row.map(sector).transpose()
+}
+
+fn sector((id, name, outline, revision): (i64, String, String, i64)) -> Result<Sector, ServerFnError> {
+    Ok(Sector {
+        id,
+        name,
+        outline: serde_json::from_str(&outline)?,
+        revision,
+    })
+}
+
+/// A sector's name, tidied for saving, or why it can't be saved.
+pub fn check_name(name: &str) -> Result<String, &'static str> {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err("Give the sector a name");
@@ -33,7 +45,12 @@ pub fn check(name: &str, outline: &[LonLat]) -> Result<(String, Vec<LonLat>), &'
     if name.chars().count() > MAX_SECTOR_NAME {
         return Err("A sector's name can be at most 40 characters");
     }
-    Ok((name, gps::tidy_outline(outline)?))
+    Ok(name)
+}
+
+/// A sector's outline, tidied for saving, or why it can't be saved.
+pub fn check_outline(outline: &[LonLat]) -> Result<Vec<LonLat>, &'static str> {
+    gps::tidy_outline(outline)
 }
 
 /// The sectors that hold `at`.
@@ -63,6 +80,7 @@ mod tests {
             id,
             name: name.to_string(),
             outline: vec![[west, 0.0], [west + 2.0 * d, 0.0], [west + 2.0 * d, d], [west, d]],
+            revision: 1,
         }
     }
 
@@ -79,9 +97,9 @@ mod tests {
     #[test]
     fn names_are_tidied_and_limited() {
         let outline = sector(1, "", 0.0).outline;
-        assert_eq!(check("  Old   Town ", &outline).map(|(n, _)| n), Ok("Old Town".to_string()));
-        assert_eq!(check(" ", &outline), Err("Give the sector a name"));
-        assert!(check(&"x".repeat(41), &outline).is_err());
-        assert_eq!(check("Tiny", &outline[..2]), Err("A sector needs at least three corners"));
+        assert_eq!(check_name("  Old   Town "), Ok("Old Town".to_string()));
+        assert_eq!(check_name(" "), Err("Give the sector a name"));
+        assert!(check_name(&"x".repeat(41)).is_err());
+        assert_eq!(check_outline(&outline[..2]), Err("A sector needs at least three corners"));
     }
 }

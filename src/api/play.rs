@@ -159,8 +159,10 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
     struct Row {
         #[sqlx(flatten)]
         report: IntelReport,
-        /// *Echo*'s answer, kept with the report in case the sectors change.
+        /// *Echo*'s answer and the sectors it looked at, kept with the
+        /// report in case the sectors change.
         sectors: Option<String>,
+        drawn: Option<String>,
         lat: Option<f64>,
         lon: Option<f64>,
         accuracy_m: Option<f64>,
@@ -173,6 +175,7 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
         "SELECT r.id, r.card_instance_id, r.submission_id, r.kind, r.title, r.summary, r.created_at,
                 coalesce(s.media_path IS NOT NULL, 0) AS has_media,
                 CASE WHEN r.kind = 'sector' THEN json_extract(r.payload_json, '$.sectors') END AS sectors,
+                CASE WHEN r.kind = 'sector' THEN json_extract(r.payload_json, '$.drawn') END AS drawn,
                 p.text_answer AS answer, p.lat, p.lon, p.accuracy_m,
                 EXISTS(SELECT 1 FROM box_holds h WHERE h.game_id = p.game_id AND h.team_id = p.team_id
                     AND h.started_at <= coalesce(p.located_at, p.created_at)
@@ -190,6 +193,7 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
         .into_iter()
         .map(|row| IntelReport {
             sectors: row.sectors.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
+            drawn: row.drawn.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
             fix: match (row.lat, row.lon) {
                 (Some(lat), Some(lon)) if !row.held_box => Some(Position {
                     lat,

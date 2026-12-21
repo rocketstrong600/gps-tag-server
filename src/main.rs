@@ -170,7 +170,8 @@ fn vendor_files<S: Clone + Send + Sync + 'static>(options: &leptos::config::Lept
 }
 
 /// Files under `dir`, precompressed where a `.br` or `.gz` copy exists, with
-/// `cache` as their `Cache-Control`.
+/// `cache` as their `Cache-Control`. Each says it varies by encoding, so a
+/// shared cache doesn't hand a gzip copy to a browser that didn't ask for it.
 fn static_files<S: Clone + Send + Sync + 'static>(dir: String, cache: &'static str) -> axum::Router<S> {
     use axum::http::{header, HeaderValue, StatusCode};
     use tower_http::services::ServeDir;
@@ -181,9 +182,12 @@ fn static_files<S: Clone + Send + Sync + 'static>(dir: String, cache: &'static s
         .layer(axum::middleware::map_response(move |mut res: axum::response::Response| {
             let cache = cache.clone();
             async move {
-                // A missing file's 404 keeps the default, so a later build can supply it.
+                res.headers_mut().insert(header::VARY, HeaderValue::from_static("accept-encoding"));
                 if res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED {
                     res.headers_mut().insert(header::CACHE_CONTROL, cache);
+                } else {
+                    // Nothing keeps a missing file's 404, so a later build can supply it.
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
                 }
                 res
             }

@@ -17,6 +17,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "fs", 
 tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
+# Map openings that stop when their component goes (Abortable).
+futures = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = [
     "Blob",
@@ -47,6 +49,8 @@ web-sys = { version = "0.3", features = [
     "MediaStreamTrack",
     "MediaTrackSettings",
     "MessageEvent",
+    "MutationObserver",
+    "MutationObserverInit",
     "Navigator",
     "PositionOptions",
     "RecordingState",
@@ -93,6 +97,7 @@ hydrate = [
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
+    "dep:futures",
     "dep:js-sys",
     "dep:web-sys",
 ]

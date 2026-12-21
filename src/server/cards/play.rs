@@ -508,7 +508,9 @@ impl Turn<'_, '_> {
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                 let holding = crate::server::sectors::holding(&sectors, signature);
                 let summary = crate::server::sectors::answer(&holding);
-                let payload = serde_json::json!({ "sectors": holding });
+                // Every sector as it was drawn, so the report's map still shows
+                // what Echo looked at if the Gamemaster redraws them.
+                let payload = serde_json::json!({ "sectors": holding, "drawn": sectors });
                 self.intel(Some(play.held.id), "sector", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }

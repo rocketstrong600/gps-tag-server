@@ -666,6 +666,10 @@ pub struct IntelReport {
     #[serde(default)]
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub sectors: Vec<Sector>,
+    /// Every sector as it was drawn when *Echo* answered.
+    #[serde(default)]
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub drawn: Vec<Sector>,
     /// Where shared proof was sent from (*Radar*). Never from a team that
     /// held The Box then, whose phone was where The Box was.
     #[serde(default)]
@@ -683,6 +687,10 @@ pub struct Sector {
     pub name: String,
     /// `[lon, lat]` corners; the last joins back to the first.
     pub outline: Vec<card_studio::gps::LonLat>,
+    /// Goes up with each change, so an edit made from an older copy is
+    /// refused.
+    #[serde(default)]
+    pub revision: i64,
 }
 
 /// The longest a sector's name may be.

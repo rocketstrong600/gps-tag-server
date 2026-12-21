@@ -189,8 +189,8 @@ pub const MIN_SECTOR_AREA_M2: f64 = 100.0;
 
 /// Tidy a drawn outline into an open ring (corners to the centimetre, no
 /// repeated closing corner, no repeated neighbours), or say why it can't be a
-/// sector: too few or too many corners, a corner off the map, too small, or
-/// edges that cross.
+/// sector: too few or too many corners, a corner off the map, across the
+/// 180° meridian, too small, or edges that cross.
 pub fn tidy_outline(corners: &[LonLat]) -> Result<Vec<LonLat>, &'static str> {
     // Seven decimal places of a degree is about a centimetre. The map editor
     // refuses corners with more than nine.
@@ -216,6 +216,11 @@ pub fn tidy_outline(corners: &[LonLat]) -> Result<Vec<LonLat>, &'static str> {
     }
     if ring.len() > MAX_OUTLINE_CORNERS {
         return Err("A sector can have at most 500 corners");
+    }
+    // Longitude jumps from 180° to -180° there, so an edge across it would
+    // go the long way round the world instead.
+    if ring.iter().zip(ring.iter().cycle().skip(1)).any(|(a, b)| (a[0] - b[0]).abs() > 180.0) {
+        return Err("A sector can't cross the 180° meridian");
     }
     if self_crossing(&ring) {
         return Err("A sector's edges can't cross each other");
@@ -464,6 +469,8 @@ mod tests {
         assert_eq!(tidy_outline(&off), Err("A corner is off the map"));
         off[2] = [f64::NAN, 0.0];
         assert_eq!(tidy_outline(&off), Err("A corner is off the map"));
+        let dateline = vec![[179.99, 0.0], [-179.99, 0.0], [-179.99, 0.01], [179.99, 0.01]];
+        assert_eq!(tidy_outline(&dateline), Err("A sector can't cross the 180° meridian"));
     }
 
     #[test]

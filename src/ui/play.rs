@@ -60,6 +60,95 @@ pub fn asks_choices(card: &PlayerCard) -> bool {
         .is_some_and(|shape| shape.chooses_team || !questions(shape).is_empty())
 }
 
+/// The numbers a direction or distance input can take, and how the tray
+/// steps through them. The server refuses anything outside the card's own
+/// `min` and `max`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Range {
+    min: f64,
+    max: f64,
+    step: f64,
+}
+
+impl Range {
+    fn of(q: &PlayInputSpec) -> Option<Self> {
+        match q.input_type {
+            PlayInputType::Direction => Some(Self {
+                min: q.min.unwrap_or(0.).max(0.),
+                max: q.max.unwrap_or(359.).min(359.),
+                step: 1.,
+            }),
+            PlayInputType::Distance => {
+                let min = q.min.unwrap_or(50.).max(0.);
+                let max = q.max.unwrap_or(1000.).max(min);
+                // Ten metres at a time along a long slider, one along a short.
+                let step = if max - min >= 100. { 10. } else { 1. };
+                Some(Self { min, max, step })
+            }
+            _ => None,
+        }
+    }
+
+    /// Halfway along, on a step.
+    fn middle(self) -> f64 {
+        (self.min + ((self.max - self.min) / 2. / self.step).round() * self.step).min(self.max)
+    }
+
+    /// The whole compass, so its eight points are enough to choose from.
+    fn whole_circle(self) -> bool {
+        self.min <= 0. && self.max >= 315.
+    }
+
+    fn holds(self, value: f64) -> bool {
+        (self.min..=self.max).contains(&value)
+    }
+}
+
+/// Whether `answer` will do for `q`.
+fn answered(q: &PlayInputSpec, answer: Option<&String>) -> bool {
+    let Some(answer) = answer.map(|a| a.trim()).filter(|a| !a.is_empty()) else {
+        return false;
+    };
+    match Range::of(q) {
+        Some(range) => answer.parse::<f64>().is_ok_and(|v| range.holds(v)),
+        None => true,
+    }
+}
+
+/// Arrow keys move through a group of radio buttons and pick one, as they
+/// do through native radios.
+fn radio_keys(ev: leptos::ev::KeyboardEvent) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let step = match ev.key().as_str() {
+            "ArrowRight" | "ArrowDown" => 1,
+            "ArrowLeft" | "ArrowUp" => -1,
+            _ => return,
+        };
+        let Some(group) = ev.current_target().and_then(|t| t.dyn_into::<web_sys::Element>().ok()) else {
+            return;
+        };
+        let Ok(list) = group.query_selector_all("[role=radio]:not(:disabled)") else { return };
+        let buttons: Vec<web_sys::HtmlElement> =
+            (0..list.length()).filter_map(|i| list.item(i)?.dyn_into().ok()).collect();
+        if buttons.is_empty() {
+            return;
+        }
+        let focused = web_sys::window().and_then(|w| w.document()).and_then(|d| d.active_element());
+        let at = buttons
+            .iter()
+            .position(|b| focused.as_ref().is_some_and(|f| f == b.unchecked_ref::<web_sys::Element>()));
+        let len = buttons.len() as i32;
+        let next = at.map_or(0, |i| (i as i32 + step).rem_euclid(len) as usize);
+        ev.prevent_default();
+        let _ = buttons[next].focus();
+        buttons[next].click();
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ev;
+}
+
 const COMPASS: [(&str, u16); 8] = [
     ("N", 0),
     ("NE", 45),
@@ -75,6 +164,7 @@ const COMPASS: [(&str, u16); 8] = [
 /// a team to choose, tapping a team plays it; otherwise Play sends the lot.
 #[component]
 pub fn PlayTray(
+    game_id: i64,
     id: InstanceId,
     card: PlayerCard,
     shape: PlayShape,
@@ -95,20 +185,25 @@ pub fn PlayTray(
         .iter()
         .find(|i| i.input_type == PlayInputType::TargetTeam)
         .map(|i| i.key.clone());
-    // Distances start in the middle of their range, so the slider has a value.
-    for q in asked.iter().filter(|q| q.input_type == PlayInputType::Distance) {
-        let (min, max) = (q.min.unwrap_or(50.), q.max.unwrap_or(1000.));
-        let mid = ((min + max) / 2. / 10.).round() * 10.;
-        answers.update(|a| {
-            a.insert(q.key.clone(), format!("{mid:.0}"));
-        });
+    // Numbers start in the middle of what the card allows, so the slider has
+    // a value; a direction across the whole compass waits for a point.
+    for q in &asked {
+        let start = Range::of(q).filter(|r| q.input_type == PlayInputType::Distance || !r.whole_circle());
+        if let Some(range) = start {
+            answers.update(|a| {
+                a.insert(q.key.clone(), range.middle().to_string());
+            });
+        }
     }
     let teams = Memo::new(move |_| rivals.with(|r| candidates(&shape, r)));
     // A curse needs its channel free on the team it lands on.
     let channel = card.channel.clone().filter(|_| card.kind == CardKind::Curse);
+    // Fetched again when any effect changes, as when a curse ends.
+    let live = use_live_events();
     let channels = LocalResource::new({
         let channel = channel.clone();
         move || {
+            live.version(Feed::Decks(game_id));
             let teams = teams.get();
             let channel = channel.clone();
             async move {
@@ -129,9 +224,11 @@ pub fn PlayTray(
     });
     let checks_channel = channel.is_some();
     let channel_state = move |team: i64| channels.get().and_then(|c| c.get(&team).cloned());
+    // A busy channel's curse running out may leave it cooling down, so it
+    // waits for the status the change brings.
     let free = move |team: i64| match channel_state(team) {
         None | Some(ChannelState::Ready) => true,
-        Some(ChannelState::Busy(until)) => until.is_some_and(|c| c.remaining(now.get()) == Some(0)),
+        Some(ChannelState::Busy(_)) => false,
         Some(ChannelState::CoolingDown(until)) => until.remaining(now.get()) == Some(0),
     };
     let request = {
@@ -153,8 +250,7 @@ pub fn PlayTray(
     let complete = {
         let asked = asked.clone();
         move || {
-            (!picks_team || team.get().is_some_and(free))
-                && answers.with(|a| asked.iter().all(|q| a.get(&q.key).is_some_and(|v| !v.trim().is_empty())))
+            (!picks_team || team.get().is_some_and(free)) && answers.with(|a| asked.iter().all(|q| answered(q, a.get(&q.key))))
         }
     };
     let loose = Memo::new(move |_| {
@@ -189,8 +285,11 @@ pub fn PlayTray(
             <p class="play-heading">{heading.clone()}</p>
             {picks_team.then(|| {
                 let request = request.clone();
+                // Tapping a team plays the card when it asks nothing else, so
+                // those are buttons, not a choice to move through.
                 view! {
-                    <div class="play-teams" role="radiogroup" aria-label="Team">
+                    <div class="play-teams" role=if direct { "group" } else { "radiogroup" } aria-label="Team"
+                        on:keydown=move |ev| if !direct { radio_keys(ev) }>
                         {move || {
                             let request = request.clone();
                             teams.get().into_iter().map(move |rival| {
@@ -204,7 +303,8 @@ pub fn PlayTray(
                                     Some(ChannelState::CoolingDown(until)) => format!("Cooling · {}", until.text(now.get())),
                                 };
                                 view! {
-                                    <button type="button" role="radio" aria-checked=move || (team.get() == Some(rid)).to_string()
+                                    <button type="button" role=(!direct).then_some("radio")
+                                        aria-checked=move || (!direct).then(|| (team.get() == Some(rid)).to_string())
                                         disabled=move || busy.get() || !free(rid)
                                         on:click=move |_| {
                                             team.set(Some(rid));
@@ -258,35 +358,54 @@ fn Question(
         })
     };
     let label = question.label.clone();
-    let body = match question.input_type {
-        PlayInputType::Direction => view! {
-            <div class="play-compass" role="radiogroup" aria-label=label.clone()>
-                {COMPASS.map(|(point, deg)| {
-                    let deg = deg.to_string();
-                    let picked = {
-                        let deg = deg.clone();
-                        move || value.with(|v| *v == deg)
-                    };
-                    view! {
-                        <button type="button" role="radio" aria-checked=move || picked().to_string()
-                            on:click=move |_| set.run(deg.clone())>{point}</button>
-                    }
-                })}
-            </div>
-        }
-        .into_any(),
-        PlayInputType::Distance => {
-            let (min, max) = (question.min.unwrap_or(50.), question.max.unwrap_or(1000.));
-            view! {
-                <input type="range" aria-label=label.clone() min=min max=max step="10"
+    let range = Range::of(&question);
+    // Exact numbers, within what the card allows.
+    let exact = move |range: Range, name: String, unit: &'static str| {
+        view! {
+            <label class="play-exact">
+                <input type="number" class="play-text" inputmode="numeric" aria-label=name
+                    min=range.min max=range.max step="1"
                     prop:value=move || value.get()
-                    aria-valuetext=move || format!("{} m", value.get())
                     on:input=move |ev| set.run(event_target_value(&ev)) />
+                <span aria-hidden="true">{unit}</span>
+            </label>
+        }
+    };
+    let body = match (question.input_type, range) {
+        (PlayInputType::Direction, Some(range)) => {
+            let points: Vec<(&str, u16)> = COMPASS.into_iter().filter(|&(_, deg)| range.holds(f64::from(deg))).collect();
+            view! {
+                {(!points.is_empty()).then(|| view! {
+                    <div class="play-compass" role="radiogroup" aria-label=label.clone() on:keydown=radio_keys>
+                        {points.into_iter().map(|(point, deg)| {
+                            let deg = deg.to_string();
+                            let picked = {
+                                let deg = deg.clone();
+                                move || value.with(|v| *v == deg)
+                            };
+                            view! {
+                                <button type="button" role="radio" aria-checked=move || picked().to_string()
+                                    on:click=move |_| set.run(deg.clone())>{point}</button>
+                            }
+                        }).collect_view()}
+                    </div>
+                })}
+                {(!range.whole_circle()).then(|| exact(range, format!("{label} in degrees"), "°"))}
             }
             .into_any()
         }
-        PlayInputType::OwnHandCard => view! {
-            <div class="play-teams" role="radiogroup" aria-label=label.clone()>
+        (PlayInputType::Distance, Some(range)) => view! {
+            <div class="play-distance">
+                <input type="range" aria-label=label.clone() min=range.min max=range.max step=range.step
+                    prop:value=move || value.get()
+                    aria-valuetext=move || format!("{} m", value.get())
+                    on:input=move |ev| set.run(event_target_value(&ev)) />
+                {exact(range, format!("{label} in metres"), "m")}
+            </div>
+        }
+        .into_any(),
+        (PlayInputType::OwnHandCard, _) => view! {
+            <div class="play-teams" role="radiogroup" aria-label=label.clone() on:keydown=radio_keys>
                 {move || {
                     let list = loose.get();
                     if list.is_empty() {
@@ -303,16 +422,15 @@ fn Question(
             </div>
         }
         .into_any(),
-        PlayInputType::Text | PlayInputType::TargetTeam => view! {
+        _ => view! {
             <input type="text" class="play-text" aria-label=label.clone() prop:value=move || value.get()
                 on:input=move |ev| set.run(event_target_value(&ev)) />
         }
         .into_any(),
     };
-    let unit = (question.input_type == PlayInputType::Distance).then_some(move || format!(" · {} m", value.get()));
     view! {
         <div class="play-question">
-            <p class="play-label">{label}{unit}</p>
+            <p class="play-label">{label}</p>
             {body}
         </div>
     }
@@ -334,21 +452,23 @@ pub fn InPlayButtons(
     /// What a change to the table announces.
     hand_events: Vec<crate::models::ServerEvent>,
 ) -> impl IntoView {
+    // Lethargy stops a power-up in play being used, as it stops one played.
     let state = table.state();
+    let lethargic = move || state.with(|s| s.powerups_blocked);
     match in_play {
         InPlay::Bearing => view! {
-            <button disabled=blocked on:click=move |_| {
+            <button disabled=move || blocked.get() || lethargic() on:click=move |_| {
                 note.set("Finding your location…".into());
-                table.run(
+                // A bearing leaves the table as it is. `note` belongs to the
+                // hand, so it's still there if the card has been put away.
+                table.ask(
                     async move {
                         let fix = crate::ui::camera::locate().await.map_err(ServerFnError::new)?;
                         read_bearing(id, fix).await
                     },
                     move |text| {
-                        note.set(text);
-                        state.get_untracked()
+                        note.try_set(text);
                     },
-                    Vec::new(),
                 );
             }>"Read bearing"</button>
         }
@@ -356,7 +476,7 @@ pub fn InPlayButtons(
         InPlay::Charges { used, total, next } => {
             let waiting = move || next.and_then(|c| c.remaining(now.get())).filter(|&s| s > 0);
             let spent = used >= total;
-            let off = move || blocked.get() || spent || waiting().is_some();
+            let off = move || blocked.get() || lethargic() || spent || waiting().is_some();
             view! {
                 <button disabled=off
                     on:click=move |_| {
@@ -368,7 +488,7 @@ pub fn InPlayButtons(
                                 press_power_up(id, fix).await
                             },
                             move |outcome| {
-                                note.set(outcome.message.unwrap_or_default());
+                                note.try_set(outcome.message.unwrap_or_default());
                                 outcome.table
                             },
                             events,
@@ -390,7 +510,7 @@ pub fn InPlayButtons(
                     confirm.set(None);
                     let events = hand_events.clone();
                     table.run(clear_blocker(id), move |outcome| {
-                        note.set(outcome.message.unwrap_or_default());
+                        note.try_set(outcome.message.unwrap_or_default());
                         outcome.table
                     }, events);
                 } else {
@@ -421,15 +541,16 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
             Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
             Ok(list) if list.is_empty() => ().into_any(),
             Ok(list) => {
-                let places: Vec<(i64, Vec<Sector>, Vec<Position>)> = list
+                type Place = (i64, Vec<Sector>, Vec<Sector>, Vec<Position>);
+                let places: Vec<Place> = list
                     .iter()
                     .filter(|r| r.kind == "sector" || r.fix.is_some())
-                    .map(|r| (r.id, r.sectors.clone(), r.fix.into_iter().collect()))
+                    .map(|r| (r.id, r.drawn.clone(), r.sectors.clone(), r.fix.into_iter().collect()))
                     .collect();
                 let map = move || {
                     let id = mapped.get()?;
-                    let (_, answer, spots) = places.iter().find(|(r, _, _)| *r == id)?.clone();
-                    Some(view! { <IntelMap answer=answer spots=spots /> })
+                    let (_, drawn, answer, spots) = places.iter().find(|(r, ..)| *r == id)?.clone();
+                    Some(view! { <IntelMap drawn=drawn answer=answer spots=spots /> })
                 };
                 view! {
                     <section class="card space-y-3" aria-labelledby="team-intel">
@@ -481,11 +602,53 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
     }
 }
 
-/// The game's sectors with an *Echo* answer picked out, or where a team
-/// sent its proof from.
+/// The sectors *Echo* looked at (`drawn`) with its answer picked out, or
+/// the game's sectors now behind where a team sent its proof from.
 #[component]
-fn IntelMap(answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
+fn IntelMap(drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
+    if !drawn.is_empty() {
+        return view! { <SectorMap sectors=drawn answer=answer spots=spots /> }.into_any();
+    }
     let current = LocalResource::new(get_sectors);
     let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
-    view! { <SectorMap sectors=sectors answer=answer spots=spots /> }
+    view! { <SectorMap sectors=sectors answer=answer spots=spots /> }.into_any()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(input_type: PlayInputType, min: Option<f64>, max: Option<f64>) -> PlayInputSpec {
+        PlayInputSpec {
+            key: "k".into(),
+            label: "K".into(),
+            input_type,
+            min,
+            max,
+        }
+    }
+
+    #[test]
+    fn numbers_start_inside_the_card_s_range_on_a_step() {
+        let distance = Range::of(&input(PlayInputType::Distance, None, None)).unwrap();
+        assert_eq!((distance.step, distance.middle()), (10., 530.));
+        let short = Range::of(&input(PlayInputType::Distance, Some(51.), Some(52.))).unwrap();
+        assert_eq!(short.step, 1.);
+        assert!(short.holds(short.middle()));
+        let narrow = Range::of(&input(PlayInputType::Direction, Some(10.), Some(20.))).unwrap();
+        assert!(!narrow.whole_circle());
+        assert_eq!(narrow.middle(), 15.);
+        assert!(COMPASS.iter().all(|&(_, deg)| !narrow.holds(f64::from(deg))));
+        assert!(Range::of(&input(PlayInputType::Direction, None, None)).unwrap().whole_circle());
+    }
+
+    #[test]
+    fn an_answer_outside_the_range_wont_do() {
+        let q = input(PlayInputType::Distance, Some(51.), Some(52.));
+        assert!(answered(&q, Some(&"52".to_string())));
+        assert!(!answered(&q, Some(&"50".to_string())));
+        assert!(!answered(&q, Some(&"far".to_string())));
+        assert!(!answered(&q, None));
+        assert!(answered(&input(PlayInputType::Text, None, None), Some(&"hi".to_string())));
+    }
 }

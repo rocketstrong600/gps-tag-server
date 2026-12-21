@@ -232,18 +232,32 @@ impl<T: TableView> LiveTable<T> {
         reply: impl FnOnce(R) -> T + 'static,
         events: Vec<ServerEvent>,
     ) {
+        self.ask(request, move |value| {
+            self.accept(reply(value));
+            for event in events {
+                self.live.written(event);
+            }
+        });
+    }
+
+    /// Send one request that leaves the table as it is, such as a reading,
+    /// and hand its answer to `reply`, or show its refusal in `error`.
+    pub fn ask<R: 'static>(
+        self,
+        request: impl Future<Output = Result<R, ServerFnError>> + 'static,
+        reply: impl FnOnce(R) + 'static,
+    ) {
         self.busy.set(true);
         self.error.set(String::new());
         leptos::task::spawn_local(async move {
             let result = request.await;
+            // The page may have gone while the request was out.
+            if self.view.is_disposed() {
+                return;
+            }
             self.busy.set(false);
             match result {
-                Ok(value) => {
-                    self.accept(reply(value));
-                    for event in events {
-                        self.live.written(event);
-                    }
-                }
+                Ok(value) => reply(value),
                 Err(e) => {
                     self.error.set(error_text(&e));
                     self.reload.update(|n| *n += 1);
@@ -319,8 +333,8 @@ fn PlayerTable(
     reveal: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let state = table.state();
-    acknowledge_on_screen(state);
     let selection = RwSignal::new(None::<TableSelection>);
+    acknowledge_on_screen(state, selection);
     let order = remembered_order();
     let hand = ServerEvent::HandChanged { game_id, team_id };
     let decks = ServerEvent::DecksChanged { game_id };
@@ -529,7 +543,7 @@ fn PlayerTable(
         let card = state.with_untracked(|s| s.card(id).map(|c| c.face.card().clone()))?;
         let shape = card.play.clone()?;
         Some(view! {
-            <PlayTray id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked
+            <PlayTray game_id=game_id id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked
                 on_play=send on_cancel=Callback::new(move |()| throw.set(None)) />
         })
     };
@@ -567,17 +581,18 @@ fn PlayerTable(
 }
 
 /// A card played on the team may wait for the team to see it before its
-/// clock starts. The hand is always on screen in a running game, so tell the
-/// server whenever such a card is in it while the page is visible. A failed
-/// call is tried again the next time the table or the page changes.
-fn acknowledge_on_screen(state: Memo<TableState>) {
+/// clock starts. Tell the server when such a card is on screen: the page is
+/// visible, nothing modal covers the hand (a drawer, the camera sheet, the
+/// shop, another card held up), or the card is the one held up. A failed
+/// call is tried again the next time any of that changes.
+fn acknowledge_on_screen(state: Memo<TableState>, selection: RwSignal<Option<TableSelection>>) {
     #[cfg(feature = "hydrate")]
     {
         use std::collections::BTreeSet;
 
         use card_studio::card_table::Countdown;
         use wasm_bindgen::{closure::Closure, JsCast};
-        use web_sys::VisibilityState;
+        use web_sys::{MutationObserver, MutationObserverInit, VisibilityState};
 
         use crate::api::play::acknowledge_card;
 
@@ -601,14 +616,29 @@ fn acknowledge_on_screen(state: Memo<TableState>) {
             doc.as_ref()
                 .is_some_and(|d| d.visibility_state() == VisibilityState::Visible)
         };
+        // The card inspector follows `selection`; any other open dialog is
+        // over the hand.
+        let covered = |doc: &Option<web_sys::Document>| {
+            doc.as_ref()
+                .is_some_and(|d| d.query_selector("dialog[open]:not(.card-inspection)").ok().flatten().is_some())
+        };
         let visible = RwSignal::new(shown(&document));
+        let modal = RwSignal::new(covered(&document));
 
-        /// Removes the listener with the table.
-        struct Listener(Option<web_sys::Document>, Closure<dyn FnMut()>);
-        impl Drop for Listener {
+        /// Stops listening with the table. The callbacks drop after.
+        struct Watch {
+            document: Option<web_sys::Document>,
+            on_change: Closure<dyn FnMut()>,
+            observer: Option<MutationObserver>,
+            _on_dialog: Closure<dyn FnMut()>,
+        }
+        impl Drop for Watch {
             fn drop(&mut self) {
-                if let Some(doc) = &self.0 {
-                    let _ = doc.remove_event_listener_with_callback("visibilitychange", self.1.as_ref().unchecked_ref());
+                if let Some(doc) = &self.document {
+                    let _ = doc.remove_event_listener_with_callback("visibilitychange", self.on_change.as_ref().unchecked_ref());
+                }
+                if let Some(observer) = &self.observer {
+                    observer.disconnect();
                 }
             }
         }
@@ -619,21 +649,49 @@ fn acknowledge_on_screen(state: Memo<TableState>) {
         if let Some(doc) = &document {
             let _ = doc.add_event_listener_with_callback("visibilitychange", on_change.as_ref().unchecked_ref());
         }
-        let _listener = StoredValue::new_local(Listener(document, on_change));
+        // A dialog opening or closing changes its `open` attribute.
+        let on_dialog = Closure::<dyn FnMut()>::new({
+            let document = document.clone();
+            move || modal.set(covered(&document))
+        });
+        let observer = document.as_ref().and_then(|doc| {
+            let observer = MutationObserver::new(on_dialog.as_ref().unchecked_ref()).ok()?;
+            let options = MutationObserverInit::new();
+            options.set_subtree(true);
+            options.set_attribute_filter(&js_sys::Array::of1(&"open".into()));
+            let root: web_sys::Node = doc.document_element()?.into();
+            observer.observe_with_options(&root, &options).ok()?;
+            Some(observer)
+        });
+        let _watch = StoredValue::new_local(Watch {
+            document,
+            on_change,
+            observer,
+            _on_dialog: on_dialog,
+        });
 
         let sent = StoredValue::new(BTreeSet::<InstanceId>::new());
         Effect::new(move |_| {
-            _listener.with_value(|_| ());
-            if !visible.get() {
+            _watch.with_value(|_| ());
+            if !visible.get() || modal.get() {
                 return;
             }
+            let held = selection.with(|s| match s {
+                None => Some(None),
+                Some(TableSelection::Card(id, _)) => Some(Some(*id)),
+                Some(_) => None,
+            });
+            let Some(held) = held else { return };
             for id in unseen() {
+                if held.is_some_and(|held| held != id) {
+                    continue;
+                }
                 if !sent.try_update_value(|s| s.insert(id)).unwrap_or(false) {
                     continue;
                 }
                 leptos::task::spawn_local(async move {
                     if acknowledge_card(id).await.is_err() {
-                        sent.update_value(|s| {
+                        sent.try_update_value(|s| {
                             s.remove(&id);
                         });
                     }
@@ -642,7 +700,7 @@ fn acknowledge_on_screen(state: Memo<TableState>) {
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = state;
+    let _ = (state, selection);
 }
 
 /// How the player sorts their hand, kept on this device so the fan opens the

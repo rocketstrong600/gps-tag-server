@@ -995,6 +995,8 @@ impl Swipe {
     pub fn mount(root: HtmlElement, live: impl Fn() -> bool + 'static, commit: impl Fn() + 'static) -> Self {
         let events = AbortController::new().expect("abort controller");
         let drag = Rc::new(RefCell::new(None::<Drag>));
+        // Asked again when the card is let go: a pause can land mid-swipe.
+        let live = Rc::new(live);
         // The click a drag ends with isn't a tap.
         let swallow = Rc::new(std::cell::Cell::new(false));
         let mut callbacks = Vec::new();
@@ -1015,7 +1017,7 @@ impl Swipe {
             move |px: f64| set_vars(&root, &[("--lift", format!("{px:.1}px"))])
         };
 
-        let (d, fresh) = (drag.clone(), swallow.clone());
+        let (d, fresh, can) = (drag.clone(), swallow.clone(), live.clone());
         listen(
             "pointerdown",
             false,
@@ -1028,7 +1030,7 @@ impl Swipe {
                     .and_then(|t| t.dyn_into::<Element>().ok())
                     .and_then(|t| t.closest("a, input, select, textarea, .swipe-commit").ok().flatten())
                     .is_some();
-                if !live() || on_control || !ev.is_primary() || ev.button() != 0 {
+                if !can() || on_control || !ev.is_primary() || ev.button() != 0 {
                     return;
                 }
                 let at = (f64::from(ev.client_x()), f64::from(ev.client_y()));
@@ -1095,14 +1097,18 @@ impl Swipe {
                 let up = drag.last.0;
                 let far = up > f64::from(el.offset_height()) * COMMIT_SHARE;
                 let fast = drag.speed > COMMIT_SPEED && up > 3. * SLOP;
-                if !cancelled && (far || fast) {
+                if !cancelled && (far || fast) && live() {
                     commit();
                 }
             }
         };
         let r = release.clone();
         listen("pointerup", false, Box::new(move |ev| r(ev, false)));
-        listen("pointercancel", false, Box::new(move |ev| release(ev, true)));
+        let r = release.clone();
+        listen("pointercancel", false, Box::new(move |ev| r(ev, true)));
+        // Losing the pointer mid-drag (the card re-rendered, say) settles it
+        // back. After a pointerup there's no drag left to lose.
+        listen("lostpointercapture", false, Box::new(move |ev| release(ev, true)));
         listen(
             "click",
             true,

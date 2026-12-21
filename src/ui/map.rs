@@ -3,17 +3,46 @@
 //! or where a team sent its proof from (*Radar*), in its Intel
 //! ([`SectorMap`]). MapLibre GL draws the map and Terra Draw the outlines,
 //! both loaded from `public/vendor` only when a map opens.
+use std::collections::VecDeque;
+
 use card_studio::gps::{LonLat, Position};
 use leptos::prelude::*;
 
 use crate::{
-    api::map::{admin_delete_sector, admin_get_sectors, admin_save_sector},
+    api::map::{
+        admin_add_sector, admin_delete_sector, admin_get_sectors, admin_rename_sector, admin_reshape_sector,
+        SectorWrite,
+    },
     models::{Sector, MAX_SECTOR_NAME},
     ui::error_text,
 };
 
 #[cfg(feature = "hydrate")]
 mod ffi;
+
+/// Work that stops when this is dropped. A map still opening when its
+/// component goes, or its tab closes, goes with it: it can't keep a WebGL
+/// context or reach the component's signals after they're gone.
+#[cfg(feature = "hydrate")]
+struct Task(futures::future::AbortHandle);
+
+#[cfg(feature = "hydrate")]
+impl Task {
+    fn spawn(work: impl std::future::Future<Output = ()> + 'static) -> Self {
+        let (handle, registration) = futures::future::AbortHandle::new_pair();
+        leptos::task::spawn_local(async move {
+            let _ = futures::future::Abortable::new(work, registration).await;
+        });
+        Self(handle)
+    }
+}
+
+#[cfg(feature = "hydrate")]
+impl Drop for Task {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// A map of the game's sectors, with *Echo*'s answer picked out.
 #[component]
@@ -32,21 +61,27 @@ pub fn SectorMap(
     let problem = RwSignal::new(None::<String>);
     #[cfg(feature = "hydrate")]
     {
-        // Dropping the map, when this unmounts, frees its WebGL context.
+        // Dropping the map, when this unmounts, frees its WebGL context, and
+        // dropping its opening stops that.
         let map = StoredValue::new_local(None::<ffi::SectorView>);
+        let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {
             let Some(el) = host.get() else { return };
-            leptos::task::spawn_local(async move {
+            let task = Task::spawn(async move {
                 match ffi::SectorView::open(&el).await {
                     Ok(view) => {
-                        view.show(&sectors.get_untracked(), &answer.get_untracked(), &spots.get_untracked());
-                        map.try_update_value(|slot| *slot = Some(view));
+                        let shown = (sectors.try_get_untracked(), answer.try_get_untracked(), spots.try_get_untracked());
+                        if let (Some(sectors), Some(answer), Some(spots)) = shown {
+                            view.show(&sectors, &answer, &spots);
+                            map.try_update_value(|slot| *slot = Some(view));
+                        }
                     }
                     Err(e) => {
                         problem.try_set(Some(e));
                     }
                 }
             });
+            opening.set_value(Some(task));
         });
         Effect::new(move |_| {
             let (sectors, answer, spots) = (sectors.get(), answer.get(), spots.get());
@@ -99,169 +134,112 @@ pub fn SectorEditor(
         None => {}
     });
 
-    // Dropping the map, when the tab is left or the page unmounts, frees its
-    // WebGL context.
-    #[cfg(feature = "hydrate")]
-    let editor = StoredValue::new_local(None::<ffi::SectorDraw>);
-    #[cfg(feature = "hydrate")]
-    let apply = Callback::new(move |saved: Saved| {
-        editor.try_with_value(|e| {
-            let Some(e) = e else { return };
-            match saved {
-                Saved::Kept(sector, drawn) => {
-                    if let Some(feature) = drawn {
-                        e.remove_feature(&feature);
-                        e.add(&sector);
-                    }
-                    e.label(&sectors.get_untracked());
-                }
-                Saved::Refused(id) => {
-                    if let Some(sector) = sectors.with_untracked(|l| l.iter().find(|s| s.id == id).cloned()) {
-                        e.reset(&sector);
-                    }
-                }
-            }
-        });
-    });
-    #[cfg(not(feature = "hydrate"))]
-    let apply = Callback::new(|_: Saved| {});
-    let tools = Tools::new(game_id, sectors, apply);
+    let tools = Tools::new(game_id, sectors);
     let host = NodeRef::<leptos::html::Div>::new();
     let map_ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
 
     #[cfg(feature = "hydrate")]
     {
-        // Each opening gets a number, so a map that finishes loading after the
-        // tab was left (or left and opened again) is thrown away.
-        let opening = StoredValue::new(0u32);
+        // Leaving the tab drops the opening, which stops it, and the editor,
+        // which frees the map's WebGL context.
+        let opening = StoredValue::new_local(None::<Task>);
         // A memo, so the map only opens or closes when this really changes.
         let wanted = Memo::new(move |_| open.get() && ready.get() && !locked.get());
         Effect::new(move |_| {
             let wanted = wanted.get();
             let Some(el) = host.get() else { return };
             if !wanted {
-                opening.update_value(|n| *n += 1);
-                editor.set_value(None);
+                opening.set_value(None);
+                tools.editor.set_value(None);
                 map_ready.set(false);
                 tools.reset();
                 return;
             }
-            if editor.with_value(Option::is_some) {
+            if opening.with_value(Option::is_some) {
                 return;
             }
-            opening.update_value(|n| *n += 1);
-            let this = opening.get_value();
+            problem.set(None);
             let list = sectors.get_untracked();
             let at = box_at.get_untracked();
-            let on_event = move |event| tools.on_event(event, editor);
-            leptos::task::spawn_local(async move {
-                let result = ffi::SectorDraw::open(&el, &list, at, on_event).await;
-                if opening.try_get_value() != Some(this) {
-                    return;
-                }
-                match result {
+            let on_event = move |event| tools.on_event(event);
+            opening.set_value(Some(Task::spawn(async move {
+                match ffi::SectorDraw::open(&el, &list, at, on_event).await {
                     Ok(draw) => {
-                        editor.try_update_value(|slot| *slot = Some(draw));
+                        tools.editor.try_update_value(|slot| *slot = Some(draw));
                         map_ready.try_set(true);
                     }
                     Err(e) => {
                         problem.try_set(Some(e));
                     }
                 }
-            });
+            })));
         });
     }
 
     let start_drawing = move |_| {
         tools.error.set(None);
         #[cfg(feature = "hydrate")]
-        editor.with_value(|e| {
-            if let Some(e) = e {
-                if let Some(id) = tools.selected.get_untracked() {
-                    e.deselect(id);
-                }
-                e.drawing(true);
+        tools.map(|e| {
+            if let Some(id) = tools.selected.get_untracked() {
+                e.deselect(id);
             }
+            e.drawing(true);
         });
         tools.drawing.set(true);
     };
     let stop_drawing = move |_| {
         #[cfg(feature = "hydrate")]
-        editor.with_value(|e| {
-            if let Some(e) = e {
-                e.drawing(false);
-            }
-        });
+        tools.map(|e| e.drawing(false));
         tools.drawing.set(false);
     };
     let discard = move |_| {
         #[cfg(feature = "hydrate")]
-        if let Some((feature, _)) = tools.fresh.get_untracked() {
-            editor.with_value(|e| {
-                if let Some(e) = e {
-                    e.remove_feature(&feature);
-                }
-            });
+        if let Some(feature) = tools.fresh.get_untracked() {
+            tools.map(|e| e.remove_feature(&feature));
         }
         tools.fresh.set(None);
         tools.error.set(None);
     };
     let save_new = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        let Some((feature, outline)) = tools.fresh.get_untracked() else { return };
-        tools.save(None, tools.name.get_untracked(), outline, Some(feature));
+        let Some(feature) = tools.fresh.get_untracked() else { return };
+        // The outline as it is now: it may have been reshaped since it was drawn.
+        #[cfg(feature = "hydrate")]
+        let Some(outline) = tools.map(|e| e.outline(&feature)).flatten() else { return };
+        #[cfg(not(feature = "hydrate"))]
+        let outline = Vec::new();
+        tools.send(Write::Add {
+            feature,
+            name: tools.name.get_untracked(),
+            outline,
+        });
     };
     let rename = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(id) = tools.selected.get_untracked() else { return };
-        let Some(sector) = sectors.with_untracked(|l| l.iter().find(|s| s.id == id).cloned()) else { return };
-        tools.save(Some(id), tools.name.get_untracked(), sector.outline, None);
+        tools.send(Write::Rename {
+            id,
+            name: tools.name.get_untracked(),
+        });
     };
     let delete = move |_| {
         let Some(id) = tools.selected.get_untracked() else { return };
-        tools.busy.set(true);
-        leptos::task::spawn_local(async move {
-            let result = admin_delete_sector(game_id, id).await;
-            tools.busy.try_set(false);
-            match result {
-                Ok(()) => {
-                    sectors.try_update(|l| l.retain(|s| s.id != id));
-                    tools.selected.try_set(None);
-                    tools.confirming.try_set(false);
-                    #[cfg(feature = "hydrate")]
-                    editor.try_with_value(|e| {
-                        if let Some(e) = e {
-                            e.remove(id);
-                            e.label(&sectors.get_untracked());
-                        }
-                    });
-                }
-                Err(e) => {
-                    tools.error.try_set(Some(error_text(&e)));
-                }
-            }
-        });
+        tools.send(Write::Delete { id });
     };
     let done = move |_| {
         #[cfg(feature = "hydrate")]
         if let Some(id) = tools.selected.get_untracked() {
-            editor.with_value(|e| {
-                if let Some(e) = e {
-                    e.deselect(id);
-                }
-            });
+            tools.map(|e| e.deselect(id));
         }
         tools.selected.set(None);
     };
     let choose = move |id: i64| {
         tools.error.set(None);
         #[cfg(feature = "hydrate")]
-        editor.with_value(|e| {
-            if let Some(e) = e {
-                e.drawing(false);
-                e.select(id);
-            }
+        tools.map(|e| {
+            e.drawing(false);
+            e.select(id);
         });
         tools.drawing.set(false);
         tools.select(id);
@@ -413,46 +391,81 @@ pub fn SectorEditor(
 }
 
 /// What the editor is doing: drawing, naming a new outline, or changing a
-/// chosen sector.
+/// chosen sector, and the changes on their way to the server.
 #[derive(Clone, Copy)]
 struct Tools {
     game_id: i64,
     sectors: RwSignal<Vec<Sector>>,
-    /// Brings the map up to date with a save.
-    apply: Callback<Saved>,
+    #[cfg(feature = "hydrate")]
+    editor: StoredValue<Option<ffi::SectorDraw>, LocalStorage>,
     drawing: RwSignal<bool>,
-    /// A new outline waiting for a name: its Terra Draw id and corners.
-    fresh: RwSignal<Option<(String, Vec<LonLat>)>>,
+    /// The Terra Draw id of a new outline waiting for a name.
+    fresh: RwSignal<Option<String>>,
     selected: RwSignal<Option<i64>>,
     name: RwSignal<String>,
     confirming: RwSignal<bool>,
+    /// A change is with the server. They go one at a time, in order, each
+    /// from the sector as the one before left it.
     busy: RwSignal<bool>,
+    waiting: StoredValue<VecDeque<Write>>,
     error: RwSignal<Option<String>>,
 }
 
-/// A save the server accepted or refused, for the map to show.
-#[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
-enum Saved {
-    /// Saved; the new outline's Terra Draw id when it was drawn just now.
-    Kept(Sector, Option<String>),
-    /// Refused: put this sector back as it was.
-    Refused(i64),
+/// A change to a sector, waiting to be sent.
+#[derive(Clone, Debug)]
+enum Write {
+    /// Save the new outline drawn as Terra Draw feature `feature`.
+    Add {
+        feature: String,
+        name: String,
+        outline: Vec<LonLat>,
+    },
+    Rename {
+        id: i64,
+        name: String,
+    },
+    /// Its outline after a drag. A later drag waiting replaces this one.
+    #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
+    Reshape {
+        id: i64,
+        outline: Vec<LonLat>,
+    },
+    Delete {
+        id: i64,
+    },
+}
+
+impl Write {
+    fn sector(&self) -> Option<i64> {
+        match self {
+            Write::Add { .. } => None,
+            Write::Rename { id, .. } | Write::Reshape { id, .. } | Write::Delete { id } => Some(*id),
+        }
+    }
 }
 
 impl Tools {
-    fn new(game_id: i64, sectors: RwSignal<Vec<Sector>>, apply: Callback<Saved>) -> Self {
+    fn new(game_id: i64, sectors: RwSignal<Vec<Sector>>) -> Self {
         Self {
             game_id,
             sectors,
-            apply,
+            #[cfg(feature = "hydrate")]
+            editor: StoredValue::new_local(None),
             drawing: RwSignal::new(false),
             fresh: RwSignal::new(None),
             selected: RwSignal::new(None),
             name: RwSignal::new(String::new()),
             confirming: RwSignal::new(false),
             busy: RwSignal::new(false),
+            waiting: StoredValue::new(VecDeque::new()),
             error: RwSignal::new(None),
         }
+    }
+
+    /// Do something with the map, if it's open.
+    #[cfg(feature = "hydrate")]
+    fn map<T>(self, f: impl FnOnce(&ffi::SectorDraw) -> T) -> Option<T> {
+        self.editor.try_with_value(|e| e.as_ref().map(f)).flatten()
     }
 
     #[cfg_attr(not(feature = "hydrate"), allow(dead_code))]
@@ -471,70 +484,187 @@ impl Tools {
         self.error.set(None);
     }
 
-    /// Save a sector's name and outline. `feature` is the Terra Draw id of an
-    /// outline drawn just now, which the saved sector replaces.
-    fn save(self, id: Option<i64>, name: String, outline: Vec<LonLat>, feature: Option<String>) {
-        let sectors = self.sectors;
-        self.busy.set(true);
-        self.error.set(None);
-        leptos::task::spawn_local(async move {
-            let result = admin_save_sector(self.game_id, id, name, outline).await;
-            self.busy.try_set(false);
-            match result {
-                Ok(sector) => {
-                    sectors.try_update(|list| match list.iter_mut().find(|s| s.id == sector.id) {
-                        Some(s) => *s = sector.clone(),
-                        None => list.push(sector.clone()),
-                    });
-                    if feature.is_some() {
-                        self.fresh.try_set(None);
-                    }
-                    self.apply.run(Saved::Kept(sector, feature));
-                }
-                Err(e) => {
-                    self.error.try_set(Some(error_text(&e)));
-                    if let Some(id) = id {
-                        self.apply.run(Saved::Refused(id));
-                    }
+    fn saved(self, id: i64) -> Option<Sector> {
+        self.sectors
+            .try_with_untracked(|l| l.iter().find(|s| s.id == id).cloned())
+            .flatten()
+    }
+
+    /// Send `write` once the changes before it are done.
+    fn send(self, write: Write) {
+        let idle = !self.busy.get_untracked();
+        if idle {
+            self.error.set(None);
+        }
+        self.waiting.update_value(|waiting| {
+            if let Write::Reshape { id, outline } = &write {
+                let later = waiting.iter_mut().find_map(|w| match w {
+                    Write::Reshape { id: other, outline } if other == id => Some(outline),
+                    _ => None,
+                });
+                if let Some(waiting) = later {
+                    *waiting = outline.clone();
+                    return;
                 }
             }
+            waiting.push_back(write);
         });
+        if idle {
+            self.next();
+        }
+    }
+
+    /// Send the next change waiting, if there is one.
+    fn next(self) {
+        let Some(write) = self.waiting.try_update_value(VecDeque::pop_front).flatten() else {
+            self.busy.try_set(false);
+            return;
+        };
+        // Each change is made to the sector as the one before left it.
+        let revision = write.sector().map(|id| self.saved(id).map(|s| s.revision));
+        if revision == Some(None) {
+            // Deleted meanwhile.
+            return self.next();
+        }
+        let revision = revision.flatten().unwrap_or_default();
+        self.busy.try_set(true);
+        let game = self.game_id;
+        leptos::task::spawn_local(async move {
+            match write {
+                Write::Add { feature, name, outline } => self.added(feature, admin_add_sector(game, name, outline).await),
+                Write::Rename { id, name } => self.changed(id, admin_rename_sector(game, id, revision, name).await),
+                Write::Reshape { id, outline } => {
+                    self.changed(id, admin_reshape_sector(game, id, revision, outline).await)
+                }
+                Write::Delete { id } => self.deleted(id, admin_delete_sector(game, id).await),
+            }
+            self.relabel();
+            self.next();
+        });
+    }
+
+    fn added(self, feature: String, result: Result<Sector, ServerFnError>) {
+        let sector = match result {
+            Ok(sector) => sector,
+            Err(e) => {
+                // The new outline stays, to try another name.
+                self.error.try_set(Some(error_text(&e)));
+                return;
+            }
+        };
+        self.sectors.try_update(|l| l.push(sector.clone()));
+        if self.fresh.try_get_untracked().flatten().as_ref() == Some(&feature) {
+            self.fresh.try_set(None);
+        }
+        #[cfg(feature = "hydrate")]
+        self.map(|e| {
+            e.remove_feature(&feature);
+            e.add(&sector);
+        });
+        #[cfg(not(feature = "hydrate"))]
+        let _ = feature;
+    }
+
+    fn changed(self, id: i64, result: Result<SectorWrite, ServerFnError>) {
+        let reshape_waiting = || {
+            self.waiting
+                .try_with_value(|w| w.iter().any(|w| matches!(w, Write::Reshape { id: other, .. } if *other == id)))
+                .unwrap_or(false)
+        };
+        let shown = match result {
+            Ok(SectorWrite::Saved(sector)) => {
+                self.keep(&sector);
+                // As the server tidied it, unless a newer drag is on its way.
+                (!reshape_waiting()).then_some(sector)
+            }
+            Ok(SectorWrite::Changed(sector)) => {
+                // Another tab's change stands: drop this tab's, waiting or not.
+                self.keep(&sector);
+                self.waiting.try_update_value(|w| w.retain(|w| w.sector() != Some(id)));
+                if self.selected.try_get_untracked().flatten() == Some(id) {
+                    self.name.try_set(sector.name.clone());
+                }
+                self.error.try_set(Some(format!(
+                    "{} was changed in another tab, so this is how it is now.",
+                    sector.name
+                )));
+                Some(sector)
+            }
+            Err(e) => {
+                self.error.try_set(Some(error_text(&e)));
+                if reshape_waiting() {
+                    None
+                } else {
+                    self.saved(id)
+                }
+            }
+        };
+        #[cfg(feature = "hydrate")]
+        if let Some(sector) = shown {
+            self.map(|e| {
+                let current = e.sector_outline(id).map(|o| card_studio::gps::tidy_outline(&o));
+                if current != Some(Ok(sector.outline.clone())) {
+                    e.reset(&sector);
+                }
+            });
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = shown;
+    }
+
+    fn deleted(self, id: i64, result: Result<(), ServerFnError>) {
+        if let Err(e) = result {
+            self.error.try_set(Some(error_text(&e)));
+            return;
+        }
+        self.sectors.try_update(|l| l.retain(|s| s.id != id));
+        if self.selected.try_get_untracked().flatten() == Some(id) {
+            self.selected.try_set(None);
+            self.confirming.try_set(false);
+        }
+        #[cfg(feature = "hydrate")]
+        self.map(|e| e.remove(id));
+    }
+
+    /// Put the server's copy of a sector in the list.
+    fn keep(self, sector: &Sector) {
+        self.sectors.try_update(|list| match list.iter_mut().find(|s| s.id == sector.id) {
+            Some(s) => *s = sector.clone(),
+            None => list.push(sector.clone()),
+        });
+    }
+
+    /// Show the sectors' names as they are now.
+    fn relabel(self) {
+        #[cfg(feature = "hydrate")]
+        if let Some(sectors) = self.sectors.try_get_untracked() {
+            self.map(|e| e.label(&sectors));
+        }
     }
 
     /// Something happened on the map.
     #[cfg(feature = "hydrate")]
-    fn on_event(self, event: ffi::DrawEvent, editor: StoredValue<Option<ffi::SectorDraw>, LocalStorage>) {
+    fn on_event(self, event: ffi::DrawEvent) {
         use ffi::DrawEvent;
         match event {
             DrawEvent::Drawn(feature) => {
-                let outline = editor.with_value(|e| e.as_ref().and_then(|e| e.outline(&feature)));
-                if let Some((old, _)) = self.fresh.get_untracked() {
-                    editor.with_value(|e| {
-                        if let Some(e) = e {
-                            e.remove_feature(&old);
-                        }
-                    });
+                if let Some(old) = self.fresh.get_untracked() {
+                    self.map(|e| e.remove_feature(&old));
                 }
                 self.drawing.set(false);
                 self.name.set(String::new());
-                self.fresh.set(outline.map(|o| (feature, o)));
+                self.fresh.set(Some(feature));
                 // Leave Terra Draw to finish its own event before changing mode.
                 set_timeout(
                     move || {
-                        editor.try_with_value(|e| {
-                            if let Some(e) = e {
-                                e.drawing(false);
-                            }
-                        });
+                        self.map(|e| e.drawing(false));
                     },
                     std::time::Duration::ZERO,
                 );
             }
             DrawEvent::Reshaped(id) => {
-                let outline = editor.with_value(|e| e.as_ref().and_then(|e| e.sector_outline(id)));
-                let name = self.sectors.with_untracked(|l| l.iter().find(|s| s.id == id).map(|s| s.name.clone()));
-                if let (Some(outline), Some(name)) = (outline, name) {
-                    self.save(Some(id), name, outline, None);
+                if let Some(outline) = self.map(|e| e.sector_outline(id)).flatten() {
+                    self.send(Write::Reshape { id, outline });
                 }
             }
             DrawEvent::Selected(id) => self.select(id),

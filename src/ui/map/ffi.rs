@@ -2,9 +2,10 @@
 //! fetched by `scripts/vendor-map.sh`). They load with a dynamic `import()`
 //! the first time a map opens, so pages without a map never fetch them.
 //!
-//! Dropping a [`SectorView`] or [`SectorDraw`] removes its map: phones,
-//! iPhones above all, only allow a few WebGL contexts and don't free them
-//! for detached canvases.
+//! A map belongs to an [`Owned`] from the moment it's made, so dropping a
+//! [`SectorView`], a [`SectorDraw`] or an opening that never finished removes
+//! it: phones, iPhones above all, only allow a few WebGL contexts and don't
+//! free them for detached canvases.
 use js_sys::{Array, Function, Promise, Reflect, JSON};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
@@ -17,7 +18,9 @@ use crate::models::Sector;
 const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
 const MAPLIBRE_CSS: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.css";
 const TERRA_DRAW: &str = "/vendor/terra-draw-1.41.0/terra-draw.modern.js";
-const ADAPTER: &str = "/vendor/terra-draw-maplibre-gl-adapter-1.5.0/terra-draw-maplibre-gl-adapter.modern.js";
+/// Named for Terra Draw's version too: it imports that copy by path.
+const ADAPTER: &str =
+    "/vendor/terra-draw-maplibre-gl-adapter-1.5.0-terra-draw-1.41.0/terra-draw-maplibre-gl-adapter.modern.js";
 /// OpenFreeMap's dark style: free vector tiles that need no key.
 const STYLE: &str = "https://tiles.openfreemap.org/styles/dark";
 /// The only font OpenFreeMap's dark style uses, so its glyphs are there.
@@ -45,8 +48,12 @@ extern "C" {
     fn jump_to(this: &Map, options: &JsValue);
     #[wasm_bindgen(method)]
     fn once(this: &Map, event: &str, listener: &Function);
-    #[wasm_bindgen(method)]
-    fn remove(this: &Map);
+    #[wasm_bindgen(method, js_name = on)]
+    fn on_map(this: &Map, event: &str, listener: &Function);
+    #[wasm_bindgen(method, js_name = off)]
+    fn off_map(this: &Map, event: &str, listener: &Function);
+    #[wasm_bindgen(method, catch)]
+    fn remove(this: &Map) -> Result<(), JsValue>;
 
     type GeoJsonSource;
     #[wasm_bindgen(method, js_name = setData)]
@@ -55,8 +62,8 @@ extern "C" {
     type TerraDraw;
     #[wasm_bindgen(method)]
     fn start(this: &TerraDraw);
-    #[wasm_bindgen(method)]
-    fn stop(this: &TerraDraw);
+    #[wasm_bindgen(method, catch)]
+    fn stop(this: &TerraDraw) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = setMode)]
     fn set_mode(this: &TerraDraw, mode: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method, catch, js_name = addFeatures)]
@@ -73,6 +80,52 @@ extern "C" {
     fn deselect_feature(this: &TerraDraw, id: &str) -> Result<(), JsValue>;
     #[wasm_bindgen(method)]
     fn on(this: &TerraDraw, event: &str, listener: &Function);
+    #[wasm_bindgen(method)]
+    fn off(this: &TerraDraw, event: &str, listener: &Function);
+}
+
+/// A listener for a named event, kept to take it off again.
+type Listener<F> = (&'static str, Closure<F>);
+
+/// A map this side owns. Dropping it takes its listeners off and removes it,
+/// which frees its WebGL context.
+struct Owned {
+    map: Map,
+    listeners: Vec<Listener<dyn FnMut(JsValue)>>,
+}
+
+impl Owned {
+    fn listen(&mut self, event: &'static str, listener: Closure<dyn FnMut(JsValue)>) {
+        self.map.on_map(event, listener.as_ref().unchecked_ref());
+        self.listeners.push((event, listener));
+    }
+
+    fn unlisten(&mut self, event: &str) {
+        self.listeners.retain(|(e, listener)| {
+            let keep = *e != event;
+            if !keep {
+                self.map.off_map(e, listener.as_ref().unchecked_ref());
+            }
+            keep
+        });
+    }
+}
+
+impl std::ops::Deref for Owned {
+    type Target = Map;
+
+    fn deref(&self) -> &Map {
+        &self.map
+    }
+}
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        for (event, listener) in &self.listeners {
+            self.map.off_map(event, listener.as_ref().unchecked_ref());
+        }
+        let _ = self.map.remove();
+    }
 }
 
 /// `import()` each module, together. The page has no bundler, and a function
@@ -175,8 +228,9 @@ fn place(map: &Map, outlines: &[&[LonLat]], fallback: Option<LonLat>) {
     }
 }
 
-/// A map in `container`, once its style has loaded.
-async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperative: bool) -> Result<Map, JsValue> {
+/// A map in `container`, once its style has loaded. If the style can't load,
+/// or the future is dropped first, the map is removed.
+async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperative: bool) -> Result<Owned, JsValue> {
     add_stylesheet()?;
     let options = js(json!({
         "style": STYLE,
@@ -191,7 +245,10 @@ async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperat
         "cooperativeGestures": cooperative,
     }));
     Reflect::set(&options, &"container".into(), container)?;
-    let map: Map = construct(maplibre, "Map", &options)?.unchecked_into();
+    let mut map = Owned {
+        map: construct(maplibre, "Map", &options)?.unchecked_into(),
+        listeners: Vec::new(),
+    };
     if let Ok(touch) = get(&map, "touchZoomRotate") {
         if let Ok(disable) = get(&touch, "disableRotation").and_then(|f| f.dyn_into::<Function>()) {
             disable.call0(&touch)?;
@@ -199,8 +256,26 @@ async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperat
     }
     let navigation = construct(maplibre, "NavigationControl", &js(json!({ "showCompass": false })))?;
     map.add_control(&navigation, "top-right");
-    let loaded = Promise::new(&mut |resolve, _| map.once("load", &resolve));
+    // A style that can't load never fires `load`, only `error`. A tile's
+    // error names its source, and doesn't stop the map loading.
+    let reject = std::rc::Rc::new(std::cell::RefCell::new(None::<Function>));
+    let loaded = Promise::new(&mut |resolve, fail| {
+        map.once("load", &resolve);
+        *reject.borrow_mut() = Some(fail);
+    });
+    map.listen(
+        "error",
+        Closure::new(move |event: JsValue| {
+            if get(&event, "sourceId").is_ok_and(|id| id.is_undefined()) {
+                if let Some(reject) = reject.borrow_mut().take() {
+                    let error = get(&event, "error").unwrap_or(event);
+                    let _ = reject.call1(&JsValue::NULL, &error);
+                }
+            }
+        }),
+    );
     JsFuture::from(loaded).await?;
+    map.unlisten("error");
     Ok(map)
 }
 
@@ -240,7 +315,7 @@ fn spot_collection(spots: &[Position]) -> JsValue {
 /// A map that shows the game's sectors, Echo's answer picked out, and where
 /// shared proof was sent from.
 pub struct SectorView {
-    map: Map,
+    map: Owned,
 }
 
 impl SectorView {
@@ -308,12 +383,6 @@ impl SectorView {
     }
 }
 
-impl Drop for SectorView {
-    fn drop(&mut self) {
-        self.map.remove();
-    }
-}
-
 /// What the Gamemaster did on a [`SectorDraw`].
 pub enum DrawEvent {
     /// Finished drawing a new outline, under this Terra Draw id.
@@ -336,9 +405,10 @@ fn sector_of(feature: &str) -> Option<i64> {
 
 /// A map the Gamemaster draws sectors on.
 pub struct SectorDraw {
-    map: Map,
     draw: TerraDraw,
-    _listeners: Vec<Closure<dyn FnMut(JsValue, JsValue)>>,
+    listeners: Vec<Listener<dyn FnMut(JsValue, JsValue)>>,
+    /// Last, so it's removed after Terra Draw has stopped.
+    map: Owned,
 }
 
 impl SectorDraw {
@@ -385,14 +455,11 @@ impl SectorDraw {
                 })
             };
             let deselect = Closure::<dyn FnMut(JsValue, JsValue)>::new(move |_, _| on_event(DrawEvent::Deselected));
-            draw.on("finish", finish.as_ref().unchecked_ref());
-            draw.on("select", select.as_ref().unchecked_ref());
-            draw.on("deselect", deselect.as_ref().unchecked_ref());
-            Ok(Self {
-                map,
-                draw,
-                _listeners: vec![finish, select, deselect],
-            })
+            let listeners = vec![("finish", finish), ("select", select), ("deselect", deselect)];
+            for (event, listener) in &listeners {
+                draw.on(event, listener.as_ref().unchecked_ref());
+            }
+            Ok(Self { draw, listeners, map })
         };
         let editor = start().map_err(describe)?;
         for sector in sectors {
@@ -462,8 +529,11 @@ impl SectorDraw {
 
 impl Drop for SectorDraw {
     fn drop(&mut self) {
-        self.draw.stop();
-        self.map.remove();
+        for (event, listener) in &self.listeners {
+            self.draw.off(event, listener.as_ref().unchecked_ref());
+        }
+        // A throw here mustn't keep the map: it's removed when `map` drops.
+        let _ = self.draw.stop();
     }
 }
 

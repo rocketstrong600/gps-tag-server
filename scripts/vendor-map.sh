@@ -7,7 +7,9 @@
 # src/ui/map/ffi.rs at the new directories.
 #
 # Terra Draw's MapLibre adapter imports the bare specifier "terra-draw". With
-# no bundler or import map, that import is rewritten to the vendored file.
+# no bundler or import map, that import is rewritten to the vendored file, so
+# the adapter's directory is named for both versions: a new Terra Draw alone
+# changes what the adapter imports, and so its URL.
 set -euo pipefail
 
 MAPLIBRE=6.23.0
@@ -50,7 +52,10 @@ fetch maplibre-gl "$MAPLIBRE" "$MAPLIBRE_SHA512" \
 fetch terra-draw "$TERRA_DRAW" "$TERRA_DRAW_SHA512" terra-draw.modern.js
 fetch terra-draw-maplibre-gl-adapter "$ADAPTER" "$ADAPTER_SHA512" terra-draw-maplibre-gl-adapter.modern.js
 
-adapter="$out/terra-draw-maplibre-gl-adapter-$ADAPTER/terra-draw-maplibre-gl-adapter.modern.js"
+adapter_dir="$out/terra-draw-maplibre-gl-adapter-$ADAPTER-terra-draw-$TERRA_DRAW"
+rm -rf "$adapter_dir"
+mv "$out/terra-draw-maplibre-gl-adapter-$ADAPTER" "$adapter_dir"
+adapter="$adapter_dir/terra-draw-maplibre-gl-adapter.modern.js"
 sed -i "s#from\"terra-draw\"#from\"../terra-draw-$TERRA_DRAW/terra-draw.modern.js\"#g" "$adapter"
 if grep -q 'from"terra-draw"' "$adapter" || ! grep -q "terra-draw-$TERRA_DRAW/terra-draw.modern.js" "$adapter"; then
     echo "Couldn't point the adapter at the vendored Terra Draw" >&2
