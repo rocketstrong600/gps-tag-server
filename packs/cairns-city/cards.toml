@@ -897,7 +897,7 @@ required = true
 [[cards]]
 id = "rps"
 kind = "challenge"
-category = "Do I Know you?"
+category = "Do I Know You?"
 template = "challenge_do_i_know_you"
 title = "I Win!"
 body = "Take a video of your teammate winning a game of rock-paper-scissors with a stranger. (minimum 5 seconds)"
@@ -924,7 +924,7 @@ gm_notes = "Does the teammate they name win a round of rock-paper-scissors again
 [[cards]]
 id = "highfive"
 kind = "challenge"
-category = "Do I Know you?"
+category = "Do I Know You?"
 template = "challenge_do_i_know_you"
 title = "Give Me Five!"
 body = "Take a video of your teammate receiving a hi-five from a stranger. (minimum 5 seconds)"
@@ -1111,7 +1111,7 @@ required = true
 [[cards]]
 id = "book"
 kind = "challenge"
-category = "Treasure hunt"
+category = "Treasure Hunt"
 template = "challenge_treasure_hunt"
 title = "Book Worm"
 body = "Take a photo of a book with a dragon on the cover."
@@ -1630,7 +1630,7 @@ pass_confidence = 0.75
 [[cards]]
 id = "you-rock"
 kind = "challenge"
-category = "Get to work"
+category = "Get to Work"
 template = "challenge_get_to_work"
 title = "You Rock"
 body = "Take a photo of a cairn."

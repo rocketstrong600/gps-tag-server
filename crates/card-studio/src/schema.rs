@@ -1558,6 +1558,7 @@ pub fn validate_pack(
     }
 
     // Validate cards
+    validate_categories(cards, &mut report);
     let mut seen_ids = BTreeSet::new();
     for card in cards {
         if card.id.trim().is_empty() || !is_valid_pack_id(&card.id) {
@@ -1744,6 +1745,25 @@ pub fn validate_pack(
 }
 
 /// Rules for fields that only apply to some kinds of card, plus targeting and deadlines.
+/// A category is printed on its cards, so one spelled two ways reads as two.
+/// The first card's spelling is the one the rest are held to.
+fn validate_categories(cards: &[CardDef], report: &mut ValidationReport) {
+    let mut spellings = BTreeMap::new();
+    for card in cards {
+        let category = card.category.trim();
+        if category.is_empty() {
+            continue;
+        }
+        let first = *spellings.entry(category.to_lowercase()).or_insert(category);
+        if first != category {
+            report.warnings.push(format!(
+                "Card '{}' has category '{category}', which differs from '{first}' only in case",
+                card.id
+            ));
+        }
+    }
+}
+
 fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
     let id = &card.id;
     if let Some(r) = card.rarity {
@@ -2505,6 +2525,25 @@ mod tests {
         assert_eq!(
             errors(121),
             ["Card 'clip' verify: max_secs (121) is over the 120 s limit for a clip"]
+        );
+    }
+
+    #[test]
+    fn a_category_keeps_one_spelling() {
+        let cards: Vec<CardDef> = [("a", "Get to Work"), ("b", "Tourist"), ("c", "Get to work"), ("d", "Get to Work")]
+            .into_iter()
+            .map(|(id, category)| {
+                serde_json::from_value(serde_json::json!({
+                    "id": id, "kind": "challenge", "template": "t", "title": "C", "body": "", "category": category,
+                }))
+                .unwrap()
+            })
+            .collect();
+        let mut report = ValidationReport::default();
+        validate_categories(&cards, &mut report);
+        assert_eq!(
+            report.warnings,
+            ["Card 'c' has category 'Get to work', which differs from 'Get to Work' only in case"]
         );
     }
 }
