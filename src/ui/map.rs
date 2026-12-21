@@ -579,23 +579,15 @@ impl Tools {
                 return;
             }
         };
-        // A new sector goes on top of the stack.
-        let stack = self.sectors.try_update(|l| {
-            l.push(sector.clone());
-            l.len() - 1
-        });
+        self.sectors.try_update(|l| l.push(sector.clone()));
         if self.fresh.try_get_untracked().flatten().as_ref() == Some(&feature) {
             self.fresh.try_set(None);
         }
         #[cfg(feature = "hydrate")]
-        if let Some(stack) = stack {
-            self.map(|e| {
-                e.remove_feature(&feature);
-                e.add(&sector, stack);
-            });
-        }
-        #[cfg(not(feature = "hydrate"))]
-        let _ = stack;
+        self.map(|e| {
+            e.remove_feature(&feature);
+            e.add(&sector);
+        });
         #[cfg(not(feature = "hydrate"))]
         let _ = feature;
     }
@@ -673,27 +665,27 @@ impl Tools {
         };
         // A sector changed in another tab meanwhile: edits waiting for it were
         // made to the old copy, so drop them, as `changed` does.
-        let stale: Vec<&Sector> = list
+        let stale: Vec<(i64, String)> = list
             .iter()
             .filter(|s| self.saved(s.id).is_some_and(|mine| mine.revision != s.revision))
+            .map(|s| (s.id, s.name.clone()))
             .collect();
-        if let Some(first) = stale.first() {
-            self.waiting
-                .try_update_value(|w| w.retain(|w| w.sector().is_none_or(|id| stale.iter().all(|s| s.id != id))));
-            if let Some(mine) = stale.iter().find(|s| self.selected.try_get_untracked().flatten() == Some(s.id)) {
-                self.name.try_set(mine.name.clone());
-            }
-            self.error.try_set(Some(format!(
-                "{} was changed in another tab, so this is how it is now.",
-                first.name
-            )));
-        }
+        self.waiting
+            .try_update_value(|w| w.retain(|w| w.sector().is_none_or(|id| stale.iter().all(|(s, _)| *s != id))));
+        // The list goes in first: reselecting on the map reads the name from it.
+        #[cfg(feature = "hydrate")]
+        let shown = list.clone();
+        self.sectors.try_set(list);
         #[cfg(feature = "hydrate")]
         {
             let selected = self.selected.try_get_untracked().flatten();
-            self.map(|e| e.restack(&list, selected));
+            self.map(|e| e.restack(&shown, selected));
         }
-        self.sectors.try_set(list);
+        // After the map's reselection, which clears the message.
+        if let Some((_, name)) = stale.first() {
+            self.error
+                .try_set(Some(format!("{name} was changed in another tab, so this is how it is now.")));
+        }
     }
 
     /// Put the server's copy of a sector in the list.

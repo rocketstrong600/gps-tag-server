@@ -466,8 +466,8 @@ impl SectorDraw {
             Ok(Self { draw, listeners, map })
         };
         let editor = start().map_err(describe)?;
-        for (stack, sector) in sectors.iter().enumerate() {
-            editor.add(sector, stack);
+        for sector in sectors {
+            editor.add(sector);
         }
         editor.label(sectors);
         let outlines: Vec<&[LonLat]> = sectors.iter().map(|s| s.outline.as_slice()).collect();
@@ -496,13 +496,13 @@ impl SectorDraw {
         self.outline(&feature_id(sector))
     }
 
-    /// Show a saved sector, `stack` places up from the bottom.
-    pub fn add(&self, sector: &Sector, stack: usize) {
+    /// Show a saved sector, at its layer in the stack.
+    pub fn add(&self, sector: &Sector) {
         let feature = json!({
             "type": "Feature",
             "id": feature_id(sector.id),
             "geometry": polygon(&sector.outline),
-            "properties": { "mode": "polygon", "stack": stack },
+            "properties": { "mode": "polygon", "stack": sector.layer },
         });
         let _ = self.draw.add_features(&js(json!([feature])));
     }
@@ -530,8 +530,8 @@ impl SectorDraw {
                 }
             }
         }
-        for (stack, sector) in sectors.iter().enumerate() {
-            self.add(sector, stack);
+        for sector in sectors {
+            self.add(sector);
         }
         if let Some(id) = selected {
             self.select(id);
@@ -619,7 +619,8 @@ fn terra_draw(map: &Map, terra: &JsValue, adapter: &JsValue) -> Result<TerraDraw
     draw.start();
     // Terra Draw gives every polygon the same sort key, and its adapter puts
     // changed features first, so the order sectors are added in doesn't last.
-    // Draw them by their place in the stack, with a new outline above them all.
+    // Draw them by their layer (each game's are distinct), with a new outline
+    // above them all.
     let stack = js(json!(["coalesce", ["get", "stack"], 1_000_000]));
     map.set_layout_property("td-polygon", "fill-sort-key", &stack)?;
     map.set_layout_property("td-polygon-outline", "line-sort-key", &stack)?;
