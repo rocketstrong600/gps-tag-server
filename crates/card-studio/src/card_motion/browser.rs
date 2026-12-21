@@ -1107,8 +1107,19 @@ impl Swipe {
         let r = release.clone();
         listen("pointercancel", false, Box::new(move |ev| r(ev, true)));
         // Losing the pointer mid-drag (the card re-rendered, say) settles it
-        // back. After a pointerup there's no drag left to lose.
-        listen("lostpointercapture", false, Box::new(move |ev| release(ev, true)));
+        // back. After a pointerup there's no drag left to lose. Only the
+        // card's own loss counts: a touch starts captured to whatever is
+        // under the finger, and taking it over makes that child lose it, an
+        // event that bubbles up here at the start of every touch drag.
+        listen(
+            "lostpointercapture",
+            false,
+            Box::new(move |ev| {
+                if ev.unchecked_ref::<Event>().event_phase() == Event::AT_TARGET {
+                    release(ev, true);
+                }
+            }),
+        );
         listen(
             "click",
             true,

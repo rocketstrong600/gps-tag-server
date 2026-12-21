@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import path from "node:path";
 
-test("live shops, handoff, mandatory cards and GM approval", async ({ browser }) => {
+test("live shops, handoff, mandatory cards and GM approval", async ({ browser, browserName }) => {
   test.setTimeout(90000);
   const server = spawn("python3", [path.join(__dirname, "../card_game.py")],
     { stdio: ["pipe", "pipe", "inherit"] });
@@ -142,6 +142,30 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser })
     await power.focus();
     await power.press("Enter");
     await expect(market.locator(".swipe-up.chosen .swipe-commit")).toHaveText(/^Buy · \$/);
+    if (browserName === "chromium") {
+      // A finger lifts the card and it follows, then brings it back down
+      // and it settles without buying. A touch starts captured to the
+      // card's button, which a mouse never is.
+      const card = market.locator(".swipe-up.chosen");
+      const box = (await card.boundingBox())!;
+      const cdp = await red.context().newCDPSession(red);
+      const touch = (type: string, up = 0) => cdp.send("Input.dispatchTouchEvent", {
+        type, touchPoints: type === "touchEnd" ? [] : [{ x: box.x + box.width / 2, y: box.y + box.height / 2 - up, id: 1 }],
+      });
+      const lift = () => card.evaluate(el => parseFloat((el as HTMLElement).style.getPropertyValue("--lift")) || 0);
+      const cash = await red.locator(".hud-cash").textContent();
+      await touch("touchStart");
+      for (const up of [10, 20, 40, 60]) await touch("touchMove", up);
+      await expect(card).toHaveClass(/dragging/);
+      // Moves reach the page a frame later.
+      await expect.poll(lift).toBeGreaterThan(50);
+      for (const up of [40, 20, 0]) await touch("touchMove", up);
+      await touch("touchEnd");
+      await expect(card).not.toHaveClass(/dragging/);
+      expect(await lift()).toBe(0);
+      await expect(red.locator(".hud-cash")).toHaveText(cash!);
+      await cdp.detach();
+    }
     await changeHolder(buyer.team);
     await expect(market.locator(".swipe-up.chosen")).toHaveCount(0);
     await expect(market.locator(".card-fan")).not.toHaveClass(/locked/);
