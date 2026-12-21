@@ -59,7 +59,9 @@ pub use in_play::dowse;
 pub use card_studio::card_table::PlayRequest;
 pub use play::Field;
 pub(crate) use play::signature;
-pub(crate) use prompt::{hold, notice, require_in_time, Notice, UPLOAD_GRACE_SECS};
+pub(crate) use prompt::{
+    hold, notice, notice_tx, require_appeal_in_time, require_in_time, Notice, UPLOAD_GRACE_SECS,
+};
 pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
 type Tx<'a> = Transaction<'a, Sqlite>;
 type Result<T> = std::result::Result<T, ServerFnError>;
@@ -105,14 +107,17 @@ pub enum Action {
     },
 }
 
-/// A command for The Box, sent once the change commits.
-#[derive(Clone, Debug, PartialEq)]
+/// What to tell The Box once the change commits. The Box curse worker
+/// sends them in order, with the curses as they are when it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoxOp {
-    Start(box_proto::CurseJob),
+    /// Box curse effect `id` began.
+    Start(i64),
+    /// Box curse effect `id` ended.
     Cancel(i64),
-    /// Replace every Box's curses with these: the game paused, resumed or
-    /// ended.
-    Sync(Vec<box_proto::CurseJob>),
+    /// Replace every Box's curses with the active game's running ones: a
+    /// game paused, resumed or ended.
+    Resync,
 }
 
 /// Who approved a checkpoint, and the submission that earned it.
@@ -260,12 +265,8 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
     if changes.comms {
         state.comms.notify_changed();
     }
-    for op in &changes.boxes {
-        match op {
-            BoxOp::Start(job) => state.boxes.start_curse_all(job),
-            BoxOp::Cancel(id) => state.boxes.cancel_curse_all(*id),
-            BoxOp::Sync(jobs) => state.boxes.sync_curses_all(jobs),
-        }
+    if !changes.boxes.is_empty() {
+        state.boxes.report(box_curses::BoxReport::Curses(changes.boxes.clone()));
     }
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
         state

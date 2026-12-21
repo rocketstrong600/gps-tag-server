@@ -92,7 +92,8 @@ struct BoxManagerInner {
     public_base_url: String,
     keys: Arc<BoxKeys>,
     events: EventBus,
-    /// Curse reports and reconnects, for the card engine.
+    /// Work for the card engine's Box curse worker: reconnects, stored
+    /// events and curse changes, in the order they happened.
     reports: mpsc::UnboundedSender<BoxReport>,
     /// Taken by [`BoxManager::serve_curses`].
     unserved: Mutex<Option<mpsc::UnboundedReceiver<BoxReport>>>,
@@ -220,6 +221,11 @@ impl BoxManager {
         if let Some(reports) = self.inner.unserved.lock().unwrap().take() {
             tokio::spawn(box_curses::serve(state, reports));
         }
+    }
+
+    /// Queue work for the Box curse worker, after what's queued already.
+    pub fn report(&self, report: BoxReport) {
+        let _ = self.inner.reports.send(report);
     }
 
     /// The registered Box keys, which also authenticate `/api/box/*`.
@@ -447,7 +453,7 @@ impl BoxManager {
                     // Whenever a box comes online/reconnects, sync the active game's
                     // curses and rolling NFC claim code.
                     if online {
-                        let _ = self.inner.reports.send(BoxReport::Online {
+                        self.report(BoxReport::Online {
                             box_id: box_id.to_string(),
                         });
                         let mgr = self.clone();
@@ -524,6 +530,9 @@ impl BoxManager {
                                         event_id: env.event_id.clone(),
                                     },
                                 );
+                                // Stored, so the worker applies it once, even if
+                                // this is a resend of one it hasn't reached yet.
+                                mgr.report(BoxReport::Events);
 
                                 let is_new = {
                                     let mut boxes = mgr.inner.boxes.write().unwrap();
@@ -537,7 +546,6 @@ impl BoxManager {
                                 };
 
                                 if is_new {
-                                    let _ = mgr.inner.reports.send(BoxReport::Event(env.clone()));
                                     // Redact private payloads (SMS sender/body, rolling NFC claim URI) in logs (C4).
                                     let event_summary = match &env.event {
                                         box_proto::BoxEvent::SmsReceived { .. } => "SmsReceived([redacted])".to_string(),

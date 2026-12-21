@@ -644,8 +644,9 @@ pub struct DevDiagnosticsSnapshot {
     pub recent_bus_events: Vec<DevBusEventRecord>,
 }
 
-/// Something a team learned from a card: a bearing, a reading, a place, or a
-/// teammate's proof. Only that team and the Gamemasters can read it.
+/// Something a team learned from a card: a bearing, a reading, a place, or
+/// proof another team sent for a card this one played. Only that team and
+/// the Gamemasters can read it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct IntelReport {
@@ -665,6 +666,14 @@ pub struct IntelReport {
     #[serde(default)]
     #[cfg_attr(feature = "ssr", sqlx(skip))]
     pub sectors: Vec<Sector>,
+    /// Where shared proof was sent from (*Radar*). Never from a team that
+    /// held The Box then, whose phone was where The Box was.
+    #[serde(default)]
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub fix: Option<card_studio::gps::Position>,
+    /// The answer shared proof typed.
+    #[serde(default)]
+    pub answer: Option<String>,
 }
 
 /// A named part of the game's map, drawn by the Gamemaster for *Echo*.

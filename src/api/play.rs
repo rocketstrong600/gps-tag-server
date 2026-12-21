@@ -161,13 +161,25 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
         report: IntelReport,
         /// *Echo*'s answer, kept with the report in case the sectors change.
         sectors: Option<String>,
+        lat: Option<f64>,
+        lon: Option<f64>,
+        accuracy_m: Option<f64>,
+        /// The proof's team held The Box when it was sent, so its phone was
+        /// where The Box was.
+        held_box: bool,
     }
     let seat = seat().await?;
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT r.id, r.card_instance_id, r.submission_id, r.kind, r.title, r.summary, r.created_at,
                 coalesce(s.media_path IS NOT NULL, 0) AS has_media,
-                CASE WHEN r.kind = 'sector' THEN json_extract(r.payload_json, '$.sectors') END AS sectors
+                CASE WHEN r.kind = 'sector' THEN json_extract(r.payload_json, '$.sectors') END AS sectors,
+                p.text_answer AS answer, p.lat, p.lon, p.accuracy_m,
+                EXISTS(SELECT 1 FROM box_holds h WHERE h.game_id = p.game_id AND h.team_id = p.team_id
+                    AND h.started_at <= coalesce(p.located_at, p.created_at)
+                    AND coalesce(h.ended_at, 9e18) > coalesce(p.located_at, p.created_at)) AS held_box
          FROM team_intel_reports r LEFT JOIN submissions s ON s.id = r.submission_id
+         -- Approved proof shown to this team, as media_for allows its recording.
+         LEFT JOIN submissions p ON p.id = r.submission_id AND r.kind = 'shared_evidence' AND p.status = 'approved'
          WHERE r.game_id = ? AND r.team_id = ? ORDER BY r.id DESC",
     )
     .bind(seat.game)
@@ -178,6 +190,14 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
         .into_iter()
         .map(|row| IntelReport {
             sectors: row.sectors.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
+            fix: match (row.lat, row.lon) {
+                (Some(lat), Some(lon)) if !row.held_box => Some(Position {
+                    lat,
+                    lon,
+                    accuracy_m: row.accuracy_m.unwrap_or_default(),
+                }),
+                _ => None,
+            },
             ..row.report
         })
         .collect())

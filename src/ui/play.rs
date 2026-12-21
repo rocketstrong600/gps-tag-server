@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use card_studio::{
     card_table::{ChannelState, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
+    gps::Position,
     schema::{CardKind, PlayInputSpec, PlayInputType, TargetKind},
 };
 use leptos::prelude::*;
@@ -413,22 +414,22 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
         live.version(Feed::Intel { game_id, team_id });
         get_team_intel()
     });
-    // The Echo answer on the map, if one is open.
+    // The report on the map, if one is open: an Echo answer or a location.
     let mapped = RwSignal::new(None::<i64>);
     move || {
         reports.get().map(|result| match result {
             Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
             Ok(list) if list.is_empty() => ().into_any(),
             Ok(list) => {
-                let answers: Vec<(i64, Vec<Sector>)> = list
+                let places: Vec<(i64, Vec<Sector>, Vec<Position>)> = list
                     .iter()
-                    .filter(|r| r.kind == "sector")
-                    .map(|r| (r.id, r.sectors.clone()))
+                    .filter(|r| r.kind == "sector" || r.fix.is_some())
+                    .map(|r| (r.id, r.sectors.clone(), r.fix.into_iter().collect()))
                     .collect();
                 let map = move || {
                     let id = mapped.get()?;
-                    let answer = answers.iter().find(|(r, _)| *r == id)?.1.clone();
-                    Some(view! { <EchoMap answer=answer /> })
+                    let (_, answer, spots) = places.iter().find(|(r, _, _)| *r == id)?.clone();
+                    Some(view! { <IntelMap answer=answer spots=spots /> })
                 };
                 view! {
                     <section class="card space-y-3" aria-labelledby="team-intel">
@@ -438,15 +439,22 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
                                 let at = report.created_at;
                                 let id = report.id;
                                 let open = move || mapped.get() == Some(id);
+                                let on_map = report.kind == "sector" || report.fix.is_some();
                                 view! {
                                     <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
                                         <div class="min-w-0 space-y-0.5">
                                             <span class="font-medium text-slate-100">{report.title}</span>
                                             <p class="meta-text">{report.summary}</p>
+                                            {report.answer.map(|answer| view! {
+                                                <p class="meta-text">"They answered: " <q>{answer}</q></p>
+                                            })}
+                                            {report.fix.map(|fix| view! {
+                                                <p class="meta-text">{format!("Located to within {:.0} m.", fix.accuracy_m)}</p>
+                                            })}
                                             {report.submission_id.filter(|_| report.has_media).map(|s| view! {
                                                 <a class="intel-proof" href=format!("/api/media/{s}") target="_blank" rel="noopener">"See their proof"</a>
                                             })}
-                                            {(report.kind == "sector").then(|| view! {
+                                            {on_map.then(|| view! {
                                                 <button
                                                     type="button"
                                                     class="intel-proof"
@@ -473,10 +481,11 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
     }
 }
 
-/// The game's sectors with an *Echo* answer picked out.
+/// The game's sectors with an *Echo* answer picked out, or where a team
+/// sent its proof from.
 #[component]
-fn EchoMap(answer: Vec<Sector>) -> impl IntoView {
+fn IntelMap(answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
     let current = LocalResource::new(get_sectors);
     let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
-    view! { <SectorMap sectors=sectors answer=answer /> }
+    view! { <SectorMap sectors=sectors answer=answer spots=spots /> }
 }

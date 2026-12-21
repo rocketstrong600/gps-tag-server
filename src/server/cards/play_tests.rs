@@ -172,7 +172,11 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     let first = game.grant(RED, "fragile").await;
     let second = game.grant(GREEN, "fragile").await;
     let changes = game.play(RED, play(first, Some(BLUE))).await.unwrap();
-    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(job)] if job.warmup_secs == 10));
+    let mut conn = game.pool.acquire().await.unwrap();
+    let jobs = crate::server::cards::box_curses::jobs_for(&mut conn, None, unix_now()).await.unwrap();
+    drop(conn);
+    assert!(matches!((changes.boxes.as_slice(), jobs.as_slice()),
+        ([BoxOp::Start(id)], [job]) if *id == job.curse_id && job.warmup_secs == 10));
     assert_eq!(changes.teams, [BLUE].into());
     game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is already busy")
         .await;
@@ -510,6 +514,34 @@ async fn each_hunters_radar_clock_waits_until_they_have_seen_it() {
 }
 
 #[tokio::test]
+async fn a_text_to_every_hunter_starts_only_its_own_team_s_clock() {
+    let game = start(
+        &[power("radar", "hunted", json!({
+            "targeting": {"target": "all_hunters", "deadline_secs": 120},
+            "verify": {"capture": "gps", "reviewer": "auto_gps", "share_evidence_with": "caster"},
+            "on_play": [{"type": "send_sms", "to": "all_hunters", "body": "Radar: open the website"}]}))],
+        "",
+    )
+    .await;
+    let radar = game.grant(BLUE, "radar").await;
+    game.play(BLUE, play(radar, None)).await.unwrap();
+    // Every message linked to a deadline went to that deadline's team.
+    let linked: Vec<(i64, i64)> = sqlx::query_as(
+        "SELECT p.team_id, e.target_team_id FROM comms_queue q
+         JOIN players p ON p.id = q.player_id JOIN timed_effects e ON e.id = q.effect_id
+         ORDER BY q.id",
+    )
+    .fetch_all(&game.pool)
+    .await
+    .unwrap();
+    assert!(!linked.is_empty());
+    assert!(linked.iter().all(|(to, deadline)| to == deadline), "{linked:?}");
+    for team in [RED, GREEN] {
+        assert!(linked.iter().any(|&(to, _)| to == team));
+    }
+}
+
+#[tokio::test]
 async fn a_backfire_plays_the_curse_on_its_buyer() {
     let game = start(
         &[curse("slow", 20, json!({"channel": "disruption",
@@ -788,6 +820,117 @@ mod prompts {
     }
 
     #[tokio::test]
+    async fn a_pause_doesnt_use_up_a_clip_s_upload_grace() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        let now = unix_now();
+        // A clip began 5 s before the end; the game pauses a minute later, for an hour.
+        let mut conn = game.pool.acquire().await.unwrap();
+        hold(&mut conn, prompt, now - 5, now - 5 + UPLOAD_GRACE_SECS).await.unwrap();
+        drop(conn);
+        let (paused, resumed) = (now + 60, now + 3660);
+        game.run_sql(&format!(
+            "DELETE FROM box_holds;
+             INSERT INTO box_holds (game_id, team_id, started_at, ended_at, start_reason, end_reason)
+             VALUES (1, 2, {start}, {paused}, 'game_start', 'paused'), (1, 2, {resumed}, NULL, 'resume', NULL);",
+            start = now - 300,
+        ))
+        .await;
+        let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        crate::server::effects::pause_game_effects_tx(&mut tx, 1, paused).await.unwrap();
+        crate::server::effects::resume_game_effects_tx(&mut tx, 1, resumed).await.unwrap();
+        // It still has the 535 s it had left.
+        let left = UPLOAD_GRACE_SECS - 5 - 60;
+        assert!(expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left - 1).await.unwrap().teams.is_empty());
+        assert!(!expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left).await.unwrap().teams.is_empty());
+        tx.commit().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_appeal_after_its_window_is_refused_before_the_sweep_runs() {
+        let game = start(
+            &[curse("scrying", 30, json!({"targeting": {"target": "hunted", "deadline_secs": 180},
+                "verify": {"capture": "photo", "reviewer": "ai_with_gm_fallback", "allow_appeal": true}}))],
+            SEED_TIME,
+        )
+        .await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        let in_time = game.sent(BLUE, prompt, 60).await;
+        game.settle(in_time, "ai", Settle::Reject { option: None, reason: "Blurry".into() }).await;
+        let now = unix_now();
+        let appeal = |at| crate::server::submissions::record_appeal(&game.pool, "blue", 1, BLUE, in_time, at);
+        let late = appeal(now + APPEAL_SECS).await.unwrap_err();
+        assert!(late.to_string().contains("too late"), "{late}");
+        assert_eq!(game.status_of(in_time).await, "rejected");
+        appeal(now + APPEAL_SECS - 1).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn each_step_s_proof_goes_where_that_step_says() {
+        let game = start(
+            &[curse("tour", 30, json!({"targeting": {"target": "hunted", "deadline_secs": 600},
+                "checkpoint_mode": "any_order",
+                "checkpoints": [
+                    {"id": "door", "label": "A red door", "verify": {"capture": "photo", "reviewer": "gm_only",
+                        "share_evidence_with": "caster"}},
+                    {"id": "bell", "label": "A bell", "verify": {"capture": "photo", "reviewer": "gm_only"}}]}))],
+            SEED_TIME,
+        )
+        .await;
+        let tour = game.grant(RED, "tour").await;
+        game.play(RED, play(tour, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        let mut proofs = Vec::new();
+        for step in ["door", "bell"] {
+            let id: i64 = sqlx::query_scalar(
+                "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status, media_path,
+                    mime_type, bytes) VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, 'image/jpeg', 10) RETURNING id",
+            )
+            .bind(BLUE)
+            .bind(prompt)
+            .bind(step)
+            .bind(format!("{step}.jpg"))
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+            proofs.push(id);
+        }
+        // The door's proof is shared once the card is done, as its step says.
+        assert!(game.settle(proofs[0], "gm", Settle::Approve { option: None }).await.intel.is_empty());
+        assert_eq!(game.settle(proofs[1], "gm", Settle::Approve { option: None }).await.intel, [RED].into());
+        assert_eq!(game.intel(RED).await, ["Blue did tour · A red door in time."]);
+        let shared: Option<i64> = sqlx::query_scalar("SELECT submission_id FROM team_intel_reports WHERE team_id = ?")
+            .bind(RED)
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        assert_eq!(shared, Some(proofs[0]));
+    }
+
+    #[tokio::test]
+    async fn ending_a_prompt_takes_its_proof_out_of_the_review_queue() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        let proof = game.sent(BLUE, prompt, 0).await;
+        let deadline = game.effect_id("deadline", BLUE).await;
+        let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let changes = end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[deadline], Ending::Cancelled)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert!(changes.queue);
+        assert_eq!(game.status_of(proof).await, "cancelled");
+    }
+
+    #[tokio::test]
     async fn a_clip_that_began_sending_in_time_holds_the_deadline() {
         let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
         let scrying = game.grant(RED, "scrying").await;
@@ -979,15 +1122,154 @@ mod box_curses {
         let mut tx = game.pool.begin().await.unwrap();
         let paused = pause_game_effects_tx(&mut tx, 1, now + 20).await.unwrap();
         game_status(&mut tx, "paused").await;
-        assert_eq!(paused.boxes, [BoxOp::Sync(Vec::new())]);
+        assert_eq!(paused.boxes, [BoxOp::Resync]);
         assert!(jobs_for(&mut tx, None, now + 20).await.unwrap().is_empty());
         game_status(&mut tx, "running").await;
         let resumed = resume_game_effects_tx(&mut tx, 1, now + 500).await.unwrap();
-        tx.commit().await.unwrap();
+        assert_eq!(resumed.boxes, [BoxOp::Resync]);
         // Fifty seconds were left, warm-up included.
-        assert!(matches!(resumed.boxes.as_slice(), [BoxOp::Sync(jobs)]
-            if matches!(jobs.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 550
-                && job.warmup_secs == 10 && job.duration_secs == 40)));
+        let jobs = jobs_for(&mut tx, None, now + 500).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(matches!(jobs.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 550
+            && job.warmup_secs == 10 && job.duration_secs == 40));
+    }
+
+    #[tokio::test]
+    async fn a_curse_that_ends_on_a_violation_charges_once_even_when_reported_late() {
+        let game = start(&[fragile("brittle", true)], SEED_TIME).await;
+        let brittle = game.grant(RED, "brittle").await;
+        game.play(RED, play(brittle, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        // The Box was offline: the sweep ran the curse out before it reported.
+        game.run_sql("UPDATE timed_effects SET created_at = created_at - 71").await;
+        game.run_clock(71).await;
+        let ended: i64 = sqlx::query_scalar("SELECT ended_at FROM timed_effects WHERE id = ?")
+            .bind(curse)
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        assert!(game.caught(curse, ended - 5).await.is_some());
+        assert!(game.caught(curse, ended - 3).await.is_none());
+        assert_eq!(game.violations(curse).await, 1);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 270);
+    }
+
+    #[tokio::test]
+    async fn a_violation_after_the_curse_s_end_is_dropped_before_the_sweep_runs() {
+        let game = start(&[fragile("fragile", false)], SEED_TIME).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+        game.run_sql(&format!(
+            "UPDATE timed_effects SET started_at = started_at - 71, created_at = created_at - 71 WHERE id = {curse}"
+        ))
+        .await;
+        assert!(game.caught(curse, now).await.is_none());
+        assert!(game.caught(curse, now - 5).await.is_some());
+        assert_eq!(game.violations(curse).await, 1);
+    }
+
+    #[tokio::test]
+    async fn a_pause_before_a_late_report_doesnt_use_up_the_cooldown() {
+        let game = start(&[fragile("brittle", true)], CHANNELS).await;
+        let brittle = game.grant(RED, "brittle").await;
+        game.play(RED, play(brittle, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+        game.run_sql(&format!(
+            "UPDATE timed_effects SET created_at = {old} WHERE id = {curse};
+             DELETE FROM box_holds;
+             INSERT INTO box_holds (game_id, team_id, started_at, ended_at, start_reason, end_reason)
+             VALUES (1, 2, {old}, {paused}, 'game_start', 'paused'),
+                    (1, 2, {resumed}, NULL, 'resume', NULL);",
+            old = now - 300,
+            paused = now - 200,
+            resumed = now - 100,
+        ))
+        .await;
+        // Caught 50 s before the pause, reported now: 150 s of play since.
+        assert!(game.caught(curse, now - 250).await.is_some());
+        game.run_clock(0).await;
+        let cooldown_ends: i64 = sqlx::query_scalar(
+            "SELECT started_at + remaining_secs FROM timed_effects WHERE effect_type = 'channel_cooldown'
+             AND status = 'active'",
+        )
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+        assert_eq!(cooldown_ends, now + 30);
+    }
+
+    #[tokio::test]
+    async fn removing_a_box_curse_tells_the_box_and_cools_the_channel_down() {
+        let game = start(&[fragile("fragile", false)], CHANNELS).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let on_blue = game.hand(BLUE).await.into_iter().find(|c| c.1 == "fragile").unwrap().0;
+        let changes = game.act("gm", BLUE, Action::Remove { instance_id: on_blue }).await.unwrap();
+        assert_eq!(changes.boxes, [BoxOp::Cancel(curse)]);
+        assert_eq!(game.active().await, [("channel_cooldown".into(), Some(BLUE))]);
+    }
+
+    #[tokio::test]
+    async fn a_backfire_s_violation_rewards_nobody() {
+        let game = start(
+            &[curse("fragile", 50, json!({"channel": "box_movement",
+                "targeting": {"target": "hunted"},
+                "effects": [{"type": "box_fragile", "duration_secs": 60, "max_accel_mg": 1200}],
+                "on_violation": [{"type": "add_cash", "delta": 25, "to": "self"},
+                                 {"type": "add_time_secs", "delta": -30}]}))],
+            SEED_TIME,
+        )
+        .await;
+        // As if it backfired: on Blue, with nobody casting it.
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        game.run_sql("UPDATE timed_effects SET source_team_id = NULL").await;
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let cash = game.cash(BLUE).await;
+        assert!(game.caught(curse, unix_now()).await.is_some());
+        assert_eq!(game.cash(BLUE).await, cash);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 270);
+    }
+
+    #[tokio::test]
+    async fn a_stored_box_event_is_applied_once() {
+        use crate::server::cards::box_curses::apply_event_tx;
+
+        let game = start(&[fragile("fragile", false)], SEED_TIME).await;
+        let fragile = game.grant(RED, "fragile").await;
+        game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+        let curse = game.effect_id("box_fragile", BLUE).await;
+        let now = unix_now();
+        let json = serde_json::to_string(&box_proto::BoxEvent::CurseViolation {
+            curse_id: curse,
+            accel_mg: Some(2000),
+            gyro_dps: None,
+            speed_mps: None,
+        })
+        .unwrap();
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO box_events (box_id, event_id, occurred_at_unix, event_json) VALUES ('box', 'e1', ?, ?)
+             RETURNING id",
+        )
+        .bind(now)
+        .bind(&json)
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+        for expected in [true, false] {
+            let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            let caught = apply_event_tx(&mut tx, &mut StdRng::seed_from_u64(5), id, &json, now, now)
+                .await
+                .unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(caught.is_some(), expected);
+        }
+        assert_eq!(game.violations(curse).await, 1);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 270);
     }
 
     async fn game_status(tx: &mut Tx<'_>, status: &str) {

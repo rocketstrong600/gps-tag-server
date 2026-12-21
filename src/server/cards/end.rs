@@ -75,6 +75,15 @@ pub(crate) async fn end(
     ids: &[i64],
     ending: Ending,
 ) -> Result<Changes> {
+    let reviewing: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM timed_effects e JOIN submissions s ON s.instance_id = e.card_instance_id
+         WHERE e.game_id = ? AND e.status = 'active' AND e.id IN (SELECT value FROM json_each(?))
+         AND s.status IN ('needs_review', 'appealed'))",
+    )
+    .bind(game)
+    .bind(serde_json::to_string(ids)?)
+    .fetch_one(&mut **tx)
+    .await?;
     let mut ender = Ender {
         tx,
         rng,
@@ -111,6 +120,8 @@ pub(crate) async fn end(
         ender.changes.teams.extend(ended.target_team_id);
         after(&mut ender, &ended, ending).await?;
     }
+    // A card that leaves play takes its proof out of the Gamemasters' queue.
+    ender.changes.queue |= ender.changes.effects && reviewing;
     Ok(ender.changes)
 }
 
@@ -265,7 +276,8 @@ pub(super) struct Hooked {
 }
 
 /// Run `hooked`'s actions as the team that played the card, or as its
-/// target when nobody did (a backfire), so rewards go to the player.
+/// target when nobody did (a backfire). Only a caster is `self`: a backfire
+/// rewards nobody.
 pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooked: Hooked) -> Result<Changes> {
     let (json, vars): (String, String) = sqlx::query_as(
         "SELECT d.definition_json, i.vars_json FROM game_card_instances i
@@ -281,14 +293,14 @@ pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooke
         ActionHook::OnViolation => &card.on_violation,
         _ => return Err(ServerFnError::new("Only expiry and violation hooks run outside a turn")),
     };
-    let Some(player) = hooked.caster.or(hooked.target).filter(|_| !actions.is_empty()) else {
+    let Some(context) = hooked.caster.or(hooked.target).filter(|_| !actions.is_empty()) else {
         return Ok(Changes::default());
     };
     let vars = serde_json::from_str(&vars)?;
     let hook = Hook {
         hook: hooked.hook,
         target_kind: card.target(),
-        player: Some(player),
+        player: hooked.caster,
         target: hooked.target,
         source: match card.kind {
             CardKind::Curse => LedgerSourceType::Curse,
@@ -299,9 +311,9 @@ pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooke
         title: &card.title,
         vars: &vars,
     };
-    let mut as_player = Turn::new(tx, rng, game, player, hooked.at);
+    let mut as_player = Turn::new(tx, rng, game, context, hooked.at);
     as_player.run_actions(&hook, actions).await?;
     let mut changes = Changes::default();
-    changes.absorb(Some(player), std::mem::take(&mut as_player.changes));
+    changes.absorb(Some(context), std::mem::take(&mut as_player.changes));
     Ok(changes)
 }

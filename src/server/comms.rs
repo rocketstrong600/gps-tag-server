@@ -415,19 +415,35 @@ async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
 
     match outcome {
         Ok(ack) if ack.ok => {
+            // The team has been told, so the deadline's clock starts in the
+            // same commit: a restart can't leave it sent but never started.
+            let now = unix_now();
+            let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
             sqlx::query(
                 "UPDATE comms_queue
-                 SET status = 'sent', attempts = attempts + 1, sent_at = unixepoch(), last_error = NULL
+                 SET status = 'sent', attempts = attempts + 1, sent_at = ?, last_error = NULL
                  WHERE id = ? AND status = 'sending'",
             )
+            .bind(now)
             .bind(item.id)
-            .execute(pool)
+            .execute(&mut *tx)
             .await?;
-            // The team has been told: the deadline's clock starts.
-            if let (Some(effect), Some(game)) = (effect_id, item.game_id) {
-                if let Err(e) = cards::notice(state, game, Notice::Delivered { effect }).await {
-                    eprintln!("CommsQueue couldn't start deadline {effect}: {e}");
+            let started = match (effect_id, item.game_id) {
+                (Some(effect), Some(game)) => {
+                    match cards::notice_tx(&mut tx, game, Notice::Delivered { effect }, now).await {
+                        Ok(changes) => Some((game, changes)),
+                        // The message still went: record it, or it's sent again.
+                        Err(e) => {
+                            eprintln!("CommsQueue couldn't start deadline {effect}: {e}");
+                            None
+                        }
+                    }
                 }
+                _ => None,
+            };
+            tx.commit().await?;
+            if let Some((game, changes)) = started {
+                cards::publish_game(state, game, &changes);
             }
         }
         Ok(ack) => {

@@ -156,17 +156,15 @@ impl Turn<'_, '_> {
             }
         }
         self.close(&held, "removed").await?;
-        self.changes.effects = sqlx::query(
-            "UPDATE timed_effects SET status = 'cancelled', ended_at = ?, started_at = NULL
-            WHERE card_instance_id = ? AND status = 'active'",
+        // Its effects end the way the Gamemaster ending them would: The Box
+        // drops a curse it's enforcing, and the channel cools down.
+        let effects: Vec<i64> = sqlx::query_scalar(
+            "SELECT id FROM timed_effects WHERE card_instance_id = ? AND status = 'active' ORDER BY id",
         )
-        .bind(self.now)
         .bind(id)
-        .execute(&mut **self.tx)
-        .await?
-        .rows_affected()
-            > 0;
-        Ok(())
+        .fetch_all(&mut **self.tx)
+        .await?;
+        self.end(&effects, Ending::Cancelled).await
     }
 
     /// Finishing the mandatory challenge clears the lock. While the pick is still

@@ -777,7 +777,7 @@ A `choice` question is answered alongside the checks but only applied once they 
 | `checks` | `Vec<{ id, question, yes_means?, no_means?, required?, pass_confidence?, fail_confidence? }>` | Yes/no questions the Decision Model answers about the evidence. `yes_means` and `no_means` are set together; the confidence fields override the card's. |
 | `choice` | `Option<{ prompt, options, min_confidence? }>` | Optional multi-option question (e.g. Tram `$40` / Train `$60` / Ferry `$100` / Reject). Each option defines `{ id, label, criteria, reject?, on_choose? }`. Applied after the checks approve; on `gm_only` cards the Gamemaster picks the option. |
 | `allow_appeal` | `bool` (default `true`) | Allows a player whose submission was auto-rejected by AI to escalate it to the Gamemaster review queue. |
-| `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Optionally grants read access to the approved evidence via `GET /api/media/:id` and pushes an SSE notification (used by *Scrying*). |
+| `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Once a card played on a team is done in time, shows each step's approved proof to these teams in their Intel, as that step sets it: the recording through `GET /api/media/:id`, a typed answer, or where it was sent from (used by *Scrying* and *Radar*). A fix from the team holding The Box is never shown, since its phone is where The Box is. |
 | `gm_notes` | `string?` | Private reviewer guidance displayed **only** to Gamemasters in the review queue (stripped from player DTOs). |
 
 ### Live hands and approvals

@@ -44,8 +44,15 @@ impl Held {
 
 impl Turn<'_, '_> {
     /// The team did what `held` asked in time: end its deadlines, and show
-    /// the proof to whoever the step shares it with.
-    pub(super) async fn fulfil(&mut self, held: &Held, verify: Option<&VerifySpec>, submission: Option<i64>) -> Result<()> {
+    /// each step's approved proof to whoever that step shares it with.
+    /// `verify` is the step just finished, with the `submission` that did it
+    /// if it isn't a step's approval (a whole card approved at once).
+    pub(super) async fn fulfil(
+        &mut self,
+        held: &Held,
+        verify: Option<&VerifySpec>,
+        submission: Option<i64>,
+    ) -> Result<()> {
         let deadlines: Vec<(i64, Option<i64>)> = sqlx::query_as(
             "SELECT id, source_team_id FROM timed_effects
              WHERE game_id = ? AND card_instance_id = ? AND status = 'active' AND effect_type IN (?, ?)",
@@ -62,43 +69,67 @@ impl Turn<'_, '_> {
         let ids: Vec<i64> = deadlines.iter().map(|&(id, _)| id).collect();
         self.end(&ids, Ending::Fulfilled).await?;
 
-        let mut shown: BTreeSet<i64> = match verify.map(|v| v.share_evidence_with).unwrap_or_default() {
-            EvidenceShareMode::None => BTreeSet::new(),
-            EvidenceShareMode::Caster => deadlines.iter().filter_map(|&(_, caster)| caster).collect(),
-            EvidenceShareMode::AllHunters => sqlx::query_scalar(
-                "SELECT t.id FROM teams t JOIN game_sessions g ON g.id = t.game_id
-                 WHERE t.game_id = ? AND t.id IS NOT g.hunted_team_id",
-            )
-            .bind(self.game)
-            .fetch_all(&mut **self.tx)
-            .await?
-            .into_iter()
-            .collect(),
-        };
-        shown.remove(&self.team);
-        if shown.is_empty() {
-            return Ok(());
+        let casters: BTreeSet<i64> = deadlines.iter().filter_map(|&(_, caster)| caster).collect();
+        let approved: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "SELECT checkpoint_id, submission_id FROM checkpoint_approvals WHERE instance_id = ?
+             ORDER BY approved_at, rowid",
+        )
+        .bind(held.id)
+        .fetch_all(&mut **self.tx)
+        .await?;
+        let mut proofs: Vec<(Option<&VerifySpec>, Option<i64>, Option<&str>)> = approved
+            .iter()
+            .filter_map(|(step, submission)| {
+                let label = (held.card.checkpoints.len() > 1)
+                    .then(|| held.card.checkpoints.iter().find(|c| &c.id == step))
+                    .flatten()
+                    .map(|c| c.label.as_str());
+                submission.map(|s| (held.card.verify_step(step), Some(s), label))
+            })
+            .collect();
+        // Done without proof, it's still news to whoever would have seen it.
+        if proofs.is_empty() || submission.is_some_and(|s| !proofs.iter().any(|p| p.1 == Some(s))) {
+            proofs.push((verify, submission, None));
         }
         let name: String = sqlx::query_scalar("SELECT team_name FROM teams WHERE id = ?")
             .bind(self.team)
             .fetch_one(&mut **self.tx)
             .await?;
-        let summary = format!("{name} did {} in time.", held.card.title);
-        for team in shown {
-            sqlx::query(
-                "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary, created_at)
-                 VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?, ?)",
-            )
-            .bind(self.game)
-            .bind(team)
-            .bind(held.id)
-            .bind(submission)
-            .bind(&held.card.title)
-            .bind(&summary)
-            .bind(self.now)
-            .execute(&mut **self.tx)
-            .await?;
-            self.changes.intel.insert(team);
+        for (verify, submission, step) in proofs {
+            let mut shown: BTreeSet<i64> = match verify.map(|v| v.share_evidence_with).unwrap_or_default() {
+                EvidenceShareMode::None => BTreeSet::new(),
+                EvidenceShareMode::Caster => casters.clone(),
+                EvidenceShareMode::AllHunters => sqlx::query_scalar(
+                    "SELECT t.id FROM teams t JOIN game_sessions g ON g.id = t.game_id
+                     WHERE t.game_id = ? AND t.id IS NOT g.hunted_team_id",
+                )
+                .bind(self.game)
+                .fetch_all(&mut **self.tx)
+                .await?
+                .into_iter()
+                .collect(),
+            };
+            shown.remove(&self.team);
+            let summary = match step {
+                Some(step) => format!("{name} did {} · {step} in time.", held.card.title),
+                None => format!("{name} did {} in time.", held.card.title),
+            };
+            for team in shown {
+                sqlx::query(
+                    "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary, created_at)
+                     VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?, ?)",
+                )
+                .bind(self.game)
+                .bind(team)
+                .bind(held.id)
+                .bind(submission)
+                .bind(&held.card.title)
+                .bind(&summary)
+                .bind(self.now)
+                .execute(&mut **self.tx)
+                .await?;
+                self.changes.intel.insert(team);
+            }
         }
         Ok(())
     }
@@ -144,6 +175,26 @@ pub(crate) async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance:
     .await?;
     match late {
         true => Err(ServerFnError::new("Time's up: this card's deadline has passed")),
+        false => Ok(()),
+    }
+}
+
+/// Refuse an appeal once `instance`'s deadline has run out at `at`, its
+/// appeal window included, even if the sweep hasn't ended it yet.
+pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, instance: i64, at: i64) -> Result<()> {
+    let late: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active'
+         AND effect_type IN (?, ?) AND started_at IS NOT NULL
+         AND ? >= max(started_at + remaining_secs, coalesce(hold_until, 0)))",
+    )
+    .bind(instance)
+    .bind(effect::DEADLINE)
+    .bind(effect::ASSIGNED)
+    .bind(at)
+    .fetch_one(conn)
+    .await?;
+    match late {
+        true => Err(ServerFnError::new("Time's up: it's too late to appeal")),
         false => Ok(()),
     }
 }

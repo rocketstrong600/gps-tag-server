@@ -512,7 +512,7 @@ impl Turn<'_, '_> {
         e.instance = Some(instance);
         e.params = serde_json::to_value(&curse)?;
         let id = self.start(e).await?;
-        self.changes.boxes.push(BoxOp::Start(curse.job(id, total, self.now)));
+        self.changes.boxes.push(BoxOp::Start(id));
         play.messages.push(format!(
             "{} is on The Box: {} to settle, then {}.",
             play.card.title,

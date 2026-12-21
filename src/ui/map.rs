@@ -1,8 +1,9 @@
 //! The game's map, for *Echo*'s sectors. The Gamemaster draws and names them
-//! on the Setup tab ([`SectorEditor`]); a team sees them behind Echo's answer
-//! in its Intel ([`SectorMap`]). MapLibre GL draws the map and Terra Draw the
-//! outlines, both loaded from `public/vendor` only when a map opens.
-use card_studio::gps::LonLat;
+//! on the Setup tab ([`SectorEditor`]); a team sees them behind Echo's answer,
+//! or where a team sent its proof from (*Radar*), in its Intel
+//! ([`SectorMap`]). MapLibre GL draws the map and Terra Draw the outlines,
+//! both loaded from `public/vendor` only when a map opens.
+use card_studio::gps::{LonLat, Position};
 use leptos::prelude::*;
 
 use crate::{
@@ -23,6 +24,9 @@ pub fn SectorMap(
     /// The sectors Echo named, as they were drawn then.
     #[prop(optional, into)]
     answer: Signal<Vec<Sector>>,
+    /// Places to mark, which the map frames.
+    #[prop(optional, into)]
+    spots: Signal<Vec<Position>>,
 ) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let problem = RwSignal::new(None::<String>);
@@ -35,7 +39,7 @@ pub fn SectorMap(
             leptos::task::spawn_local(async move {
                 match ffi::SectorView::open(&el).await {
                     Ok(view) => {
-                        view.show(&sectors.get_untracked(), &answer.get_untracked());
+                        view.show(&sectors.get_untracked(), &answer.get_untracked(), &spots.get_untracked());
                         map.try_update_value(|slot| *slot = Some(view));
                     }
                     Err(e) => {
@@ -45,19 +49,23 @@ pub fn SectorMap(
             });
         });
         Effect::new(move |_| {
-            let (sectors, answer) = (sectors.get(), answer.get());
+            let (sectors, answer, spots) = (sectors.get(), answer.get(), spots.get());
             map.with_value(|view| {
                 if let Some(view) = view {
-                    view.show(&sectors, &answer);
+                    view.show(&sectors, &answer, &spots);
                 }
             });
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = (sectors, answer);
+    let _ = (sectors, answer, spots);
+    let label = move || match spots.with(Vec::is_empty) {
+        true => "Map of the sectors",
+        false => "Map of where they were",
+    };
     view! {
         <div class="sector-map-frame">
-            <div class="sector-map compact" node_ref=host role="region" aria-label="Map of the sectors"></div>
+            <div class="sector-map compact" node_ref=host role="region" aria-label=label></div>
             {move || problem.get().map(|p| view! { <p class="sector-map-note">{format!("The map couldn't open: {p}")}</p> })}
         </div>
     }

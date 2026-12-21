@@ -125,6 +125,46 @@ pub(crate) async fn game_view(
     Ok((game, viewer))
 }
 
+/// A curse effect still in play: card instance, target and caster.
+#[cfg(feature = "ssr")]
+type LiveCurse = (i64, Option<i64>, Option<i64>);
+
+/// What a ledger entry may show a viewer.
+#[cfg(feature = "ssr")]
+#[derive(Debug, PartialEq, Eq)]
+enum CurseEntry {
+    Shown,
+    /// It hit a cursed team: say so, but not with what.
+    Anonymous,
+    /// It went to someone else, who would give the caster away.
+    Hidden,
+}
+
+/// Curse anonymity for the ledger: while a curse is in play, only the
+/// caster and the Gamemasters see what its time and cash entries were for,
+/// and the cursed team sees its own. Anyone else sees that a cursed team
+/// was charged, and nothing that went to another team.
+#[cfg(feature = "ssr")]
+fn curse_entry(row: &TeamLedgerEntry, live: &[LiveCurse], viewer: EffectViewer) -> CurseEntry {
+    let effects: Vec<&LiveCurse> = live
+        .iter()
+        .filter(|(card, _, _)| row.source_type == LedgerSourceType::Curse && row.source_id == Some(*card))
+        .collect();
+    let viewer_team = match viewer {
+        EffectViewer::Admin | EffectViewer::PublicCompleted => return CurseEntry::Shown,
+        EffectViewer::Spectator => None,
+        EffectViewer::Player { team_id } => team_id,
+    };
+    if effects.is_empty() || effects.iter().any(|(_, _, caster)| caster.is_some() && *caster == viewer_team) {
+        return CurseEntry::Shown;
+    }
+    match effects.iter().any(|(_, target, _)| *target == Some(row.team_id)) {
+        true if viewer_team == Some(row.team_id) => CurseEntry::Shown,
+        true => CurseEntry::Anonymous,
+        false => CurseEntry::Hidden,
+    }
+}
+
 /// Unified chronological Game Log + Active Timed Effects snapshot.
 /// Applies role-based DTO redaction:
 /// - Active curses follow **Curse Anonymity Until Expiry** (`project_effect_view`).
@@ -200,6 +240,15 @@ pub async fn get_game_log(
         .fetch_all(&mut *tx)
         .await?
     };
+
+    // Curses still in play, so their ledger entries stay as anonymous as they are.
+    let live_curses: Vec<LiveCurse> = sqlx::query_as(
+        "SELECT card_instance_id, target_team_id, source_team_id FROM timed_effects
+         WHERE game_id = ? AND status = 'active' AND kind = 'curse' AND card_instance_id IS NOT NULL",
+    )
+    .bind(game_id)
+    .fetch_all(&mut *tx)
+    .await?;
 
     // Query ALL currently active effects independently of history LIMIT so long curses never vanish (B3).
     let active_effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
@@ -279,6 +328,11 @@ pub async fn get_game_log(
         {
             continue;
         }
+        let detail = match curse_entry(row, &live_curses, viewer) {
+            CurseEntry::Shown => row.reason.clone(),
+            CurseEntry::Anonymous => "Active Curse".to_string(),
+            CurseEntry::Hidden => continue,
+        };
         let tname = team_names
             .get(&row.team_id)
             .cloned()
@@ -312,7 +366,7 @@ pub async fn get_game_log(
             category: GameLogCategory::Economy,
             badge: source_type_badge(row.source_type).to_string(),
             title: format!("{tname} {amount}"),
-            detail: row.reason.clone(),
+            detail,
             tone: tone.to_string(),
         });
     }
@@ -544,4 +598,50 @@ pub async fn admin_end_timed_effect(
 
     crate::server::cards::publish_game(&state, game_id, &changes);
     Ok(())
+}
+
+#[cfg(all(test, feature = "ssr"))]
+mod tests {
+    use super::*;
+
+    const RED: i64 = 1;
+    const BLUE: i64 = 2;
+    const GREEN: i64 = 3;
+
+    fn entry(team: i64, card: i64) -> TeamLedgerEntry {
+        TeamLedgerEntry {
+            id: 1,
+            game_id: 1,
+            team_id: team,
+            currency: LedgerCurrency::TimeSecs,
+            delta: -30,
+            reason: "Fragile Box shock violation".into(),
+            source_type: LedgerSourceType::Curse,
+            source_id: Some(card),
+            created_at: 0,
+        }
+    }
+
+    #[test]
+    fn a_curse_in_play_keeps_its_ledger_entries_anonymous() {
+        // Red cursed Blue with card 7; it pays Red for each break.
+        let live = [(7, Some(BLUE), Some(RED))];
+        let player = |team| EffectViewer::Player { team_id: Some(team) };
+        let (penalty, reward) = (entry(BLUE, 7), entry(RED, 7));
+
+        for viewer in [EffectViewer::Admin, player(RED)] {
+            assert_eq!(curse_entry(&penalty, &live, viewer), CurseEntry::Shown);
+            assert_eq!(curse_entry(&reward, &live, viewer), CurseEntry::Shown);
+        }
+        // Blue knows the curse, not the caster.
+        assert_eq!(curse_entry(&penalty, &live, player(BLUE)), CurseEntry::Shown);
+        assert_eq!(curse_entry(&reward, &live, player(BLUE)), CurseEntry::Hidden);
+        // Everyone else only learns Blue is cursed.
+        for viewer in [player(GREEN), EffectViewer::Spectator] {
+            assert_eq!(curse_entry(&penalty, &live, viewer), CurseEntry::Anonymous);
+            assert_eq!(curse_entry(&reward, &live, viewer), CurseEntry::Hidden);
+        }
+        // Once it's over, everything shows.
+        assert_eq!(curse_entry(&reward, &[], player(GREEN)), CurseEntry::Shown);
+    }
 }

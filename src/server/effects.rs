@@ -112,7 +112,7 @@ pub async fn pause_game_effects_tx(
     .await?;
     changes.effects |= res.rows_affected() > 0;
     // Nothing counts while paused, so The Box stops enforcing too.
-    changes.boxes.push(BoxOp::Sync(Vec::new()));
+    changes.boxes.push(BoxOp::Resync);
     Ok(changes)
 }
 
@@ -123,6 +123,18 @@ pub async fn resume_game_effects_tx(
     game_id: i64,
     now: i64,
 ) -> Result<Changes, ServerFnError> {
+    // A clip's upload grace or an appeal window stopped with the game, so it
+    // gets back the time the pause took.
+    sqlx::query(
+        "UPDATE timed_effects SET hold_until = hold_until + ?1 - (SELECT max(ended_at) FROM box_holds
+             WHERE game_id = ?2 AND end_reason = 'paused')
+         WHERE game_id = ?2 AND status = 'active' AND hold_until > (SELECT max(ended_at) FROM box_holds
+             WHERE game_id = ?2 AND end_reason = 'paused')",
+    )
+    .bind(now)
+    .bind(game_id)
+    .execute(&mut **tx)
+    .await?;
     let res = sqlx::query(
         "UPDATE timed_effects
          SET started_at = ?
@@ -133,10 +145,9 @@ pub async fn resume_game_effects_tx(
     .bind(game_id)
     .execute(&mut **tx)
     .await?;
-    let jobs = cards::box_curses::jobs_for(tx, Some(game_id), now).await?;
     Ok(Changes {
         effects: res.rows_affected() > 0,
-        boxes: vec![BoxOp::Sync(jobs)],
+        boxes: vec![BoxOp::Resync],
         ..Changes::default()
     })
 }
@@ -166,7 +177,7 @@ pub async fn cancel_game_effects_tx(
     .execute(&mut **tx)
     .await?;
     changes.effects |= res.rows_affected() > 0;
-    changes.boxes.push(BoxOp::Sync(Vec::new()));
+    changes.boxes.push(BoxOp::Resync);
     Ok(changes)
 }
 

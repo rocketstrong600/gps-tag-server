@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 
-use card_studio::gps::{outline_bounds, LonLat};
+use card_studio::gps::{outline_bounds, LonLat, Position};
 
 use crate::models::Sector;
 
@@ -25,6 +25,7 @@ const FONT: &str = "Noto Sans Regular";
 
 const SECTOR: &str = "#22d3ee";
 const ANSWER: &str = "#fbbf24";
+const SPOT: &str = "#f472b6";
 const SELECTED: &str = "#f472b6";
 
 #[wasm_bindgen]
@@ -227,7 +228,17 @@ fn sectors_source(map: &Map) -> GeoJsonSource {
     map.get_source("sectors").unchecked_into()
 }
 
-/// A map that shows the game's sectors, Echo's answer picked out.
+/// Points on a [`SectorView`], each a dot.
+fn spot_collection(spots: &[Position]) -> JsValue {
+    let features: Vec<Value> = spots
+        .iter()
+        .map(|p| json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [p.lon, p.lat] }, "properties": {} }))
+        .collect();
+    js(json!({ "type": "FeatureCollection", "features": features }))
+}
+
+/// A map that shows the game's sectors, Echo's answer picked out, and where
+/// shared proof was sent from.
 pub struct SectorView {
     map: Map,
 }
@@ -262,17 +273,36 @@ impl SectorView {
             "source": "sectors",
             "paint": { "line-color": colour, "line-width": ["case", ["get", "answer"], 3, 1.5] },
         })))?;
-        add_names(map)
+        add_names(map)?;
+        map.add_source("spots", &spot_collection(&[]))?;
+        map.add_layer(&js(json!({
+            "id": "spots",
+            "type": "circle",
+            "source": "spots",
+            "paint": {
+                "circle-radius": 7,
+                "circle-color": SPOT,
+                "circle-stroke-color": "#020617",
+                "circle-stroke-width": 2,
+            },
+        })))
     }
 
-    /// Show `sectors`, and `answer` (as Echo saw them) over them, framed.
-    pub fn show(&self, sectors: &[Sector], answer: &[Sector]) {
+    /// Show `sectors`, `answer` (as Echo saw them) over them and `spots`,
+    /// framed on the spots, else the answer, else every sector.
+    pub fn show(&self, sectors: &[Sector], answer: &[Sector], spots: &[Position]) {
         let others = sectors.iter().filter(|s| !answer.iter().any(|a| a.id == s.id));
         let all = others.map(|s| (s, false)).chain(answer.iter().map(|s| (s, true)));
         sectors_source(&self.map).set_data(&collection(all));
-        let framed: Vec<&[LonLat]> = match answer.is_empty() {
-            true => sectors.iter().map(|s| s.outline.as_slice()).collect(),
-            false => answer.iter().map(|s| s.outline.as_slice()).collect(),
+        let spot_source: GeoJsonSource = self.map.get_source("spots").unchecked_into();
+        spot_source.set_data(&spot_collection(spots));
+        let points: Vec<[LonLat; 1]> = spots.iter().map(|p| [[p.lon, p.lat]]).collect();
+        let framed: Vec<&[LonLat]> = if !points.is_empty() {
+            points.iter().map(|p| p.as_slice()).collect()
+        } else if !answer.is_empty() {
+            answer.iter().map(|s| s.outline.as_slice()).collect()
+        } else {
+            sectors.iter().map(|s| s.outline.as_slice()).collect()
         };
         place(&self.map, &framed, None);
     }

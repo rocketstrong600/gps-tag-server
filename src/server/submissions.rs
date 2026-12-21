@@ -159,17 +159,19 @@ pub async fn claim(
     meta: &UploadMeta,
     now: i64,
 ) -> Result<Claim> {
-    let mut conn = pool.acquire().await?;
-    let row = live_token(&mut conn, token, now).await?;
-    let spec = admit(&mut conn, session, &row, now, Sending::Starting).await?;
+    // One commit, so the deadline can't run out between the check and the hold.
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let row = live_token(&mut tx, token, now).await?;
+    let spec = admit(&mut tx, session, &row, now, Sending::Starting).await?;
     let profile = CaptureProfile::for_verify(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     profile.check(&meta.capture).map_err(ServerFnError::new)?;
     check_fix(&spec, meta.gps)?;
     check_label(&spec, meta.label.as_deref())?;
     // The clip counts from now, so its card's deadline waits for it.
-    cards::require_in_time(&mut conn, row.instance, now).await?;
-    cards::hold(&mut conn, row.instance, now, now + cards::UPLOAD_GRACE_SECS).await?;
+    cards::require_in_time(&mut tx, row.instance, now).await?;
+    cards::hold(&mut tx, row.instance, now, now + cards::UPLOAD_GRACE_SECS).await?;
+    tx.commit().await?;
     Ok(Claim {
         game: row.game,
         team: row.team,
@@ -326,6 +328,7 @@ pub async fn record_appeal(
     if later {
         return Err(ServerFnError::new("Only the latest attempt can be appealed"));
     }
+    cards::require_appeal_in_time(&mut tx, instance, now).await?;
     // An appeal reopens the decision, so nobody has made it yet.
     sqlx::query(
         "UPDATE submissions SET status = 'appealed', appealed_at = ?, decided_by = NULL,

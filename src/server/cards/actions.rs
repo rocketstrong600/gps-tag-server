@@ -23,10 +23,19 @@ pub(super) struct Hook<'a> {
     pub source: LedgerSourceType,
     /// The card instance, for the ledger.
     pub source_id: i64,
-    /// The deadline a message announces, so its delivery starts the clock.
+    /// The target's deadline a message announces, so its delivery starts
+    /// that clock. Only the target's own messages carry it.
     pub notice: Option<i64>,
     pub title: &'a str,
     pub vars: &'a BTreeMap<String, String>,
+}
+
+impl Hook<'_> {
+    /// The deadline a message to `team` tells it about: the target's own,
+    /// never another team's, so one team's text can't start another's clock.
+    fn notice_for(&self, team: i64) -> Option<i64> {
+        self.notice.filter(|_| self.target == Some(team))
+    }
 }
 
 impl Turn<'_, '_> {
@@ -68,7 +77,7 @@ impl Turn<'_, '_> {
                 CardActionSpec::SendSms { body, .. } => {
                     for team in teams {
                         let text = self.fill(body, team, hook).await?;
-                        if self.queue(team, Outgoing::Sms(&text), hook.notice).await? {
+                        if self.queue(team, Outgoing::Sms(&text), hook.notice_for(team)).await? {
                             messaged.push(team);
                         }
                     }
@@ -85,7 +94,7 @@ impl Turn<'_, '_> {
                             clip,
                             fallback: fallback.as_deref(),
                         };
-                        if self.queue(team, call, hook.notice).await? {
+                        if self.queue(team, call, hook.notice_for(team)).await? {
                             messaged.push(team);
                         }
                     }
