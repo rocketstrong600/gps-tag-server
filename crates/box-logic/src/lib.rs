@@ -20,6 +20,9 @@ const VIOLATION_HOLDOFF_SECS: i64 = 5;
 /// How long the Box has to lie still before its pose is taken as settled.
 const SETTLE_SECS: i64 = 2;
 const GNSS_STALE_SECS: i64 = 30;
+/// How loud the buzzer is, set on load. The board can't report its volume, so
+/// this is what makes it known.
+const VOLUME_PERCENT: u8 = 100;
 
 /// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
 /// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
@@ -242,6 +245,8 @@ impl BoxLogic {
                 ctx.log(format!(
                     "box-logic initialized (abi v{WASM_ABI_VERSION}, ribbon_pulled={ribbon_pulled})"
                 ));
+                // `ec21-boardd` keeps it, and sends it again if the STM32 restarts.
+                ctx.actions.push(HostAction::SetVolume { percent: VOLUME_PERCENT });
                 self.sync_guards(&mut ctx, true);
                 self.sync_led(&mut ctx, true);
                 self.emit_active_curses(&mut ctx);
@@ -1400,6 +1405,19 @@ mod tests {
         // Reported at 7005 and 7010: until then the Box may only have been
         // moving when the guard was armed.
         assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn loading_sets_the_volume_even_with_the_board_down() {
+        for stm32_link_up in [true, false] {
+            let acts = BoxLogic::new().handle(GuestInput::Init {
+                now_unix: 8000,
+                ribbon_pulled: false,
+                stm32_link_up,
+                mqtt_connected: true,
+            });
+            assert!(acts.contains(&HostAction::SetVolume { percent: 100 }));
+        }
     }
 
     /// The board's `move` guard: it takes the Box's pose the moment it's armed,
