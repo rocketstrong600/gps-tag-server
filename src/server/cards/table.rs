@@ -331,6 +331,8 @@ fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
                     used: charges.used,
                     total: charges.total,
                     next,
+                    trail: charges.trail,
+                    said: charges.said,
                 }));
             }
             _ => {}

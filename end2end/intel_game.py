@@ -1,0 +1,112 @@
+"""Start a disposable game where Red hunts with power-ups that tell it things
+and Blue holds The Box. EOF tears down the server.
+
+A test Box reports where The Box is, over the real MQTT transport: see
+live_box.py for building it.
+"""
+
+import json
+import shutil
+import sqlite3
+import struct
+import sys
+import tempfile
+import time
+import zlib
+
+from live_box import TestBox, eventually, public_key
+from live_game import ROOT, Session, client_routes, server
+
+# The Box waits on the Cairns Esplanade.
+BOX_AT = dict(latitude=-16.9186, longitude=145.7781)
+
+
+def cookies(session):
+    return [{"name": c.name, "value": c.value, "url": session.base} for c in session.cookies]
+
+
+def png(width=240, height=320):
+    """A sky over a lawn, to stand in for a photo."""
+    rows = b"".join(b"\0" + (b"\x7f\xb8\xe6" if y < height * .6 else b"\x5a\x9a\x3c") * width for y in range(height))
+    chunk = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
+                                + struct.pack(">I", zlib.crc32(kind + data)))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def outline(west, south, size=0.004):
+    return json.dumps([[west, south], [west + size, south], [west + size, south + size], [west, south + size]])
+
+
+with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-box-") as keys:
+    routes = client_routes()
+    shutil.copytree(ROOT / "packs/cairns-city", db.parent / "packs/cairns-city")
+    gm = Session(url, routes)
+    gm.call("admin_login", password=password)
+    game = gm.call("create_game", game_name="Intel test", team_alloc_rule="user", starting_cash=900)["id"]
+    gm.call("set_active_game", game_id=game)
+    gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
+    teams = {}
+    for num, name in enumerate(("Red", "Blue"), 1):
+        player = Session(url, routes)
+        pid = player.call("create_player", game_id=game, player_name=name,
+                          phone_contact=f"040000000{num}", pin="1234")["id"]
+        gm.call("admin_verify_player", player_id=pid)
+        teams[name] = dict(team=player.call("create_team", team_name=name)["id"], cookies=cookies(player))
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE game_sessions SET starting_challenges = 0, powerup_hand_limit = NULL")
+        for name, west in (("Esplanade", 145.7761), ("Marina", 145.7801)):
+            conn.execute("INSERT INTO game_sectors(game_id, name, outline_json) VALUES (?, ?, ?)",
+                         (game, name, outline(west, -16.9206)))
+    blue = teams["Blue"]["team"]
+    if gm.call("admin_start_game", game_id=game)["hunted_team_id"] != blue:
+        gm.call("admin_set_hunted", game_id=game, team_id=blue)
+
+    gm.call("admin_register_box_key", box_id="testbox", public_key=public_key(keys))
+    box = TestBox(db, keys)
+    box.expect("set_claim_nfc")
+    now = int(time.time())
+    box.send("telemetry", dict(ts_unix=now, fix=dict(BOX_AT, accuracy_m=5, utc_ms=now * 1000)))
+    eventually(lambda: (gm.call("admin_list_boxes")[0]["telemetry"] or {}).get("fix"))
+
+    cards = {(row["pack_id"], row["card"]["id"]): row["game_card_id"]
+             for row in gm.call("admin_list_game_cards", game_id=game)}
+    held = {"Red": ("dowsing", "echo", "farsighted", "nearsighted", "thermometer"),
+            "Blue": ("decoy", "projection")}
+    for name, keys_held in held.items():
+        for key in keys_held:
+            gm.call("admin_grant_card", game_id=game, team_id=teams[name]["team"],
+                    game_card_id=cards["cairns-city", key])
+    # Blue has already answered a Scrying and a Radar, and a place's name comes
+    # from an outside service, so Red has those reports from the start. The
+    # Scrying is the starter pack's: a dark card with no details face.
+    uploads = db.parent / "uploads" / str(game)
+    uploads.mkdir(parents=True, exist_ok=True)
+    (uploads / "photo.png").write_bytes(png())
+    shared = (("starter-pack", "powerup-scrying", "Scrying", "photo", dict(media_path=f"{game}/photo.png", mime_type="image/png",
+                                                               bytes=len(png()))),
+              ("cairns-city", "radar", "Radar", "gps", dict(lat=-16.9200, lon=145.7770, accuracy_m=9, located_at=now)))
+    for pack, key, title, capture, evidence in shared:
+        gm.call("admin_grant_card", game_id=game, team_id=blue, game_card_id=cards[pack, key])
+        with sqlite3.connect(db) as conn:
+            instance = conn.execute("SELECT max(id) FROM game_card_instances").fetchone()[0]
+            row = dict(game_id=game, team_id=blue, instance_id=instance, checkpoint_id="default", capture=capture,
+                       status="approved", decided_by="gm", decided_at=now + 60, **evidence)
+            sent = conn.execute(f"INSERT INTO submissions({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
+                                tuple(row.values())).lastrowid
+            conn.execute(
+                "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary)"
+                " VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?)",
+                (game, teams["Red"]["team"], instance, sent, title, f"Blue answered {title}."))
+    with sqlite3.connect(db) as conn:
+        # The Radar went out before Blue took The Box, so its place shows.
+        conn.execute("UPDATE box_holds SET started_at = ? WHERE team_id = ?", (now + 30, blue))
+        conn.execute(
+            "INSERT INTO team_intel_reports(game_id, team_id, kind, title, summary, payload_json)"
+            " VALUES (?, ?, 'nearest_place', 'Take-Out', ?, ?)",
+            (game, teams["Red"]["team"], "The nearest restaurant to The Box is Coral Diner.",
+             json.dumps(dict(place_type="restaurant", name="Coral Diner"))))
+    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm),
+                                       red=teams["Red"], blue=teams["Blue"], box=BOX_AT)), flush=True)
+    sys.stdin.read()
+    box.disconnect()

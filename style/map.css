@@ -1,6 +1,6 @@
 /* The game's map: Echo's sectors, drawn by the Gamemaster on the Setup tab
-   and shown to a team behind Echo's answer. MapLibre's own stylesheet loads
-   with the map (src/ui/map/ffi.rs). */
+   and shown to a team on the card with Echo's answer. MapLibre's own
+   stylesheet loads with the map (src/ui/map/ffi.rs). */
 @layer components {
     .sector-map-frame { position: relative; }
     .sector-map {
@@ -37,7 +37,13 @@
     .sector-chip.selected { border-color: #f472b6; background: rgb(244 114 182 / .15); color: #fbcfe8; }
     .sector-chip:disabled { cursor: default; opacity: .6; }
     .sector-chip:focus-visible { outline: 2px solid var(--color-cyan-400); outline-offset: 2px; }
-    button.intel-proof { padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
+    /* On a card it takes the space the answer leaves. */
+    .sector-map-frame.on-card { flex: 1 1 0; min-height: 0; width: 100%; text-shadow: none; }
+    .sector-map-frame.on-card .sector-map {
+        height: 100%;
+        border-color: color-mix(in srgb, var(--ink) 45%, transparent);
+        background: var(--paper);
+    }
 }
 
 /* MapLibre's own controls come white, 29px square and in no layer, so these
@@ -57,6 +63,13 @@
 .sector-map .maplibregl-ctrl-attrib-button { filter: invert(1) hue-rotate(180deg); }
 .sector-map .maplibregl-ctrl-attrib.maplibregl-ctrl { background: rgb(2 6 23 / .8); color: var(--color-slate-400); }
 .sector-map .maplibregl-ctrl-attrib a { color: var(--color-slate-300); }
+/* On a light card the map is light, and MapLibre's icons are already dark. */
+[data-tone="light"] .sector-map .maplibregl-ctrl-group { border-color: rgb(15 23 42 / .25); background: rgb(255 255 255 / .9); }
+[data-tone="light"] .sector-map .maplibregl-ctrl-group button + button { border-top-color: rgb(15 23 42 / .2); }
+[data-tone="light"] .sector-map .maplibregl-ctrl-group button:not(:disabled):hover { background-color: rgb(0 0 0 / .06); }
+[data-tone="light"] .sector-map :is(.maplibregl-ctrl-icon, .maplibregl-ctrl-attrib-button) { filter: none; }
+[data-tone="light"] .sector-map .maplibregl-ctrl-attrib.maplibregl-ctrl { background: rgb(255 255 255 / .85); color: var(--color-slate-600); }
+[data-tone="light"] .sector-map .maplibregl-ctrl-attrib a { color: var(--color-slate-700); }
 @media (pointer: coarse) {
     .sector-map .maplibregl-ctrl-group button { width: 44px; height: 44px; }
 }

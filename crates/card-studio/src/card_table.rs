@@ -4,8 +4,9 @@
 //! game, the GM view and the Card Lab drive the same UI from their own data.
 //!
 //! Later features plug in rather than adding flags here: per-card buttons go
-//! in `card_actions`, extra inspector content in `inspector_extra`, and new
-//! checkpoint or seal states in the [model](model).
+//! in `card_actions`, what a card in play tells its team in `reading`, extra
+//! inspector content in `inspector_extra`, and new checkpoint or seal states
+//! in the [model](model).
 mod face;
 pub mod model;
 
@@ -15,6 +16,7 @@ use leptos::prelude::*;
 use std::collections::BTreeSet;
 
 use crate::{
+    card_drawing::CardDrawing,
     card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::CurseOdds,
@@ -62,11 +64,14 @@ pub fn CardFaceView(
     #[prop(default = None)]
     details: Option<Signal<bool>>,
     #[prop(default = None)] details_content: Option<ViewFn>,
+    /// What the card tells its team, drawn over its art.
+    #[prop(default = None)]
+    drawing: Option<CardDrawing>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
     move || {
         face.get()
-            .map(|face| render_face(catalog, face, back, details, details_content.clone()))
+            .map(|face| render_face(catalog, face, back, details, details_content.clone(), drawing.clone()))
     }
 }
 
@@ -76,6 +81,7 @@ fn render_face(
     back: Option<Signal<bool>>,
     details: Option<Signal<bool>>,
     details_content: Option<ViewFn>,
+    drawing: Option<CardDrawing>,
 ) -> AnyView {
     let CardFace { pack_id, card } = face;
     catalog.with_value(|catalog| {
@@ -92,7 +98,7 @@ fn render_face(
         view! {
             <CardView pack_id=pack_id card=card template=template fonts=style.fonts.clone()
                 channel=channel asset_base_url=style.asset_base_url.clone()
-                show_back=back show_details=details details_content=details_content />
+                show_back=back show_details=details details_content=details_content drawing=drawing />
         }
         .into_any()
     })
@@ -114,6 +120,17 @@ pub fn CatalogFonts() -> impl IntoView {
     (!css.is_empty()).then(move || view! { <style>{css}</style> })
 }
 
+/// Which way the open card is turned, besides over.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Side {
+    #[default]
+    Front,
+    /// Its checkpoints, or its proof.
+    Steps,
+    /// What it tells the team while it's in play.
+    Reading,
+}
+
 /// Everything the table's parts share. Cheap to copy.
 #[derive(Clone, Copy)]
 struct Table {
@@ -130,15 +147,17 @@ struct Table {
     gm: bool,
     reveal: Option<RwSignal<Option<InstanceId>>>,
     on_close: Option<Callback<()>>,
-    /// The open card shows its checkpoints rather than its front.
-    details: RwSignal<bool>,
+    side: RwSignal<Side>,
+    reading: Option<Callback<InstanceId, AnyView>>,
     throw: Signal<Option<Throw>>,
 }
 
 impl Table {
     fn open(self, selection: TableSelection) {
         self.error.set(String::new());
-        self.details.set(false);
+        // A card in play opens at what it has to tell.
+        let tells = matches!(selection, TableSelection::Card(id, _) if self.reading_label(id).is_some());
+        self.side.set(if tells { Side::Reading } else { Side::Front });
         self.selection.set(Some(selection));
     }
 
@@ -150,7 +169,14 @@ impl Table {
         if !open {
             self.open(TableSelection::Card(id, anchor));
         }
-        self.details.set(true);
+        self.side.set(Side::Steps);
+    }
+
+    /// What a held card has to show for being in play, as its button says it.
+    fn reading_label(self, id: InstanceId) -> Option<&'static str> {
+        self.reading?;
+        self.state
+            .with_untracked(|s| s.card(id)?.status.in_play.as_ref()?.reading())
     }
 
     fn close(self) {
@@ -196,6 +222,11 @@ pub fn HandTable(
     /// Buttons for a held card, shown under it in the inspector.
     #[prop(optional)]
     card_actions: Option<Callback<InstanceId, AnyView>>,
+    /// What a card in play tells the team, drawn on the card itself: a
+    /// compass, or the readings so far. The card opens at it. Asked for only
+    /// while [`InPlay::reading`] names one.
+    #[prop(optional)]
+    reading: Option<Callback<InstanceId, AnyView>>,
     /// Content after a card's buttons in the inspector.
     #[prop(optional, into)]
     inspector_extra: ViewFn,
@@ -250,7 +281,8 @@ pub fn HandTable(
         gm,
         reveal,
         on_close,
-        details: RwSignal::new(false),
+        side: RwSignal::new(Side::Front),
+        reading,
         throw,
     };
     // Cards on the first render, or in the first state of a new baseline, are
@@ -302,7 +334,7 @@ pub fn HandTable(
                 <div class="pile market-pile">
                     <div node_ref=market id="power-shop" aria-hidden="true">
                         {move || offers.get().into_iter().take(3).rev().map(|offer| {
-                            render_face(catalog, offer.face, None, None, None)
+                            render_face(catalog, offer.face, None, None, None, None)
                         }).collect_view()}
                     </div>
                     <button class="pile-action" aria-label=move || match power_limit.get() {
@@ -450,7 +482,10 @@ fn on_control(ev: &leptos::ev::MouseEvent) -> bool {
     use leptos::wasm_bindgen::JsCast;
     ev.target()
         .and_then(|t| t.dyn_into::<leptos::web_sys::Element>().ok())
-        .and_then(|el| el.closest("button, a, input, select, textarea, .checkpoint-list li, .rejection").ok())
+        .and_then(|el| {
+            el.closest("button, a, input, select, textarea, audio, video, [data-control], .checkpoint-list li, .rejection")
+                .ok()
+        })
         .flatten()
         .is_some()
 }
@@ -768,7 +803,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                             <CardSlot anchor=CardAnchor::new()>
                                 <SwipeUp action=action blocked=blocked chosen=picked
                                     thrown=Signal::derive(move || picked.get() && buying.get()) on_commit=buy>
-                                    <div class:too-dear=too_dear>{render_face(table.catalog, face, None, None, None)}</div>
+                                    <div class:too-dear=too_dear>{render_face(table.catalog, face, None, None, None, None)}</div>
                                     <button class="hand-pick" data-center-on-pick
                                         aria-label=move || if too_dear.get() { format!("{label}. Not enough cash") } else { label.clone() }
                                         aria-pressed=move || picked.get().to_string()
@@ -804,15 +839,40 @@ fn CardInspector(
     };
     let status = table.status(id);
     let back = RwSignal::new(false);
-    let details = table.details;
-    // Checkpoints open on the front, however they're opened: the button, or
-    // a refusal arriving while the card is flipped.
+    let side = table.side;
+    let details = Signal::derive(move || side.get() == Side::Steps);
+    // Checkpoints and readings open on the front, however they're opened: the
+    // button, or a refusal arriving while the card is flipped.
     Effect::new(move |_| {
-        if details.get() {
+        if side.get() != Side::Front {
             back.set(false);
         }
     });
-    let toggle = move || details.update(|v| *v = !*v);
+    let toggle = move |to: Side| side.update(|s| *s = if *s == to { Side::Front } else { to });
+    // A card just played turns to what it tells the team, and again with each
+    // new reading, and turns back when it has nothing more to say.
+    let reads = table.reading.filter(|_| card.kind != CardKind::Challenge);
+    let reading_label = Memo::new(move |_| {
+        reads?;
+        status.with(|s| s.in_play.as_ref()?.reading())
+    });
+    let readings = Memo::new(move |_| {
+        reading_label.get()?;
+        status.with(|s| s.in_play.as_ref().map(InPlay::readings))
+    });
+    Effect::new(move |last: Option<Option<usize>>| {
+        let now = readings.get();
+        if last.is_some_and(|last| now > last) {
+            side.set(Side::Reading);
+        } else if now.is_none() && side.get_untracked() == Side::Reading {
+            side.set(Side::Front);
+        }
+        now
+    });
+    let drawing = reads.map(|read| CardDrawing {
+        shown: Signal::derive(move || side.get() == Side::Reading),
+        content: ViewFn::from(move || read.run(id)),
+    });
     let multi = !card.checkpoints.is_empty();
     // A curse or power-up asks for proof only while it's in play on this
     // team, not in the hand of the team that plays it, unless the proof is
@@ -862,8 +922,8 @@ fn CardInspector(
     };
     let surface = move || {
         view! {
-            <CardFaceView face=face back=Some(back.into()) details=Some(details.into())
-                details_content=face_steps />
+            <CardFaceView face=face back=Some(back.into()) details=Some(details)
+                details_content=face_steps drawing=drawing />
             {panel_steps.map(|checklist| view! {
                 <div class="card-extra" style=fonts inert=move || !details.get()
                     aria-hidden=move || (!details.get()).to_string()>
@@ -872,7 +932,13 @@ fn CardInspector(
             })}
             {has_steps.then(|| view! {
                 <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
-                    aria-pressed=move || details.get().to_string() on:click=move |_| toggle()></button>
+                    aria-pressed=move || details.get().to_string() on:click=move |_| toggle(Side::Steps)></button>
+            })}
+            {(!has_steps).then(|| view! {
+                <Show when=move || side.get() == Side::Front && !back.get() && reading_label.get().is_some()>
+                    <button class="hand-pick" aria-label=move || reading_label.get()
+                        on:click=move |_| toggle(Side::Reading)></button>
+                </Show>
             })}
             <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
         }
@@ -913,23 +979,28 @@ fn CardInspector(
             <div class="inspection-face" class:show-details=move || details.get()
                 class:active-curse=is_curse(status)
                 on:click=move |ev| {
-                    if details.get_untracked() && !on_control(&ev) {
-                        details.set(false);
+                    if side.get_untracked() != Side::Front && !on_control(&ev) {
+                        side.set(Side::Front);
                     }
                 }>
                 {inspected}
             </div>
             <div class="inspect-actions">
                 {has_steps.then(|| view! {
-                    <button on:click=move |_| toggle()>
+                    <button on:click=move |_| toggle(Side::Steps)>
                         {move || if details.get() { "Front" } else { steps_label }}
+                    </button>
+                })}
+                {move || reading_label.get().map(|label| view! {
+                    <button on:click=move |_| toggle(Side::Reading)>
+                        {move || if side.get() == Side::Reading { "Front" } else { label }}
                     </button>
                 })}
                 <Show when=move || !back.get()>
                     {move || card_actions.map(|actions| actions.run(id))}
                 </Show>
                 <button aria-pressed=move || back.get().to_string() on:click=move |_| {
-                    details.set(false);
+                    side.set(Side::Front);
                     back.update(|v| *v = !*v);
                 }>"Flip"</button>
             </div>

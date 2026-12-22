@@ -105,13 +105,14 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await expect(map.locator("canvas")).toBeVisible();
 
     const phone = await open(red.cookies, "/", 375, 667);
+    // The report opens its card with the map on it.
     await phone.locator(".drawer-handle.right").click();
-    await phone.getByRole("button", { name: "Show on map" }).click();
-    const answer = phone.locator(".sector-map");
-    await expect(answer.locator("canvas")).toBeVisible();
-    await expect(phone.getByRole("button", { name: "Hide the map" })).toBeVisible();
-    await phone.getByRole("button", { name: "Hide the map" }).click();
-    await expect(answer).toHaveCount(0);
+    await phone.getByRole("button", { name: /^Echo/ }).click();
+    const card = phone.getByRole("dialog", { name: "Echo" });
+    await expect(card.getByText("The Box is in Lagoon.")).toBeVisible();
+    await expect(card.locator(".sector-map canvas")).toBeVisible();
+    await card.getByRole("button", { name: "Close" }).click();
+    await expect(phone.locator(".sector-map")).toHaveCount(0);
   } finally {
     for (const context of contexts) await context.close();
     server.stdin?.end();

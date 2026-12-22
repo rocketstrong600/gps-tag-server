@@ -255,7 +255,24 @@
     @media (prefers-reduced-motion: reduce) {
         .play-tray { animation: none; }
     }
-    .intel-proof { display: inline-flex; align-items: center; margin-top: .2rem; color: var(--color-cyan-300); text-decoration: underline; }
+    /* A report in the Log, which opens its card. */
+    .intel-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: .75rem;
+        width: 100%;
+        padding: .5rem .75rem;
+        border: 1px solid rgb(30 41 59 / .7);
+        border-radius: .5rem;
+        background: rgb(2 6 23 / .5);
+        font-size: .75rem;
+        text-align: left;
+        cursor: pointer;
+    }
+    .intel-row:hover { border-color: rgb(34 211 238 / .45); }
+    .intel-row:active { background: rgb(34 211 238 / .1); }
+    .intel-row:focus-visible { outline: 2px solid var(--color-cyan-400); outline-offset: -2px; }
 
     .hand-pane > .card-fan { min-height: 14.5rem; }
     .hand-pane .pile-action { white-space: nowrap; }

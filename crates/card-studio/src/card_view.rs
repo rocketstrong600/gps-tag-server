@@ -8,10 +8,11 @@ use std::collections::BTreeMap;
 
 use leptos::prelude::*;
 
+use crate::card_drawing::{CardDrawing, DrawnOn, Tone};
 use crate::schema::{
     is_builtin_font, is_valid_css_color, is_valid_css_font_style, is_valid_css_font_weight,
-    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, DETAILS_LIST_REGION, PackFontDef, TextAlign,
-    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
+    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, PackFontDef, TextAlign,
+    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, DETAILS_LIST_REGION, DETAILS_READING_REGION,
 };
 
 /// Build the HTTP URL for a pack-relative asset path (e.g. `"assets/front_challenge.svg"`).
@@ -386,6 +387,93 @@ fn RegionBox(
     }
 }
 
+/// A [`CardDrawing`] over the front: the card's art behind, its title, and the
+/// drawing in ink that suits the art under it.
+#[component]
+fn DrawingLayer(
+    drawing: CardDrawing,
+    /// The art behind the drawing.
+    image: String,
+    /// The art is the card's front rather than a face drawn to be written on,
+    /// so the drawing goes on a sheet over it, under the card's title.
+    title: Option<String>,
+    /// The details face's own print, such as its title.
+    print: AnyView,
+    /// The drawing's place, in percent of the card.
+    region: [f64; 4],
+    region_style: String,
+    ink: String,
+    /// The card's title font, for the answer in large type.
+    title_font: String,
+    aspect_w_over_h: f32,
+) -> impl IntoView {
+    let CardDrawing { shown, content } = drawing;
+    let first = Tone::suiting(&ink);
+    let tone = RwSignal::new(first.unwrap_or_default());
+    let art = NodeRef::<leptos::html::Img>::new();
+    #[cfg(feature = "hydrate")]
+    let judge = move || {
+        if let Some(img) = art.get_untracked().filter(|img| img.complete()) {
+            let sampled = crate::card_drawing::sample_tone(&img, region, f64::from(aspect_w_over_h));
+            if let Some(sampled) = sampled.filter(|s| *s != tone.get_untracked()) {
+                tone.set(sampled);
+            }
+        }
+    };
+    #[cfg(not(feature = "hydrate"))]
+    let judge = move || {
+        let _ = (region, aspect_w_over_h);
+    };
+    // It may already have loaded, as a card's front has.
+    Effect::new(move |_| {
+        art.track();
+        judge();
+    });
+    // The pack's own ink, where it was chosen for a background like this.
+    let style = move || {
+        let ink = if first == Some(tone.get()) { format!("--ink: {ink};") } else { String::new() };
+        format!("--title-font: {title_font}; {ink}")
+    };
+    let opened = Memo::new(move |was: Option<&bool>| shown.get() || was.copied().unwrap_or(false));
+    let sheet = title.is_some();
+    view! {
+        <div class="card-details card-reading" class:shown=shown class:on-sheet=sheet
+            data-tone=move || tone.get().key() style=style inert=move || !shown.get()
+            aria-hidden=move || (!shown.get()).to_string()>
+            <img src=image alt="" node_ref=art on:load=move |_| judge()
+                class="absolute inset-0 h-full w-full object-cover pointer-events-none select-none" />
+            {print}
+            <div class="reading" style=region_style>
+                {title.map(|t| view! { <p class="reading-title">{t}</p> })}
+                <leptos::context::Provider value=DrawnOn { tone: tone.into(), shown }>
+                    {move || opened.get().then(|| content.run())}
+                </leptos::context::Provider>
+            </div>
+        </div>
+    }
+}
+
+/// A card with no art of its own: a drawing under `title` on a plain dark card.
+#[component]
+pub fn BlankCard(title: String, content: ViewFn) -> impl IntoView {
+    let on = DrawnOn {
+        tone: Signal::stored(Tone::Dark),
+        shown: Signal::stored(true),
+    };
+    view! {
+        <div class="game-card-stage" style="aspect-ratio: 5 / 7;">
+            <div class="game-card-face bg-slate-900">
+                <div class="card-details card-reading on-sheet shown" data-tone=Tone::Dark.key()>
+                    <div class="reading" style="position: absolute; inset: 8%; font-size: 3cqh;">
+                        <p class="reading-title">{title}</p>
+                        <leptos::context::Provider value=on>{content.run()}</leptos::context::Provider>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+}
+
 /// Reusable proportional game card renderer (front + back 3D flip).
 #[component]
 pub fn CardView(
@@ -414,6 +502,9 @@ pub fn CardView(
     /// What fills the details face's checkpoint region.
     #[prop(default = None)]
     details_content: Option<ViewFn>,
+    /// What the card tells its team, drawn over its art.
+    #[prop(default = None)]
+    drawing: Option<CardDrawing>,
 ) -> impl IntoView {
     let local_flipped = RwSignal::new(false);
     let is_flipped = move || {
@@ -469,7 +560,9 @@ pub fn CardView(
             .regions
             .iter()
             .map(|(key, reg)| {
-                if key == DETAILS_LIST_REGION {
+                if key == DETAILS_READING_REGION && !show_region_guides {
+                    ().into_any()
+                } else if key == DETAILS_LIST_REGION {
                     let mut style = build_region_style(&pack_id, reg, "", aspect_w_over_h, &fonts);
                     style.push_str(&list_region_style(reg));
                     let content = details_content.as_ref().map(ViewFn::run);
@@ -499,6 +592,39 @@ pub fn CardView(
                 <img src=url alt="" class="absolute inset-0 h-full w-full object-cover pointer-events-none select-none" />
                 {regions}
             </div>
+        }
+    });
+
+    let drawing_layer = drawing.map(|drawing| {
+        let region = template.reading_region();
+        let ink = safe_css_color(&region.color, "");
+        let region = TextRegionDef { color: "var(--ink)".into(), ..region };
+        let details = template.details.as_ref();
+        let image = details.map_or(front_asset, |d| d.image.as_str());
+        let title_font = details
+            .and_then(|d| d.regions.get("title"))
+            .or_else(|| template.regions.get("title"))
+            .map_or("inherit".into(), |t| resolve_font_family(&pack_id, &t.font, &fonts));
+        // The details face's own print; without one the sheet has the title.
+        let print = details
+            .into_iter()
+            .flat_map(|d| &d.regions)
+            .filter(|(key, _)| !matches!(key.as_str(), DETAILS_LIST_REGION | DETAILS_READING_REGION))
+            .map(|(key, reg)| {
+                let text = region_text_for_card(key, &card, channel.as_ref(), &resolved_vars);
+                let style = build_region_style(&pack_id, reg, &text, aspect_w_over_h, &fonts);
+                view! { <div style=style data-region=key.clone()><span class="w-full">{text}</span></div> }
+            })
+            .collect_view()
+            .into_any();
+        view! {
+            <DrawingLayer drawing=drawing print=print
+                image=resolve_asset_url(&pack_id, image, asset_base_url.as_deref())
+                title=details.is_none().then(|| card.title.clone())
+                region=[region.x, region.y, region.w, region.h].map(f64::from)
+                region_style=build_region_style(&pack_id, &region, "", aspect_w_over_h, &fonts)
+                ink=ink title_font=title_font
+                aspect_w_over_h=aspect_w_over_h />
         }
     });
 
@@ -544,6 +670,7 @@ pub fn CardView(
 
                     {baked_text.map(|t| view! { <span class="sr-only">{t}</span> })}
                     {details_layer}
+                    {drawing_layer}
 
                     // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
                     {floating_channel.map(|ch| {

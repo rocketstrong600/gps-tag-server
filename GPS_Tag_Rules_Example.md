@@ -298,7 +298,7 @@ For a timed task, get your proof approved before the countdown runs out or take 
 
 Buy power-ups with your team’s cash. Some give you an answer straight away, some last for X time and some give you a limited number of uses. The headings below tell you who can use them.
 
-To buy one, open the gold stack and swipe the power-up you want up. If you can’t buy it, it stays and says why. Use it later the same way, from your hand. A power-up that measures from where you are asks your phone for its location. Whatever it tells you is kept under Intel in the Log drawer.
+To buy one, open the gold stack and swipe the power-up you want up. If you can’t buy it, it stays and says why. Use it later the same way, from your hand. A power-up that measures from where you are asks your phone for its location. The answer appears on the card itself. Your whole team can open that card again from Intel in the Log drawer.
 
 Power-ups never run out. Any number of teams can buy the same one.
 
@@ -312,7 +312,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Echo
 
-**Effect** — The Gamemaster divides the map into named sectors. Find out which sector The Box is in, or whether it’s outside all of them. Sectors can overlap. If The Box is where two meet, you’re told the one on top, and the Gamemaster decides which that is. To see the sectors, tap **Show on map** beside the answer under Intel.
+**Effect** — The Gamemaster divides the map into named sectors. Find out which sector The Box is in, or whether it’s outside all of them. Sectors can overlap. If The Box is where two meet, you’re told the one on top, and the Gamemaster decides which that is. The card shows you the sectors on a map.
 
 ### Scrying
 

@@ -15,7 +15,7 @@ use crate::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
         games::get_session_state,
     },
-    models::{GameSession, GameStatus, Player, SessionState},
+    models::{GameSession, GameStatus, IntelReport, Player, SessionState},
     ui::{
         error_note,
         drawer::{Side, SideDrawer},
@@ -23,7 +23,8 @@ use crate::{
         game_log::GameLogUI,
         hand::{player_table, PlayerHand},
         live_game::{same_game_page, LiveGames, Viewer},
-        play::{Rival, TeamIntel},
+        intel::TeamIntel,
+        play::Rival,
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             hud::GameHud,
@@ -185,6 +186,7 @@ fn GameRunningUI(
     let my_team_id = player.team_id;
     let table = my_team_id.map(|team| player_table(game.id, team));
     let reveal = RwSignal::new(None::<InstanceId>);
+    let revealed = RwSignal::new(None::<IntelReport>);
     // A link to the hand (`/?hand` or `/?hand=<card>`) opens that card once,
     // then leaves the address clean so a reload doesn't reopen it.
     let query = use_query_map();
@@ -253,11 +255,11 @@ fn GameRunningUI(
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
             <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
-                rivals=rivals now=live.now reveal=reveal />
+                rivals=rivals now=live.now reveal=reveal revealed=revealed />
         }
     });
     let game_id = game.id;
-    let intel = move || my_team_id.map(|team_id| view! { <TeamIntel game_id=game_id team_id=team_id now=live.now /> });
+    let intel = move || my_team_id.map(|team_id| view! { <TeamIntel game_id=game_id team_id=team_id now=live.now revealed=revealed /> });
 
     view! {
         <div class="game-screen">

@@ -21,7 +21,8 @@ import urllib.request
 
 from live_game import ROOT, Session, client_routes, server
 
-BOX = ROOT.parent / "gps-tag-box/target/debug/examples/test_box"
+# TEST_BOX names the built peer when this checkout is a worktree elsewhere.
+BOX = os.environ.get("TEST_BOX") or ROOT.parent / "gps-tag-box/target/debug/examples/test_box"
 
 
 def public_key(data_dir):

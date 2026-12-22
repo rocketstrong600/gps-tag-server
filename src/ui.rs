@@ -9,6 +9,7 @@ pub mod drawer;
 pub mod events;
 pub mod game_log;
 pub mod hand;
+pub mod intel;
 pub mod live_game;
 pub mod map;
 pub mod play;

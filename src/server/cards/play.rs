@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use super::*;
 use box_proto::BoxCurseKind;
 use card_studio::{
+    card_drawing::Warmth,
     card_table::{format_duration, PlayRequest},
     card_view::interpolate_vars,
     decision::CheckOutcome,
@@ -23,7 +24,7 @@ use super::{
     channels, standing,
     effect::{self, BoxCurse, Charges, Clock, NewEffect},
 };
-use crate::models::{GameSession, TimedEffectKind};
+use crate::models::{range_label, GameSession, TimedEffectKind};
 
 /// What the server knows beyond the database when a card is played, looked up
 /// before its transaction: The Box's position and, for *Take-Out*, the
@@ -536,14 +537,18 @@ impl Turn<'_, '_> {
             WithinRadius { radius_m } => {
                 let fix = play.need_fix()?;
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
-                let radius = format!("{:.0} m", radius_m);
-                let summary = match gps::judge(fix, signature.position, *radius_m).outcome {
-                    CheckOutcome::Pass => format!("Yes: The Box is within {radius} of you."),
-                    CheckOutcome::Fail => format!("No: The Box is more than {radius} from you."),
-                    CheckOutcome::Unsure => format!("Too close to call: The Box is about {radius} from you."),
+                let outcome = gps::judge(fix, signature.position, *radius_m).outcome;
+                let away = match outcome {
+                    CheckOutcome::Pass => format!("within {radius_m:.0} m of you"),
+                    CheckOutcome::Fail => format!("more than {radius_m:.0} m from you"),
+                    CheckOutcome::Unsure => format!("about {radius_m:.0} m from you"),
                 };
-                let summary = signature.aged(&summary, self.now);
-                let payload = serde_json::json!({ "radius_m": radius_m, "box_fixed_at": signature.fixed_at });
+                let summary = signature.aged(&format!("{}: The Box is {away}.", range_label(outcome)), self.now);
+                let payload = serde_json::json!({
+                    "radius_m": radius_m,
+                    "outcome": outcome,
+                    "box_fixed_at": signature.fixed_at,
+                });
                 self.intel(Some(play.held.id), "within_radius", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -556,10 +561,19 @@ impl Turn<'_, '_> {
                     expires_after_secs: None,
                 });
                 let summary = match usage.charges > 1 {
-                    true => format!("Starting reading taken (1 of {}). Move, then press again.", usage.charges),
+                    true => format!("Starting reading taken (1 of {}).", usage.charges),
                     false => "Starting reading taken.".to_string(),
                 };
                 let summary = signature.aged(&summary, self.now);
+                let charges = Charges {
+                    used: 1,
+                    total: usage.charges,
+                    cooldown_secs: usage.cooldown_secs,
+                    last_m: gps::distance_m(fix, signature.position),
+                    last_accuracy_m: fix.accuracy_m + signature.position.accuracy_m,
+                    trail: vec![Warmth::Start],
+                    said: summary.clone(),
+                };
                 let instance = match lasts(spec, card) {
                     true => {
                         let (_, instance) = play.seat()?;
@@ -567,20 +581,14 @@ impl Turn<'_, '_> {
                         let mut e = play.effect(kind, effect::HOTTER_COLDER, clock);
                         e.target = Some(self.team);
                         e.instance = Some(instance);
-                        e.params = serde_json::to_value(Charges {
-                            used: 1,
-                            total: usage.charges,
-                            cooldown_secs: usage.cooldown_secs,
-                            last_m: gps::distance_m(fix, signature.position),
-                            last_accuracy_m: fix.accuracy_m + signature.position.accuracy_m,
-                        })?;
+                        e.params = serde_json::to_value(&charges)?;
                         self.start(e).await?;
                         self.charge_cooldown(card, instance, usage.cooldown_secs).await?;
                         instance
                     }
                     false => play.held.id,
                 };
-                let payload = serde_json::json!({ "reading": "start", "box_fixed_at": signature.fixed_at });
+                let payload = charges.payload(signature.fixed_at);
                 self.intel(Some(instance), "temperature", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
@@ -922,7 +930,7 @@ impl Turn<'_, '_> {
         payload: serde_json::Value,
     ) -> Result<i64> {
         self.changes.intel.insert(self.team);
-        Ok(sqlx::query_scalar(
+        let id = sqlx::query_scalar(
             "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, kind, title, summary, payload_json, created_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
@@ -935,7 +943,9 @@ impl Turn<'_, '_> {
         .bind(payload.to_string())
         .bind(self.now)
         .fetch_one(&mut **self.tx)
-        .await?)
+        .await?;
+        self.changes.learned = Some(id);
+        Ok(id)
     }
 
     /// Whether a *Lethargy* is in effect on the team.

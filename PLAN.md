@@ -419,6 +419,7 @@ A review of the whole server and its screens, then fixes on the `refinement` bra
 - **Errors** go through `error_text` and `failure` (`crates/card-studio/src/errors.rs`), which screen readers announce. Every Gamemaster action shows its own failure.
 - **One of each:** `Confirm` for anything that asks first, `Switch` for on and off, and `duration` for every length of time. Times are typed and shown in minutes.
 - **Maps** all use `SectorMap`, on the spectator page and in reviews too, so nothing links out to another map.
+- **What a card tells you is on the card** (`src/ui/intel.rs`, `card_drawing.rs` in card-studio): maps, rings, *Thermometer*'s trail, places and other teams' photos are drawn on its details face, in ink that suits the artwork. The Log lists the reports, and tapping one opens its card. Reports carry a typed `Finding`, not only a sentence.
 - **Rules live in `src/server`** (`ledger`, `teams`, `games`). `src/api` checks who's asking, calls them and tells the live feeds. The server imports only shared types from it.
 
 Left for later:

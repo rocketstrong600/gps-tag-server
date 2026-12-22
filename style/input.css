@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./card-motion.css";
+@import "./card-reading.css";
 @import "./game-table.css";
 @import "./map.css";
 
@@ -435,7 +436,7 @@
         .tab-active,
         .input,
         .chip,
-        .intel-proof,
+        .intel-row,
         .sector-chip,
         .hud-card,
         :is(.hud-box, .hud-effect) > summary {

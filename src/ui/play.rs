@@ -1,28 +1,24 @@
 //! Playing curses and power-ups from the player's table. A swiped card that
 //! needs choices holds up over the [`PlayTray`]; a card in play gets its
 //! actions as inspector buttons ([`InPlayButtons`]); what the team learns
-//! is listed in the Log drawer ([`TeamIntel`]).
+//! is drawn on the card ([`intel`](crate::ui::intel)).
 use std::collections::BTreeMap;
 
 use card_studio::{
     card_table::{ChannelState, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
-    gps::Position,
     schema::{CardKind, PlayInputSpec, PlayInputType, TargetKind},
 };
 use leptos::prelude::*;
 
 use crate::{
-    duration::ago,
     api::{
-        map::get_sectors,
-        play::{clear_blocker, get_rival_channel, get_team_intel, press_power_up, read_bearing},
+        play::{clear_blocker, get_rival_channel, press_power_up, read_bearing},
     },
-    models::Sector,
+    models::IntelReport,
     ui::{
-        error_note,
         events::{use_live_events, Feed},
         hand::LiveTable,
-        map::SectorMap,
+        intel::show_outcome,
     },
 };
 
@@ -432,8 +428,8 @@ fn Question(
 }
 
 /// The buttons on a card in play: read a bearing, take a reading, or pay
-/// off a curse filling a slot. Each asks the server, and what it learned
-/// goes to `note`.
+/// off a curse filling a slot. Each asks the server. What it learned shows on
+/// the card: the one in play, or `revealed` once the card is spent.
 #[component]
 pub fn InPlayButtons(
     table: LiveTable<TableState>,
@@ -442,6 +438,7 @@ pub fn InPlayButtons(
     now: Signal<i64>,
     blocked: Signal<bool>,
     note: RwSignal<String>,
+    revealed: RwSignal<Option<IntelReport>>,
     /// The card whose Clear waits for a second tap.
     confirm: RwSignal<Option<InstanceId>>,
     /// What a change to the table announces.
@@ -468,7 +465,7 @@ pub fn InPlayButtons(
             }>"Read bearing"</button>
         }
         .into_any(),
-        InPlay::Charges { used, total, next } => {
+        InPlay::Charges { used, total, next, .. } => {
             let waiting = move || next.and_then(|c| c.remaining(now.get())).filter(|&s| s > 0);
             let spent = used >= total;
             let off = move || blocked.get() || lethargic() || spent || waiting().is_some();
@@ -482,10 +479,7 @@ pub fn InPlayButtons(
                                 let fix = crate::ui::camera::locate().await.map_err(ServerFnError::new)?;
                                 press_power_up(id, fix).await
                             },
-                            move |outcome| {
-                                note.try_set(outcome.message.unwrap_or_default());
-                                outcome.table
-                            },
+                            move |outcome| show_outcome(outcome, id, note, revealed),
                             events,
                         );
                     }>
@@ -504,10 +498,7 @@ pub fn InPlayButtons(
                 <button class:confirm=confirming disabled=blocked on:click=move |_| if confirming() {
                     confirm.set(None);
                     let events = hand_events.clone();
-                    table.run(clear_blocker(id), move |outcome| {
-                        note.try_set(outcome.message.unwrap_or_default());
-                        outcome.table
-                    }, events);
+                    table.run(clear_blocker(id), move |outcome| show_outcome(outcome, id, note, revealed), events);
                 } else {
                     confirm.set(Some(id));
                 }>
@@ -517,100 +508,6 @@ pub fn InPlayButtons(
             .into_any()
         }
     }
-}
-
-/// What the team has learned from its cards, newest first: readings,
-/// bearings, places, and proof other teams sent for cards the team played.
-/// Only the team and the Gamemasters can see it.
-#[component]
-pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> impl IntoView {
-    let live = use_live_events();
-    let reports = LocalResource::new(move || {
-        live.version(Feed::Intel { game_id, team_id });
-        get_team_intel()
-    });
-    // The report on the map, if one is open: an Echo answer or a location.
-    let mapped = RwSignal::new(None::<i64>);
-    move || {
-        reports.get().map(|result| match result {
-            Err(e) => error_note(&e),
-            Ok(list) if list.is_empty() => ().into_any(),
-            Ok(list) => {
-                type Place = (i64, Vec<Sector>, Vec<Sector>, Vec<Position>);
-                let places: Vec<Place> = list
-                    .iter()
-                    .filter(|r| r.kind == "sector" || r.fix.is_some())
-                    .map(|r| (r.id, r.drawn.clone(), r.sectors.clone(), r.fix.into_iter().collect()))
-                    .collect();
-                let map = move || {
-                    let id = mapped.get()?;
-                    let (_, drawn, answer, spots) = places.iter().find(|(r, ..)| *r == id)?.clone();
-                    Some(view! { <IntelMap game_id=game_id drawn=drawn answer=answer spots=spots /> })
-                };
-                view! {
-                    <section class="card space-y-3" aria-labelledby="team-intel">
-                        <h2 id="team-intel" class="section-title">"Intel"</h2>
-                        <div class="scroll-list log-list">
-                            {list.into_iter().map(|report| {
-                                let at = report.created_at;
-                                let id = report.id;
-                                let open = move || mapped.get() == Some(id);
-                                let on_map = report.kind == "sector" || report.fix.is_some();
-                                view! {
-                                    <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
-                                        <div class="min-w-0 space-y-0.5">
-                                            <span class="font-medium text-slate-100">{report.title}</span>
-                                            <p class="meta-text">{report.summary}</p>
-                                            {report.answer.map(|answer| view! {
-                                                <p class="meta-text">"They answered: " <q>{answer}</q></p>
-                                            })}
-                                            {report.fix.map(|fix| view! {
-                                                <p class="meta-text">{format!("Located to within {:.0} m.", fix.accuracy_m)}</p>
-                                            })}
-                                            {report.submission_id.filter(|_| report.has_media).map(|s| view! {
-                                                <a class="intel-proof" href=format!("/api/media/{s}") target="_blank" rel="noopener">"See their proof"</a>
-                                            })}
-                                            {on_map.then(|| view! {
-                                                <button
-                                                    type="button"
-                                                    class="intel-proof"
-                                                    aria-expanded=move || open().to_string()
-                                                    on:click=move |_| mapped.update(|m| *m = if *m == Some(id) { None } else { Some(id) })
-                                                >
-                                                    {move || if open() { "Hide the map" } else { "Show on map" }}
-                                                </button>
-                                            })}
-                                        </div>
-                                        <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
-                                            {move || ago(now.get() - at)}
-                                        </span>
-                                    </div>
-                                }
-                            }).collect_view()}
-                        </div>
-                        {map}
-                    </section>
-                }
-                .into_any()
-            }
-        })
-    }
-}
-
-/// The sectors *Echo* looked at (`drawn`) with its answer picked out, or
-/// the game's sectors now behind where a team sent its proof from.
-#[component]
-fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
-    if !drawn.is_empty() {
-        return view! { <SectorMap sectors=drawn answer=answer spots=spots /> }.into_any();
-    }
-    let live = use_live_events();
-    let current = LocalResource::new(move || {
-        live.version(Feed::Sectors(game_id));
-        get_sectors()
-    });
-    let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
-    view! { <SectorMap sectors=sectors answer=answer spots=spots /> }.into_any()
 }
 
 #[cfg(test)]

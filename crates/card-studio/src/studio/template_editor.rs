@@ -9,7 +9,7 @@ use crate::{
     schema::{
         CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, DetailsFaceDef,
         LoadedPack, TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
-        DETAILS_LIST_REGION,
+        DETAILS_LIST_REGION, DETAILS_READING_REGION,
     },
 };
 
@@ -459,7 +459,9 @@ pub fn PackTemplateEditor(
                         <p class="text-xs text-slate-400">
                             "A card turns to its details artwork to show a challenge's checkpoints. Draw it with a large clear area, and place the "
                             <code class="font-mono">{DETAILS_LIST_REGION}</code>
-                            " region over it. Without one, checkpoints show on a plain panel over the front."
+                            " region over it. Without one, checkpoints show on a plain panel over the front. What a card tells its team, such as a compass or a map, goes in a "
+                            <code class="font-mono">{DETAILS_READING_REGION}</code>
+                            " region, or else in the checkpoints' place. Its ink turns light or dark to suit the artwork."
                         </p>
                     </section>
 
@@ -490,8 +492,8 @@ pub fn PackTemplateEditor(
                                     <select class="input" prop:value=new_reg_key on:change=move |ev| new_reg_key.set(event_target_value(&ev))>
                                         <option value="">"Choose a field"</option>
                                         {move || {
-                                            let list = editing_details.get().then_some(DETAILS_LIST_REGION);
-                                            ["category", "title", "body", "badge", "channel", "rarity"].into_iter().chain(list).map(|key| {
+                                            let own = editing_details.get().then_some([DETAILS_LIST_REGION, DETAILS_READING_REGION]);
+                                            ["category", "title", "body", "badge", "channel", "rarity"].into_iter().chain(own.into_iter().flatten()).map(|key| {
                                                 view! { <option value=key>{key}</option> }
                                             }).collect_view()
                                         }}

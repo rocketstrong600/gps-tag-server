@@ -1,9 +1,13 @@
 //! Playing curses and power-ups, using them in play, and how their effects
 //! end. Blue holds The Box.
 use super::*;
+use crate::models::{Finding, IntelReport};
 use card_studio::{
+    card_drawing::Warmth,
     card_table::{ChannelState, Countdown, InPlay, SealKind, TableState},
-    gps::{self, Position},
+    decision::CheckOutcome,
+    gps::{self, Position, Temperature},
+    schema::CaptureMode,
 };
 
 const CHANNELS: &str = "INSERT INTO game_curse_channels
@@ -166,6 +170,14 @@ impl Game {
             .fetch_all(&self.pool)
             .await
             .unwrap()
+    }
+
+    /// The report a play made, as the team reads it.
+    async fn learned(&self, team: i64, changes: &Changes) -> IntelReport {
+        let mut conn = self.pool.acquire().await.unwrap();
+        let mut found = reports(&mut conn, 1, team, changes.learned).await.unwrap();
+        assert_eq!(found.len(), 1);
+        found.remove(0)
     }
 }
 
@@ -405,7 +417,17 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
         place: None,
     };
     let answer = game.play_with(RED, located(farsighted, north), field()).await.unwrap();
-    assert!(answer.played.unwrap().starts_with("No"));
+    assert!(answer.played.as_ref().unwrap().starts_with("No: The Box is more than 50 m"));
+    // The answer comes back on the card, which has left the hand.
+    let report = game.learned(RED, &answer).await;
+    assert_eq!(
+        report.finding,
+        Finding::WithinRadius { radius_m: 50.0, outcome: Some(CheckOutcome::Fail) }
+    );
+    assert_eq!(report.face.unwrap().card().title, report.title);
+    let mut conn = game.pool.acquire().await.unwrap();
+    assert_eq!(reports(&mut conn, 1, BLUE, answer.learned).await.unwrap(), [], "only its own team's");
+    drop(conn);
 
     // Dowsing gives a bearing only, and stays live to read again.
     let dowsing = game.grant(RED, "dowsing").await;
@@ -420,7 +442,11 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let thermometer = game.grant(RED, "thermometer").await;
     game.play_with(RED, located(thermometer, at(-16.93, 145.7781)), field()).await.unwrap();
     let card = game.table_of(RED).await.cards.into_iter().find(|c| c.instance_id == thermometer).unwrap();
-    assert!(matches!(card.status.in_play, Some(InPlay::Charges { used: 1, total: 2, next: Some(Countdown::Running { .. }) })));
+    let Some(InPlay::Charges { used: 1, total: 2, next: Some(Countdown::Running { .. }), trail, said }) = card.status.in_play else {
+        panic!("{:?}", card.status);
+    };
+    assert_eq!(trail, [Warmth::Start]);
+    assert_eq!(said, fresh("Starting reading taken (1 of 2)."));
     assert!(matches!(card.status.seal, Some(ref s) if s.kind == SealKind::Benefit));
     let press = || Action::Press {
         instance_id: thermometer,
@@ -430,7 +456,10 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     game.refused("red", RED, press(), "Wait for the next reading").await;
     game.run_clock(61).await;
     let changes = game.act("red", RED, press()).await.unwrap();
-    assert!(changes.played.unwrap().starts_with("Hotter"));
+    assert_eq!(changes.played.as_ref().unwrap(), &fresh("Hotter: reading 2 of 2."));
+    // The last reading spends the card, so its report has the whole trail.
+    let trail = vec![Warmth::Start, Warmth::Than(Temperature::Hotter)];
+    assert_eq!(game.learned(RED, &changes).await.finding, Finding::Temperature { trail, total: 2 });
     assert_eq!(game.fate(thermometer).await, ("spent".into(), Some("expired".into())));
 
     // Take-Out names the place looked up before the play, unless the
@@ -448,6 +477,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     };
     game.play_refused_with(RED, play(takeout, None), place(north), "signature moved").await;
     let named = game.play_with(RED, play(takeout, None), place(near)).await.unwrap();
+    assert_eq!(game.learned(RED, &named).await.finding, Finding::NearestPlace { name: "Coral Diner".into() });
     assert_eq!(named.played.unwrap(), fresh("The nearest restaurant to The Box is Coral Diner."));
 }
 
@@ -958,6 +988,14 @@ mod prompts {
             .await
             .unwrap();
         assert_eq!(shared, Some(proof));
+        // Red's report shows the photo, but not where Blue was with The Box.
+        let mut conn = game.pool.acquire().await.unwrap();
+        let report = reports(&mut conn, 1, RED, None).await.unwrap().remove(0);
+        drop(conn);
+        let Finding::SharedEvidence(shown) = report.finding else { panic!("{:?}", report.finding) };
+        assert_eq!(shown.media, Some((proof, CaptureMode::Photo)));
+        assert_eq!(shown.fix, None);
+        assert_eq!(report.face.unwrap().card().title, "scrying");
         let now = unix_now();
         assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
         assert!(media_for(&game.pool, None, Some("green"), proof, now).await.unwrap().is_none());

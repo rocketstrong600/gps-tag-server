@@ -21,6 +21,7 @@ pub(crate) mod effect;
 mod end;
 mod evidence;
 mod in_play;
+mod intel;
 mod locks;
 mod play;
 mod prompt;
@@ -58,6 +59,7 @@ pub(crate) use standing::require_playable;
 pub(crate) use stock::{deal_standing_tx, deal_tx};
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
 pub use in_play::dowse;
+pub use intel::reports;
 pub use card_studio::card_table::PlayRequest;
 pub use play::{BoxFix, Field, Place};
 pub(crate) use play::signature;
@@ -160,6 +162,8 @@ pub struct Changes {
     pub intel: BTreeSet<i64>,
     /// What a play did, in words for the player.
     pub played: Option<String>,
+    /// The report of what the play learned, if it learned something.
+    pub learned: Option<i64>,
 }
 
 struct Turn<'a, 'db> {

@@ -1,7 +1,10 @@
 //! What a team can still do with a card that's in play: press a power-up
 //! with charges again, pay off a blocker, read a *Dowsing* bearing.
 use super::*;
-use card_studio::gps::{self, Position, Temperature};
+use card_studio::{
+    card_drawing::Warmth,
+    gps::{self, Position},
+};
 use sqlx::SqliteConnection;
 
 use super::{
@@ -60,18 +63,15 @@ impl Turn<'_, '_> {
         charges.used += 1;
         charges.last_m = now_m;
         charges.last_accuracy_m = accuracy;
+        charges.trail.push(Warmth::Than(reading));
+        let summary = signature.aged(&format!("{}: reading {} of {}.", reading.label(), charges.used, charges.total), self.now);
+        charges.said = summary.clone();
+        let payload = charges.payload(signature.fixed_at);
         sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
             .bind(serde_json::to_string(&charges)?)
             .bind(id)
             .execute(&mut **self.tx)
             .await?;
-        let word = match reading {
-            Temperature::Hotter => "Hotter",
-            Temperature::Colder => "Colder",
-            Temperature::Same => "About the same",
-        };
-        let summary = signature.aged(&format!("{word} (reading {} of {}).", charges.used, charges.total), self.now);
-        let payload = serde_json::json!({ "reading": reading, "box_fixed_at": signature.fixed_at });
         self.intel(Some(instance), "temperature", &label, &summary, payload).await?;
         if charges.used >= charges.total {
             self.end(&[id], Ending::Spent).await?;

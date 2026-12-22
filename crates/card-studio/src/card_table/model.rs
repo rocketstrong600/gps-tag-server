@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    card_drawing::Warmth,
     card_motion::Arrival,
     gps::Position,
     card_view::resolve_asset_url,
@@ -42,6 +43,12 @@ pub struct CardCatalog {
 }
 
 impl CardCatalog {
+    /// Whether the catalog has the artwork `face` is printed on.
+    pub fn draws(&self, face: &CardFace) -> bool {
+        self.style(&face.pack_id)
+            .is_some_and(|style| style.templates.contains_key(&face.card().template))
+    }
+
     /// Prefer a pile's named template, then a template in use by that kind.
     pub fn from_pack(pack: &LoadedPack, asset_base_url: Option<String>) -> Self {
         let id = pack.manifest.pack.id.clone();
@@ -403,9 +410,34 @@ pub enum InPlay {
         total: u16,
         #[serde(default)]
         next: Option<Countdown>,
+        /// Every reading so far, and the last one in words.
+        #[serde(default)]
+        trail: Vec<Warmth>,
+        #[serde(default)]
+        said: String,
     },
     /// A curse filling a hand slot until the team pays `cost` to clear it.
     Blocker { cost: i64 },
+}
+
+impl InPlay {
+    /// What the card has to show its team, as the button that turns to it
+    /// says it. `None` when it only has something to do.
+    pub fn reading(&self) -> Option<&'static str> {
+        match self {
+            Self::Charges { .. } => Some("Readings"),
+            Self::Bearing | Self::Blocker { .. } => None,
+        }
+    }
+
+    /// How many readings it has given, so the card turns to a new one.
+    pub fn readings(&self) -> usize {
+        match self {
+            Self::Charges { used, .. } => usize::from(*used),
+            Self::Bearing => 1,
+            Self::Blocker { .. } => 0,
+        }
+    }
 }
 
 impl CardStatus {
@@ -999,6 +1031,8 @@ mod tests {
                         used: 1,
                         total: 3,
                         next: Some(Countdown::WaitingForNotice { duration_secs: 60 }),
+                        trail: vec![Warmth::Start],
+                        said: "Starting reading taken.".into(),
                     }),
                     blocked: Some(PlayBlock {
                         reason: "Tag immunity".into(),

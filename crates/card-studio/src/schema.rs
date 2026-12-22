@@ -188,7 +188,8 @@ pub struct CardTemplateDef {
 
 /// The details face: its own art, with a larger clear area, and its own text
 /// regions. The [`DETAILS_LIST_REGION`] region holds a challenge's checkpoints
-/// or proof, and its font, size and colour style them.
+/// or proof, and its font, size and colour style them. What a card tells its
+/// team is drawn in the [`DETAILS_READING_REGION`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DetailsFaceDef {
     pub image: String,
@@ -199,12 +200,56 @@ pub struct DetailsFaceDef {
 /// The details face region that holds the checkpoint list.
 pub const DETAILS_LIST_REGION: &str = "checkpoints";
 
+/// The details face region for what a card tells its team: a compass, a map,
+/// a photo. Without one it's drawn where the checkpoints go.
+pub const DETAILS_READING_REGION: &str = "reading";
+
 impl CardTemplateDef {
     /// The details face, if it has somewhere to put the checkpoint list.
     pub fn details_face(&self) -> Option<&DetailsFaceDef> {
         self.details
             .as_ref()
             .filter(|d| d.regions.contains_key(DETAILS_LIST_REGION))
+    }
+
+    /// Where a card's reading is drawn: the details face's own region for it,
+    /// or its checkpoints'. Otherwise most of the card, in the body's type.
+    pub fn reading_region(&self) -> TextRegionDef {
+        let details = self.details.as_ref().map(|d| &d.regions);
+        let own = details.and_then(|r| r.get(DETAILS_READING_REGION));
+        // A list's rows line up on one side; a drawing sits in the middle.
+        let list = details
+            .and_then(|r| r.get(DETAILS_LIST_REGION))
+            .map(|r| TextRegionDef { align: TextAlign::Center, ..r.clone() });
+        let region = own.cloned().or(list).unwrap_or_else(|| {
+            let body = self.regions.get("body");
+            TextRegionDef {
+                x: 8.0,
+                y: 8.0,
+                w: 84.0,
+                h: 84.0,
+                font: body.map_or_else(default_region_font, |b| b.font.clone()),
+                size_cqh: 3.0,
+                min_size_cqh: default_min_size_cqh(),
+                weight: default_region_weight(),
+                italic: false,
+                align: TextAlign::Center,
+                valign: TextVAlign::Middle,
+                transform: TextTransform::None,
+                line_height: default_line_height(),
+                letter_spacing: default_letter_spacing(),
+                color: body.map_or_else(default_text_color, |b| b.color.clone()),
+                shadow: None,
+                overflow: TextOverflowMode::Shrink,
+            }
+        });
+        // The drawing sizes itself, and its contrast follows the art.
+        TextRegionDef {
+            transform: TextTransform::None,
+            overflow: TextOverflowMode::Shrink,
+            shadow: None,
+            ..region
+        }
     }
 
     /// Every image the template draws.

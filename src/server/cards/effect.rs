@@ -5,6 +5,7 @@
 //! keeps it in `params_json` as one of the typed structs here.
 use super::*;
 use box_proto::{BoxCurseKind, CurseJob};
+use card_studio::card_drawing::Warmth;
 use serde::{Deserialize, Serialize};
 
 use crate::models::TimedEffectKind;
@@ -62,6 +63,18 @@ pub(crate) struct Charges {
     /// The distance to the signature at the last press, and how sure it was.
     pub last_m: f64,
     pub last_accuracy_m: f64,
+    /// Every reading so far, and the last one in words, for the card to show.
+    #[serde(default)]
+    pub trail: Vec<Warmth>,
+    #[serde(default)]
+    pub said: String,
+}
+
+impl Charges {
+    /// The readings so far, for the report of the latest.
+    pub fn payload(&self, box_fixed_at: i64) -> serde_json::Value {
+        serde_json::json!({ "trail": self.trail, "total": self.total, "box_fixed_at": box_fixed_at })
+    }
 }
 
 /// A curse that fills a hand slot until it's paid off.

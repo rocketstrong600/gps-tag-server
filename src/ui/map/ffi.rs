@@ -13,7 +13,10 @@ use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 
-use card_studio::gps::{outline_bounds, LonLat, Position};
+use card_studio::{
+    card_drawing::Tone,
+    gps::{outline_bounds, LonLat, Position},
+};
 
 use crate::models::Sector;
 
@@ -23,15 +26,50 @@ const TERRA_DRAW: &str = "/vendor/terra-draw-1.41.0/terra-draw.modern.js";
 /// Named for Terra Draw's version too: it imports that copy by path.
 const ADAPTER: &str =
     "/vendor/terra-draw-maplibre-gl-adapter-1.5.0-terra-draw-1.41.0/terra-draw-maplibre-gl-adapter.modern.js";
-/// OpenFreeMap's dark style: free vector tiles that need no key.
-const STYLE: &str = "https://tiles.openfreemap.org/styles/dark";
-/// The only font OpenFreeMap's dark style uses, so its glyphs are there.
+/// A font both of OpenFreeMap's styles use, so its glyphs are there.
 const FONT: &str = "Noto Sans Regular";
 
 const SECTOR: &str = "#22d3ee";
-const ANSWER: &str = "#fbbf24";
-const SPOT: &str = "#f472b6";
 const SELECTED: &str = "#f472b6";
+
+/// A base map and the colours that stand out on it.
+struct Palette {
+    /// OpenFreeMap's style: free vector tiles that need no key.
+    style: &'static str,
+    sector: &'static str,
+    answer: &'static str,
+    spot: &'static str,
+    /// Names, and the halo that lifts them and the spots off the map.
+    ink: &'static str,
+    paper: &'static str,
+}
+
+const DARK: Palette = Palette {
+    style: "https://tiles.openfreemap.org/styles/dark",
+    sector: SECTOR,
+    answer: "#fbbf24",
+    spot: "#f472b6",
+    ink: "#e2e8f0",
+    paper: "#020617",
+};
+
+const LIGHT: Palette = Palette {
+    style: "https://tiles.openfreemap.org/styles/positron",
+    sector: "#0e7490",
+    answer: "#c2410c",
+    spot: "#be185d",
+    ink: "#0f172a",
+    paper: "#ffffff",
+};
+
+impl Palette {
+    fn of(tone: Tone) -> &'static Self {
+        match tone {
+            Tone::Light => &LIGHT,
+            Tone::Dark => &DARK,
+        }
+    }
+}
 
 #[wasm_bindgen]
 extern "C" {
@@ -241,10 +279,15 @@ fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>) {
 
 /// A map in `container`, once its style has loaded. If the style can't load,
 /// or the future is dropped first, the map is removed.
-async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperative: bool) -> Result<Owned, JsValue> {
+async fn open_map(
+    maplibre: &JsValue,
+    container: &web_sys::HtmlElement,
+    palette: &Palette,
+    cooperative: bool,
+) -> Result<Owned, JsValue> {
     add_stylesheet()?;
     let options = js(json!({
-        "style": STYLE,
+        "style": palette.style,
         "center": [0, 20],
         "zoom": 1,
         "attributionControl": { "compact": true },
@@ -296,7 +339,7 @@ fn add_shapes(map: &Map, id: &str) -> Result<(), JsValue> {
 }
 
 /// Sector names, drawn over their outlines.
-fn add_names(map: &Map) -> Result<(), JsValue> {
+fn add_names(map: &Map, palette: &Palette) -> Result<(), JsValue> {
     map.add_layer(&js(json!({
         "id": "sector-names",
         "type": "symbol",
@@ -308,8 +351,8 @@ fn add_names(map: &Map) -> Result<(), JsValue> {
             "text-max-width": 8,
         },
         "paint": {
-            "text-color": "#e2e8f0",
-            "text-halo-color": "#020617",
+            "text-color": palette.ink,
+            "text-halo-color": palette.paper,
             "text-halo-width": 1.5,
         },
     })))
@@ -337,23 +380,26 @@ pub struct SectorView {
 }
 
 impl SectorView {
-    pub async fn open(container: &web_sys::HtmlElement) -> Result<Self, String> {
+    /// `scrolls` is a map on a page that scrolls, which leaves one finger to
+    /// the page.
+    pub async fn open(container: &web_sys::HtmlElement, tone: Tone, scrolls: bool) -> Result<Self, String> {
+        let palette = Palette::of(tone);
         let modules = import(&[MAPLIBRE]).await.map_err(describe)?;
-        let map = open_map(&modules[0], container, true).await.map_err(describe)?;
+        let map = open_map(&modules[0], container, palette, scrolls).await.map_err(describe)?;
         // Small enough that the credits would cover the map: fold them behind
         // their ⓘ button until asked for.
         if let Ok(Some(credits)) = container.query_selector(".maplibregl-compact-show") {
             credits.set_class_name(&credits.class_name().replace("maplibregl-compact-show", ""));
         }
         let view = Self { map, framed: RefCell::default() };
-        view.layers().map_err(describe)?;
+        view.layers(palette).map_err(describe)?;
         Ok(view)
     }
 
-    fn layers(&self) -> Result<(), JsValue> {
+    fn layers(&self, palette: &Palette) -> Result<(), JsValue> {
         let map = &self.map;
         add_shapes(map, "sectors")?;
-        let colour = json!(["case", ["get", "answer"], ANSWER, SECTOR]);
+        let colour = json!(["case", ["get", "answer"], palette.answer, palette.sector]);
         map.add_layer(&js(json!({
             "id": "sector-fill",
             "type": "fill",
@@ -366,7 +412,7 @@ impl SectorView {
             "source": "sectors",
             "paint": { "line-color": colour, "line-width": ["case", ["get", "answer"], 3, 1.5] },
         })))?;
-        add_names(map)?;
+        add_names(map, palette)?;
         add_shapes(map, "spots")?;
         map.add_layer(&js(json!({
             "id": "spots",
@@ -374,8 +420,8 @@ impl SectorView {
             "source": "spots",
             "paint": {
                 "circle-radius": 7,
-                "circle-color": SPOT,
-                "circle-stroke-color": "#020617",
+                "circle-color": palette.spot,
+                "circle-stroke-color": palette.paper,
                 "circle-stroke-width": 2,
             },
         })))
@@ -449,7 +495,7 @@ impl SectorDraw {
         let [maplibre, terra, adapter] = &modules[..] else {
             return Err("the map didn't load".to_string());
         };
-        let map = open_map(maplibre, container, false).await.map_err(describe)?;
+        let map = open_map(maplibre, container, &DARK, false).await.map_err(describe)?;
         let start = || -> Result<Self, JsValue> {
             let locate = construct(
                 maplibre,
@@ -458,7 +504,7 @@ impl SectorDraw {
             )?;
             map.add_control(&locate, "top-right");
             add_shapes(&map, "sectors")?;
-            add_names(&map)?;
+            add_names(&map, &DARK)?;
             let draw = terra_draw(&map, terra, adapter)?;
             let on_event = std::rc::Rc::new(on_event);
             let finish = {
@@ -632,7 +678,7 @@ fn terra_draw(map: &Map, terra: &JsValue, adapter: &JsValue) -> Result<TerraDraw
                 "fillOpacity": 0.12,
                 "outlineColor": SECTOR,
                 "outlineWidth": 2,
-                "closingPointColor": ANSWER,
+                "closingPointColor": DARK.answer,
                 "closingPointWidth": 7,
                 "closingPointOutlineColor": "#020617",
             },

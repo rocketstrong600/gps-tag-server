@@ -1,5 +1,8 @@
 use std::collections::BTreeMap;
 
+use card_studio::{
+    card_drawing::Warmth, card_table::CardFace, decision::CheckOutcome, gps::Position, schema::CaptureMode,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::card_packs::{
@@ -686,36 +689,71 @@ pub struct DevDiagnosticsSnapshot {
 /// proof another team sent for a card this one played. Only that team and
 /// the Gamemasters can read it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct IntelReport {
     pub id: i64,
-    pub card_instance_id: i64,
-    pub submission_id: Option<i64>,
-    /// `bearing`, `temperature`, `within_radius`, `nearest_place`, …
-    pub kind: String,
     pub title: String,
+    /// What the team was told, in words.
     pub summary: String,
     pub created_at: i64,
-    /// The submission has a recording to play back.
-    #[serde(default)]
-    pub has_media: bool,
-    /// *Echo*'s answer: the sectors that held the signature, as they were
-    /// drawn then. Empty when it was outside them all.
-    #[serde(default)]
-    #[cfg_attr(feature = "ssr", sqlx(skip))]
-    pub sectors: Vec<Sector>,
-    /// Every sector as it was drawn when *Echo* answered.
-    #[serde(default)]
-    #[cfg_attr(feature = "ssr", sqlx(skip))]
-    pub drawn: Vec<Sector>,
-    /// Where shared proof was sent from (*Radar*). Never from a team that
-    /// held The Box then, whose phone was where The Box was.
-    #[serde(default)]
-    #[cfg_attr(feature = "ssr", sqlx(skip))]
-    pub fix: Option<card_studio::gps::Position>,
-    /// The answer shared proof typed.
-    #[serde(default)]
+    /// The same thing as something to draw on the card.
+    pub finding: Finding,
+    /// The card it came from, to draw it on. `None` once the card is gone
+    /// from the game.
+    pub face: Option<CardFace>,
+}
+
+/// What a report says, for drawing it. The words are always in the report's
+/// `summary`, so a payload an older version wrote falls back to those.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Finding {
+    /// *Dowsing*'s first bearing, in degrees from true north.
+    Bearing { bearing_deg: f64 },
+    /// *Thermometer*: every reading so far, of `total`.
+    Temperature { trail: Vec<Warmth>, total: u16 },
+    /// *Farsighted* and *Nearsighted*.
+    WithinRadius {
+        radius_m: f64,
+        #[serde(default)]
+        outcome: Option<CheckOutcome>,
+    },
+    /// *Take-Out*.
+    NearestPlace { name: String },
+    /// *Echo*.
+    Sector {
+        /// The sectors that held the signature, as they were drawn then.
+        /// Empty when it was outside them all.
+        sectors: Vec<Sector>,
+        /// Every sector as it was drawn then.
+        #[serde(default)]
+        drawn: Vec<Sector>,
+    },
+    /// Proof another team sent (*Scrying*, *Radar*).
+    SharedEvidence(SharedProof),
+    /// Only words.
+    #[serde(other)]
+    Words,
+}
+
+/// Approved proof another team sent for a card this team played.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedProof {
+    /// The recording to play back, by submission, and what it is.
+    pub media: Option<(i64, CaptureMode)>,
+    /// What they typed.
     pub answer: Option<String>,
+    /// Where it was sent from. Never from a team that held The Box then,
+    /// whose phone was where The Box was.
+    pub fix: Option<Position>,
+}
+
+/// How a radius check came out, as its summary starts.
+pub fn range_label(outcome: CheckOutcome) -> &'static str {
+    match outcome {
+        CheckOutcome::Pass => "Yes",
+        CheckOutcome::Fail => "No",
+        CheckOutcome::Unsure => "Too close to call",
+    }
 }
 
 /// A named part of the game's map, drawn by the Gamemaster for *Echo*.

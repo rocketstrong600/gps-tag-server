@@ -110,6 +110,63 @@ fn normalise_deg(deg: f64) -> f64 {
     }
 }
 
+/// How far to turn from facing `heading` to face `bearing`, in degrees from
+/// -180 to 180: right is positive.
+pub fn turn_deg(heading: f64, bearing: f64) -> f64 {
+    let turn = normalise_deg(bearing - heading);
+    if turn > 180.0 {
+        turn - 360.0
+    } else {
+        turn
+    }
+}
+
+/// Close enough to call facing it, given how much a phone's compass wavers.
+pub const FACING_DEG: f64 = 10.0;
+
+/// A [`turn_deg`] in words, to the nearest five degrees.
+pub fn turn_text(turn: f64) -> String {
+    let deg = (turn.abs() / 5.0).round() * 5.0;
+    if turn.abs() <= FACING_DEG {
+        "Straight ahead".to_string()
+    } else if deg >= 170.0 {
+        "Behind you".to_string()
+    } else {
+        format!("Turn {} {deg:.0}°", if turn > 0.0 { "right" } else { "left" })
+    }
+}
+
+/// Part of the way (`share`, up to 1) from the heading shown to a new one,
+/// the short way round. The result isn't wrapped to 360, so a dial drawn from
+/// it never spins the long way past north.
+pub fn follow_heading(shown: Option<f64>, next: f64, share: f64) -> f64 {
+    match shown {
+        Some(shown) => shown + turn_deg(shown, next) * share,
+        None => next,
+    }
+}
+
+/// Where a phone points, in degrees from the north its angles are measured
+/// against. `alpha`, `beta` and `gamma` are a `deviceorientation` event's, and
+/// `screen` how far the page is turned from the phone's natural way up.
+///
+/// It's the way the top of the page points while the phone lies flat, and the
+/// way its back camera looks while it's upright. In between the two agree, so
+/// the heading holds still as the phone is tipped up.
+pub fn device_heading_deg(alpha: f64, beta: f64, gamma: f64, screen: f64) -> f64 {
+    let (sa, ca) = alpha.to_radians().sin_cos();
+    let (sb, cb) = beta.to_radians().sin_cos();
+    let (sg, cg) = gamma.to_radians().sin_cos();
+    // The phone's right, top and front, as (east, north).
+    let right = (ca * cg - sa * sb * sg, sa * cg + ca * sb * sg);
+    let top = (-sa * cb, ca * cb);
+    let front = (ca * sg + sa * sb * cg, sa * sg - ca * sb * cg);
+    let (ss, cs) = screen.to_radians().sin_cos();
+    let east = right.0 * ss + top.0 * cs - front.0;
+    let north = right.1 * ss + top.1 * cs - front.1;
+    normalise_deg(east.atan2(north).to_degrees())
+}
+
 /// Walking pace, the speed a *Decoy* travels at unless its card says otherwise.
 pub const WALKING_MPS: f64 = 1.4;
 
@@ -161,6 +218,16 @@ pub enum Temperature {
     Colder,
     /// Too small a change for the fixes to tell apart.
     Same,
+}
+
+impl Temperature {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hotter => "Hotter",
+            Self::Colder => "Colder",
+            Self::Same => "About the same",
+        }
+    }
 }
 
 /// Compare two distances to the signature. A change smaller than the fixes'
@@ -510,5 +577,37 @@ mod tests {
         assert_eq!(lo, [LAGOON.lon - 0.01, LAGOON.lat]);
         assert!((hi[0] - a[1][0]).abs() < 1e-12 && (hi[1] - b[2][1]).abs() < 1e-12);
         assert_eq!(outline_bounds(std::iter::empty()), None);
+    }
+
+    #[test]
+    fn a_turn_takes_the_short_way_round() {
+        assert_eq!(turn_deg(350.0, 10.0), 20.0);
+        assert_eq!(turn_deg(10.0, 350.0), -20.0);
+        assert_eq!(turn_deg(0.0, 180.0), 180.0);
+        // An unwrapped heading works too.
+        assert_eq!(turn_deg(730.0, 0.0), -10.0);
+        assert_eq!(turn_text(-42.0), "Turn left 40°");
+        assert_eq!(turn_text(88.0), "Turn right 90°");
+        assert_eq!(turn_text(9.0), "Straight ahead");
+        assert_eq!(turn_text(-175.0), "Behind you");
+        // Following 350° to 10° goes on past 360 instead of back round.
+        assert_eq!(follow_heading(None, 350.0, 0.5), 350.0);
+        assert_eq!(follow_heading(Some(350.0), 10.0, 0.5), 360.0);
+    }
+
+    #[test]
+    fn a_phone_s_heading_holds_as_it_is_tipped_up() {
+        let near = |a: f64, b: f64| turn_deg(a, b).abs() < 0.01;
+        // Alpha counts anticlockwise, so facing east is 270.
+        for beta in [0.0, 30.0, 60.0, 90.0, 120.0] {
+            assert!(near(device_heading_deg(270.0, beta, 0.0, 0.0), 90.0), "{beta}");
+            assert!(near(device_heading_deg(0.0, beta, 0.0, 0.0), 0.0), "{beta}");
+        }
+        // Flat, its top still north: the page turned on its side points along
+        // the phone's right edge.
+        assert!(near(device_heading_deg(0.0, 0.0, 0.0, 90.0), 90.0));
+        assert!(near(device_heading_deg(0.0, 0.0, 0.0, 270.0), 270.0));
+        // Upright on its side, looking north: the phone's right edge is up.
+        assert!(near(device_heading_deg(90.0, 0.0, -90.0, 90.0), 0.0));
     }
 }

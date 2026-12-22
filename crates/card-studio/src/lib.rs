@@ -3,6 +3,7 @@
 
 pub mod api;
 pub mod capture;
+pub mod card_drawing;
 pub mod card_motion;
 pub mod card_table;
 pub mod card_view;

@@ -1,11 +1,14 @@
 //! The game's map, for *Echo*'s sectors. The Gamemaster draws and names them
 //! on the Setup tab ([`SectorEditor`]); a team sees them behind Echo's answer,
-//! or where a team sent its proof from (*Radar*), in its Intel
+//! or where a team sent its proof from (*Radar*), on the card that asked
 //! ([`SectorMap`]). MapLibre GL draws the map and Terra Draw the outlines,
 //! both loaded from `public/vendor` only when a map opens.
 use std::collections::VecDeque;
 
-use card_studio::gps::{LonLat, Position};
+use card_studio::{
+    card_drawing::DrawnOn,
+    gps::{LonLat, Position},
+};
 use leptos::prelude::*;
 
 use crate::{
@@ -44,7 +47,8 @@ impl Drop for Task {
     }
 }
 
-/// A map of the game's sectors, with *Echo*'s answer picked out.
+/// A map of the game's sectors, with *Echo*'s answer picked out. Drawn on a
+/// card it fills the space it's given, in light or dark to suit the card.
 #[component]
 pub fn SectorMap(
     /// The game's sectors now.
@@ -59,6 +63,7 @@ pub fn SectorMap(
 ) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let problem = RwSignal::new(None::<String>);
+    let card = use_context::<DrawnOn>();
     #[cfg(feature = "hydrate")]
     {
         // Dropping the map, when this unmounts, frees its WebGL context, and
@@ -67,8 +72,13 @@ pub fn SectorMap(
         let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {
             let Some(el) = host.get() else { return };
+            let tone = card.map(|c| c.tone.get()).unwrap_or_default();
+            // Opened again if the card turns out lighter or darker than it
+            // looked: the old map goes first, as phones allow few at once.
+            opening.set_value(None);
+            map.set_value(None);
             let task = Task::spawn(async move {
-                match ffi::SectorView::open(&el).await {
+                match ffi::SectorView::open(&el, tone, card.is_none()).await {
                     Ok(view) => {
                         let shown = (sectors.try_get_untracked(), answer.try_get_untracked(), spots.try_get_untracked());
                         if let (Some(sectors), Some(answer), Some(spots)) = shown {
@@ -99,7 +109,7 @@ pub fn SectorMap(
         false => "Map of where they were",
     };
     view! {
-        <div class="sector-map-frame">
+        <div class="sector-map-frame" class:on-card=card.is_some() data-control=card.map(|_| "")>
             <div class="sector-map compact" node_ref=host role="region" aria-label=label></div>
             {move || problem.get().map(|p| view! { <p class="sector-map-note">{format!("The map couldn't open: {p}")}</p> })}
         </div>

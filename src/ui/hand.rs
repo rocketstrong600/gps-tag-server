@@ -20,11 +20,12 @@ use crate::{
         play::play_card,
         submissions::appeal_submission,
     },
-    models::ServerEvent,
+    models::{IntelReport, ServerEvent},
     ui::{
         error_note, error_text,
         camera::{locate, EvidenceRequest, EvidenceSheet},
         events::{use_live_events, Feed, LiveEvents},
+        intel::{show_outcome, InPlayReading, RevealedCard},
         play::{asks_choices, InPlayButtons, PlayTray, Rival},
         ClientOnly,
     },
@@ -306,6 +307,8 @@ pub fn PlayerHand(
     #[prop(into)] now: Signal<i64>,
     /// Set to open a held card, as the claim page's link does.
     reveal: RwSignal<Option<InstanceId>>,
+    /// A report whose card is held up with its answer on it.
+    revealed: RwSignal<Option<IntelReport>>,
 ) -> impl IntoView {
     let ready = move || table.view.with(Option::is_some);
     view! {
@@ -313,7 +316,7 @@ pub fn PlayerHand(
             <CatalogScope game_id=game_id>
                 <Show when=ready fallback=move || table.placeholder("Dealing…")>
                     <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now balance=balance hunted=hunted
-                        rivals=rivals reveal=reveal />
+                        rivals=rivals reveal=reveal revealed=revealed />
                 </Show>
             </CatalogScope>
         </div>
@@ -331,10 +334,11 @@ fn PlayerTable(
     paused: Signal<bool>,
     now: Signal<i64>,
     reveal: RwSignal<Option<InstanceId>>,
+    revealed: RwSignal<Option<IntelReport>>,
 ) -> impl IntoView {
     let state = table.state();
     let selection = RwSignal::new(None::<TableSelection>);
-    acknowledge_on_screen(state, selection);
+    acknowledge_on_screen(state, selection, Signal::derive(move || revealed.with(Option::is_some)));
     let order = remembered_order();
     let hand = ServerEvent::HandChanged { game_id, team_id };
     let decks = ServerEvent::DecksChanged { game_id };
@@ -350,7 +354,8 @@ fn PlayerTable(
     // the play is on its way. It lands once the server answers: gone from
     // the hand, in play on the team, or back where it was with the refusal.
     let throw = RwSignal::new(None::<Throw>);
-    // What the last play or reading did, in words.
+    // What the last play did, in words, when it isn't an answer to show on the
+    // card.
     let note = RwSignal::new(String::new());
     Effect::new(move |_| {
         if !table.busy.get() && matches!(throw.get_untracked(), Some(Throw::Flying(_))) {
@@ -369,7 +374,8 @@ fn PlayerTable(
             let Some(measures) = state.with_untracked(|s| s.card(req.instance_id).map(measures)) else {
                 return;
             };
-            throw.set(Some(Throw::Flying(req.instance_id)));
+            let id = req.instance_id;
+            throw.set(Some(Throw::Flying(id)));
             note.set(String::new());
             let request = async move {
                 if measures {
@@ -379,10 +385,7 @@ fn PlayerTable(
             };
             table.run(
                 request,
-                move |outcome| {
-                    note.set(outcome.message.unwrap_or_default());
-                    outcome.table
-                },
+                move |outcome| show_outcome(outcome, id, note, revealed),
                 events.clone(),
             );
         }
@@ -481,7 +484,7 @@ fn PlayerTable(
                 ];
                 view! {
                     <InPlayButtons table=table id=id in_play=p now=now blocked=blocked note=note
-                        confirm=confirm_discard hand_events=events />
+                        revealed=revealed confirm=confirm_discard hand_events=events />
                 }
             })
         };
@@ -530,6 +533,7 @@ fn PlayerTable(
         }
         .into_any()
     });
+    let reading = Callback::new(move |id: InstanceId| view! { <InPlayReading state=state id=id /> }.into_any());
     let hint = move || {
         let Some(TableSelection::Card(id, _)) = selection.get() else {
             return None;
@@ -561,7 +565,7 @@ fn PlayerTable(
         <HandTable balance=balance state=state actions=actions selection=selection error=table.error
             paused=Signal::derive(move || paused.get() || table.busy.get())
             now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
-            card_actions=card_actions inspector_extra=inspector_extra order=order throw=throw
+            card_actions=card_actions reading=reading inspector_extra=inspector_extra order=order throw=throw
             on_close=Callback::new(move |()| {
                 confirm_discard.set(None);
                 if matches!(throw.get_untracked(), Some(Throw::Aiming(_))) {
@@ -576,6 +580,7 @@ fn PlayerTable(
             hidden=move || selection.with(Option::is_some) || table.error.with(String::is_empty)>
             {move || table.error.get()}
         </p>
+        <RevealedCard game_id=game_id revealed=revealed now=now />
         <EvidenceSheet request=evidence table=table game_id=game_id team_id=team_id />
     }
 }
@@ -585,7 +590,12 @@ fn PlayerTable(
 /// visible, nothing modal covers the hand (a drawer, the camera sheet, the
 /// shop, another card held up), or the card is the one held up. A failed
 /// call is tried again the next time any of that changes.
-fn acknowledge_on_screen(state: Memo<TableState>, selection: RwSignal<Option<TableSelection>>) {
+fn acknowledge_on_screen(
+    state: Memo<TableState>,
+    selection: RwSignal<Option<TableSelection>>,
+    // A card that has left the hand is held up over it.
+    revealed: Signal<bool>,
+) {
     #[cfg(feature = "hydrate")]
     {
         use std::collections::BTreeSet;
@@ -673,7 +683,7 @@ fn acknowledge_on_screen(state: Memo<TableState>, selection: RwSignal<Option<Tab
         let sent = StoredValue::new(BTreeSet::<InstanceId>::new());
         Effect::new(move |_| {
             _watch.with_value(|_| ());
-            if !visible.get() || modal.get() {
+            if !visible.get() || modal.get() || revealed.get() {
                 return;
             }
             let held = selection.with(|s| match s {
@@ -700,7 +710,7 @@ fn acknowledge_on_screen(state: Memo<TableState>, selection: RwSignal<Option<Tab
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = (state, selection);
+    let _ = (state, selection, revealed);
 }
 
 /// How the player sorts their hand, kept on this device so the fan opens the
@@ -758,7 +768,8 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     match (def.kind, &card.status.in_play) {
         (_, Some(InPlay::Blocker { .. })) => "This curse fills a challenge slot until you pay to clear it.",
         (_, Some(InPlay::Bearing)) => "Read the bearing whenever you like while it lasts.",
-        (_, Some(InPlay::Charges { .. })) => "Move, then take another reading to hear if you're warmer.",
+        // The card says so itself, beside its readings.
+        (_, Some(InPlay::Charges { .. })) => "",
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {
             "Send your proof before the clock runs out."
         }

@@ -193,6 +193,31 @@ shadow = "0 0 0.25em #fff"
 overflow = "scroll"
 ```
 
+#### Readings
+
+What a card tells its team is drawn on the card itself: *Echo*'s map, the ring
+around you for *Farsighted* and *Nearsighted*, *Thermometer*'s trail, the place
+*Take-Out* names, the photo or location another team sent for a *Scrying* or
+*Radar*. It goes on the details face, in a `reading` region:
+
+```toml
+[templates.powerup.details.regions.reading]
+x = 14; y = 20.5; w = 69; h = 60
+font = "inter"
+size_cqh = 2.9
+align = "center"
+color = "#000000"
+```
+
+Without a `reading` region it takes the `checkpoints` region's place. Without a
+details face it goes on a see-through sheet over the front, under the card's
+title.
+
+The ink follows the artwork: each card measures how bright its art is under the
+region, then draws in dark ink on light art and light ink on dark art. `color`
+is used when it suits the art, and is otherwise replaced. Maps come in a light
+and a dark style to match.
+
 In Card Studio, choose **Details artwork** on the Templates tab, then switch
 **Text regions** to **Details** to lay it out. The preview shows the sample
 card's steps.
