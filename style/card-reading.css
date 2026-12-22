@@ -173,8 +173,8 @@
     .reading-name { font-size: 1.7em; line-height: 1.1; overflow-wrap: anywhere; }
 
     .reading-media { flex: 1 1 0; min-height: 0; width: 100%; }
-    a.reading-media { display: flex; align-items: center; justify-content: center; }
-    a.reading-media img {
+    button.reading-media { display: flex; align-items: center; justify-content: center; }
+    button.reading-media img {
         max-width: 100%;
         max-height: 100%;
         border-radius: 1.4cqh;

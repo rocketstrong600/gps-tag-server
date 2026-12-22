@@ -26,6 +26,7 @@ use crate::{
         error_note,
         events::{use_live_events, Feed},
         map::{SectorMap, Spot},
+        photo::Photo,
     },
 };
 
@@ -236,14 +237,7 @@ fn recording((id, capture): (i64, CaptureMode), team: &str) -> AnyView {
     let src = format!("/api/media/{id}");
     let whose = if team.is_empty() { "Their".to_string() } else { format!("{team}'s") };
     match capture {
-        // Not draggable, so a mouse can swipe the card by its photo.
-        CaptureMode::Photo => view! {
-            <a class="reading-media" href=src.clone() target="_blank" rel="noopener" draggable="false"
-                aria-label=format!("See {} photo full size", if team.is_empty() { "their" } else { &whose })>
-                <img src=src.clone() alt=format!("{whose} photo") draggable="false" />
-            </a>
-        }
-        .into_any(),
+        CaptureMode::Photo => view! { <Photo src=src alt=format!("{whose} photo") class="reading-media" /> }.into_any(),
         CaptureMode::Video => view! {
             <video class="reading-media" src=src controls playsinline preload="metadata"></video>
         }

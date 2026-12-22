@@ -166,7 +166,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     if (browserName !== "webkit") {
       const photo = await entry("Historian");
       await expect(photo).toContainText("Which monument is it? The Cenotaph");
-      await expect.poll(() => photo.locator("img.review-media")
+      await expect.poll(() => photo.locator(".review-photo img")
         .evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
       await expect((await entry("Pedestrian")).locator("video.review-media")).toHaveCount(1);
     }

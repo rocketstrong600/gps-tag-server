@@ -1049,7 +1049,7 @@ impl Swipe {
                 let on_control = ev
                     .target()
                     .and_then(|t| t.dyn_into::<Element>().ok())
-                    .and_then(|t| t.closest("a:not(.reading-media), input, select, textarea, [data-control], .swipe-commit").ok().flatten())
+                    .and_then(|t| t.closest("a, input, select, textarea, [data-control], .swipe-commit").ok().flatten())
                     .is_some();
                 if !can() || on_control || !ev.is_primary() || ev.button() != 0 {
                     return;

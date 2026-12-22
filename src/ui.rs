@@ -13,6 +13,7 @@ pub mod hand;
 pub mod intel;
 pub mod live_game;
 pub mod map;
+mod photo;
 pub mod play;
 pub mod player;
 pub mod scoreboard;

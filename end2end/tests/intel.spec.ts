@@ -162,11 +162,27 @@ test("a card that asks another team for something comes back with it", async ({ 
     await expect(card.getByText("Swipe up to trash")).toBeVisible();
     await expect(card.getByText("It stays in your Log after you trash it.")).toBeVisible();
 
-    // Swiping up puts it away, from the photo too, without opening the photo.
+    // The photo fills the screen, and a button or a tap anywhere leaves it.
+    const full = page.locator(".photo-view");
+    await photo.click();
+    await expect(full.getByRole("img", { name: "Their photo" })).toBeVisible();
+    await full.getByRole("button", { name: "Close" }).click();
+    await expect(full).toHaveCount(0);
+    await photo.click();
+    await page.mouse.click(195, 700);
+    await expect(full).toHaveCount(0);
+    await photo.click();
+    await expect(full).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(full).toHaveCount(0);
+    // It leaves the card as it was, held up and showing the photo.
+    await expect(photo).toBeVisible();
+
+    // Swiping up trashes it, from the photo too, without opening the photo.
     await swipeUp(page, photo);
     await expect(held(page, "Scrying")).toHaveCount(0);
     await expect(page.locator(".card-inspection[open]")).toHaveCount(0);
-    expect(page.context().pages()).toHaveLength(1);
+    await expect(full).toHaveCount(0);
     await page.reload();
     await page.locator(".card-slot").first().waitFor();
     await expect(held(page, "Scrying")).toHaveCount(0);

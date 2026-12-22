@@ -23,6 +23,7 @@ use crate::{
         hand::CatalogScope,
         live_game::LiveGame,
         map::SectorMap,
+        photo::Photo,
         ClientOnly,
     },
 };
@@ -278,12 +279,9 @@ fn ReviewEntry(
 fn Evidence(item: ReviewItem, open: Memo<bool>) -> impl IntoView {
     let src = format!("/api/media/{}", item.id);
     let media = item.mime_type.as_ref().map(|_| match item.capture {
-        CaptureMode::Photo => view! {
-            <a href=src.clone() target="_blank" rel="noopener">
-                <img class="review-media" src=src.clone() alt="The team's photo" />
-            </a>
+        CaptureMode::Photo => {
+            view! { <Photo src=src alt="The team's photo".to_string() class="review-photo" /> }.into_any()
         }
-        .into_any(),
         CaptureMode::Video => {
             view! { <video class="review-media" src=src.clone() controls playsinline preload="metadata"></video> }
                 .into_any()
