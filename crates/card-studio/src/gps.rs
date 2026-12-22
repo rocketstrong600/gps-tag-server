@@ -8,6 +8,7 @@
 //! its **signature**, the position it reports to Hunters, which *Projection*
 //! and *Decoy* can move ([`Spoof`]).
 
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::decision::CheckOutcome;
@@ -259,17 +260,32 @@ pub struct HeatScale {
     pub hottest_m: f64,
     /// Really cold beyond this one.
     pub coldest_m: f64,
+    /// How much further or nearer both can be on any one card, in percent, so
+    /// a level doesn't give away an exact distance. See [`HeatScale::rolled`].
+    pub vary_pct: u8,
 }
 
 impl Default for HeatScale {
     fn default() -> Self {
-        Self { hottest_m: 40.0, coldest_m: 2000.0 }
+        Self { hottest_m: 40.0, coldest_m: 2000.0, vary_pct: 50 }
     }
 }
 
 impl HeatScale {
     pub fn is_valid(self) -> bool {
-        self.coldest_m.is_finite() && self.hottest_m > 0.0 && self.hottest_m < self.coldest_m
+        self.coldest_m.is_finite() && self.hottest_m > 0.0 && self.hottest_m < self.coldest_m && self.vary_pct <= 100
+    }
+
+    /// The scale for one card, to keep for all its readings. Both ends move
+    /// by the same share, up to `vary_pct`, so the levels stay in step.
+    pub fn rolled(self, rng: &mut impl Rng) -> Self {
+        let most = 1.0 + f64::from(self.vary_pct) / 100.0;
+        let stretch = most.powf(rng.random_range(-1.0..=1.0));
+        Self {
+            hottest_m: self.hottest_m * stretch,
+            coldest_m: self.coldest_m * stretch,
+            vary_pct: 0,
+        }
     }
 
     pub fn heat(self, distance_m: f64) -> Heat {
@@ -458,6 +474,7 @@ fn segments_meet(a: LonLat, b: LonLat, c: LonLat, d: LonLat) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rand::{rngs::StdRng, SeedableRng};
 
     const LAGOON: Position = Position {
         lat: -16.9190,
@@ -584,8 +601,25 @@ mod tests {
         // The ends are the card's own distances.
         assert_eq!((scale.heat(40.0), scale.heat(41.0)), (Heat::OnFire, Heat::Burning));
         assert_eq!((scale.heat(1999.0), scale.heat(2001.0)), (Heat::Cold, Heat::ReallyCold));
-        let small = HeatScale { hottest_m: 10.0, coldest_m: 200.0 };
+        let small = HeatScale { hottest_m: 10.0, coldest_m: 200.0, vary_pct: 0 };
         assert_eq!((small.heat(9.0), small.heat(40.0), small.heat(300.0)), (Heat::OnFire, Heat::Hot, Heat::ReallyCold));
+    }
+
+    #[test]
+    fn each_card_rolls_a_scale_of_its_own() {
+        let mut rng = StdRng::seed_from_u64(7);
+        let card = HeatScale::default();
+        let rolled: Vec<HeatScale> = (0..500).map(|_| card.rolled(&mut rng)).collect();
+        for scale in &rolled {
+            assert!((40.0 / 1.5..=40.0 * 1.5).contains(&scale.hottest_m), "{scale:?}");
+            assert!((scale.coldest_m / scale.hottest_m - 50.0).abs() < 1e-6 && scale.is_valid());
+        }
+        // It goes both ways, and the same spot reads differently between cards.
+        assert!(rolled.iter().any(|s| s.hottest_m < 30.0) && rolled.iter().any(|s| s.hottest_m > 55.0));
+        let at_200: std::collections::HashSet<_> = rolled.iter().map(|s| s.heat(200.0).label()).collect();
+        assert!(at_200.len() > 1, "{at_200:?}");
+        let fixed = HeatScale { vary_pct: 0, ..card };
+        assert_eq!(fixed.rolled(&mut rng), fixed);
     }
 
     #[test]

@@ -348,6 +348,12 @@ pub static EFFECTS: &[EntryDef] = &[
                 "The other steps are spread between the two.",
                 FieldKind::Float { min: 1.0 },
             ),
+            field(
+                "vary_pct",
+                "Vary by up to (%)",
+                "Each card played moves both distances by a random share up to this, so a word doesn't give away an exact distance. 0 keeps them fixed.",
+                FieldKind::Int { min: 0, max: 100 },
+            ),
         ],
         default: || json(CardEffectSpec::HotterColder { scale: HeatScale::default() }),
     },

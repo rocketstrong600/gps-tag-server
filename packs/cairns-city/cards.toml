@@ -2076,6 +2076,7 @@ expires_after_secs = 120
 type = "hotter_colder"
 hottest_m = 40.0
 coldest_m = 2000.0
+vary_pct = 50
 
 [[cards]]
 id = "take-out"

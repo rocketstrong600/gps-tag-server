@@ -330,7 +330,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Thermometer
 
-**Effect** — Each press tells you how hot or cold you are: really cold, cold, lukewarm, warm, hot, really hot, burning, or you’re on fire. The hotter it is, the closer you are to the signature. On fire means within about 40 metres, really cold means more than 2 kilometres away, and each step hotter roughly halves the distance. It also tells you if you’re warmer or colder than on your last reading. The Hunted might have moved as well.
+**Effect** — Each press tells you how hot or cold you are: really cold, cold, lukewarm, warm, hot, really hot, burning, or you’re on fire. The hotter it is, the closer you are to the signature. Each step hotter roughly halves the distance. It also tells you if you’re warmer or colder than on your last reading. No two thermometers are quite the same, so don’t count on exact distances: on fire could mean within 25 metres or within 60, and really cold starts somewhere between 1.3 and 3 kilometres away. All the readings on one card use the same scale. The Hunted might have moved as well.
 
 **Example** — You get 5 presses, and you choose when to take each one. Any unused presses expire 30 minutes after the first one.
 

@@ -559,7 +559,7 @@ impl Turn<'_, '_> {
                     cooldown_secs: 0,
                     expires_after_secs: None,
                 });
-                let mut charges = Charges::new(&usage, *scale);
+                let mut charges = Charges::new(&usage, scale.rolled(self.rng));
                 let summary = signature.aged(&charges.read(fix, signature.position), self.now);
                 charges.said = summary.clone();
                 let instance = match lasts(spec, card) {

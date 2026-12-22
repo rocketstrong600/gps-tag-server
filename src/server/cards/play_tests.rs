@@ -382,6 +382,40 @@ async fn lethargy_not_it_blockers_and_swaps() {
 }
 
 #[tokio::test]
+async fn a_thermometer_rolls_its_scale_once_and_keeps_it() {
+    let game = start(
+        &[power("thermometer", "hunter", json!({
+            "usage": {"charges": 3, "cooldown_secs": 0, "expires_after_secs": 600},
+            "effects": [{"type": "hotter_colder", "hottest_m": 40, "coldest_m": 2000}]}))],
+        "",
+    )
+    .await;
+    let field = || Field { box_fix: fixed(THE_BOX), place: None };
+    let scale = async |card: i64| -> (f64, f64) {
+        sqlx::query_as(
+            "SELECT params_json ->> '$.scale.hottest_m', params_json ->> '$.scale.coldest_m'
+             FROM timed_effects WHERE card_instance_id = ? AND effect_type = 'hotter_colder'",
+        )
+        .bind(card)
+        .fetch_one(&game.pool)
+        .await
+        .unwrap()
+    };
+    let mut rolled = Vec::new();
+    for _ in 0..3 {
+        let card = game.grant(RED, "thermometer").await;
+        game.play_with(RED, located(card, at(-16.93, 145.7781)), field()).await.unwrap();
+        let first = scale(card).await;
+        assert!((26.0..=60.0).contains(&first.0) && (1333.0..=3000.0).contains(&first.1), "{first:?}");
+        game.act("red", RED, Action::Press { instance_id: card, fix: THE_BOX, field: field() }).await.unwrap();
+        let after = scale(card).await;
+        assert!((after.0 - first.0).abs() < 1e-6 && (after.1 - first.1).abs() < 1e-6, "{first:?} became {after:?}");
+        rolled.push(first);
+    }
+    assert!(rolled.iter().any(|&s| s != rolled[0]), "{rolled:?}");
+}
+
+#[tokio::test]
 async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges() {
     let game = start(
         &[
@@ -391,7 +425,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
             power("farsighted", "hunter", json!({"effects": [{"type": "within_radius", "radius_m": 50}]})),
             power("thermometer", "hunter", json!({
                 "usage": {"charges": 2, "cooldown_secs": 60, "expires_after_secs": 600},
-                "effects": [{"type": "hotter_colder"}]})),
+                "effects": [{"type": "hotter_colder", "vary_pct": 0}]})),
             power("takeout", "hunter", json!({"effects": [{"type": "nearest_place", "place_type": "restaurant"}]})),
         ],
         "",

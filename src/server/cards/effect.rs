@@ -63,6 +63,7 @@ pub(crate) struct Charges {
     pub used: u16,
     pub total: u16,
     pub cooldown_secs: u32,
+    /// The scale this card rolled at its first press. It stays on the server.
     #[serde(default)]
     pub scale: HeatScale,
     /// The distance to the signature at the last press, and how sure it was.
@@ -76,7 +77,7 @@ pub(crate) struct Charges {
 }
 
 impl Charges {
-    /// Before the first press.
+    /// Before the first press. `scale` is this card's own from here on.
     pub fn new(usage: &CardUsageSpec, scale: HeatScale) -> Self {
         Self {
             used: 0,

@@ -2196,7 +2196,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             CardEffectSpec::HotterColder { scale } => {
                 if !scale.is_valid() {
                     report.errors.push(format!(
-                        "Card '{id}' hotter_colder hottest_m must be > 0 and less than coldest_m"
+                        "Card '{id}' hotter_colder hottest_m must be > 0 and less than coldest_m, and vary_pct at most 100"
                     ));
                 }
             }

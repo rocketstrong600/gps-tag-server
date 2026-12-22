@@ -116,8 +116,9 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
     const card = await play(page, "Thermometer");
     const headline = card.locator(".reading-headline");
     const lit = card.locator(".gauge .lit");
-    await expect(headline).toHaveText("Lukewarm");
-    await expect(lit).toHaveText("Lukewarm");
+    // Each card rolls its own scale, so 600 m is one or the other.
+    await expect(headline).toHaveText(/^(Lukewarm|Warm)$/);
+    await expect(lit).toHaveText(await headline.innerText());
     await expect(card.locator(".reading-text")).toContainText("Reading 1 of 4.");
     await expect(card.locator(".reading-mark")).toHaveCount(1);
     const move = async (latitude: number, longitude: number) => {
@@ -130,7 +131,7 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
     await expect(headline).toHaveText("You're on fire");
     await expect(card.locator(".reading-text")).toContainText("warmer than the last one");
     await expect(card.locator(".reading-mark.newest .flame")).toBeVisible();
-    await move(-16.9386, 145.7781);
+    await move(-16.9586, 145.7781);
     await expect(headline).toHaveText("Really cold");
     await expect(lit).toHaveText("Really cold");
     await expect(card.locator(".reading-text")).toContainText("colder than the last one");
