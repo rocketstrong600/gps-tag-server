@@ -11,6 +11,7 @@ pub mod events;
 pub mod games;
 pub mod ledger;
 pub mod login;
+pub mod magnetic;
 pub mod media;
 pub mod mqtt;
 pub mod pack_snapshot;

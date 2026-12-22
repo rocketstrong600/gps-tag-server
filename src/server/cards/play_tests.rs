@@ -516,8 +516,11 @@ async fn a_reading_says_how_old_the_boxs_fix_was() {
     let mut conn = game.pool.acquire().await.unwrap();
     let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
     let box_fix = stale().box_fix;
-    let (_, text) = dowse(&mut conn, &session, RED, dowsing, at(-16.93, 145.7781), box_fix, unix_now()).await.unwrap();
-    assert_eq!(text, "The Box is 0° N from you. Based on where The Box was 5 min ago.");
+    let read = dowse(&mut conn, &session, RED, dowsing, at(-16.93, 145.7781), box_fix, unix_now()).await.unwrap();
+    assert_eq!(read.text, "The Box is 0° N from you. Based on where The Box was 5 min ago.");
+    assert_eq!(read.bearing_deg, 0.0);
+    // A compass in Cairns points east of true north.
+    assert!((6.0..8.0).contains(&read.declination_deg), "{}", read.declination_deg);
 }
 
 #[tokio::test]
@@ -851,7 +854,7 @@ async fn dowsing_and_spoofs_stop_at_their_own_end_before_the_sweep() {
 
 impl Game {
     /// Read a *Dowsing* bearing at `now` from just south of The Box.
-    async fn dowsed(&self, team: i64, instance: i64, now: i64) -> Result<(f64, String)> {
+    async fn dowsed(&self, team: i64, instance: i64, now: i64) -> Result<crate::models::BearingReading> {
         let mut conn = self.pool.acquire().await.unwrap();
         let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
         dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), fixed(THE_BOX), now).await

@@ -44,6 +44,18 @@
     .reading-headline { font-size: 1.8em; line-height: 1.05; }
     .reading-text { font-weight: 600; text-wrap: balance; }
     .reading-hint { font-size: .87em; opacity: .85; text-wrap: balance; }
+    .reading-button {
+        align-self: center;
+        min-height: 44px;
+        padding: 0 1.4em;
+        border-radius: 999px;
+        background: var(--ink);
+        color: var(--paper);
+        font-weight: 700;
+        text-shadow: none;
+        cursor: pointer;
+    }
+    .reading-button:focus-visible { outline: 3px solid var(--mark); outline-offset: 2px; }
     .reading-headline[hidden], .reading-text[hidden] { display: none; }
     .reading > .reading-art {
         flex: 1 1 0;

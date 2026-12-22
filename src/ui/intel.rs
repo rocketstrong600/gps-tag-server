@@ -21,6 +21,7 @@ use crate::{
     duration::ago,
     models::{range_label, Finding, IntelReport, Sector, SharedProof},
     ui::{
+        compass::DowsingCompass,
         error_note,
         events::{use_live_events, Feed},
         map::SectorMap,
@@ -55,12 +56,29 @@ pub fn show_outcome(
 
 /// What a card in play tells the team, for its reading side.
 #[component]
-pub fn InPlayReading(#[prop(into)] state: Signal<TableState>, id: InstanceId) -> impl IntoView {
+pub fn InPlayReading(
+    #[prop(into)] state: Signal<TableState>,
+    id: InstanceId,
+    #[prop(into)] paused: Signal<bool>,
+) -> impl IntoView {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Kind {
+        Compass,
+        Trail,
+    }
     let in_play = Memo::new(move |_| state.with(|s| s.card(id)?.status.in_play.clone()));
     // Built once for the kind of reading; the numbers change under it.
-    let charges = Memo::new(move |_| in_play.with(|p| matches!(p, Some(InPlay::Charges { .. }))));
-    move || {
-        charges.get().then(|| {
+    let kind = Memo::new(move |_| {
+        in_play.with(|p| match p {
+            Some(InPlay::Bearing) => Some(Kind::Compass),
+            Some(InPlay::Charges { .. }) => Some(Kind::Trail),
+            Some(InPlay::Blocker { .. }) | None => None,
+        })
+    });
+    move || match kind.get() {
+        None => ().into_any(),
+        Some(Kind::Compass) => view! { <DowsingCompass id=id paused=paused /> }.into_any(),
+        Some(Kind::Trail) => {
             let trail = Memo::new(move |_| match in_play.get() {
                 Some(InPlay::Charges { trail, .. }) => trail,
                 _ => Vec::new(),
@@ -77,7 +95,8 @@ pub fn InPlayReading(#[prop(into)] state: Signal<TableState>, id: InstanceId) ->
                 <Trail trail=trail total=total said=Signal::derive(said)
                     hint="Move, then take another reading to hear if you're warmer." />
             }
-        })
+            .into_any()
+        }
     }
 }
 
@@ -119,7 +138,8 @@ fn finding(game_id: i64, report: &IntelReport) -> AnyView {
     let summary = report.summary.clone();
     match report.finding.clone() {
         Finding::Bearing { bearing_deg } => view! {
-            <Reading text=summary art=move || view! { <CompassDial bearing=Signal::stored(Some(bearing_deg)) /> } />
+            <Reading text=summary art=move || view! { <CompassDial bearing=Signal::stored(Some(bearing_deg)) /> }
+                extra=move || view! { <p class="reading-hint">"North is at the top."</p> } />
         }
         .into_any(),
         Finding::Temperature { trail, total } => view! {

@@ -24,6 +24,7 @@ use crate::{
     ui::{
         error_note, error_text,
         camera::{locate, EvidenceRequest, EvidenceSheet},
+        compass::allow,
         events::{use_live_events, Feed, LiveEvents},
         intel::{show_outcome, InPlayReading, RevealedCard},
         play::{asks_choices, InPlayButtons, PlayTray, Rival},
@@ -233,21 +234,6 @@ impl<T: TableView> LiveTable<T> {
         reply: impl FnOnce(R) -> T + 'static,
         events: Vec<ServerEvent>,
     ) {
-        self.ask(request, move |value| {
-            self.accept(reply(value));
-            for event in events {
-                self.live.written(event);
-            }
-        });
-    }
-
-    /// Send one request that leaves the table as it is, such as a reading,
-    /// and hand its answer to `reply`, or show its refusal in `error`.
-    pub fn ask<R: 'static>(
-        self,
-        request: impl Future<Output = Result<R, ServerFnError>> + 'static,
-        reply: impl FnOnce(R) + 'static,
-    ) {
         self.busy.set(true);
         self.error.set(String::new());
         leptos::task::spawn_local(async move {
@@ -258,7 +244,12 @@ impl<T: TableView> LiveTable<T> {
             }
             self.busy.set(false);
             match result {
-                Ok(value) => reply(value),
+                Ok(value) => {
+                    self.accept(reply(value));
+                    for event in events {
+                        self.live.written(event);
+                    }
+                }
                 Err(e) => {
                     self.error.set(error_text(&e));
                     self.reload.update(|n| *n += 1);
@@ -370,15 +361,21 @@ fn PlayerTable(
     let send = Callback::new({
         let events = vec![hand.clone(), scores.clone(), ServerEvent::EffectsChanged { game_id }];
         move |mut req: PlayRequest| {
-            let measures = |c: &TableCard| c.face.card().play.as_ref().is_some_and(|p| p.reads_position);
-            let Some(measures) = state.with_untracked(|s| s.card(req.instance_id).map(measures)) else {
+            let Some(shape) = state.with_untracked(|s| s.card(req.instance_id)?.face.card().play.clone()) else {
                 return;
             };
             let id = req.instance_id;
             throw.set(Some(Throw::Flying(id)));
             note.set(String::new());
+            // Asked in the swipe, which some phones insist on, and answered
+            // before the play goes, so the question doesn't use up the card's
+            // time. Whatever the answer, the card is played.
+            let compass = shape.compass.then(allow);
             let request = async move {
-                if measures {
+                if let Some(answer) = compass {
+                    answer.await;
+                }
+                if shape.reads_position {
                     req.fix = Some(locate().await.map_err(ServerFnError::new)?);
                 }
                 play_card(req).await
@@ -533,7 +530,7 @@ fn PlayerTable(
         }
         .into_any()
     });
-    let reading = Callback::new(move |id: InstanceId| view! { <InPlayReading state=state id=id /> }.into_any());
+    let reading = Callback::new(move |id: InstanceId| view! { <InPlayReading state=state id=id paused=paused /> }.into_any());
     let hint = move || {
         let Some(TableSelection::Card(id, _)) = selection.get() else {
             return None;
@@ -767,9 +764,8 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     }
     match (def.kind, &card.status.in_play) {
         (_, Some(InPlay::Blocker { .. })) => "This curse fills a challenge slot until you pay to clear it.",
-        (_, Some(InPlay::Bearing)) => "Read the bearing whenever you like while it lasts.",
         // The card says so itself, beside its readings.
-        (_, Some(InPlay::Charges { .. })) => "",
+        (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => "",
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {
             "Send your proof before the clock runs out."
         }

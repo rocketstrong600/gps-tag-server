@@ -308,7 +308,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Dowsing
 
-**Effect** — For X time you can see which direction The Box is in from where you’re standing. You get a bearing but no distance.
+**Effect** — For X time you can see which direction The Box is in from where you’re standing. The card turns into a compass, and it keeps up as you walk. Hold your phone flat and follow the arrow. You get a direction but no distance. Some phones ask before they share their compass, so say yes. Without one, north is at the top of the card.
 
 ### Echo
 

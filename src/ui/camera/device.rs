@@ -344,7 +344,7 @@ pub async fn locate() -> Result<GpsFix, String> {
     let position = JsFuture::from(found).await.map_err(|e| {
         let code = Reflect::get(&e, &"code".into()).ok().and_then(|c| c.as_f64());
         match code {
-            Some(1.0) => "Location is blocked. Allow location for this site in the browser's settings, then send again.".to_string(),
+            Some(1.0) => "Location is blocked. Allow location for this site in the browser's settings, then try again.".to_string(),
             Some(3.0) => "Finding your location took too long. Try again, somewhere with a clear view of the sky.".to_string(),
             _ => "Your phone couldn't find its location. Try again, somewhere with a clear view of the sky.".to_string(),
         }

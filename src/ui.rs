@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod buttons;
 pub mod camera;
+mod compass;
 pub mod card_motion;
 pub mod card_view;
 pub mod claim;

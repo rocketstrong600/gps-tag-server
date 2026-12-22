@@ -11,7 +11,7 @@ type Place = { latitude: number, longitude: number };
 
 /** Run `body` with Red's phone, 600 m south-west of The Box. */
 async function hunting(newContext: (at: Place) => Promise<BrowserContext>,
-  body: (page: Page, context: BrowserContext) => Promise<void>) {
+  body: (page: Page, context: BrowserContext) => Promise<void>, before?: () => void) {
   const server = spawn("python3", [path.join(__dirname, "../intel_game.py")],
     { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, TEST_BOX: BOX } });
   let context: BrowserContext | undefined;
@@ -35,6 +35,7 @@ async function hunting(newContext: (at: Place) => Promise<BrowserContext>,
           layers: [{ id: "background", type: "background", paint: { "background-color": "#808080" } }],
         } })
       : r.fulfill({ status: 200, contentType: "application/x-protobuf", body: "" }));
+    if (before) await context.addInitScript(before);
     const page = await context.newPage();
     page.on("pageerror", error => console.error(error.message));
     page.setDefaultTimeout(15000);
@@ -133,5 +134,79 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Thermometer\./ }).first().click({ force: true });
     await expect(card.locator(".reading-headline")).toHaveText("Colder");
+  });
+});
+
+// From where Red stands The Box is 44° from true north, and a compass there
+// points 7° east of it.
+
+/** Turn an Android phone lying flat to `heading`, from magnetic north. */
+const turn = (page: Page, heading: number) => page.evaluate(heading => {
+  const angles = { alpha: (360 - heading) % 360, beta: 0, gamma: 0, absolute: true };
+  window.dispatchEvent(Object.assign(new Event("deviceorientationabsolute"), angles));
+}, heading);
+
+test("Dowsing's compass turns with the phone", async ({ browser, browserName }) => {
+  await hunting(phone(browser, browserName), async (page, context) => {
+    let reads = 0;
+    page.on("request", r => { if (r.url().includes("read_bearing")) reads += 1; });
+    const card = await play(page, "Dowsing");
+    const headline = card.locator(".reading-headline");
+    await expect(card.locator(".reading-text")).toHaveText(/^The Box is 44° NE from you\./);
+    await expect(card.locator(".compass .needle")).toBeVisible();
+    await turn(page, 0);
+    await expect(headline).toHaveText("Turn right 35°");
+    await expect(card.locator(".compass")).not.toHaveAttribute("data-facing");
+    await expect(card.getByText("Hold your phone flat and away from metal.")).toBeVisible();
+    // A turn takes a moment to settle, so the last events land after it.
+    const face = async (heading: number, words: string) => {
+      await expect(async () => {
+        await turn(page, heading);
+        await expect(headline).toHaveText(words, { timeout: 100 });
+      }).toPass({ timeout: 5000 });
+    };
+    await face(37, "Straight ahead");
+    await expect(card.locator(".compass")).toHaveAttribute("data-facing", "");
+    await face(217, "Behind you");
+    // Past north the short way: the dial goes on under 0 rather than back round.
+    await face(37, "Straight ahead");
+    await face(300, "Turn right 95°");
+    const style = await card.locator(".compass").getAttribute("style");
+    expect(Math.abs(Number(/--heading: (-?[\d.]+)deg/.exec(style!)![1]))).toBeLessThan(360);
+
+    // It reads on its own while it shows, and stops while it doesn't.
+    const before = reads;
+    await expect.poll(() => reads, { timeout: 10000 }).toBeGreaterThan(before);
+    await card.getByRole("button", { name: "Front" }).click();
+    await page.waitForTimeout(500);
+    const turned = reads;
+    await page.waitForTimeout(6000);
+    expect(reads).toBe(turned);
+    await card.getByRole("button", { name: "Compass", exact: true }).last().click();
+    await expect.poll(() => reads).toBeGreaterThan(turned);
+
+    // The first bearing stays in the Log, with north at the top.
+    await card.getByRole("button", { name: "Close" }).click();
+    await page.locator(".drawer-handle.right").click();
+    await page.getByRole("button", { name: /^Dowsing.*NE from you/ }).click();
+    await expect(page.getByRole("dialog", { name: "Dowsing" }).getByText("North is at the top.")).toBeVisible();
+  });
+});
+
+test("an iPhone is asked for its compass, and a phone without one says so", async ({ browser, browserName }) => {
+  await hunting(phone(browser, browserName), async page => {
+    const card = await play(page, "Dowsing");
+    // The swipe's own question was refused, so the card asks again.
+    await expect(card.getByText("Until then, north is at the top.")).toBeVisible();
+    await page.evaluate(() => { (window as any).tapped = true; });
+    await card.getByRole("button", { name: "Turn on compass" }).click();
+    await expect(card.getByText("Your phone isn't giving a direction, so north is at the top.")).toBeVisible();
+    await page.evaluate(() => window.dispatchEvent(Object.assign(new Event("deviceorientation"),
+      { webkitCompassHeading: 37, webkitCompassAccuracy: 10, alpha: 12, beta: 0, gamma: 0, absolute: false })));
+    await expect(card.locator(".reading-headline")).toHaveText("Straight ahead");
+  }, () => {
+    // Asks from a tap only, as Safari does.
+    (window as any).DeviceOrientationEvent = { requestPermission: () => (window as any).tapped
+      ? Promise.resolve("granted") : Promise.reject(new DOMException("Needs a gesture", "NotAllowedError")) };
   });
 });

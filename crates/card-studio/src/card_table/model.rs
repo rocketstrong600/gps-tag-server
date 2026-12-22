@@ -426,7 +426,8 @@ impl InPlay {
     pub fn reading(&self) -> Option<&'static str> {
         match self {
             Self::Charges { .. } => Some("Readings"),
-            Self::Bearing | Self::Blocker { .. } => None,
+            Self::Bearing => Some("Compass"),
+            Self::Blocker { .. } => None,
         }
     }
 
@@ -862,7 +863,7 @@ mod tests {
         assert!(curse.chooses_team && !curse.reads_position);
         assert_eq!(curse.inputs[0].input_type, PlayInputType::OwnHandCard);
         let radar = state.card(3).unwrap().face.card().play.clone().unwrap();
-        assert!(!radar.chooses_team && radar.reads_position);
+        assert!(!radar.chooses_team && radar.reads_position && !radar.compass);
         assert_eq!(state.card(1).unwrap().face.card().play, None);
         assert_eq!(Countdown::AwaitingVerdict.remaining(0), None);
         assert_eq!(Countdown::AwaitingVerdict.text(0), "awaiting verdict");

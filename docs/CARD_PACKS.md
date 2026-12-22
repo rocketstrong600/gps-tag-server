@@ -692,7 +692,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 | `box_speed_limit` | `warmup_secs`, `duration_secs`, `max_speed_mps`, `window_secs`, `ends_on_violation` (default `false`) | *40 Minute Mile* (curse on the Hunted) |
 | `box_projection` | `duration_secs`, `bearing_deg`, `distance_m` | *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg` |
 | `box_decoy` | `duration_secs`, `bearing_deg`, `distance_m`, `speed_mps` (optional, default walking pace) | *Decoy*: the signature walks off and waits there |
-| `bearing` | `duration_secs` | *Dowsing*: the bearing from the player to the signature |
+| `bearing` | `duration_secs` | *Dowsing*: the bearing from the player to the signature, on a live compass on the card while it lasts |
 | `sector` | — | *Echo*: which of the sectors the Gamemaster drew on the game's map holds the signature, or that it's outside them all. Where sectors overlap, it names the one on top, which is the newest unless the Gamemaster restacks them. It can't be played until there are at least two. |
 | `within_radius` | `radius_m` | *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player |
 | `hotter_colder` | — | *Thermometer*: hotter or colder than the last press (pair with `[cards.usage]`) |

@@ -702,6 +702,16 @@ pub struct IntelReport {
     pub face: Option<CardFace>,
 }
 
+/// Which way The Box's signature is, for the compass on a *Dowsing* in play.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BearingReading {
+    /// In degrees from true north.
+    pub bearing_deg: f64,
+    /// How far east of true north a compass points here.
+    pub declination_deg: f64,
+    pub text: String,
+}
+
 /// What a report says, for drawing it. The words are always in the report's
 /// `summary`, so a payload an older version wrote falls back to those.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -68,6 +68,10 @@ pub struct PlayShape {
     pub chooses_team: bool,
     /// It measures from the player's own location.
     pub reads_position: bool,
+    /// It points the way with the phone's compass, which some phones have to
+    /// ask about first.
+    #[serde(default)]
+    pub compass: bool,
     pub inputs: Vec<PlayInputSpec>,
     /// The word the swipe-up cue uses, such as "Play" or "Tag".
     pub verb: String,
@@ -129,6 +133,7 @@ impl PlayerCard {
             target: card.target(),
             chooses_team: card.chooses_team(),
             reads_position: card.reads_position(),
+            compass: card.effects.iter().any(|e| matches!(e, CardEffectSpec::Bearing { .. })),
             verb: card.verb().to_string(),
             inputs: card
                 .play_inputs

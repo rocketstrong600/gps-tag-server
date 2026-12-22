@@ -11,9 +11,7 @@ use card_studio::{
 use leptos::prelude::*;
 
 use crate::{
-    api::{
-        play::{clear_blocker, get_rival_channel, press_power_up, read_bearing},
-    },
+    api::play::{clear_blocker, get_rival_channel, press_power_up},
     models::IntelReport,
     ui::{
         events::{use_live_events, Feed},
@@ -427,9 +425,9 @@ fn Question(
     }
 }
 
-/// The buttons on a card in play: read a bearing, take a reading, or pay
-/// off a curse filling a slot. Each asks the server. What it learned shows on
-/// the card: the one in play, or `revealed` once the card is spent.
+/// The buttons on a card in play: take a reading, or pay off a curse filling
+/// a slot. Each asks the server. What it learned shows on the card: the one in
+/// play, or `revealed` once the card is spent.
 #[component]
 pub fn InPlayButtons(
     table: LiveTable<TableState>,
@@ -448,23 +446,8 @@ pub fn InPlayButtons(
     let state = table.state();
     let lethargic = move || state.with(|s| s.powerups_blocked);
     match in_play {
-        InPlay::Bearing => view! {
-            <button disabled=move || blocked.get() || lethargic() on:click=move |_| {
-                note.set("Finding your location…".into());
-                // A bearing leaves the table as it is. `note` belongs to the
-                // hand, so it's still there if the card has been put away.
-                table.ask(
-                    async move {
-                        let fix = crate::ui::camera::locate().await.map_err(ServerFnError::new)?;
-                        read_bearing(id, fix).await
-                    },
-                    move |text| {
-                        note.try_set(text);
-                    },
-                );
-            }>"Read bearing"</button>
-        }
-        .into_any(),
+        // The compass on the card reads itself.
+        InPlay::Bearing => ().into_any(),
         InPlay::Charges { used, total, next, .. } => {
             let waiting = move || next.and_then(|c| c.remaining(now.get())).filter(|&s| s > 0);
             let spent = used >= total;

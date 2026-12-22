@@ -8,7 +8,7 @@ use card_studio::{
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::models::IntelReport;
+use crate::models::{BearingReading, IntelReport};
 use card_studio::card_table::PlayRequest;
 
 #[cfg(feature = "ssr")]
@@ -131,17 +131,16 @@ pub async fn clear_blocker(instance_id: InstanceId) -> Result<PlayOutcome, Serve
     act(&seat, Action::ClearBlocker { instance_id }).await
 }
 
-/// *Dowsing*: the bearing from `fix` to the signature, while it lasts.
+/// *Dowsing*: which way the signature is from `fix`, while it lasts.
 #[server(input = leptos::server_fn::codec::Json)]
-pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<String, ServerFnError> {
+pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<BearingReading, ServerFnError> {
     let seat = seat().await?;
     let box_fix = box_fix()?;
     let mut tx = db()?.begin().await?;
     let game = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let (_, text) = cards::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await?;
-    Ok(text)
+    cards::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await
 }
 
 /// A player has card `instance_id` on screen, so the team has seen what it

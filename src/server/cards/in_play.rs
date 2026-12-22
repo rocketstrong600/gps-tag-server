@@ -12,7 +12,10 @@ use super::{
     end::Ending,
     play::{bearing_text, signature, BoxFix, Field},
 };
-use crate::models::GameSession;
+use crate::{
+    models::{BearingReading, GameSession},
+    server::magnetic,
+};
 
 /// The card's live effect of `effect_type`, if the team holds it.
 async fn live(
@@ -100,9 +103,9 @@ impl Turn<'_, '_> {
     }
 }
 
-/// *Dowsing*: the bearing from `fix` to the signature, while the team has a
-/// *Dowsing* running on `instance`, and in words with the age of The Box's
-/// fix. Reads only; nothing is recorded.
+/// *Dowsing*: which way the signature is from `fix`, while the team has a
+/// *Dowsing* running on `instance`. Reads only; nothing is recorded, so the
+/// card's compass can keep asking.
 pub async fn dowse(
     conn: &mut SqliteConnection,
     game: &GameSession,
@@ -111,7 +114,7 @@ pub async fn dowse(
     fix: Position,
     box_fix: Option<BoxFix>,
     now: i64,
-) -> Result<(f64, String)> {
+) -> Result<BearingReading> {
     if game.status != GameStatus::Running {
         return Err(ServerFnError::new("The game is paused"));
     }
@@ -125,6 +128,10 @@ pub async fn dowse(
         .await?
         .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
     let signature = signature(conn, game, box_fix, now).await?;
-    let (deg, text) = bearing_text(fix, signature.position);
-    Ok((deg, signature.aged(&format!("The Box is {text} from you."), now)))
+    let (bearing_deg, text) = bearing_text(fix, signature.position);
+    Ok(BearingReading {
+        bearing_deg,
+        declination_deg: magnetic::declination_deg(fix, now),
+        text: signature.aged(&format!("The Box is {text} from you."), now),
+    })
 }
