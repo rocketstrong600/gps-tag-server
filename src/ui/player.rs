@@ -172,7 +172,7 @@ fn NoActiveGameUI() -> impl IntoView {
 }
 
 /// The running game is one card table: the HUD on top, the team's hand below,
-/// and the leaderboard and history in side drawers.
+/// and the scoreboard and log in side drawers.
 #[component]
 fn GameRunningUI(
     games: LiveGames,
@@ -263,10 +263,10 @@ fn GameRunningUI(
         <div class="game-screen">
             <GameHud locked=locked game=game player=player live=live logout=logout table=table reveal=reveal />
             {hand}
-            <SideDrawer side=Side::Left label="Leaderboard">
+            <SideDrawer side=Side::Left label="Scoreboard">
                 <ScoreboardUI game=live my_team_id=my_team_id />
             </SideDrawer>
-            <SideDrawer side=Side::Right label="History">
+            <SideDrawer side=Side::Right label="Log">
                 {intel}
                 <GameLogUI game=live active_effects=false />
             </SideDrawer>

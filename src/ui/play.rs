@@ -1,7 +1,7 @@
 //! Playing curses and power-ups from the player's table. A swiped card that
 //! needs choices holds up over the [`PlayTray`]; a card in play gets its
 //! actions as inspector buttons ([`InPlayButtons`]); what the team learns
-//! is listed in the History drawer ([`TeamIntel`]).
+//! is listed in the Log drawer ([`TeamIntel`]).
 use std::collections::BTreeMap;
 
 use card_studio::{

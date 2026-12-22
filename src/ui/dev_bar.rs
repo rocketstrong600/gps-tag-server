@@ -1,4 +1,4 @@
-//! Client SSE diagnostics: a narrow tab on the right edge, above the History
+//! Client SSE diagnostics: a narrow tab on the right edge, above the Log
 //! drawer's handle, that opens a panel to its left. Vertical, so it keeps off
 //! the cards. Completely hidden (renders nothing) when `dev_mode = false`.
 

@@ -34,7 +34,7 @@ use crate::{
 pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
     let live = use_live_events();
     let game_id = game.id;
-    // In a fixed order, not the leaderboard's, so the tabs and the default
+    // In a fixed order, not the scoreboard's, so the tabs and the default
     // team don't move under the Gamemaster as the scores change.
     let teams = Memo::new(move |_| {
         game.scores.with(|result| match result {

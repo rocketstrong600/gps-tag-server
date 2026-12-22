@@ -104,7 +104,7 @@ pub fn GameLogUI(
     view! {
         <section class="card space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <h2 class="section-title">"Game log"</h2>
+                <h2 class="section-title">"Log"</h2>
                 <div class="flex flex-wrap items-center gap-1.5">
                     {[
                         (LogFilter::All, "All"),
@@ -137,7 +137,7 @@ pub fn GameLogUI(
 
             {failure(end_effect.value())}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading game log…"</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading log…"</p> }>
                 {move || {
                     snapshot.get().map(|res| match res {
                         Ok(snap) => {
@@ -244,7 +244,7 @@ pub fn GameLogUI(
                                         }
                                     })}
 
-                                    <GameHistory entries=entries filter=filter now_secs=now_secs snapshot_now=snapshot_now />
+                                    <LogEntries entries=entries filter=filter now_secs=now_secs snapshot_now=snapshot_now />
                                 </div>
                             }
                                 .into_any()
@@ -258,7 +258,7 @@ pub fn GameLogUI(
 }
 
 #[component]
-fn GameHistory(
+fn LogEntries(
     entries: Vec<GameLogEntry>,
     filter: RwSignal<LogFilter>,
     now_secs: RwSignal<i64>,
@@ -281,10 +281,7 @@ fn GameHistory(
 
                 let count = visible.len();
                 view! {
-                    <div class="flex items-center justify-between">
-                        <p class="field-label">"History"</p>
-                        <span class="meta-text">{format!("{count} {}", if count == 1 { "event" } else { "events" })}</span>
-                    </div>
+                    <p class="meta-text text-right">{format!("{count} {}", if count == 1 { "event" } else { "events" })}</p>
                     {if visible.is_empty() {
                         view! {
                             <p class="empty-state">"No matching events."</p>

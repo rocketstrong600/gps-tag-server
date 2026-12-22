@@ -1,5 +1,5 @@
 //! A drawer that pulls out from the side of the screen over the current tab:
-//! the leaderboard and the history ledger sit beside the card table instead of
+//! the scoreboard and the log sit beside the card table instead of
 //! taking a tab of their own. A handle on the screen edge opens it; tapping
 //! the backdrop, Escape or the close button puts it away. Tap only, so the
 //! handles never fight the fan, the tab swipe or the browser's back gesture.
