@@ -246,7 +246,7 @@ When The Box changes hands, any Box Movement curse and its cooldown are cleared.
 
 ## Hunted
 
-The Box gives you a warning countdown before a timed movement restriction kicks in. When the buzzer sounds the sensors start checking. If The Box loses reception it keeps checking, records when you broke the rule and stops when the timer runs out. It reports back when it reconnects.
+The Box gives you a warning countdown before a timed movement restriction kicks in. It beeps every second for the last 10 seconds, with a higher double beep for the last 3. When you hear one long tone the sensors start checking. If The Box loses reception it keeps checking, records when you broke the rule and stops when the timer runs out. It reports back when it reconnects.
 
 ### Fragile Box
 

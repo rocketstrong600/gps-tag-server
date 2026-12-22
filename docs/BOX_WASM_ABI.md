@@ -123,6 +123,7 @@ This lets the exact same Rust types serialize cleanly to:
   - `FragileBox` — warmup countdown → arms STM32 `Shock` guard → logs `CurseViolation` on shock → auto-disarms & emits `CurseFinished` at `expires_at_unix`.
   - `DontMove` — warmup countdown → arms STM32 `Move` guard and settles its pose → logs `CurseViolation` on movement → auto-disarms & emits `CurseFinished` at `expires_at_unix`.
   - `SpeedLimit` — tracks a rolling time window of GNSS `speed_mps` fixes (requires ≥ 2 samples to avoid single-fix GPS spikes, with a 5 s violation cooldown) → emits `CurseViolation` / `CurseFinished`.
+- **Countdown:** While a curse warms up, `box-logic` beeps on the tick: every 5 s, every second for the last 10 s (`RTTTL_COUNTDOWN`), a higher double beep for the last 3 s (`RTTTL_COUNTDOWN_LAST`), then `RTTTL_CURSE_ARMED` when the guard arms. It keeps quiet for 2 s after any other sound, since a new sound cuts off the one playing.
 - **Volume:** `Init` sets the buzzer to 100% (`VOLUME_PERCENT`), so its level is known: the board can't report it. That covers a start, an OTA swap and trap recovery, and `ec21-boardd` sends it again if the STM32 restarts. A `SetVolume` command lasts until the next `Init`.
 - **LED Priority:** Pin 3 pulled (fast blink) > active curse (medium blink) > offline/STM32 down (slow blink) > online idle (solid on), with manual `SetLed` override support.
 

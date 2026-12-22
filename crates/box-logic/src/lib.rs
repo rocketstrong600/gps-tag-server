@@ -23,10 +23,17 @@ const GNSS_STALE_SECS: i64 = 30;
 /// How loud the buzzer is, set on load. The board can't report its volume, so
 /// this is what makes it known.
 const VOLUME_PERCENT: u8 = 100;
+/// How long the countdown keeps quiet after another sound, since a new sound
+/// cuts off the one playing. The longest lasts about a second.
+const SOUND_SECS: i64 = 2;
 
 /// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
 /// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
-pub const RTTTL_CURSE_WARNING: &str = "warn:d=8,o=5,b=180:a,p,a,p,c6";
+/// The countdown to a curse: a beep, a higher double beep for the last few
+/// seconds, and a long tone, higher again, when the sensors start checking.
+pub const RTTTL_COUNTDOWN: &str = "count:d=16,o=7,b=150:c";
+pub const RTTTL_COUNTDOWN_LAST: &str = "last:d=32,o=7,b=100:e,p,e";
+pub const RTTTL_CURSE_ARMED: &str = "armed:d=2,o=7,b=200:g";
 /// The alarm for a Box that moves when it mustn't: a buzz that drops in pitch,
 /// like a game show's wrong answer. Chopping the notes about 40 times a second
 /// makes it rasp. Keep the gaps and the falling pitch: one continuous warble
@@ -57,6 +64,12 @@ impl Ctx {
             name: name.to_string(),
             repeat,
         });
+    }
+
+    fn made_sound(&self) -> bool {
+        self.actions
+            .iter()
+            .any(|a| matches!(a, HostAction::PlaySound { .. } | HostAction::PlayRtttl { .. }))
     }
 
     fn play_rtttl(&mut self, tune: &str, repeat: u8) {
@@ -206,6 +219,8 @@ pub struct BoxLogic {
     manual_led_override: Option<BoxLedMode>,
     /// When the last pull-ribbon alarm was reported, if one has been.
     last_ribbon_violation_unix: Option<i64>,
+    /// When anything but the countdown last made a sound.
+    last_sound_unix: Option<i64>,
 }
 
 /// Whether a violation at `now_unix` is far enough from the last one counted
@@ -228,6 +243,7 @@ impl BoxLogic {
     pub fn handle(&mut self, input: GuestInput) -> Vec<HostAction> {
         let now = input_now(&input);
         let mut ctx = Ctx::new(now);
+        let tick = matches!(input, GuestInput::Tick { .. });
 
         match input {
             GuestInput::Init {
@@ -325,6 +341,12 @@ impl BoxLogic {
             }
         }
 
+        if ctx.made_sound() {
+            self.last_sound_unix = Some(now);
+        } else if tick {
+            self.count_down(&mut ctx);
+        }
+
         ctx.actions
     }
 
@@ -358,7 +380,7 @@ impl BoxLogic {
             if !curse.armed && now_unix >= curse.arm_at_unix {
                 curse.armed = true;
                 guards_dirty = true;
-                ctx.play_sound("go", 0);
+                ctx.play_rtttl(RTTTL_CURSE_ARMED, 0);
                 ctx.emit_event(BoxEvent::CurseArmed {
                     curse_id: curse.job.curse_id,
                 });
@@ -374,6 +396,24 @@ impl BoxLogic {
         self.sync_led(ctx, false);
         if curses_changed {
             self.emit_active_curses(ctx);
+        }
+    }
+
+    /// Beeps on each tick towards the next curse to arm: every five seconds,
+    /// then every second for the last ten.
+    fn count_down(&self, ctx: &mut Ctx) {
+        let waiting = self.curses.iter().filter(|c| !c.armed);
+        let Some(left) = waiting.map(|c| c.arm_at_unix - ctx.now_unix).min() else {
+            return;
+        };
+        if self.last_sound_unix.is_some_and(|last| !has_passed(last, ctx.now_unix, SOUND_SECS)) {
+            return;
+        }
+        match left {
+            ..=3 => ctx.play_rtttl(RTTTL_COUNTDOWN_LAST, 0),
+            4..=10 => ctx.play_rtttl(RTTTL_COUNTDOWN, 0),
+            _ if left % 5 == 0 => ctx.play_rtttl(RTTTL_COUNTDOWN, 0),
+            _ => {}
         }
     }
 
@@ -671,9 +711,11 @@ impl BoxLogic {
             last_violation_unix: None,
         });
 
-        ctx.play_sound(if armed { "go" } else { "alert" }, 0);
         if armed {
+            ctx.play_rtttl(RTTTL_CURSE_ARMED, 0);
             ctx.emit_event(BoxEvent::CurseArmed { curse_id });
+        } else {
+            ctx.play_sound("alert", 0);
         }
         self.sync_guards(ctx, false);
         self.sync_led(ctx, false);
@@ -1418,6 +1460,83 @@ mod tests {
             });
             assert!(acts.contains(&HostAction::SetVolume { percent: 100 }));
         }
+    }
+
+    /// What sounds in each second from `from` to `to`, on ticks alone.
+    fn sounds(logic: &mut BoxLogic, from: i64, to: i64) -> Vec<(i64, String)> {
+        (from..=to)
+            .flat_map(|now_unix| {
+                let acts = logic.handle(GuestInput::Tick { now_unix });
+                acts.into_iter().filter_map(move |a| match a {
+                    HostAction::PlayRtttl { tune, .. } => {
+                        Some((now_unix, tune.split(':').next().unwrap().to_string()))
+                    }
+                    HostAction::PlaySound { name, .. } => Some((now_unix, name)),
+                    _ => None,
+                })
+            })
+            .collect()
+    }
+
+    fn warned_curse(curse_id: i64, now_unix: i64, warmup_secs: u32) -> GuestInput {
+        GuestInput::Command {
+            now_unix,
+            req_id: format!("w{curse_id}"),
+            cmd: BoxCommand::StartCurse(CurseJob {
+                curse_id,
+                kind: BoxCurseKind::DontMove { accel_mg: 250, gyro_dps: 0 },
+                warmup_secs,
+                duration_secs: 60,
+                expires_at_unix: now_unix + i64::from(warmup_secs) + 60,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_curse_counts_down_to_its_start() {
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(41, 100, 15));
+        let mut expected: Vec<_> = (105..=111).map(|t| (t, "count".to_string())).collect();
+        expected.extend((112..=114).map(|t| (t, "last".to_string())));
+        expected.push((115, "armed".to_string()));
+        // The alert that announces it plays out, and nothing beeps once it's on.
+        assert_eq!(sounds(&mut logic, 100, 130), expected);
+
+        // A long warning beeps every five seconds until the last ten.
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(42, 200, 30));
+        let early: Vec<_> = sounds(&mut logic, 200, 219).into_iter().map(|(t, _)| t).collect();
+        assert_eq!(early, [205, 210, 215]);
+    }
+
+    #[test]
+    fn the_countdown_stops_with_its_curse_and_yields_to_other_sounds() {
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(43, 100, 15));
+        assert_eq!(sounds(&mut logic, 101, 106).len(), 2);
+        // Paused or called off.
+        logic.handle(GuestInput::Command {
+            now_unix: 106,
+            req_id: "c".into(),
+            cmd: BoxCommand::CancelCurse { curse_id: 43 },
+        });
+        assert_eq!(sounds(&mut logic, 107, 130), []);
+
+        // The movement alarm isn't cut off by a beep.
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Pin3Changed { now_unix: 190, pulled: true });
+        logic.handle(warned_curse(44, 200, 15));
+        sounds(&mut logic, 200, 206);
+        logic.handle(GuestInput::ImuMoved { now_unix: 206, level: 0, accel_mg: 900, gyro_dps: 0 });
+        assert_eq!(sounds(&mut logic, 207, 208), [(208, "count".to_string())]);
+
+        // One curse arming is heard over another counting down.
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(45, 300, 10));
+        logic.handle(warned_curse(46, 300, 14));
+        let end: Vec<_> = sounds(&mut logic, 301, 314).into_iter().filter(|(t, _)| *t >= 309).collect();
+        let end: Vec<_> = end.iter().map(|(t, name)| (*t, name.as_str())).collect();
+        assert_eq!(end, [(309, "last"), (310, "armed"), (312, "last"), (313, "last"), (314, "armed")]);
     }
 
     /// The board's `move` guard: it takes the Box's pose the moment it's armed,
