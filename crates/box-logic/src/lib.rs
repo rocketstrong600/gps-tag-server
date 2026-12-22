@@ -465,7 +465,7 @@ impl BoxLogic {
             }
             BoxCommand::SyncCurses { active } => {
                 // Reconcile by curse_id without wiping already-running curses so warmups
-                // and violation counters survive reconnects cleanly (R3), while shifting
+                // and violation counters survive reconnects cleanly, while shifting
                 // deadlines forward after server-side pauses.
                 let valid_jobs: Vec<CurseJob> = active
                     .into_iter()
@@ -1109,7 +1109,7 @@ mod tests {
         )));
 
         // Reconnect SyncCurses at t=5055 (only 5s left, < original 10s warmup!)
-        // Must preserve armed state without re-arming or resetting warmup (R3)!
+        // Must preserve armed state without re-arming or resetting warmup!
         let sync_acts = logic.handle(GuestInput::Command {
             now_unix: 5055,
             req_id: "sync-77".into(),

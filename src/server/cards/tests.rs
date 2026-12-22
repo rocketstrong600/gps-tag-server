@@ -438,7 +438,7 @@ async fn completing_a_challenge_pays_once_and_grants_what_the_deck_has() {
             1
         )]
     );
-    assert_eq!(done.deferred.len(), 1, "the text waits for M6");
+    assert_eq!(done.deferred.len(), 1, "the Gamemaster handles the text");
     assert_eq!(game.stock("challenge").await, ["discard:1", "held:1"]);
 
     // A late or repeated approval of a finished card changes nothing.

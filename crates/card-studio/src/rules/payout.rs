@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(
             done.deferred.len(),
             2,
-            "the Hunted's fine and the text wait for M6"
+            "the caller handles the Hunted's fine and the text"
         );
         // The badge promises exactly what the checkpoints and completion pay.
         assert_eq!(card.derived_badge().as_deref(), Some("$125"));

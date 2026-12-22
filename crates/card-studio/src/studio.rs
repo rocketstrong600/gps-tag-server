@@ -111,7 +111,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
     let selected_card_id = RwSignal::new(Option::<String>::None);
     let pending = RwSignal::new(None::<Destination>);
 
-    // Browser leave protection while unsaved edits exist (R3).
+    // Browser leave protection while unsaved edits exist.
     #[cfg(feature = "hydrate")]
     {
         use wasm_bindgen::{closure::Closure, JsCast};

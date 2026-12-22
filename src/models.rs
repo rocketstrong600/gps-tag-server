@@ -638,7 +638,7 @@ pub struct GamePackSnapshot {
 
 /// Explicit presentation role passed by each page so shared browser cookies
 /// (e.g., GM opening `/spectate/:code` or a player with a stale spectator cookie)
-/// never silently escalate or downgrade the projected view (S1).
+/// never silently escalate or downgrade the projected view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewerMode {

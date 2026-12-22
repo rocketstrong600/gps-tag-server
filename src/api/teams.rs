@@ -285,7 +285,7 @@ pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, 
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
     let team = insert_team_tx(&mut tx, game.id, &team_name, game.max_teams_rule).await?;
-    // Seed starting cash for late-created teams when the game is already underway (B12).
+    // Seed starting cash for late-created teams when the game is already underway.
     if matches!(game.status, GameStatus::Running | GameStatus::Paused) && game.starting_cash > 0 {
         crate::api::ledger::record_ledger_tx(
             &mut tx,
@@ -466,7 +466,7 @@ pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> 
 
     let bus = events()?;
     bus.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
-    // Also refresh running players' own HomePage views so their team & role cards update live (B12).
+    // Also refresh running players' own HomePage views so their team & role cards update live.
     bus.emit_game(game.id, ServerEvent::PlayerChanged);
     Ok(())
 }

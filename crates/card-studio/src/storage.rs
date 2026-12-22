@@ -224,7 +224,7 @@ fn collect_assets_recursive(root_canon: &Path, dir: &Path, out: &mut BTreeSet<St
 }
 
 /// Compute a deterministic SHA-256 content revision over `pack.toml`, `cards.toml`,
-/// and all sorted `cards/*.toml` files in `pack_dir` (R1/R4 optimistic concurrency).
+/// and all sorted `cards/*.toml` files in `pack_dir`, for optimistic concurrency.
 pub fn compute_pack_revision(pack_dir: &Path) -> String {
     let mut hasher = Sha256::new();
     let mut hash_file = |label: &str, path: &Path| {
@@ -398,7 +398,7 @@ pub fn save_pack_manifest(packs_dir: &str, manifest: &PackManifest) -> Result<Lo
     save_pack_manifest_checked(packs_dir, manifest, None)
 }
 
-/// Write `pack.toml` atomically, verifying `expected_rev` matches disk if provided (R1).
+/// Write `pack.toml` atomically, verifying `expected_rev` matches disk if provided.
 pub fn save_pack_manifest_checked(
     packs_dir: &str,
     manifest: &PackManifest,
@@ -488,7 +488,7 @@ pub fn save_pack_cards(
     save_pack_cards_checked(packs_dir, pack_id, cards, None)
 }
 
-/// Write all cards atomically, verifying `expected_rev` matches disk if provided (R1/R4).
+/// Write all cards atomically, verifying `expected_rev` matches disk if provided.
 pub fn save_pack_cards_checked(
     packs_dir: &str,
     pack_id: &str,
@@ -596,7 +596,7 @@ pub fn create_pack(
             version: "1.0.0".to_string(),
             author: author.trim().to_string(),
             description: description.trim().to_string(),
-            // Draft packs default disabled so incomplete work never auto-joins a game (R5).
+            // Draft packs default disabled so incomplete work never auto-joins a game.
             enabled_by_default: false,
         },
         fonts: BTreeMap::new(),
@@ -645,7 +645,7 @@ pub fn duplicate_pack(
     } else {
         new_name.trim().to_string()
     };
-    // Duplicated draft packs default disabled until explicitly enabled for a game (R5).
+    // Duplicated draft packs default disabled until explicitly enabled for a game.
     loaded.manifest.pack.enabled_by_default = false;
 
     save_pack_manifest(packs_dir, &loaded.manifest)?;
@@ -2177,7 +2177,7 @@ reject = true
         .unwrap();
         assert_ne!(after_a.revision, initial.revision);
 
-        // Editor B attempts to save with stale revision -> must fail with Conflict (R1).
+        // Editor B attempts to save with stale revision -> must fail with Conflict.
         let err_b = save_pack_cards_checked(
             &dir_str,
             "starter-pack",
@@ -2187,7 +2187,7 @@ reject = true
         .unwrap_err();
         assert!(err_b.contains("Conflict"), "unexpected err: {err_b}");
 
-        // Adding a new valid split file `cards/extra.toml` on disk changes revision -> stale save rejected (R4).
+        // Adding a new valid split file `cards/extra.toml` on disk changes revision -> stale save rejected.
         let split_dir = dir.join("starter-pack").join("cards");
         fs::create_dir_all(&split_dir).unwrap();
         fs::write(split_dir.join("extra.toml"), "cards = []\n").unwrap();

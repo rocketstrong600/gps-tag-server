@@ -50,7 +50,7 @@ pub fn PackAssetsAndFontsEditor(
 
     Effect::new(move |_| {
         if let Some(Ok(updated)) = delete_asset.value().get() {
-            // Merge assets list only so unsaved [fonts] manifest edits aren't overwritten (B9).
+            // Merge assets list only so unsaved [fonts] manifest edits aren't overwritten.
             assets_sig.set(updated.assets.clone());
             upload_ok.set(Some("Deleted asset.".to_string()));
             if !dirty.get_untracked() {
@@ -91,7 +91,7 @@ pub fn PackAssetsAndFontsEditor(
             wasm_bindgen_futures::spawn_local(async move {
                 match crate::studio::upload::upload_file_to_pack_endpoint(&url, file).await {
                     Ok(updated) => {
-                        // Merge only the assets list so unsaved [fonts] edits aren't discarded (B9).
+                        // Merge only the assets list so unsaved [fonts] edits aren't discarded.
                         assets_sig.set(updated.assets.clone());
                         upload_ok.set(Some(format!("Uploaded ‘{fname}’.")));
                         if !dirty.get_untracked() {

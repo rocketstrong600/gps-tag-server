@@ -40,7 +40,7 @@ fn recipient_label(r: Recipient) -> &'static str {
     }
 }
 
-/// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing` (B9).
+/// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing`.
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let set: std::collections::HashSet<&'a str> = existing.collect();
     let mut n = 1usize;
@@ -377,7 +377,7 @@ pub fn PackCardEditor(
             .collect::<Vec<_>>(),
     );
 
-    // Preserve previously selected card across saves/reloads (R2).
+    // Preserve previously selected card across saves/reloads.
     let initial_idx = selected_card_id
         .get_untracked()
         .and_then(|wanted| pack.cards.iter().position(|c| c.id == wanted))
@@ -409,7 +409,7 @@ pub fn PackCardEditor(
     let save_cards = ServerAction::<StudioSavePackCards>::new();
     let save_pending = save_cards.pending();
 
-    // Sync parent `selected_card_id` + raw `tags_draft` whenever the active card selection changes (B2, R2).
+    // Sync parent `selected_card_id` + raw `tags_draft` whenever the active card selection changes.
     Effect::new(move |_| {
         let idx = selected_idx.get();
         let list = cards_sig.get_untracked();
@@ -1150,7 +1150,7 @@ pub fn PackCardEditor(
                                                     prop:value=econ.reward_cash.to_string()
                                                     on:input=move |ev| {
                                                         let raw = event_target_value(&ev);
-                                                        // Clearing the field sets 0 instead of silently keeping the old value (B1).
+                                                        // Clearing the field sets 0 instead of silently keeping the old value.
                                                         let parsed = if raw.trim().is_empty() {
                                                             Some(0)
                                                         } else {
@@ -1232,7 +1232,7 @@ pub fn PackCardEditor(
                                                                             c.checkpoints.clear();
                                                                         }
                                                                         "single" => {
-                                                                            // Preserve Step 1's verify config instead of wiping it (B4).
+                                                                            // Preserve Step 1's verify config instead of wiping it.
                                                                             let preserved = c.verify.take().or_else(|| {
                                                                                 c.checkpoints.first().map(|cp| cp.verify.clone())
                                                                             });
@@ -1240,7 +1240,7 @@ pub fn PackCardEditor(
                                                                             c.verify = Some(preserved.unwrap_or_else(default_verify));
                                                                         }
                                                                         "checkpoints" => {
-                                                                            // Carry existing single verify into Step 1 instead of wiping it (B4).
+                                                                            // Carry existing single verify into Step 1 instead of wiping it.
                                                                             let preserved = c.verify.take();
                                                                             if c.checkpoints.is_empty() {
                                                                                 c.checkpoints.push(CheckpointDef {
@@ -1484,7 +1484,7 @@ pub fn PackCardEditor(
                                                 let has_curse_tpl = manifest
                                                     .with_value(|m| m.templates.contains_key("curse_default"));
                                                 update_selected(Box::new(move |c| {
-                                                    // Complete, role-appropriate Fragile Box curse recipe (B5).
+                                                    // Complete, role-appropriate Fragile Box curse recipe.
                                                     set_card_kind(c, CardKind::Curse);
                                                     c.rarity = Some(75);
                                                     c.badge = None;
@@ -1957,7 +1957,7 @@ fn VerifyEditor(
                 </label>
             </div>
 
-            // Media duration / audio controls when Capture is Video or Audio (B7)
+            // Media duration / audio controls when Capture is Video or Audio
             {matches!(verify.capture, CaptureMode::Video | CaptureMode::Audio).then(|| {
                 let audio_on = verify.audio.unwrap_or(false);
                 let min_s = verify.min_secs.map(|v| v.to_string()).unwrap_or_default();
@@ -2030,7 +2030,7 @@ fn VerifyEditor(
                 }
             })}
 
-            // Auto GPS / Geofence Rule Editor (B7)
+            // Auto GPS / Geofence Rule Editor
             {(verify.reviewer == ReviewerMode::AutoGps || verify.gps_rule.is_some()).then(|| {
                 let rule = verify.gps_rule.clone().unwrap_or(GpsRuleSpec::Relative {
                     kind: RelativeGpsKind::WithinBoxM,

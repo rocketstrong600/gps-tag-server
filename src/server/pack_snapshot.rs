@@ -256,7 +256,7 @@ async fn merge_channels(
 
     let mut merge_map: BTreeMap<String, String> = BTreeMap::new();
     for (key, applies_to, max_active, cooldown_secs, merge_into) in overrides {
-        // Ignore dormant overrides whose source channel isn't present in any currently enabled pack (B8).
+        // Ignore dormant overrides whose source channel isn't present in any currently enabled pack.
         if !merged_channels.contains_key(&key) {
             continue;
         }

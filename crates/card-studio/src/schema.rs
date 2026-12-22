@@ -1333,7 +1333,7 @@ pub struct LoadedPack {
     pub assets: Vec<String>,
     pub validation: ValidationReport,
     /// Content digest of `pack.toml`, `cards.toml`, and sorted `cards/*.toml` on disk.
-    /// Used for optimistic concurrency checks (`R1`/`R4`) across both hosts/tabs.
+    /// Used for optimistic concurrency checks across both hosts/tabs.
     #[serde(default)]
     pub revision: String,
 }

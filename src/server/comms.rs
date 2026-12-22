@@ -361,7 +361,7 @@ struct Claimed {
 
 async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
     let (pool, cfg, boxes, events) = (&state.pool, &state.server_config, &state.boxes, &state.events);
-    // Mark any expired pending messages as failed before claiming work (R7).
+    // Mark any expired pending messages as failed before claiming work.
     let expired_rows = sqlx::query(
         "UPDATE comms_queue
          SET status = 'failed', last_error = 'Message expired before dispatch'

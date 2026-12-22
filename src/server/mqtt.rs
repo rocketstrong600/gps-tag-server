@@ -315,7 +315,7 @@ impl BoxManager {
     }
 
     /// Clear cached recent box events when switching active games so a new game's
-    /// spectator screen never inherits events from a previous game (S2).
+    /// spectator screen never inherits events from a previous game.
     pub fn clear_recent_events(&self) {
         let mut guard = self.inner.boxes.write().unwrap();
         for st in guard.values_mut() {

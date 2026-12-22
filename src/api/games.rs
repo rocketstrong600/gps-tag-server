@@ -274,7 +274,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
 
-    // Validate destination exists BEFORE deactivating the current game (B2).
+    // Validate destination exists BEFORE deactivating the current game.
     if let Some(target_id) = game_id {
         let exists: bool =
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_sessions WHERE id = ?)")
@@ -287,7 +287,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
     }
 
     // If a different game is currently active and Running, pause it atomically so it
-    // doesn't keep accruing time / deadlines invisibly in the background (B2).
+    // doesn't keep accruing time / deadlines invisibly in the background.
     let prev_active: Option<(i64, GameStatus)> =
         sqlx::query_as("SELECT id, status FROM game_sessions WHERE is_active = 1 LIMIT 1")
             .fetch_optional(&mut *tx)
@@ -329,7 +329,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
 
     let switched = prev_active.map(|(id, _)| id) != game_id;
     if switched {
-        // Clear cached box recent events so the new game's spectator view never inherits old events (S2).
+        // Clear cached box recent events so the new game's spectator view never inherits old events.
         boxes()?.clear_recent_events();
         crate::api::comms()?.notify_changed();
     }
@@ -542,7 +542,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
         None => pick_random_team_tx(&mut tx, game.id).await?,
     };
 
-    // Detect if the GM transferred The Box to a different team while paused (B1):
+    // Detect if the GM transferred The Box to a different team while paused:
     // if so, open an `admin_override` span so the new team receives fresh immunity & capture count.
     let last_span_team_id: Option<i64> = sqlx::query_scalar(
         "SELECT team_id FROM box_holds WHERE game_id = ? ORDER BY id DESC LIMIT 1",

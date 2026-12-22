@@ -98,7 +98,7 @@ fn project_spectator_boxes(
                 None => (None, false, Vec::new()),
             };
             // Strict allowlist for public spectator events: never expose SMS or raw NDEF contents,
-            // and mask curse violation details while anonymous curses are active (S2).
+            // and mask curse violation details while anonymous curses are active.
             let recent_events = s
                 .recent_events
                 .into_iter()
@@ -187,7 +187,7 @@ pub async fn get_spectator_roster(
 }
 
 /// Fetch sanitized live box telemetry & events for a spectated active game (driven by `box_tick`).
-/// Only active `Running` / `Paused` games expose live box GPS (stops on `Completed`) (S2).
+/// Only active `Running` / `Paused` games expose live box GPS (stops on `Completed`).
 #[server]
 pub async fn get_spectator_boxes(
     game_id: i64,

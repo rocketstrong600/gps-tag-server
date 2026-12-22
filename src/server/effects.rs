@@ -86,7 +86,7 @@ async fn expire_due_in(state: &AppState, game: i64, now: i64) -> Result<Changes,
 }
 
 /// Settle any running effects in `game_id` whose deadline has already elapsed
-/// at `now` (R9), running their hooks. Publish the changes after commit.
+/// at `now`, running their hooks. Publish the changes after commit.
 pub async fn expire_due_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
@@ -96,7 +96,7 @@ pub async fn expire_due_game_effects_tx(
 }
 
 /// Bank elapsed seconds into `remaining_secs` and freeze all active effects in `game_id`.
-/// Any effect already due at `now` is settled to `'expired'` first so it never freezes at 0s (R9).
+/// Any effect already due at `now` is settled to `'expired'` first so it never freezes at 0s.
 pub async fn pause_game_effects_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
@@ -521,7 +521,7 @@ mod tests {
         .await
         .unwrap();
 
-        // Pause right at t = 130 (R9): must settle to expired with ended_at = 130, NOT stay active with 0s!
+        // Pause right at t = 130: must settle to expired with ended_at = 130, NOT stay active with 0s!
         let mut tx = pool.begin().await.unwrap();
         pause_game_effects_tx(&mut tx, 1, 130).await.unwrap();
         tx.commit().await.unwrap();

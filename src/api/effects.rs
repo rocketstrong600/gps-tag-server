@@ -82,7 +82,7 @@ pub(crate) async fn game_view(
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
-    // Explicitly authorize only the requested presentation role (S1).
+    // Explicitly authorize only the requested presentation role.
     let viewer = match viewer_mode {
         ViewerMode::Admin => {
             if !is_admin_on(&mut *conn).await? {
@@ -204,7 +204,7 @@ pub async fn get_game_log(
     .fetch_all(&mut *tx)
     .await?;
 
-    // Apply cash visibility predicate BEFORE LIMIT so hidden opponent cash never starves history (B3).
+    // Apply cash visibility predicate BEFORE LIMIT so hidden opponent cash never starves history.
     let ledger_rows: Vec<TeamLedgerEntry> = if can_see_all_cash {
         sqlx::query_as(
             "SELECT id, game_id, team_id, currency, delta, reason, source_type, source_id, created_at
@@ -242,7 +242,7 @@ pub async fn get_game_log(
     .fetch_all(&mut *tx)
     .await?;
 
-    // Query ALL currently active effects independently of history LIMIT so long curses never vanish (B3).
+    // Query ALL currently active effects independently of history LIMIT so long curses never vanish.
     let active_effect_rows: Vec<TimedEffectRow> = sqlx::query_as(
         "SELECT id, game_id, kind, effect_type, label, instructions, consequence, channel_key,
                 target_team_id, source_team_id, duration_secs, remaining_secs,
@@ -565,7 +565,7 @@ pub async fn admin_end_timed_effect(
     let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     // Settle any already-due effects in this game first so a late manual cancel/violate
-    // cannot overwrite a logical expiry deadline (R9).
+    // cannot overwrite a logical expiry deadline.
     let mut changes = crate::server::effects::expire_due_game_effects_tx(&mut tx, game_id, now).await?;
     let ending = match status {
         TimedEffectStatus::Violated => crate::server::cards::Ending::Violated,

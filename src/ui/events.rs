@@ -327,7 +327,7 @@ fn connect_sse(live: LiveEvents) {
             live.connect_ms.set(Some(elapsed));
             live.connection.set(ConnectionState::Connected);
             // Always resync on open (both initial open to close the SSR->hydration gap
-            // and subsequent reconnects after sleep/drop/auth change) (R11).
+            // and subsequent reconnects after sleep/drop/auth change).
             live.resync();
         });
 
