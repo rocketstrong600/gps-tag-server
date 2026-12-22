@@ -1,17 +1,22 @@
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
-    hooks::{use_navigate, use_params_map},
+    hooks::use_params_map,
 };
 
 use crate::{
-    api::ledger::{get_claim_page_state, ClaimBoxWithCode},
+    api::{
+        auth::PlayerLogin,
+        ledger::{get_claim_page_state, ClaimBoxWithCode},
+    },
     models::ClaimPageState,
     ui::{
         alert, error_note, failure,
         events::{use_live_events, Feed},
         hand::hand_link,
         live_game::server_clock,
+        player::auth::LoginUI,
+        scoreboard::format_duration,
         GameStatusBadge,
     },
 };
@@ -24,25 +29,42 @@ pub fn ClaimPage() -> impl IntoView {
     let code = move || params.read().get("code").unwrap_or_default();
 
     let claim = ServerAction::<ClaimBoxWithCode>::new();
+    let login = ServerAction::<PlayerLogin>::new();
     let live = use_live_events();
-    let navigate = use_navigate();
     let recheck_tick = RwSignal::new(0u64);
+    live.watch_auth(login.value(), |success| *success);
 
-    Effect::new(move |_| match claim.value().get() {
-        Some(Ok(_)) => navigate("/", Default::default()),
-        Some(Err(_)) => recheck_tick.update(|tick| *tick += 1),
-        None => {}
+    Effect::new(move |_| {
+        if let Some(Err(_)) = claim.value().get() {
+            recheck_tick.update(|tick| *tick += 1);
+        }
     });
 
+    // Only a sign-in that worked reloads the page's state: a wrong PIN leaves
+    // the form as it was typed.
+    let signed_in = Memo::new(move |_| login.value().with(|v| matches!(v, Some(Ok(true)))));
     let state = Resource::new(
-        move || (code(), live.version(Feed::Claim), recheck_tick.get()),
+        move || (code(), live.version(Feed::Claim), recheck_tick.get(), signed_in.get()),
         |(c, ..)| get_claim_page_state(c),
     );
+    // The claim uses up the link, so from here the page stops asking about it.
+    let claimed = Memo::new(move |_| claim.value().with(|v| matches!(v, Some(Ok(_)))));
 
     view! {
         <div class="page-narrow pt-8">
             <Transition fallback=|| view! { <p class="loading-text">"Checking box NFC tag…"</p> }>
                 {move || {
+                    if claimed.get() {
+                        return Some(view! {
+                            <section class="card-hunted space-y-4" role="status">
+                                <h1 class="page-title">"The Box is yours"</h1>
+                                <p class="section-subtitle">
+                                    "Take it from the other team and put the pin back in. Your time is running."
+                                </p>
+                                <A href="/" attr:class="btn-primary text-center">"Open your game"</A>
+                            </section>
+                        }.into_any());
+                    }
                     state.get().map(|res| match res {
                         Ok(ClaimPageState::ReadyToClaim {
                             game_name,
@@ -54,15 +76,14 @@ pub fn ClaimPage() -> impl IntoView {
                                     <p class="eyebrow text-cyan-400">{game_name}</p>
                                     <h1 class="page-title">"Claim The Box"</h1>
                                     <p class="section-subtitle">
-                                        "Tap below to transfer The Box to "
+                                        "You're claiming for "
                                         <span class="font-semibold text-slate-100">{team_name}</span>
-                                        " and start your hold timer."
+                                        ". Keep The Box still until it goes through."
                                     </p>
                                 </div>
 
                                 {failure(claim.value())}
 
-                                <p class="section-subtitle">"Keep The Box still. Once confirmed, take it from the previous team and put the pin back in."</p>
                                 <ActionForm action=claim attr:class="space-y-3">
                                     <input type="hidden" name="code" value=code />
                                     <button
@@ -88,12 +109,11 @@ pub fn ClaimPage() -> impl IntoView {
                         .into_any(),
                         Ok(ClaimPageState::NeedLogin { game_name }) => view! {
                             <section class="card space-y-4">
-                                <p class="eyebrow">{game_name}</p>
-                                <h1 class="section-title">"Sign in to claim The Box"</h1>
-                                <p class="section-subtitle">
-                                    "You need to be logged in to your player account before claiming The Box. Sign in first, then tap the NFC tag again."
-                                </p>
-                                <A href="/" attr:class="btn-primary text-center">"Go to player login"</A>
+                                <div class="space-y-1">
+                                    <p class="eyebrow">{game_name}</p>
+                                    <h1 class="page-title">"Sign in to claim The Box"</h1>
+                                </div>
+                                <LoginUI login=login />
                             </section>
                         }
                         .into_any(),
@@ -101,7 +121,7 @@ pub fn ClaimPage() -> impl IntoView {
                             <section class="card space-y-4">
                                 <h1 class="section-title">"Confirm your phone first"</h1>
                                 <p class="section-subtitle">
-                                    "Verify your confirmation code on the home screen before claiming The Box."
+                                    "Enter the code we texted you, then tap the tag on The Box again."
                                 </p>
                                 <A href="/" attr:class="btn-primary text-center">"Go to verification"</A>
                             </section>
@@ -111,7 +131,7 @@ pub fn ClaimPage() -> impl IntoView {
                             <section class="card space-y-4">
                                 <h1 class="section-title">"Not on a team"</h1>
                                 <p class="section-subtitle">
-                                    "Join or be assigned to a team before claiming The Box."
+                                    "You need a team before you can claim The Box. Ask the Gamemaster to put you on one."
                                 </p>
                                 <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
                             </section>
@@ -176,8 +196,8 @@ pub fn ClaimPage() -> impl IntoView {
     }
 }
 
-/// Live 1-second immunity countdown on `/claim/:code` that automatically rechecks claim
-/// eligibility once the immunity timer hits 0 (never auto-submitting the claim itself) (U2).
+/// Counts the holder's immunity down, then checks again whether The Box can
+/// be claimed. It never sends the claim by itself.
 #[component]
 fn ImmunityCountdownCard(
     initial_secs: i64,
@@ -196,29 +216,10 @@ fn ImmunityCountdownCard(
 
     view! {
         <section class="card space-y-4">
-            <div class="alert-warning space-y-1">
-                <p class="font-semibold">"Tag immunity active"</p>
-                <p class="text-sm">
-                    {move || {
-                        let s = remaining.get();
-                        if s > 0 {
-                            format!("Wait {s}s before claiming The Box — this page will refresh automatically at 0s.")
-                        } else {
-                            "Immunity expired — rechecking claim eligibility…".to_string()
-                        }
-                    }}
-                </p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    class="btn-primary flex-1"
-                    on:click=move |_| on_expired.run(())
-                >
-                    "Check again"
-                </button>
-                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
-            </div>
+            <h1 class="section-title">"The holder is immune"</h1>
+            <p class="timer text-amber-300" role="timer">{move || format_duration(remaining.get())}</p>
+            <p class="section-subtitle">"You can claim The Box when this runs out. Keep this page open."</p>
+            <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
         </section>
     }
 }
