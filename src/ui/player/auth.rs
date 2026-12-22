@@ -202,8 +202,7 @@ pub fn PhoneConfirmUI(
 
             <section class="card space-y-5">
                 <div>
-                    <p class="eyebrow">"Phone verification"</p>
-                    <h2 class="mt-1 section-title">"Confirm your number"</h2>
+                    <h2 class="section-title">"Confirm your number"</h2>
                     <p class="section-subtitle">
                         "Enter the 6-digit code sent to "
                         <span class="font-mono text-slate-200">{current_phone.clone()}</span>

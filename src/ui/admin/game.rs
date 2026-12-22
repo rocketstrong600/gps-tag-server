@@ -408,10 +408,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                     </section>
 
                                     <section class="card space-y-3" hidden=move || current.get() != Some(GmTab::Dev)>
-                                        <div class="space-y-1">
-                                            <p class="eyebrow">"Dev mode"</p>
-                                            <h2 class="section-title">"Test links"</h2>
-                                        </div>
+                                        <h2 class="section-title">"Test links"</h2>
                                         <p class="text-sm text-slate-400">
                                             "Opens the page an NFC tap on The Box opens, as if this browser claimed it."
                                         </p>

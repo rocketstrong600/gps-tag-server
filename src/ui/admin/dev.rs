@@ -41,18 +41,15 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                         view! {
                             <section class="card space-y-5 border-cyan-500/30">
                                 <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <div>
-                                        <div class="flex items-center gap-2">
-                                            <p class="eyebrow">"dev_mode = true"</p>
-                                            {if any_fail {
-                                                view! { <span class="badge-rose">"Regression detected"</span> }.into_any()
-                                            } else if any_warn {
-                                                view! { <span class="badge-amber">"Warnings"</span> }.into_any()
-                                            } else {
-                                                view! { <span class="badge-emerald">"All invariants healthy"</span> }.into_any()
-                                            }}
-                                        </div>
-                                        <h2 class="mt-0.5 section-title">"Dev diagnostics & invariants"</h2>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        <h2 class="section-title">"Dev diagnostics & invariants"</h2>
+                                        {if any_fail {
+                                            view! { <span class="badge-rose">"Regression detected"</span> }.into_any()
+                                        } else if any_warn {
+                                            view! { <span class="badge-amber">"Warnings"</span> }.into_any()
+                                        } else {
+                                            view! { <span class="badge-emerald">"All invariants healthy"</span> }.into_any()
+                                        }}
                                     </div>
 
                                     <div class="flex items-center gap-2">

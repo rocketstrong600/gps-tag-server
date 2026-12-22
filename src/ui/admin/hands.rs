@@ -90,10 +90,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
 
     view! {
         <section class="card space-y-4" aria-labelledby="team-hands">
-            <div class="space-y-1">
-                <p class="eyebrow">"Cards"</p>
-                <h2 id="team-hands" class="section-title">"Team hands"</h2>
-            </div>
+            <h2 id="team-hands" class="section-title">"Team hands"</h2>
             <ClientOnly>
                 <CardNotices game_id=game_id teams=teams />
                 {move || backfires.get().and_then(Result::err).map(|e| error_note(&e))}

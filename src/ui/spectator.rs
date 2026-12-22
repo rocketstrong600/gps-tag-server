@@ -273,10 +273,7 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
 
     view! {
         <section class="card space-y-4">
-            <div>
-                <p class="eyebrow">"Hardware Telemetry"</p>
-                <h2 class="mt-0.5 section-title">"The Box"</h2>
-            </div>
+            <h2 class="section-title">"The Box"</h2>
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading box telemetry…"</p> }>
                 {move || {
@@ -416,12 +413,7 @@ fn SpectatorRosterCard(
 
     view! {
         <section class="card space-y-4">
-            <div class="flex items-center justify-between gap-2">
-                <div>
-                    <p class="eyebrow">"Participants"</p>
-                    <h2 class="mt-0.5 section-title">"Teams"</h2>
-                </div>
-            </div>
+            <h2 class="section-title">"Teams"</h2>
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading teams…"</p> }>
                 {move || {

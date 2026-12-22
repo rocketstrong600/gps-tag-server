@@ -44,8 +44,7 @@ pub fn GameSetupUI(
 
             <section class="card space-y-5">
                 <div>
-                    <p class="eyebrow">"Lobby"</p>
-                    <h2 class="mt-1 section-title">"Waiting for game to start"</h2>
+                    <h2 class="section-title">"Waiting for game to start"</h2>
                     <p class="section-subtitle">
                         {match alloc_rule {
                             TeamAllocRule::User => "Pick an existing team or create a new one below.",

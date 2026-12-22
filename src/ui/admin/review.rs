@@ -47,17 +47,14 @@ pub fn AdminReviewPanel(
 
     view! {
         <section class="card space-y-4" aria-labelledby="review-queue">
-            <div class="space-y-1">
-                <p class="eyebrow">"Evidence"</p>
-                <h2 id="review-queue" class="section-title">
-                    "Review queue"
-                    <ClientOnly>
-                        {move || (count() > 0).then(|| view! {
-                            <span class="badge-cyan ml-2">{count()}</span>
-                        })}
-                    </ClientOnly>
-                </h2>
-            </div>
+            <h2 id="review-queue" class="section-title">
+                "Review queue"
+                <ClientOnly>
+                    {move || (count() > 0).then(|| view! {
+                        <span class="badge-cyan ml-2">{count()}</span>
+                    })}
+                </ClientOnly>
+            </h2>
             <CatalogScope game_id=game_id>
                 {move || queue.get().map(|result| match result {
                     Ok(items) if items.is_empty() => view! {
