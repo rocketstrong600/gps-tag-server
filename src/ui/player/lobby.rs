@@ -38,113 +38,89 @@ pub fn GameSetupUI(
         |_| get_lobby_roster(),
     );
 
+    let team_of_player = move |roster: &LobbyRoster| {
+        roster
+            .players
+            .iter()
+            .find(|p| p.id == current_player_id)
+            .map_or(initial_team_id, |p| p.team_id)
+    };
+    let is_full = move |roster: &LobbyRoster| max_teams.is_some_and(|max| roster.teams.len() as i64 >= max);
+
     view! {
         <div class="space-y-6">
             <PlayerHeader game=game player=player logout=logout />
 
             <section class="card space-y-5">
-                <div>
-                    <h2 class="section-title">"Waiting for game to start"</h2>
-                    <p class="section-subtitle">
-                        {match alloc_rule {
-                            TeamAllocRule::User => "Pick an existing team or create a new one below.",
-                            TeamAllocRule::Admin => "The Gamemaster will assign teams before starting.",
-                            TeamAllocRule::Auto => "Teams will be randomly assigned when the game starts.",
-                        }}
-                    </p>
-                </div>
+                <h2 class="section-title">"Waiting for the game to start"</h2>
 
                 <Transition fallback=|| view! { <p class="loading-text">"Loading lobby…"</p> }>
                     {move || {
                         roster.get().map(|res| match res {
                             Ok(roster) => {
-                                let my_team_id = roster
-                                    .players
-                                    .iter()
-                                    .find(|p| p.id == current_player_id)
-                                    .map(|p| p.team_id)
-                                    .unwrap_or(initial_team_id);
-
-                                let my_team_name = my_team_id.and_then(|tid| {
-                                    roster
-                                        .teams
-                                        .iter()
-                                        .find(|t| t.id == tid)
-                                        .map(|t| t.team_name.clone())
-                                });
+                                let my_team_id = team_of_player(&roster);
+                                let at_limit = is_full(&roster);
+                                let next = match (alloc_rule, my_team_id) {
+                                    (TeamAllocRule::User, None) if at_limit => "Join a team.",
+                                    (TeamAllocRule::User, None) => "Join a team or create one.",
+                                    (TeamAllocRule::User, Some(_)) => "You're in. You can change teams until it starts.",
+                                    (_, Some(_)) => "You're in. The Gamemaster can still move players around.",
+                                    (TeamAllocRule::Admin, None) => "The Gamemaster will put you on a team.",
+                                    (TeamAllocRule::Auto, None) => "You'll be put on a random team when it starts.",
+                                };
 
                                 view! {
-                                    <div class="space-y-5">
-                                        {match my_team_name {
-                                            Some(name) => view! {
-                                                <div class="alert-info">
-                                                    "Your team: "
-                                                    <strong class="font-semibold text-cyan-100">{name}</strong>
-                                                </div>
-                                            }
-                                                .into_any(),
-                                            None if alloc_rule == TeamAllocRule::User => view! {
-                                                <div class="alert-warning">
-                                                    "You haven't joined a team yet."
-                                                </div>
-                                            }
-                                                .into_any(),
-                                            None => ().into_any(),
-                                        }}
-
-                                        <TeamSelectionUI
-                                            roster=roster
-                                            current_player_id=current_player_id
-                                            my_team_id=my_team_id
-                                            allow_select=alloc_rule == TeamAllocRule::User
-                                            max_teams=max_teams
-                                            select_team=select_team
-                                        />
-                                    </div>
+                                    <p class="section-subtitle">{next}</p>
+                                    <TeamSelectionUI
+                                        roster=roster
+                                        current_player_id=current_player_id
+                                        my_team_id=my_team_id
+                                        allow_select=alloc_rule == TeamAllocRule::User
+                                        max_teams=max_teams
+                                        select_team=select_team
+                                    />
                                 }
                                     .into_any()
                             }
                             Err(e) => error_note(&e),
                         })
                     }}
-                    {(alloc_rule == TeamAllocRule::User).then(|| {
-                        let at_limit = Signal::derive(move || roster.with(|result| {
-                            match result {
-                                Some(Ok(r)) => max_teams.is_some_and(|max| r.teams.len() as i64 >= max),
-                                _ => false,
-                            }
+                    {
+                        // Apart from the roster, so a name half typed outlives
+                        // other players joining.
+                        let form = Memo::new(move |_| roster.with(|result| {
+                            let roster = result.as_ref()?.as_ref().ok()?;
+                            (alloc_rule == TeamAllocRule::User && !is_full(roster))
+                                .then(|| team_of_player(roster).is_some())
                         }));
-                        view! {
-                            <Show when=move || roster.with(|r| matches!(r, Some(Ok(_))))>
-                                <div class="divider pt-4">
-                                    <TeamCreationUI create_team=create_team at_limit=at_limit />
-                                </div>
-                            </Show>
-                        }
-                    })}
+                        move || form.get().map(|on_team| {
+                            view! { <TeamCreationUI create_team=create_team on_team=on_team /> }
+                        })
+                    }
                 </Transition>
             </section>
         </div>
     }
 }
 
+/// The form for a new team, folded away once the player is on one.
 #[component]
-fn TeamCreationUI(create_team: ServerAction<CreateTeam>, at_limit: Signal<bool>) -> impl IntoView {
-    let pending = create_team.pending();
-    let team_name = RwSignal::new(String::new());
-
-    Effect::new(move |_| {
-        if matches!(create_team.value().get(), Some(Ok(_))) {
-            team_name.set(String::new());
-        }
-    });
-
-    view! {
+fn TeamCreationUI(create_team: ServerAction<CreateTeam>, on_team: bool) -> impl IntoView {
+    let form = view! {
         <ActionForm action=create_team attr:class="space-y-3">
-            <TeamNameField name=team_name pending=pending at_limit=at_limit />
-
+            <TeamNameField name=RwSignal::new(String::new()) pending=create_team.pending() at_limit=Signal::stored(false) />
             {failure(create_team.value())}
         </ActionForm>
+    };
+    match on_team {
+        true => view! {
+            <details class="divider pt-2">
+                <summary class="disclosure">"Create another team"</summary>
+                {form}
+            </details>
+        }
+        .into_any(),
+        false => view! { <div class="divider pt-4">{form}</div> }.into_any(),
     }
 }
 
