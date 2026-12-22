@@ -114,7 +114,7 @@ Once you’ve sent evidence, wait for the decision before sending more for the s
 
 The reward can also depend on what’s in the photo. A transport challenge could pay $40 for a tram, $60 for a train or $100 for a ferry.
 
-Only your team and the Gamemaster normally see your evidence. A card such as *Scrying* can send approved evidence to the team that played it or, if the card says so, to all Hunters. When it’s for the team that played it, the card itself comes back to their hand with the evidence on it. It’s only there to look at: you can’t play it again, and it doesn’t count towards your hand limit. Swipe it up when you’re done with it. It stays in your team’s Log. If you asked several teams, the card comes back again for anyone who answers after that. If nobody answers in time, the card doesn’t come back.
+Only your team and the Gamemaster normally see your evidence. A card such as *Scrying* can send approved evidence to the team that played it or, if the card says so, to all Hunters. When it’s for the team that played it, the card itself comes back to their hand with the evidence on it. It’s only there to look at: you can’t play it again, and it doesn’t count towards your hand limit. Swipe it up to trash it when you’re done. What it showed you stays in your team’s Log. If you asked several teams, the card comes back again for anyone who answers after that. If nobody answers in time, the card doesn’t come back.
 
 ## Challenges with several parts
 

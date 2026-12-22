@@ -159,8 +159,8 @@ test("a card that asks another team for something comes back with it", async ({ 
     const photo = card.getByRole("img", { name: "Their photo" });
     await expect(photo).toBeVisible();
     await expect.poll(() => photo.evaluate(i => (i as HTMLImageElement).naturalWidth)).toBe(240);
-    await expect(card.getByText("Swipe up to put away")).toBeVisible();
-    await expect(card.getByText("It stays in your Log after you put it away.")).toBeVisible();
+    await expect(card.getByText("Swipe up to trash")).toBeVisible();
+    await expect(card.getByText("It stays in your Log after you trash it.")).toBeVisible();
 
     // Swiping up puts it away, from the photo too, without opening the photo.
     await swipeUp(page, photo);

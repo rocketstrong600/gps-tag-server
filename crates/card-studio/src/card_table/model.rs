@@ -261,7 +261,7 @@ impl TableState {
     /// Whether the held card `id` can be played from the hand at `now`:
     /// `None` for a card that isn't played (a challenge, or a card already in
     /// play), else why it can't go now. A card that came back with an answer
-    /// goes the same way, to be put away.
+    /// goes the same way, to the trash.
     pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), String>> {
         let card = self.card(id)?;
         if card.returned() {
@@ -1116,7 +1116,7 @@ mod tests {
     }
 
     #[test]
-    fn a_card_back_with_an_answer_is_only_there_to_put_away() {
+    fn a_card_back_with_an_answer_is_only_there_to_trash() {
         let proof = |capture, fix| ReturnedProof {
             team: "Blue".into(),
             proof: SharedProof { media: Some((4, capture)), answer: None, fix },

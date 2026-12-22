@@ -779,7 +779,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     }
     match (def.kind, &card.status.in_play) {
         (_, Some(InPlay::Blocker { .. })) => "This curse fills a challenge slot until you pay to clear it.",
-        (_, Some(InPlay::Returned { .. })) => "It stays in your Log after you put it away.",
+        (_, Some(InPlay::Returned { .. })) => "It stays in your Log after you trash it.",
         // The card says so itself, beside its readings.
         (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => "",
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {

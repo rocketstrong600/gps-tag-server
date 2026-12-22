@@ -52,7 +52,7 @@ pub struct TableActions {
     /// A held curse or power-up swiped up to play. The host plays it, or
     /// first asks what to play it on, and reports where the card is through
     /// the table's `throw`. A card that came back with an answer
-    /// ([`TableCard::returned`]) is swiped up to be put away.
+    /// ([`TableCard::returned`]) is swiped up to trash it.
     pub play: Option<Callback<InstanceId>>,
 }
 
@@ -911,7 +911,7 @@ fn CardInspector(
         false => card.kind == CardKind::Challenge || sealed,
     };
     let verb = match table.returned(id) {
-        true => "Put away".to_string(),
+        true => "Trash".to_string(),
         false => card.play.as_ref().map_or_else(|| "Play".to_string(), |p| p.verb.clone()),
     };
     // A card's single proof is the player's to send; the Gamemaster completes
