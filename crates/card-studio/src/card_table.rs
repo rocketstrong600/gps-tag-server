@@ -718,6 +718,9 @@ fn PowerShop(table: Table) -> impl IntoView {
         }
     });
     view! {
+        <p class="market-hint" aria-hidden="true" hidden=move || chosen.with(Option::is_some)>
+            "Swipe a card up to buy it"
+        </p>
         <div class="inspection-face power-market"
             data-disarm=move || chosen.with(Option::is_some).then_some("")
             on:click=move |_| if chosen.with_untracked(Option::is_some) { cancel(); }>
@@ -727,6 +730,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                         let PowerOffer { card_id, face, price } = offer;
                         let card = &face.card;
                         let label = format!("Choose {}. {} · ${price}", card.title, card.body);
+                        let too_dear = Memo::new(move |_| table.balance.get().is_none_or(|cash| cash < price));
                         let picked = {
                             let id = card_id.clone();
                             Memo::new(move |_| chosen.with(|c| c.as_ref() == Some(&id)))
@@ -739,7 +743,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                         let reason = Memo::new(move |_| {
                             if table.state.with(TableState::power_full) {
                                 Some("Your power-ups are full".to_string())
-                            } else if table.balance.get().is_none_or(|cash| cash < price) {
+                            } else if too_dear.get() {
                                 Some(format!("Not enough cash · ${price}"))
                             } else if table.paused.get() && !buying.get() {
                                 Some("Paused".to_string())
@@ -764,8 +768,9 @@ fn PowerShop(table: Table) -> impl IntoView {
                             <CardSlot anchor=CardAnchor::new()>
                                 <SwipeUp action=action blocked=blocked chosen=picked
                                     thrown=Signal::derive(move || picked.get() && buying.get()) on_commit=buy>
-                                    {render_face(table.catalog, face, None, None, None)}
-                                    <button class="hand-pick" aria-label=label data-center-on-pick
+                                    <div class:too-dear=too_dear>{render_face(table.catalog, face, None, None, None)}</div>
+                                    <button class="hand-pick" data-center-on-pick
+                                        aria-label=move || if too_dear.get() { format!("{label}. Not enough cash") } else { label.clone() }
                                         aria-pressed=move || picked.get().to_string()
                                         on:click=move |ev| {
                                             ev.stop_propagation();

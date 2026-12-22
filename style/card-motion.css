@@ -350,6 +350,17 @@
     .card-inspection:has(.power-market) { width: min(95vw, 40rem); }
     .market-browse { display: flex; height: min(100dvh - 74px, 124vw, 39rem); }
     .market-browse .fan-track { --leaf: min(71cqw, calc((100cqh - 66px) / 1.68)); }
+    /* How to buy, beside Close, until a card is chosen and its own cue says. */
+    .market-hint {
+        position: absolute;
+        inset: .7rem 3rem auto;
+        text-align: center;
+        font-size: .95rem;
+        font-weight: 600;
+        color: var(--color-cyan-200);
+    }
+    /* A power-up the team can't pay for yet. */
+    .too-dear { filter: grayscale(.7) brightness(.5); }
     /* Keep the card readable. The chosen card's cue sits half off its bottom
        edge, inside its transform. Tapping anywhere else cancels. */
     .market-browse .card-leaf { container-type: inline-size; }
@@ -725,6 +736,7 @@
         .odds { flex-direction: column; }
         .card-inspection:has(.power-market) { width: min(72vw, 36rem); }
         .market-browse { height: 96dvh; }
+        .market-hint { inset: auto auto 1rem .25rem; width: 7rem; text-align: left; }
         .pending-curse { position: absolute; left: 106%; bottom: 0; width: 7rem; }
     }
     @media (prefers-reduced-motion: reduce) {
