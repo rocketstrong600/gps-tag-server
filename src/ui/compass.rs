@@ -282,7 +282,14 @@ pub fn DowsingCompass(id: InstanceId, paused: Signal<bool>) -> impl IntoView {
         asking.set_value(true);
         wait(None);
         spawn_local(async move {
-            let next = match locate().await {
+            let fix = locate().await;
+            // Put away or turned over meanwhile: say nothing of where the
+            // phone is. It asks again when the card next shows it.
+            if !on.try_get_untracked().unwrap_or(false) {
+                asking.try_set_value(false);
+                return;
+            }
+            let next = match fix {
                 Ok(fix) => read_bearing(id, fix).await.map_err(|e| Trouble { text: error_text(&e), stopped: false }),
                 // Once it has worked, the phone has only lost its place.
                 Err(text) => Err(Trouble { text, stopped: read.try_with_untracked(Option::is_none).unwrap_or(true) }),
