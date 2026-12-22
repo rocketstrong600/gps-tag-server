@@ -428,7 +428,7 @@ A review of the whole server and its screens, then fixes on the `refinement` bra
 - **Swipe feedback.** The same cue follows a held card and the centre of the power-up shop. It changes when letting go would commit the swipe. Moving back down cancels it. A keyboard still gets the action as a button.
 - **Holding a card.** The turn icon opposite Close shows its back. Tap the back to return. The clock stays on the card even at its proof, and only a face that doesn't show its answer needs an Answered marker. Instructions the card already gives stay available to screen readers.
 - **Proof.** A single refusal takes the place of the proof row, with the reason, reward and ways to try again or appeal. A route still shows every checkpoint, with a camera for a photo.
-- **Readings.** The lit level on *Thermometer* gives the answer once. The caption keeps the count, trend and age of the fix. A live *Dowsing* gives the dial more room once the phone is reporting its heading. Permission requests and failures stay on the card.
+- **Readings.** The lit level on *Thermometer* gives the answer once, in a taller row. The caption keeps the count, trend and age of the fix. A live *Dowsing* gives the dial more room once the phone is reporting its heading. Permission requests and failures stay on the card.
 - **Mandatory challenge.** The whole claim notice opens the challenge, or the first one to choose from.
 
 Left for later:

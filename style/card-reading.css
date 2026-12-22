@@ -124,7 +124,7 @@
     .gauge .level rect { fill: color-mix(in srgb, var(--heat) 38%, var(--paper)); transition: fill calc(160ms * var(--card-tempo, 1)); }
     .gauge .level text { font-size: 11px; text-anchor: start; font-weight: 700; }
     .gauge .level.lit rect { fill: var(--heat); stroke: var(--ink); stroke-width: 2; }
-    .gauge .level.lit text { fill: var(--on-heat); font-size: 13px; font-weight: 800; }
+    .gauge .level.lit text { fill: var(--on-heat); font-size: 16px; font-weight: 800; }
     .gauge :is(.glass, .mercury) { fill: none; stroke-linecap: round; }
     .gauge .glass { stroke: var(--ink); stroke-width: 10; }
     .gauge .glass-bulb { fill: var(--ink); }

@@ -261,33 +261,41 @@ fn heat_class(heat: Heat) -> &'static str {
     }
 }
 
-/// The height of one level on a [`HeatGauge`], whose levels fill it from -68
-/// to 68.
+/// The height of one level on a [`HeatGauge`], and of the one that's lit,
+/// which is the answer. Together they fill it from -78 to 78.
 const LEVEL: f64 = 17.;
+const LIT: f64 = 37.;
 
-/// The middle of a level, hottest at the top.
-fn level_y(heat: Heat) -> f64 {
+/// The middle of a level, hottest at the top, with `lit` lit.
+fn level_y(heat: Heat, lit: Option<Heat>) -> f64 {
     let up = Heat::ALL.iter().position(|&h| h == heat).unwrap_or_default();
-    68. - LEVEL * (up as f64 + 0.5)
+    let taller = LIT - LEVEL;
+    let y = 78. - LEVEL * (up as f64 + 0.5);
+    match lit {
+        Some(lit) if lit < heat => y - taller,
+        Some(lit) if lit == heat => y - taller / 2.,
+        _ => y,
+    }
 }
 
-/// How much of the tube is full at a level, in percent from the bulb at 58 to
-/// its top at -61. The coldest level is all in the bulb.
+/// How much of the tube is full at the lit level, in percent from the bulb at
+/// 68 to its top at -71. The coldest level is all in the bulb.
 fn filled(heat: Heat) -> f64 {
-    ((58. - level_y(heat)) / 119. * 100.).max(0.)
+    ((68. - level_y(heat, Some(heat))) / 139. * 100.).max(0.)
 }
 
 /// Where each reading sits across a [`HeatGauge`], and how big a mark there's
 /// room for.
 fn reading_marks(heats: &[Heat], total: usize) -> (Vec<(f64, f64)>, f64) {
-    const ROOM: f64 = 60.;
+    const ROOM: f64 = 48.;
     let gap = ROOM / total.max(heats.len()).max(1) as f64;
-    let points = heats.iter().enumerate().map(|(i, &h)| (32. + gap * (i as f64 + 0.5), level_y(h))).collect();
+    let lit = heats.last().copied();
+    let points = heats.iter().enumerate().map(|(i, &h)| (44. + gap * (i as f64 + 0.5), level_y(h, lit))).collect();
     (points, (gap * 0.36).min(5.))
 }
 
 /// A thermometer up to the last of `heats`, beside every level it can show
-/// with that one lit. The readings before it are marked along the levels, so
+/// with that one lit large enough to catch at a glance. The readings before it are marked along the levels, so
 /// the team can see which way they've been going.
 #[component]
 pub fn HeatGauge(
@@ -299,16 +307,17 @@ pub fn HeatGauge(
     let now = Memo::new(move |_| heats.with(|h| h.last().copied()));
     let levels = Heat::ALL
         .map(|heat| {
+            let height = move || if now.get() == Some(heat) { LIT } else { LEVEL } - 1.5;
             view! {
                 <g class=format!("level {}", heat_class(heat)) class:lit=move || now.get() == Some(heat)
-                    transform=format!("translate(0 {})", level_y(heat))>
-                    <rect x="-70" y="-7.75" width="166" height="15.5" rx="4.5" />
+                    transform=move || format!("translate(0 {})", level_y(heat, now.get()))>
+                    <rect x="-70" y=move || -height() / 2. width="166" height=height rx="4.5" />
                     <text x="-63" dy=".35em">{heat.label()}</text>
                 </g>
             }
         })
         .collect_view();
-    let tube = "M-85 58V-61";
+    let tube = "M-85 68V-71";
     let marks = move || {
         let heats = heats.get();
         let (points, r) = reading_marks(&heats, total.get());
@@ -343,16 +352,16 @@ pub fn HeatGauge(
         view! { <path class="so-far" d=line />{marks} }
     };
     view! {
-        <svg class="reading-shape gauge" viewBox="-100 -72 200 144" role="img"
+        <svg class="reading-shape gauge" viewBox="-100 -82 200 164" role="img"
             aria-label=move || now.get().map(Heat::label)>
-            <rect class="plate" x="-99" y="-71" width="198" height="142" rx="12" />
+            <rect class="plate" x="-99" y="-81" width="198" height="162" rx="12" />
             {levels}
             {marks}
             <g class=move || now.get().map(heat_class).unwrap_or_default()>
                 <path class="glass" d=tube />
-                <circle class="glass-bulb" cx="-85" cy="58" r="9" />
+                <circle class="glass-bulb" cx="-85" cy="68" r="9" />
                 <path class="mercury" d=tube pathLength="100" style=move || format!("--filled: {:.1}", now.get().map_or(0., filled)) />
-                <circle class="bulb" cx="-85" cy="58" r="7" />
+                <circle class="bulb" cx="-85" cy="68" r="7" />
             </g>
         </svg>
     }
@@ -404,15 +413,19 @@ mod tests {
 
     #[test]
     fn readings_sit_on_their_levels_and_stay_on_the_scale() {
-        assert_eq!(Heat::ALL.map(level_y), [59.5, 42.5, 25.5, 8.5, -8.5, -25.5, -42.5, -59.5]);
+        // The lit level is taller, and those above it move up to make room.
+        let warm = Heat::ALL.map(|h| level_y(h, Some(Heat::Warm)));
+        assert_eq!(warm, [69.5, 52.5, 35.5, 8.5, -18.5, -35.5, -52.5, -69.5]);
+        assert_eq!(level_y(Heat::OnFire, Some(Heat::OnFire)), -59.5);
+        assert_eq!(level_y(Heat::ReallyCold, Some(Heat::ReallyCold)), 59.5);
         let full = Heat::ALL.map(filled);
-        assert!(full.is_sorted() && full[0] == 0. && full[7] > 95. && full[7] <= 100., "{full:?}");
+        assert!(full.is_sorted() && full[0] < 10. && full[7] > 90. && full[7] <= 100., "{full:?}");
         let (points, r) = reading_marks(&[Heat::Warm, Heat::Hot, Heat::Hot, Heat::Cold], 4);
-        assert_eq!(points, [(39.5, 8.5), (54.5, -8.5), (69.5, -8.5), (84.5, 42.5)]);
-        assert_eq!(r, 5.);
+        assert_eq!(points, [(50., -1.5), (62., -18.5), (74., -18.5), (86., 42.5)]);
+        assert!((r - 4.32).abs() < 1e-9);
         // However many a card gives, the marks fit side by side.
         let (points, r) = reading_marks(&[Heat::OnFire; 20], 20);
-        assert!(points[0].0 - r >= 32. && points[19].0 + r <= 92. && points[1].0 - points[0].0 > 2. * r);
+        assert!(points[0].0 - r >= 44. && points[19].0 + r <= 92. && points[1].0 - points[0].0 > 2. * r);
         assert_eq!(reading_marks(&[], 0).0, []);
     }
 }

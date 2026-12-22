@@ -2615,7 +2615,7 @@
   }
   .gauge .level.lit text {
     fill: var(--on-heat);
-    font-size: 13px;
+    font-size: 16px;
     font-weight: 800;
   }
   .gauge :is(.glass, .mercury) {
