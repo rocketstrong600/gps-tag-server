@@ -13,6 +13,7 @@ use crate::{
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
+        buttons::Confirm,
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
     },
@@ -79,33 +80,13 @@ fn RefreshPacks(game_id: i64) -> impl IntoView {
     let live = use_live_events();
     let refresh = ServerAction::<AdminRefreshGamePacks>::new();
     live.after_write(refresh.value(), ServerEvent::PacksChanged { game_id });
-    let confirming = RwSignal::new(false);
-    Effect::new(move |_| {
-        if refresh.value().with(Option::is_some) {
-            confirming.set(false);
-        }
-    });
     view! {
         <div class="space-y-2">
-            {move || if confirming.get() {
-                view! {
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span class="meta-text">"Update every card in this game from the packs as they are now?"</span>
-                        <button type="button" class="btn-ghost" on:click=move |_| confirming.set(false)>"Cancel"</button>
-                        <button type="button" class="btn-primary" disabled=refresh.pending()
-                            on:click=move |_| { refresh.dispatch(AdminRefreshGamePacks { game_id }); }>
-                            {move || if refresh.pending().get() { "Refreshing…" } else { "Refresh cards" }}
-                        </button>
-                    </div>
-                }.into_any()
-            } else {
-                view! {
-                    <button type="button" class="btn-secondary" on:click=move |_| {
-                        refresh.clear();
-                        confirming.set(true);
-                    }>"Refresh from Card Studio"</button>
-                }.into_any()
-            }}
+            <Confirm label=Signal::derive(move || if refresh.pending().get() { "Refreshing…" } else { "Refresh from Card Studio" }.to_string())
+                class="btn-secondary" safe=true title="Refresh this game's cards?".to_string()
+                text="Every card, in the decks and in hands, takes its pack's wording and artwork as they are now in Card Studio."
+                action="Refresh cards" disabled=refresh.pending()
+                on_confirm=move |()| { refresh.dispatch(AdminRefreshGamePacks { game_id }); } />
             {move || refresh.value().get().map(|result| match result {
                 Ok(done) => view! { <p class="alert-success text-sm" role="status">{refresh_summary(&done)}</p> }.into_any(),
                 Err(e) => view! { <p class="alert-error text-sm whitespace-pre-line" role="alert">{error_text(&e)}</p> }.into_any(),

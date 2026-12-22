@@ -10,7 +10,7 @@ use crate::{
         auth::{AdminLogin, AdminLogout},
         dev::get_dev_mode,
         games::{
-            get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
+            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
             AdminRotateClaimCode, AdminRotateSpectatorCode, AdminStartGame, DeleteGame,
             SetActiveGame,
         },
@@ -24,6 +24,7 @@ use crate::{
             hands::AdminHandsPanel, review::AdminReviewPanel, team_sheet::TeamSheet,
             teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
+        buttons::Confirm,
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{LiveGames, Viewer},
@@ -97,18 +98,10 @@ pub fn AdminGamePage() -> impl IntoView {
     let complete_game = ServerAction::<AdminCompleteGame>::new();
     let rotate_spectator = ServerAction::<AdminRotateSpectatorCode>::new();
     let rotate_claim = ServerAction::<AdminRotateClaimCode>::new();
-    let confirming_delete = RwSignal::new(false);
-    let confirming_end = RwSignal::new(false);
     let live = use_live_events();
 
     live.watch_auth(login.value(), |success| *success);
     live.watch_auth(logout.value(), |_| true);
-
-    Effect::new(move |_| {
-        if matches!(complete_game.value().get(), Some(Ok(_))) {
-            confirming_end.set(false);
-        }
-    });
 
     let navigate = use_navigate();
     Effect::new(move |_| {
@@ -290,17 +283,13 @@ pub fn AdminGamePage() -> impl IntoView {
                                                     }
                                                         .into_any(),
                                                     GameStatus::Setup => view! {
-                                                        <button
-                                                            type="button"
-                                                            disabled=start_game.pending()
-                                                            class="btn-success"
-                                                            title="Start game and pick initial Hunted team"
-                                                            on:click=move |_| {
-                                                                start_game.dispatch(AdminStartGame { game_id: id });
-                                                            }
-                                                        >
-                                                            {move || if start_game.pending().get() { "Starting…" } else { "Start game" }}
-                                                        </button>
+                                                        <Confirm
+                                                            label=Signal::derive(move || if start_game.pending().get() { "Starting…" } else { "Start game" }.to_string())
+                                                            class="btn-success" safe=true title="Start the game?".to_string()
+                                                            text="Settings, packs and cards lock, every team gets its cards, and a random team gets The Box."
+                                                            action="Start game" disabled=start_game.pending()
+                                                            on_confirm=move |()| { start_game.dispatch(AdminStartGame { game_id: id }); }
+                                                            details=move || view! { <StartCheck game_id=id /> } />
                                                     }
                                                         .into_any(),
                                                     GameStatus::Running => view! {
@@ -374,32 +363,22 @@ pub fn AdminGamePage() -> impl IntoView {
                                             </code>
                                             <div class="flex flex-wrap gap-2">
                                                 <A href=spectate_href attr:class="btn-ghost">"Open spectator view ↗"</A>
-                                                <button
-                                                    type="button"
-                                                    disabled=rotate_spectator.pending()
-                                                    class="btn-ghost"
-                                                    on:click=move |_| {
-                                                        rotate_spectator.dispatch(AdminRotateSpectatorCode { game_id: id });
-                                                    }
-                                                >
-                                                    {move || if rotate_spectator.pending().get() { "Rotating…" } else { "Rotate" }}
-                                                </button>
+                                                <Confirm label=Signal::derive(move || if rotate_spectator.pending().get() { "Changing…" } else { "New code" }.to_string())
+                                                    class="btn-ghost" title="Make a new spectator code?".to_string()
+                                                    text="Everyone watching now is signed out and needs the new link."
+                                                    action="Make a new code" disabled=rotate_spectator.pending()
+                                                    on_confirm=move |()| { rotate_spectator.dispatch(AdminRotateSpectatorCode { game_id: id }); } />
                                             </div>
                                             <span class="meta-text">"NFC claim code"</span>
                                             <code class="gm-code text-amber-300">
                                                 {move || if show_codes.get() { claim_code.clone() } else { "••••••••••".to_string() }}
                                             </code>
                                             <div class="flex flex-wrap gap-2">
-                                                <button
-                                                    type="button"
-                                                    disabled=rotate_claim.pending()
-                                                    class="btn-ghost"
-                                                    on:click=move |_| {
-                                                        rotate_claim.dispatch(AdminRotateClaimCode { game_id: id });
-                                                    }
-                                                >
-                                                    {move || if rotate_claim.pending().get() { "Syncing…" } else { "Rotate & sync NFC" }}
-                                                </button>
+                                                <Confirm label=Signal::derive(move || if rotate_claim.pending().get() { "Changing…" } else { "New code" }.to_string())
+                                                    class="btn-ghost" title="Make a new claim code?".to_string()
+                                                    text="The Box writes it to its NFC tag. Until it has, nobody can claim, and links already open stop working."
+                                                    action="Make a new code" disabled=rotate_claim.pending()
+                                                    on_confirm=move |()| { rotate_claim.dispatch(AdminRotateClaimCode { game_id: id }); } />
                                             </div>
                                         </div>
                                         <button type="button" class="btn-ghost" on:click=move |_| show_codes.update(|v| *v = !*v)>
@@ -447,61 +426,17 @@ pub fn AdminGamePage() -> impl IntoView {
                                                     "Set active"
                                                 </button>
                                             })}
-                                            {matches!(status, GameStatus::Running | GameStatus::Paused).then(|| move || {
-                                                if confirming_end.get() {
-                                                    view! {
-                                                        <button type="button" class="btn-ghost" on:click=move |_| confirming_end.set(false)>
-                                                            "Cancel"
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled=complete_game.pending()
-                                                            class="btn-danger-sm"
-                                                            on:click=move |_| {
-                                                                complete_game.dispatch(AdminCompleteGame { game_id: id });
-                                                            }
-                                                        >
-                                                            "Confirm end"
-                                                        </button>
-                                                    }
-                                                        .into_any()
-                                                } else {
-                                                    view! {
-                                                        <button type="button" class="btn-danger-ghost" on:click=move |_| confirming_end.set(true)>
-                                                            "End game"
-                                                        </button>
-                                                    }
-                                                        .into_any()
-                                                }
+                                            {matches!(status, GameStatus::Running | GameStatus::Paused).then(|| view! {
+                                                <Confirm label="End game" title="End the game?".to_string()
+                                                    text="The clocks stop for good and players see the final scores. A game that has ended can't be started again."
+                                                    action="End game" disabled=complete_game.pending()
+                                                    on_confirm=move |()| { complete_game.dispatch(AdminCompleteGame { game_id: id }); } />
                                             })}
-                                            <div class="ml-auto flex items-center gap-2">
-                                                {move || {
-                                                    if confirming_delete.get() {
-                                                        view! {
-                                                            <button type="button" class="btn-ghost" on:click=move |_| confirming_delete.set(false)>
-                                                                "Cancel"
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                disabled=delete_game.pending()
-                                                                class="btn-danger-sm"
-                                                                on:click=move |_| {
-                                                                    delete_game.dispatch(DeleteGame { id });
-                                                                }
-                                                            >
-                                                                "Confirm delete"
-                                                            </button>
-                                                        }
-                                                            .into_any()
-                                                    } else {
-                                                        view! {
-                                                            <button type="button" class="btn-danger-ghost" on:click=move |_| confirming_delete.set(true)>
-                                                                "Delete game"
-                                                            </button>
-                                                        }
-                                                            .into_any()
-                                                    }
-                                                }}
+                                            <div class="ml-auto">
+                                                <Confirm label="Delete game" title="Delete this game?".to_string()
+                                                    text="Its teams, players, cards, proof and log go with it. This can't be undone."
+                                                    action="Delete game" disabled=delete_game.pending()
+                                                    on_confirm=move |()| { delete_game.dispatch(DeleteGame { id }); } />
                                             </div>
                                         </div>
                                     </section>
@@ -525,6 +460,25 @@ pub fn AdminGamePage() -> impl IntoView {
                 }
             </Transition>
         </div>
+    }
+}
+
+/// What isn't ready yet, in the start dialog.
+#[component]
+fn StartCheck(game_id: i64) -> impl IntoView {
+    let check = LocalResource::new(move || admin_start_check(game_id));
+    move || match check.get() {
+        None => view! { <p class="loading-text">"Checking teams, players and The Box…"</p> }.into_any(),
+        Some(Ok(problems)) if problems.is_empty() => {
+            view! { <p class="alert-success">"Everything looks ready."</p> }.into_any()
+        }
+        Some(Ok(problems)) => view! {
+            <ul class="alert-warning list-disc space-y-1 pl-8">
+                {problems.into_iter().map(|problem| view! { <li>{problem}</li> }).collect_view()}
+            </ul>
+        }
+        .into_any(),
+        Some(Err(e)) => error_note(&e),
     }
 }
 

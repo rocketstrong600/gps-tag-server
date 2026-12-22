@@ -222,6 +222,28 @@
                transition hover:border-slate-700 hover:text-slate-100 disabled:cursor-not-allowed disabled:opacity-50;
     }
 
+    /* On or off: the knob slides right and the track lights up. The button is
+       wider than it looks, so it's easy to hit. */
+    .switch {
+        @apply relative inline-block h-11 w-14 shrink-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .switch::before, .switch::after {
+        content: "";
+        @apply absolute top-1/2 -translate-y-1/2 rounded-full transition;
+    }
+    .switch::before {
+        @apply inset-x-1 h-7 border border-slate-600 bg-slate-800;
+    }
+    .switch::after {
+        @apply left-2 h-5 w-5 bg-slate-300;
+    }
+    .switch[aria-checked="true"]::before {
+        @apply border-emerald-400 bg-emerald-600;
+    }
+    .switch[aria-checked="true"]::after {
+        @apply translate-x-5 bg-white;
+    }
+
     /* =====================================================================
      * Lists & Interactive Rows
      * ===================================================================== */
@@ -360,11 +382,18 @@
     /* =====================================================================
      * Modals & Media
      * ===================================================================== */
-    .modal-backdrop {
-        @apply fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm;
+    /* Asks before something happens (`Confirm`). */
+    .confirm {
+        @apply m-auto w-[min(92vw,26rem)] rounded-2xl border border-slate-700 bg-slate-900 p-5 text-left text-slate-100 shadow-2xl shadow-black/60;
     }
-    .modal-panel {
-        @apply w-full max-w-md space-y-5 rounded-2xl border border-slate-800 bg-slate-900 p-6 shadow-2xl shadow-black/60;
+    .confirm[open] {
+        @apply grid gap-3;
+    }
+    .confirm::backdrop {
+        background: rgb(2 6 23 / 80%);
+    }
+    .confirm .form-actions {
+        @apply mt-1;
     }
     .media-frame {
         @apply overflow-hidden rounded-xl border border-slate-800 bg-slate-950;

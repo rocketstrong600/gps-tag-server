@@ -10,7 +10,7 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::{alert, error_note, failure, events::{use_live_events, Feed}},
+    ui::{alert, error_note, failure, buttons::Confirm, events::{use_live_events, Feed}},
 };
 
 fn short_sha(sha: &str) -> &str {
@@ -378,16 +378,10 @@ fn RegisteredBoxes() -> impl IntoView {
                                                 </p>
                                                 <p class="meta-text font-mono break-all">{key.public_key}</p>
                                             </div>
-                                            <button
-                                                type="button"
-                                                class="btn-danger-sm"
-                                                disabled=remove.pending()
-                                                on:click=move |_| {
-                                                    remove.dispatch(AdminRemoveBoxKey { box_id: box_id.clone() });
-                                                }
-                                            >
-                                                "Remove"
-                                            </button>
+                                            <Confirm label="Remove" title=format!("Remove {box_id}?")
+                                                text="The server stops listening to it at once. To use it again, register its key."
+                                                action="Remove" disabled=remove.pending()
+                                                on_confirm=move |()| { remove.dispatch(AdminRemoveBoxKey { box_id: box_id.clone() }); } />
                                         </li>
                                     }
                                 })

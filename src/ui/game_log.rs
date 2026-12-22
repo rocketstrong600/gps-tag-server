@@ -7,6 +7,7 @@ use crate::{
     },
     ui::{
         error_note, failure,
+        buttons::Confirm,
         events::use_live_events, live_game::LiveGame, scoreboard::format_duration,
     },
 };
@@ -154,6 +155,7 @@ pub fn GameLogUI(
                                                         .into_iter()
                                                         .map(|eff| {
                                                             let eff_id = eff.id;
+                                                            let label = eff.label.clone();
                                                             let rem_base = eff.remaining_secs;
                                                             let started_at = eff.started_at;
                                                             let target = eff
@@ -197,35 +199,18 @@ pub fn GameLogUI(
                                                                         </span>
 
                                                                         {is_admin.then(|| {
+                                                                            let end = move |status| {
+                                                                                Callback::new(move |()| {
+                                                                                    end_effect.dispatch(AdminEndTimedEffect { game_id, effect_id: eff_id, status });
+                                                                                })
+                                                                            };
                                                                             view! {
-                                                                                <button
-                                                                                    type="button"
-                                                                                    disabled=end_pending
-                                                                                    class="btn-ghost py-0.5 text-xs"
-                                                                                    on:click=move |_| {
-                                                                                        end_effect.dispatch(AdminEndTimedEffect {
-                                                                                            game_id,
-                                                                                            effect_id: eff_id,
-                                                                                            status: TimedEffectStatus::Expired,
-                                                                                        });
-                                                                                    }
-                                                                                >
-                                                                                    "Expire"
-                                                                                </button>
-                                                                                <button
-                                                                                    type="button"
-                                                                                    disabled=end_pending
-                                                                                    class="btn-danger-ghost py-0.5 text-xs"
-                                                                                    on:click=move |_| {
-                                                                                        end_effect.dispatch(AdminEndTimedEffect {
-                                                                                            game_id,
-                                                                                            effect_id: eff_id,
-                                                                                            status: TimedEffectStatus::Cancelled,
-                                                                                        });
-                                                                                    }
-                                                                                >
-                                                                                    "Cancel"
-                                                                                </button>
+                                                                                <Confirm label="End now" class="btn-ghost" title=format!("End {label} now?")
+                                                                                    text="It ends as if its time ran out, with any penalty that brings."
+                                                                                    action="End now" disabled=end_pending on_confirm=end(TimedEffectStatus::Expired) />
+                                                                                <Confirm label="Call off" title=format!("Call off {label}?")
+                                                                                    text="It stops with no penalty."
+                                                                                    action="Call it off" disabled=end_pending on_confirm=end(TimedEffectStatus::Cancelled) />
                                                                             }
                                                                         })}
                                                                     </div>

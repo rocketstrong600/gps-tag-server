@@ -11,6 +11,7 @@ use crate::{
     models::TeamAllocRule,
     ui::{
         error_note, failure,
+        buttons::Confirm,
         events::{use_live_events, Feed},
         teams::{allocation_label, team_count_label, TeamMembers, TeamNameField},
     },
@@ -103,14 +104,23 @@ pub fn AdminTeamAllocationUI(
                                 {allocation_label(alloc_rule)}" · "{move || team_count_label(team_count(), max_teams)}
                             </p>
                         </div>
-                        <button
-                            type="button"
-                            disabled=auto_pending
-                            class="btn-secondary"
-                            on:click=move |_| { auto_assign.dispatch(AdminAutoAssignTeams { game_id }); }
-                        >
-                            {move || if auto_pending.get() { "Shuffling…" } else { "Auto-assign" }}
-                        </button>
+                        {if setup {
+                            view! {
+                                <Confirm label=Signal::derive(move || if auto_pending.get() { "Shuffling…" } else { "Shuffle teams" }.to_string())
+                                    class="btn-secondary" safe=true title="Shuffle everyone into random teams?".to_string()
+                                    text="It replaces the teams players are on now."
+                                    action="Shuffle teams" disabled=auto_pending
+                                    on_confirm=move |()| { auto_assign.dispatch(AdminAutoAssignTeams { game_id }); } />
+                            }.into_any()
+                        } else {
+                            // Once the game has started, nobody already on a team moves.
+                            view! {
+                                <button type="button" disabled=auto_pending class="btn-secondary"
+                                    on:click=move |_| { auto_assign.dispatch(AdminAutoAssignTeams { game_id }); }>
+                                    "Place players without a team"
+                                </button>
+                            }.into_any()
+                        }}
                     </div>
                     <ActionForm action=create_team attr:class="space-y-2">
                         <input type="hidden" name="game_id" value=game_id.to_string() />
@@ -128,7 +138,7 @@ pub fn AdminTeamAllocationUI(
                         let players = players();
                         if teams.is_empty() {
                             view! {
-                                <p class="empty-state">"No teams yet. Create one above or use Auto-assign."</p>
+                                <p class="empty-state">"No teams yet. Create one above, or shuffle everyone into teams."</p>
                             }.into_any()
                         } else {
                             view! {
@@ -137,6 +147,7 @@ pub fn AdminTeamAllocationUI(
                                         .into_iter()
                                         .map(|team| {
                                             let tid = team.id;
+                                            let delete_title = format!("Delete {}?", team.team_name);
                                             let members = players
                                                 .iter()
                                                 .filter(|p| p.team_id == Some(tid))
@@ -146,51 +157,11 @@ pub fn AdminTeamAllocationUI(
                                             view! {
                                                 <div class="panel-row flex-wrap">
                                                     <TeamMembers name=team.team_name members=members />
-                                                    {setup.then(|| {
-                                                        let confirm_del = RwSignal::new(false);
-                                                        view! {
-                                                            {move || {
-                                                                if confirm_del.get() {
-                                                                    view! {
-                                                                        <div class="flex items-center gap-1.5 shrink-0">
-                                                                            <button
-                                                                                type="button"
-                                                                                disabled=delete_pending
-                                                                                class="btn-danger-sm"
-                                                                                on:click=move |_| {
-                                                                                    confirm_del.set(false);
-                                                                                    delete_team.dispatch(AdminDeleteTeam {
-                                                                                        team_id: tid,
-                                                                                    });
-                                                                                }
-                                                                            >
-                                                                                "Confirm delete"
-                                                                            </button>
-                                                                            <button
-                                                                                type="button"
-                                                                                class="btn-ghost"
-                                                                                on:click=move |_| confirm_del.set(false)
-                                                                            >
-                                                                                "Cancel"
-                                                                            </button>
-                                                                        </div>
-                                                                    }
-                                                                    .into_any()
-                                                                } else {
-                                                                    view! {
-                                                                        <button
-                                                                            type="button"
-                                                                            disabled=delete_pending
-                                                                            class="btn-danger-ghost shrink-0"
-                                                                            on:click=move |_| confirm_del.set(true)
-                                                                        >
-                                                                            "Delete"
-                                                                        </button>
-                                                                    }
-                                                                    .into_any()
-                                                                }
-                                                            }}
-                                                        }
+                                                    {setup.then(|| view! {
+                                                        <Confirm label="Delete" title=delete_title
+                                                            text="Its players stay in the game without a team."
+                                                            action="Delete team" disabled=delete_pending
+                                                            on_confirm=move |()| { delete_team.dispatch(AdminDeleteTeam { team_id: tid }); } />
                                                     })}
                                                 </div>
                                             }
@@ -236,6 +207,7 @@ pub fn AdminTeamAllocationUI(
                                     })
                                 };
                                 let team_label = format!("Team for {}", p.player_name);
+                                let kick_title = format!("Remove {}?", p.player_name);
 
                                 view! {
                                     <div class="panel-row flex-wrap">
@@ -305,48 +277,14 @@ pub fn AdminTeamAllocationUI(
                                                     "Verify"
                                                 </button>
                                             })}
-                                            {
-                                                let confirm_kick = RwSignal::new(false);
-                                                move || {
-                                                    if confirm_kick.get() {
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                disabled=kick_pending
-                                                                class="btn-danger-sm shrink-0 text-xs"
-                                                                on:click=move |_| {
-                                                                    confirm_kick.set(false);
-                                                                    kick_player.dispatch(AdminKickPlayer {
-                                                                        player_id: pid,
-                                                                    });
-                                                                }
-                                                            >
-                                                                "Confirm kick"
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                class="btn-ghost shrink-0 text-xs"
-                                                                on:click=move |_| confirm_kick.set(false)
-                                                            >
-                                                                "Cancel"
-                                                            </button>
-                                                        }
-                                                        .into_any()
-                                                    } else {
-                                                        view! {
-                                                            <button
-                                                                type="button"
-                                                                disabled=kick_pending
-                                                                class="btn-danger-ghost shrink-0 text-xs"
-                                                                on:click=move |_| confirm_kick.set(true)
-                                                            >
-                                                                "Kick"
-                                                            </button>
-                                                        }
-                                                        .into_any()
-                                                    }
+                                            <Confirm label="Remove" title=kick_title
+                                                text=if setup {
+                                                    "This signs the player out and deletes their sign-up. They can join again until the game starts."
+                                                } else {
+                                                    "This signs the player out and deletes their sign-up. They can't join again now the game has started."
                                                 }
-                                            }
+                                                action="Remove player" disabled=kick_pending
+                                                on_confirm=move |()| { kick_player.dispatch(AdminKickPlayer { player_id: pid }); } />
                                         </ActionForm>
                                     </div>
                                 }

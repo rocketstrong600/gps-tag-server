@@ -349,6 +349,15 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
     Ok(())
 }
 
+/// What isn't ready for the game to start, each a sentence. A start with
+/// problems still goes ahead: the Gamemaster decides.
+#[server]
+pub async fn admin_start_check(game_id: i64) -> Result<Vec<String>, ServerFnError> {
+    require_admin().await?;
+    let online = boxes()?.list_boxes().iter().any(|b| b.online);
+    Ok(crate::server::start_check::problems(&db()?, game_id, online).await?)
+}
+
 /// Start a game (`Setup` -> `Running`), randomly assigning teams in `Auto` mode,
 /// randomly picking the initial Hunted team, and opening the first `box_holds` span.
 #[server]
