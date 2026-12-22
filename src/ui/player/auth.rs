@@ -104,7 +104,7 @@ pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> imp
                     class="input"
                 />
                 <span class="field-hint">
-                    "Used for SMS verification and in-game alerts."
+                    "We’ll text it a code now, and alerts during the game."
                 </span>
             </label>
 
@@ -114,15 +114,16 @@ pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> imp
                     type="password"
                     name="pin"
                     inputmode="numeric"
-                    minlength="4"
-                    maxlength="32"
+                    pattern="[0-9]{4,12}"
+                    title="Use at least 4 digits, and only digits."
+                    maxlength="12"
                     required
                     autocomplete="new-password"
                     placeholder="••••"
                     class="input"
                 />
                 <span class="field-hint">
-                    "Use 4–32 characters. You’ll need this PIN to sign in again."
+                    "At least 4 digits. You’ll need it to sign in again."
                 </span>
             </label>
 

@@ -87,8 +87,10 @@ pub async fn create_player(
     if clean_name.is_empty() || clean_name.chars().count() > 40 {
         return Err(ServerFnError::new("Player name must be 1–40 characters"));
     }
-    if pin.len() < 4 || pin.len() > 32 {
-        return Err(ServerFnError::new("PIN must be 4–32 characters"));
+    // Phones show a number pad for it. Signing in still takes the letters an
+    // older PIN may have.
+    if !(4..=12).contains(&pin.len()) || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(ServerFnError::new("Choose a PIN of 4–12 digits"));
     }
 
     let pin_hash = app_state()?.logins.hash_pin(pin).await?;
