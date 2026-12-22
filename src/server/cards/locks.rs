@@ -133,7 +133,7 @@ impl Turn<'_, '_> {
         if held.closed.is_some() || !matches!(held.location.as_str(), "held" | "active") {
             return Err(ServerFnError::new("Card is no longer in play"));
         }
-        if held.card.standing.is_some() && held.location == "held" {
+        if held.card.standing && held.location == "held" {
             return Err(ServerFnError::new(
                 "Every team holds this card all game; switch it off in Setup to leave it out",
             ));

@@ -18,7 +18,7 @@ use crate::{
     card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::CurseOdds,
-    schema::{CaptureMode, CardKind, StandingRule, SINGLE_STEP_CHECKPOINT},
+    schema::{CaptureMode, CardKind, SINGLE_STEP_CHECKPOINT},
 };
 
 /// What the inspector is showing.
@@ -814,9 +814,10 @@ fn CardInspector(
     let sealed = status.with_untracked(|s| s.seal.is_some());
     let provable = match standing {
         // The player's own copy; the one in play on the Hunted asks nothing.
-        Some(_) => !sealed,
-        None => card.kind == CardKind::Challenge || sealed,
+        true => !sealed,
+        false => card.kind == CardKind::Challenge || sealed,
     };
+    let verb = card.play.as_ref().map_or_else(|| "Play".to_string(), |p| p.verb.clone());
     // A card's single proof is the player's to send; the Gamemaster completes
     // it from the card's own actions.
     let steps = if !provable {
@@ -877,11 +878,7 @@ fn CardInspector(
                 let now = table.now.get();
                 table.state.with(|s| s.play_check(id, now))
             });
-            let verb = match standing {
-                Some(StandingRule::PhotoTag) => "Tag",
-                None => "Play",
-            };
-            let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| verb.to_string()));
+            let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| verb.clone()));
             let blocked = Signal::derive(move || match check.get() {
                 Some(Err(reason)) => Some(reason),
                 _ if table.paused.get() => Some("Paused".to_string()),
@@ -889,8 +886,8 @@ fn CardInspector(
             });
             let throw = table.throw;
             let commit = move |()| match standing {
-                Some(_) => table.actions.checkpoint.run((id, SINGLE_STEP_CHECKPOINT.to_string())),
-                None => play.run(id),
+                true => table.actions.checkpoint.run((id, SINGLE_STEP_CHECKPOINT.to_string())),
+                false => play.run(id),
             };
             view! {
                 <SwipeUp action=action blocked=blocked

@@ -15,7 +15,7 @@ use card_studio::{
     card_view::interpolate_vars,
     decision::CheckOutcome,
     gps::{self, Position, Spoof},
-    schema::{ActionHook, CardEffectSpec, NumberOrInput, StandingRule, TargetKind},
+    schema::{ActionHook, CardEffectSpec, NumberOrInput, TargetKind},
 };
 
 use super::{
@@ -213,6 +213,11 @@ impl Turn<'_, '_> {
         }
         let session = self.session().await?;
         let targets = self.targets(&card, req.target_team_id, &session).await?;
+        if card.waits_out_tag_immunity() {
+            if let Some(block) = standing::tag_immunity(self.tx, &session, self.now).await? {
+                return Err(ServerFnError::new(block.message(self.now)));
+            }
+        }
         if card.kind == CardKind::Curse {
             for &team in &targets {
                 channels::require_ready(self.tx, self.game, card.channel.as_deref(), team, session.hunted_team_id)
@@ -257,10 +262,10 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// A standing card's proof, sent at `sent`, was approved: play it, if
-    /// the play still lands. The team's own copy stays in the hand, and each
-    /// target gets a copy of its own. Returns what the team is told, which
-    /// the card shows with the approved attempt.
+    /// A standing card's proof, sent at `sent`, was approved: play it on the
+    /// Hunted, if the play still lands. The team's own copy stays in the
+    /// hand, and the Hunted get a copy of their own. Returns what the team is
+    /// told, which the card shows with the approved attempt.
     pub(super) async fn play_proved(&mut self, held: &Held, sent: i64) -> Result<String> {
         let card = held.card.clone();
         let session = self.session().await?;
@@ -268,11 +273,11 @@ impl Turn<'_, '_> {
             .await?
             .filter(|block| block.holds(self.now))
             .map(|block| block.message(self.now));
-        if let (None, Some(StandingRule::PhotoTag), Some(hunted)) = (&late, card.standing, session.hunted_team_id) {
-            late = standing::photo_tag_late(self.tx, self.game, hunted, sent, self.now).await?;
+        if let (None, Some(hunted)) = (&late, session.hunted_team_id) {
+            late = standing::too_late(self.tx, self.game, &card, hunted, sent, self.now).await?;
         }
         if let Some(reason) = late {
-            return Ok(format!("Approved, but too late to tag: {reason}."));
+            return Ok(format!("Approved, but it didn't land: {reason}."));
         }
         let req = PlayRequest {
             instance_id: held.id,
@@ -308,7 +313,7 @@ impl Turn<'_, '_> {
         .bind(serde_json::to_string(&targets)?)
         .fetch_all(&mut **self.tx)
         .await?;
-        Ok(format!("Tagged {}.", names.join(", ")))
+        Ok(format!("{} landed on {}.", card.title, names.join(", ")))
     }
 
     /// A Curse Shop backfire: the curse just bought, already in play on the

@@ -327,27 +327,6 @@ pub enum CardKind {
     Powerup,
 }
 
-/// A card that every team holds all game, when the game includes it. Playing it
-/// doesn't use it up: it stays in the hand. It has no stock, rarity or Curse Shop
-/// price, it never backfires and it doesn't count toward hand limits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum StandingRule {
-    /// A Hunter photographs the Hunted with The Box. The card's
-    /// `[cards.verify]` is the photo, and its effects land on the Hunted once
-    /// the photo is approved, provided they still hold The Box.
-    PhotoTag,
-}
-
-impl StandingRule {
-    /// The rule's name in TOML and in the game snapshot.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            StandingRule::PhotoTag => "photo_tag",
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckpointMode {
@@ -389,9 +368,18 @@ pub struct CardDef {
     #[serde(default = "default_copies", skip_serializing_if = "is_one")]
     pub copies: u16,
     /// Curses only: instead of sitting in the deck, the card is in every
-    /// team's hand for the whole game. See [`StandingRule`].
+    /// team's hand for the whole game, when the game includes it. It's played
+    /// by sending its `[cards.verify]` proof, and its effects land on the
+    /// Hunted once the proof is approved, if the same team has held The Box
+    /// since the proof was sent. Playing it doesn't use it up. It has
+    /// no stock, rarity or Curse Shop price, never backfires and doesn't count
+    /// toward hand limits. See [`CardDef::proof_to_play`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub standing: bool,
+    /// Curses and power-ups: the word the hand's swipe-up cue uses for playing
+    /// the card, such as "Tag" for "Swipe up to tag". Defaults to "Play".
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing: Option<StandingRule>,
+    pub play_verb: Option<String>,
     /// Power-ups only: which side can use the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<UsedBy>,
@@ -507,7 +495,19 @@ impl CardDef {
     /// Whether the player sends this card's `[cards.verify]` proof to play
     /// it, and the play lands only once the proof is approved: a standing card.
     pub fn proof_to_play(&self) -> bool {
-        self.standing.is_some() && self.verify.is_some()
+        self.standing && self.verify.is_some()
+    }
+
+    /// The word the swipe-up cue uses for playing the card: "Play" unless the
+    /// card says otherwise.
+    pub fn verb(&self) -> &str {
+        self.play_verb.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Play")
+    }
+
+    /// Whether the card can't be played on the Hunted while tag immunity runs.
+    pub fn waits_out_tag_immunity(&self) -> bool {
+        self.target() == TargetKind::Hunted
+            && self.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity)
     }
 
     /// Whether playing this card measures from the player's own position.
@@ -548,7 +548,7 @@ impl CardDef {
     /// at random, and never opted-out ones.
     pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
         self.kind == CardKind::Curse
-            && self.standing.is_none()
+            && !self.standing
             && self.can_backfire
             && self.can_target_role(buyer_role)
             && self.backfire_picks().is_some()
@@ -589,7 +589,7 @@ impl CardDef {
     /// Short stock line for Studio lists, e.g. "Rarity 75 · Stock 2".
     pub fn stock_summary(&self) -> String {
         match self.kind {
-            _ if self.standing.is_some() => "Always in hand".to_string(),
+            _ if self.standing => "Always in hand".to_string(),
             CardKind::Curse => match self.rarity {
                 Some(r) => format!("Rarity {r} · Stock {}", self.copies),
                 None => format!("No rarity · Stock {}", self.copies),
@@ -868,6 +868,11 @@ pub struct VerifySpec {
     pub share_evidence_with: EvidenceShareMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gm_notes: Option<String>,
+    /// A standing card's proof only: the play lands only if the proof is
+    /// approved within this much game time of being sent. Time paused doesn't
+    /// count. Unset, a late approval still lands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lands_within_secs: Option<u32>,
 }
 
 impl VerifySpec {
@@ -918,6 +923,7 @@ impl Default for VerifySpec {
             allow_appeal: true,
             share_evidence_with: EvidenceShareMode::default(),
             gm_notes: None,
+            lands_within_secs: None,
         }
     }
 }
@@ -956,6 +962,10 @@ pub struct TargetingSpec {
     /// The countdown starts once the team has seen the notice (see `PLAN.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_secs: Option<u32>,
+    /// With `target = "hunted"`: the card can't be played while the Hunted's
+    /// tag immunity runs, as if it were a tag.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub not_during_tag_immunity: bool,
 }
 
 /// Who an action pays or penalises, relative to the play rather than to whoever
@@ -1806,7 +1816,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         }
     }
     match card.kind {
-        CardKind::Curse if card.standing.is_some() => validate_standing(card, report),
+        CardKind::Curse if card.standing => validate_standing(card, report),
         CardKind::Curse => {
             if card.rarity.is_none() {
                 report.errors.push(format!(
@@ -1837,7 +1847,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                     .warnings
                     .push(format!("Card '{id}': channel only applies to curses"));
             }
-            if card.standing.is_some() {
+            if card.standing {
                 report
                     .errors
                     .push(format!("Card '{id}': standing only applies to curses"));
@@ -1911,6 +1921,35 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
     }
+
+    // Fields that only some cards use.
+    let lands = card.verify.as_ref().and_then(|v| v.lands_within_secs);
+    if lands == Some(0) {
+        report
+            .errors
+            .push(format!("Card '{id}' verify.lands_within_secs must be > 0"));
+    }
+    let stray_lands = (lands.is_some() && !card.proof_to_play())
+        || card.checkpoints.iter().any(|c| c.verify.lands_within_secs.is_some());
+    if stray_lands {
+        report.warnings.push(format!(
+            "Card '{id}': lands_within_secs only applies to the proof of a standing card"
+        ));
+    }
+    if card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity) && card.target() != TargetKind::Hunted {
+        report.warnings.push(format!(
+            "Card '{id}': not_during_tag_immunity only applies to cards that target the Hunted"
+        ));
+    }
+    match card.play_verb.as_deref().map(str::trim) {
+        Some(_) if card.kind == CardKind::Challenge => report
+            .warnings
+            .push(format!("Card '{id}': play_verb only applies to curses and power-ups")),
+        Some("") => report
+            .warnings
+            .push(format!("Card '{id}': play_verb is blank, so its swipe says \"Play\"")),
+        _ => {}
+    }
 }
 
 /// A standing card lives in every hand, so the Curse Shop's fields don't
@@ -1946,34 +1985,32 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
             "Standing card '{id}' can't have vars: it's dealt once and played all game"
         ));
     }
-    match card.standing {
-        Some(StandingRule::PhotoTag) => {
-            if card.target() != TargetKind::Hunted {
-                report.errors.push(format!(
-                    "Photo tag '{id}' must target the Hunted (targeting.target = \"hunted\")"
-                ));
-            }
-            if !card.checkpoints.is_empty() {
-                report.errors.push(format!(
-                    "Photo tag '{id}' can't have checkpoints: its one photo goes in [cards.verify]"
-                ));
-            }
-            match &card.verify {
-                None => report.errors.push(format!(
-                    "Photo tag '{id}' needs [cards.verify] with capture = \"photo\" for the Hunter's photo"
-                )),
-                Some(v) if v.capture != CaptureMode::Photo => report.errors.push(format!(
-                    "Photo tag '{id}' must ask for a photo (capture = \"photo\")"
-                )),
-                Some(_) => {}
-            }
-            if card.effects.is_empty() {
-                report.errors.push(format!(
-                    "Photo tag '{id}' needs an effect to put on the Hunted, such as box_dont_move"
-                ));
-            }
-        }
-        None => {}
+    // The proof flow can't ask whom to play it on, or for more than one proof.
+    if card.target() != TargetKind::Hunted {
+        report.errors.push(format!(
+            "Standing card '{id}' must target the Hunted (targeting.target = \"hunted\"): sending its proof can't choose a team"
+        ));
+    }
+    if !card.checkpoints.is_empty() {
+        report.errors.push(format!(
+            "Standing card '{id}' can't have checkpoints: it's played by sending the one proof in [cards.verify]"
+        ));
+    }
+    if card.verify.is_none() {
+        report.errors.push(format!(
+            "Standing card '{id}' needs [cards.verify]: it's played by sending that proof"
+        ));
+    }
+    if card.effects.is_empty() && card.on_play.is_empty() {
+        report.errors.push(format!(
+            "Standing card '{id}' needs effects or on_play actions to put on the Hunted once its proof is approved"
+        ));
+    }
+    let pays = card.economy.as_ref().is_some_and(|e| e.reward_cash != 0 || e.reward_time_secs != 0);
+    if pays || !card.on_complete.is_empty() || card.verify.as_ref().is_some_and(|v| v.choice.is_some()) {
+        report.errors.push(format!(
+            "Standing card '{id}' can't have a reward, on_complete actions or a verify choice: approving its proof plays it, and pays nothing"
+        ));
     }
 }
 
@@ -2643,12 +2680,13 @@ mod tests {
     }
 
     #[test]
-    fn a_standing_photo_tag_needs_its_photo_and_no_shop_fields() {
+    fn a_standing_card_is_played_by_its_proof_and_has_no_shop_fields() {
         let check = |extra: serde_json::Value| {
             let mut card = serde_json::json!({
                 "id": "tag", "kind": "curse", "template": "t", "title": "Photo Tag", "body": "",
-                "standing": "photo_tag", "channel": "box_movement", "targeting": {"target": "hunted"},
-                "verify": {"capture": "photo", "require_gps": true,
+                "standing": true, "play_verb": "Tag", "channel": "box_movement",
+                "targeting": {"target": "hunted", "not_during_tag_immunity": true},
+                "verify": {"capture": "photo", "require_gps": true, "lands_within_secs": 120,
                     "gps_rule": {"kind": "within_box_m", "radius_m": 150.0}},
                 "effects": [{"type": "box_dont_move", "duration_secs": 60}],
             });
@@ -2660,20 +2698,48 @@ mod tests {
         };
         let (card, report) = check(serde_json::json!({}));
         assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
-        assert!(card.proof_to_play() && !card.asks_target_for_proof());
+        assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_tag_immunity());
         assert!(!card.backfire_eligible(TeamRole::Hunted));
-        assert_eq!(card.stock_summary(), "Always in hand");
+        assert_eq!((card.stock_summary().as_str(), card.verb()), ("Always in hand", "Tag"));
+
+        // Any proof will do, and the card says what lands.
+        let (_, report) = check(serde_json::json!({"verify": {"capture": "video", "lands_within_secs": 60}}));
+        assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
+        let (_, report) = check(serde_json::json!({"effects": [],
+            "on_play": [{"type": "add_cash", "to": "hunted", "delta": -50}]}));
+        assert!(report.errors.is_empty(), "{report:?}");
 
         let (_, report) = check(serde_json::json!({"rarity": 40, "copies": 3}));
         assert_eq!(report.warnings.len(), 2, "{report:?}");
         let (_, report) = check(serde_json::json!({"targeting": {"target": "hunter"}}));
-        assert_eq!(report.errors, ["Photo tag 'tag' must target the Hunted (targeting.target = \"hunted\")"]);
+        assert_eq!(report.errors, [
+            "Standing card 'tag' must target the Hunted (targeting.target = \"hunted\"): sending its proof can't choose a team"
+        ]);
         let (_, report) = check(serde_json::json!({"targeting": {"target": "hunted", "deadline_secs": 60}}));
         assert!(report.errors[0].contains("a standing card's proof comes from the player"), "{report:?}");
-        let (_, report) = check(serde_json::json!({"verify": {"capture": "video"}}));
-        assert_eq!(report.errors, ["Photo tag 'tag' must ask for a photo (capture = \"photo\")"]);
+        let (_, report) = check(serde_json::json!({"verify": null}));
+        assert_eq!(report.errors, ["Standing card 'tag' needs [cards.verify]: it's played by sending that proof"]);
+        let (_, report) = check(serde_json::json!({"effects": []}));
+        assert!(report.errors[0].contains("needs effects or on_play actions"), "{report:?}");
         let (_, report) = check(serde_json::json!({"kind": "powerup", "used_by": "hunter"}));
         assert!(report.errors.contains(&"Card 'tag': standing only applies to curses".to_string()), "{report:?}");
+        for pays in [serde_json::json!({"on_complete": [{"type": "add_cash", "delta": 20}]}),
+            serde_json::json!({"economy": {"reward_cash": 50}})] {
+            let (_, report) = check(pays);
+            assert!(report.errors.iter().any(|e| e.contains("pays nothing")), "{report:?}");
+        }
+
+        // The new fields mean nothing on cards they don't fit.
+        let (_, report) = check(serde_json::json!({"verify": {"capture": "photo", "lands_within_secs": 0}}));
+        assert_eq!(report.errors, ["Card 'tag' verify.lands_within_secs must be > 0"]);
+        let (_, report) = check(serde_json::json!({"standing": false, "rarity": 40,
+            "targeting": {"target": "hunter", "not_during_tag_immunity": true, "deadline_secs": 60}}));
+        assert_eq!(report.warnings, [
+            "Card 'tag': lands_within_secs only applies to the proof of a standing card",
+            "Card 'tag': not_during_tag_immunity only applies to cards that target the Hunted",
+        ]);
+        let (_, report) = check(serde_json::json!({"play_verb": " "}));
+        assert_eq!(report.warnings, ["Card 'tag': play_verb is blank, so its swipe says \"Play\""]);
     }
 
     #[test]

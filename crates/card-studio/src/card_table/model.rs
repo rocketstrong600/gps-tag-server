@@ -261,7 +261,7 @@ impl TableState {
             return None;
         }
         // A standing card is played by sending its proof, one at a time.
-        if card.face.card.standing.is_some() {
+        if card.face.card.standing {
             let waiting = card.status.attempts.values().any(|a| a.stage.in_flight());
             return Some(match &card.status.blocked {
                 _ if waiting => Err("Waiting for a decision".into()),
@@ -462,7 +462,7 @@ pub enum AttemptStage {
     /// Turned down. The team can send new evidence, and appeal when `appeal`.
     Rejected { reason: Option<String>, appeal: bool },
     /// The proof of a standing card, approved. It stays in the hand, so
-    /// `note` says how the play went ("Tagged Red.").
+    /// `note` says how the play went ("Photo Tag landed on Red.").
     Approved { note: Option<String> },
 }
 
@@ -761,7 +761,7 @@ mod tests {
             instance_id: 1,
             face: CardFace::new(
                 "p".into(),
-                test_card(json!({"kind": "curse", "standing": "photo_tag",
+                test_card(json!({"kind": "curse", "standing": true,
                     "targeting": {"target": "hunted"}, "verify": {"capture": "photo"}})),
                 BTreeMap::new(),
             ),
@@ -788,9 +788,9 @@ mod tests {
         assert_eq!(state.play_check(1, 100), Some(Err("Waiting for a decision".into())));
         // An approved photo leaves the card free to tag again.
         state.cards[0].status.attempts.get_mut(SINGLE_STEP_CHECKPOINT).unwrap().stage =
-            AttemptStage::Approved { note: Some("Tagged Blue.".into()) };
+            AttemptStage::Approved { note: Some("Photo Tag landed on Blue.".into()) };
         assert_eq!(state.play_check(1, 100), Some(Ok(())));
-        assert_eq!(state.cards[0].status.attempts[SINGLE_STEP_CHECKPOINT].stage.summary(), "Tagged Blue.");
+        assert_eq!(state.cards[0].status.attempts[SINGLE_STEP_CHECKPOINT].stage.summary(), "Photo Tag landed on Blue.");
     }
 
     #[test]

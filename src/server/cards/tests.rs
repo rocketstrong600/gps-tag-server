@@ -94,7 +94,7 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
         .bind(card["can_backfire"].as_bool().unwrap_or(true))
         .bind(card["copies"].as_i64().unwrap_or(1))
         .bind(card.to_string())
-        .bind(card["standing"].as_str())
+        .bind(card["standing"].as_bool().unwrap_or(false))
         .execute(&pool)
         .await
         .unwrap();

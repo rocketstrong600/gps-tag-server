@@ -12,6 +12,8 @@ pub(super) struct Buyer {
     /// Channels that couldn't take another curse on the buyer, as a cast
     /// on the buyer couldn't.
     closed_channels: BTreeSet<String>,
+    /// The buyer is the Hunted, and their tag immunity is running.
+    immune: bool,
     has_loose_challenge: bool,
     has_rival: bool,
 }
@@ -37,10 +39,13 @@ impl Buyer {
         .bind(team)
         .fetch_all(&mut *conn)
         .await?;
-        let hunted: Option<i64> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
-            .bind(game)
-            .fetch_one(&mut *conn)
-            .await?;
+        let (hunted, immunity_secs): (Option<i64>, i64) =
+            sqlx::query_as("SELECT hunted_team_id, tag_immunity_secs FROM game_sessions WHERE id = ?")
+                .bind(game)
+                .fetch_one(&mut *conn)
+                .await?;
+        let immune = hunted == Some(team)
+            && crate::api::ledger::remaining_immunity_secs(&mut *conn, game, immunity_secs, unix_now()).await? > 0;
         let keys: Vec<String> = sqlx::query_scalar("SELECT channel_key FROM game_curse_channels WHERE game_id = ?")
             .bind(game)
             .fetch_all(&mut *conn)
@@ -54,6 +59,7 @@ impl Buyer {
         Ok(Self {
             cursed_with: cursed_with.into_iter().collect(),
             closed_channels,
+            immune,
             has_loose_challenge: !play::loose_challenges(conn, game, team).await?.is_empty(),
             has_rival: !play::other_teams(conn, game, team).await?.is_empty(),
         })
@@ -61,13 +67,15 @@ impl Buyer {
 
     /// Whether a backfire of `card` could work on the buyer: never the same
     /// curse twice, never into a channel that's full or cooling down on the
-    /// buyer, and only if what it picks at random exists.
+    /// buyer, never one that waits out the buyer's tag immunity, and only if
+    /// what it picks at random exists.
     pub(super) fn can_take(&self, game_card: i64, card: &CardDef) -> bool {
         let Some(picks) = card.backfire_picks() else {
             return false;
         };
         !self.cursed_with.contains(&game_card)
             && !card.channel.as_ref().is_some_and(|key| self.closed_channels.contains(key))
+            && !(self.immune && card.waits_out_tag_immunity())
             && (!picks.own_challenge || self.has_loose_challenge)
             && (!picks.other_team || self.has_rival)
     }
@@ -87,7 +95,7 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
     sqlx::query(
         "WITH RECURSIVE stock(id,kind,n) AS (
            SELECT id,kind,copies FROM game_cards
-           WHERE game_id = ? AND kind IN ('challenge','curse') AND standing IS NULL
+           WHERE game_id = ? AND kind IN ('challenge','curse') AND NOT standing
            UNION ALL SELECT id,kind,n-1 FROM stock WHERE n > 1
          )
          INSERT INTO game_card_copies(game_id, game_card_id, kind, location)
@@ -133,7 +141,7 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
 pub(crate) async fn deal_standing_tx(tx: &mut Tx<'_>, game: i64, now: i64) -> Result<()> {
     let missing: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT g.id, t.id FROM game_cards g JOIN teams t ON t.game_id = g.game_id
-         WHERE g.game_id = ? AND g.standing IS NOT NULL
+         WHERE g.game_id = ? AND g.standing
          AND NOT EXISTS (
              SELECT 1 FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
              WHERE i.team_id = t.id AND i.closed_at IS NULL AND c.game_card_id = g.id AND c.location = 'held'
@@ -207,7 +215,7 @@ impl Turn<'_, '_> {
 
     pub(super) async fn grant_specific(&mut self, id: i64) -> Result<()> {
         let card = self.definition(id).await?;
-        if card.standing.is_some() {
+        if card.standing {
             return Err(ServerFnError::new("Every team already holds this card"));
         }
         let kind = match card.kind {

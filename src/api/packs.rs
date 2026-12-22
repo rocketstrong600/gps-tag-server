@@ -48,7 +48,7 @@ pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupSta
         let Ok(pack) = packs::load_pack(&cfg.packs_dir, pack_id) else {
             continue;
         };
-        for card in pack.cards.into_iter().filter(|c| c.standing.is_some()) {
+        for card in pack.cards.into_iter().filter(|c| c.standing) {
             standing_cards.push(StandingCardSetup {
                 included: !excluded.iter().any(|(p, c)| p == pack_id && *c == card.id),
                 pack_id: pack_id.clone(),

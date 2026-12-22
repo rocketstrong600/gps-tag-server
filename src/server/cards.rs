@@ -458,7 +458,7 @@ impl<'a, 'db> Turn<'a, 'db> {
     async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
         self.close_instance(held, reason).await?;
         // A standing card's played copy is its own, so it isn't stock either.
-        let location = if held.card.kind == CardKind::Powerup || held.card.standing.is_some() {
+        let location = if held.card.kind == CardKind::Powerup || held.card.standing {
             "spent"
         } else {
             "discard"
@@ -525,7 +525,7 @@ impl<'a, 'db> Turn<'a, 'db> {
             "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
              JOIN game_cards g ON g.id = c.game_card_id
              WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'
-             AND g.standing IS NULL"
+             AND NOT g.standing"
         ).bind(self.game).bind(self.team).bind(kind).fetch_one(&mut **self.tx).await?;
         // A blocker fills a challenge slot until it's paid off.
         let blockers: i64 = match kind {

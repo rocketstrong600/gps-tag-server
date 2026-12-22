@@ -9,7 +9,7 @@ use crate::{
     rules::{CardGrant, Payout, PayoutError},
     schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
-        EvidenceShareMode, PlayInputSpec, StandingRule, TargetKind, VerifySpec,
+        EvidenceShareMode, PlayInputSpec, TargetKind, VerifySpec,
         SINGLE_STEP_CHECKPOINT,
     },
 };
@@ -56,8 +56,8 @@ pub struct PlayerCard {
     #[serde(default)]
     pub play: Option<PlayShape>,
     /// A card every team holds all game, played by sending its `proof`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing: Option<StandingRule>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub standing: bool,
 }
 
 /// What a play asks for, so the table can ask it after the swipe.
@@ -69,6 +69,8 @@ pub struct PlayShape {
     /// It measures from the player's own location.
     pub reads_position: bool,
     pub inputs: Vec<PlayInputSpec>,
+    /// The word the swipe-up cue uses, such as "Play" or "Tag".
+    pub verb: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,6 +129,7 @@ impl PlayerCard {
             target: card.target(),
             chooses_team: card.chooses_team(),
             reads_position: card.reads_position(),
+            verb: card.verb().to_string(),
             inputs: card
                 .play_inputs
                 .iter()

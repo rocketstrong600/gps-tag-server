@@ -871,6 +871,7 @@ mod tests {
         card.targeting = Some(TargetingSpec {
             target: TargetKind::Hunted,
             deadline_secs: Some(60),
+            ..TargetingSpec::default()
         });
         card.effects = EFFECTS
             .iter()

@@ -1,5 +1,6 @@
-//! Photo tag: a standing card every team holds, played by sending a photo of
-//! the Hunted with The Box. Blue holds The Box, and has for ten minutes.
+//! Standing cards, which every team holds and plays by sending a proof. Photo
+//! tag is one: a photo of the Hunted with The Box, approved within two
+//! minutes, outside tag immunity. Blue holds The Box, and has for ten minutes.
 use super::*;
 use card_studio::{
     card_table::{AttemptStage, PlayBlock, TableState},
@@ -16,9 +17,9 @@ fn photo_tag() -> Value {
     card(
         "photo-tag",
         "curse",
-        json!({"standing": "photo_tag", "channel": "box_movement",
-            "targeting": {"target": "hunted"},
-            "verify": {"capture": "photo", "reviewer": "gm_only"},
+        json!({"title": "Photo Tag", "standing": true, "play_verb": "Tag", "channel": "box_movement",
+            "targeting": {"target": "hunted", "not_during_tag_immunity": true},
+            "verify": {"capture": "photo", "reviewer": "gm_only", "lands_within_secs": 120},
             "effects": [{"type": "box_dont_move", "warmup_secs": 15, "duration_secs": 60, "max_accel_mg": 250}]}),
     )
 }
@@ -43,10 +44,15 @@ impl Game {
 
     /// `team`'s own photo tag card.
     async fn photo_tag(&self, team: i64) -> i64 {
+        self.dealt(team, "photo-tag").await
+    }
+
+    /// `team`'s own copy of standing card `key`.
+    async fn dealt(&self, team: i64, key: &str) -> i64 {
         self.hand(team)
             .await
             .into_iter()
-            .find(|c| c.1 == "photo-tag" && c.2 == "deal")
+            .find(|c| c.1 == key && c.2 == "deal")
             .unwrap()
             .0
     }
@@ -64,13 +70,19 @@ impl Game {
 
     /// `team`'s photo, taken `ago` seconds back, waiting for the Gamemaster.
     async fn snap(&self, team: i64, ago: i64) -> i64 {
+        self.prove(team, "photo-tag", ago).await
+    }
+
+    /// `team`'s proof for standing card `key`, sent `ago` seconds back,
+    /// waiting for the Gamemaster.
+    async fn prove(&self, team: i64, key: &str, ago: i64) -> i64 {
         sqlx::query_scalar(
             "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status,
                 created_at, media_path, mime_type, bytes)
              VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
         )
         .bind(team)
-        .bind(self.photo_tag(team).await)
+        .bind(self.dealt(team, key).await)
         .bind(SINGLE_STEP_CHECKPOINT)
         .bind(unix_now() - ago)
         .bind(format!("{}.jpg", uuid::Uuid::new_v4()))
@@ -161,7 +173,7 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
     assert_eq!(game.view(RED).await.play_check(game.photo_tag(RED).await, unix_now()),
         Some(Err("Waiting for a decision".into())));
     let (changes, note) = game.approve_photo(photo).await;
-    assert_eq!(note.as_deref(), Some("Tagged Blue."));
+    assert_eq!(note.as_deref(), Some("Photo Tag landed on Blue."));
     assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(_)]), "{:?}", changes.boxes);
     assert!(changes.teams.contains(&BLUE));
 
@@ -172,7 +184,7 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
     let red = game.photo_tag(RED).await;
     let view = game.view(RED).await;
     let attempt = view.card(red).unwrap().status.attempt(SINGLE_STEP_CHECKPOINT).cloned().unwrap();
-    assert_eq!(attempt.stage, AttemptStage::Approved { note: Some("Tagged Blue.".into()) });
+    assert_eq!(attempt.stage, AttemptStage::Approved { note: Some("Photo Tag landed on Blue.".into()) });
 
     // It shares Box Movement with the deck's curses.
     game.cant_tag(GREEN, "Box Movement is already busy").await;
@@ -207,7 +219,7 @@ async fn a_photo_tag_lands_only_within_two_minutes_of_game_time() {
     // More than two minutes of game time after the photo is too late.
     let late = game.snap(RED, 130).await;
     let (changes, note) = game.approve_photo(late).await;
-    assert_eq!(note.as_deref(), Some("Approved, but too late to tag: It was approved more than 2 minutes after the photo."));
+    assert_eq!(note.as_deref(), Some("Approved, but it didn't land: It was approved more than 2 minutes after the proof was sent."));
     assert!(changes.boxes.is_empty());
     game.can_tag(RED).await.unwrap();
 
@@ -218,7 +230,7 @@ async fn a_photo_tag_lands_only_within_two_minutes_of_game_time() {
     )
     .await;
     let paused = game.snap(GREEN, 210).await;
-    assert_eq!(game.approve_photo(paused).await.1.as_deref(), Some("Tagged Blue."));
+    assert_eq!(game.approve_photo(paused).await.1.as_deref(), Some("Photo Tag landed on Blue."));
 }
 
 #[tokio::test]
@@ -234,7 +246,7 @@ async fn a_photo_tag_misses_once_the_box_has_changed_hands() {
     )
     .await;
     let (changes, note) = game.approve_photo(photo).await;
-    assert_eq!(note.as_deref(), Some("Approved, but too late to tag: The Box changed hands after the photo."));
+    assert_eq!(note.as_deref(), Some("Approved, but it didn't land: The Box changed hands after the proof was sent."));
     assert!(changes.boxes.is_empty());
 }
 
@@ -254,4 +266,47 @@ async fn tag_immunity_holds_off_a_photo_tag_until_it_runs_out() {
     // Nobody holding The Box means nobody to tag.
     game.run_sql_str("UPDATE game_sessions SET hunted_team_id = NULL").await;
     game.cant_tag(RED, "Nobody holds The Box").await;
+}
+
+#[tokio::test]
+async fn a_standing_card_holds_back_only_for_what_it_says() {
+    // A standing card with no window and no word on immunity, beside a deck
+    // curse that waits out tag immunity like a tag.
+    let spotted = card(
+        "spotted",
+        "curse",
+        json!({"title": "Spotted", "standing": true, "targeting": {"target": "hunted"},
+            "verify": {"capture": "photo", "reviewer": "gm_only"},
+            "effects": [{"type": "box_dont_move", "duration_secs": 30}]}),
+    );
+    let frozen = curse(
+        "frozen",
+        50,
+        json!({"targeting": {"target": "hunted", "not_during_tag_immunity": true},
+            "effects": [{"type": "box_fragile", "duration_secs": 60, "max_accel_mg": 1200}]}),
+    );
+    let frozen_card: CardDef = serde_json::from_value(frozen.clone()).unwrap();
+    let game = start(&[spotted, frozen], CHANNELS).await;
+    game.run_sql_str("UPDATE game_sessions SET tag_immunity_secs = 900").await;
+    // Nor can it backfire on the immune Hunted.
+    let mut conn = game.pool.acquire().await.unwrap();
+    let blue = super::stock::Buyer::load(&mut conn, 1, BLUE).await.unwrap();
+    assert!(!blue.can_take(game.id_of("frozen").await, &frozen_card));
+    drop(conn);
+
+    let red = game.dealt(RED, "spotted").await;
+    assert_eq!(game.view(RED).await.card(red).unwrap().status.blocked, None);
+    let frozen = game.grant(GREEN, "frozen").await;
+    let error = game
+        .act("green", GREEN, Action::Play(PlayRequest { instance_id: frozen, ..PlayRequest::default() }, Field::default()))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("Tag immunity"), "{error}");
+
+    // With no window, a proof approved long after it was sent still lands.
+    let late = game.prove(RED, "spotted", 500).await;
+    let (changes, note) = game.approve_photo(late).await;
+    assert_eq!(note.as_deref(), Some("Spotted landed on Blue."));
+    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(_)]), "{:?}", changes.boxes);
 }

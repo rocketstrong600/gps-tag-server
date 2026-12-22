@@ -1328,17 +1328,21 @@ channel = "box_movement"
 template = "curse"
 title = "Photo Tag"
 body = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
-standing = "photo_tag"
+standing = true
+play_verb = "Tag"
 checkpoint_mode = "any_order"
 
 [cards.targeting]
 target = "hunted"
+not_during_tag_immunity = true
 
 [cards.verify]
 capture = "photo"
 camera_facing = "environment"
 require_gps = true
 gps_rule = { kind = "within_box_m", radius_m = 150 }
+# Later than this, The Box may well be somewhere else.
+lands_within_secs = 120
 reviewer = "ai_with_gm_fallback"
 context = "The Box is a distinctive purple case, a little bigger than a smartphone, with a pink streamer or ribbon attached."
 anti_spoof = true

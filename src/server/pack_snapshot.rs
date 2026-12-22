@@ -19,7 +19,7 @@ use crate::{
     card_packs::{
         default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CheckpointMode,
         CurseChannelDef,
-        LoadedPack, PackFontDef, StandingRule,
+        LoadedPack, PackFontDef,
     },
     models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
     server::{box_ota::hex_sha256, packs, state::AppState},
@@ -407,7 +407,7 @@ async fn insert_card(
     .bind(card.copies as i64)
     .bind(&card.template)
     .bind(def_json)
-    .bind(card.standing.map(StandingRule::as_str))
+    .bind(card.standing)
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| format!("Snapshot card '{pack_id}/{}' failed: {e}", card.id))
@@ -521,7 +521,7 @@ pub async fn refresh_game_packs_tx(
             let card = merged.resolve_card(card)?;
             let kind = kind_to_db(card.kind);
             // Standing cards are dealt to each team, not stocked.
-            let stocked = card.kind != CardKind::Powerup && card.standing.is_none();
+            let stocked = card.kind != CardKind::Powerup && !card.standing;
             match existing.remove(&(pack_id.clone(), card.id.clone())) {
                 Some((_, old_kind, ..)) if old_kind != kind => {
                     refused.push(format!("{} changed type ({old_kind} → {kind})", card.title));
@@ -1097,7 +1097,7 @@ mod tests {
         let tag: CardDef = serde_json::from_value(serde_json::json!({
             "id": "photo-tag", "kind": "curse", "category": "Hunted", "channel": "box_movement",
             "template": template, "title": "Photo Tag", "body": "Snap the Hunted with The Box.",
-            "standing": "photo_tag", "targeting": {"target": "hunted"},
+            "standing": true, "targeting": {"target": "hunted"},
             "verify": {"capture": "photo", "reviewer": "gm_only"},
             "effects": [{"type": "box_dont_move", "warmup_secs": 15, "duration_secs": 60, "max_accel_mg": 250}],
         }))
@@ -1126,7 +1126,7 @@ mod tests {
         let held = || {
             let pool = pool.clone();
             async move {
-                sqlx::query_as::<_, (i64, String)>(
+                sqlx::query_as::<_, (i64, bool)>(
                     "SELECT i.team_id, g.standing FROM game_card_instances i
                      JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards g ON g.id = c.game_card_id
                      WHERE g.card_key = 'photo-tag' AND c.location = 'held' AND i.closed_at IS NULL ORDER BY i.team_id",
@@ -1149,7 +1149,7 @@ mod tests {
         let refresh = refresh_game_packs_tx(&mut tx, 1, dir_str).await.unwrap();
         tx.commit().await.unwrap();
         assert_eq!(refresh.added, ["Photo Tag"]);
-        assert_eq!(held().await, [(1, "photo_tag".to_string()), (2, "photo_tag".to_string())]);
+        assert_eq!(held().await, [(1, true), (2, true)]);
         let in_deck: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM game_card_copies c JOIN game_cards g ON g.id = c.game_card_id
              WHERE g.card_key = 'photo-tag' AND c.location = 'deck'",
@@ -1161,7 +1161,7 @@ mod tests {
 
         // It can't stop standing while every team holds it.
         let last = cards.last_mut().unwrap();
-        last.standing = None;
+        last.standing = false;
         last.rarity = Some(50);
         last.verify = None;
         packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();

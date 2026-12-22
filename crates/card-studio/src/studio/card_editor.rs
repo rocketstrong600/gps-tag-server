@@ -13,7 +13,7 @@ use crate::{
         ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
         CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
         GpsRuleSpec, LoadedPack, PlayInputType, Recipient, RelativeGpsKind, ReviewerMode,
-        StandingRule, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
+        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
         VerifyChoiceSpec, VerifySpec,
     },
 };
@@ -145,6 +145,7 @@ fn form_shape(card: &CardDef) -> CardDef {
     c.title.clear();
     c.body.clear();
     blank_opt(&mut c.badge);
+    blank_opt(&mut c.play_verb);
     c.tags.clear();
     if let Some(v) = &mut c.verify {
         blank_verify(v);
@@ -193,7 +194,8 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         rarity: None,
         can_backfire: true,
         copies: 1,
-        standing: None,
+        standing: false,
+        play_verb: None,
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
@@ -229,7 +231,8 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
             c.used_by = None;
             c.channel = None;
             c.targeting = None;
-            c.standing = None;
+            c.standing = false;
+            c.play_verb = None;
         }
         CardKind::Curse => {
             c.rarity.get_or_insert(25);
@@ -244,25 +247,37 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
             c.can_backfire = true;
             c.copies = 1;
             c.channel = None;
-            c.standing = None;
+            c.standing = false;
             c.used_by.get_or_insert(UsedBy::Hunter);
         }
     }
 }
 
-/// Make a curse a standing card, or put it back in the deck, clearing the
-/// Curse Shop fields a standing card doesn't use.
-fn set_standing(c: &mut CardDef, standing: Option<StandingRule>) {
+/// Make a curse a standing card, or put it back in the deck. A standing card
+/// drops the Curse Shop fields it doesn't use, and is aimed at the Hunted
+/// with a proof to play it by. Checkpoints stay until the author picks a
+/// single step, so nothing is lost. Back in the deck, the proof is the
+/// target's to send, against a deadline.
+fn set_standing(c: &mut CardDef, standing: bool) {
     c.standing = standing;
-    match standing {
-        Some(_) => {
-            c.rarity = None;
-            c.copies = 1;
-            c.can_backfire = true;
+    if standing {
+        c.rarity = None;
+        c.copies = 1;
+        c.can_backfire = true;
+        c.economy = None;
+        if c.checkpoints.is_empty() {
+            c.verify.get_or_insert_with(default_verify);
         }
-        None => {
-            c.rarity.get_or_insert(25);
+        let t = c.targeting.get_or_insert_with(TargetingSpec::default);
+        t.target = TargetKind::Hunted;
+        t.deadline_secs = None;
+    } else {
+        c.rarity.get_or_insert(25);
+        if let Some(v) = &mut c.verify {
+            v.lands_within_secs = None;
         }
+        // Becoming standing cleared the deadline, so put one back if needed.
+        default_deadline(c, false);
     }
 }
 
@@ -802,26 +817,20 @@ pub fn PackCardEditor(
                                                     "Where it lives"
                                                     <select form="studio-save"
                                                         class="input"
-                                                        title="A standing card is in every team's hand all game"
-                                                        prop:value=match card.standing {
-                                                            Some(StandingRule::PhotoTag) => "photo_tag",
-                                                            None => "",
-                                                        }
+                                                        title="A card in every hand is held by every team all game, and played by sending its proof"
+                                                        prop:value=if card.standing { "standing" } else { "deck" }
                                                         on:change=move |ev| {
-                                                            let standing = match event_target_value(&ev).as_str() {
-                                                                "photo_tag" => Some(StandingRule::PhotoTag),
-                                                                _ => None,
-                                                            };
+                                                            let standing = event_target_value(&ev) == "standing";
                                                             update_selected(Box::new(move |c| set_standing(c, standing)));
                                                         }
                                                     >
-                                                        <option value="">"In the deck"</option>
-                                                        <option value="photo_tag">"Every hand: photo tag"</option>
+                                                        <option value="deck">"In the deck"</option>
+                                                        <option value="standing">"In every hand"</option>
                                                     </select>
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && card.standing.is_none()).then(|| {
+                                            {(card.kind == CardKind::Curse && !card.standing).then(|| {
                                                 // Live reads: rarity is left out of `form_shape`.
                                                 let rarity = move || {
                                                     cards_sig.with(|l| l.get(idx).and_then(|c| c.rarity)).unwrap_or(25)
@@ -845,7 +854,7 @@ pub fn PackCardEditor(
                                                 }
                                             })}
 
-                                            {(card.kind != CardKind::Powerup && card.standing.is_none()).then(|| view! {
+                                            {(card.kind != CardKind::Powerup && !card.standing).then(|| view! {
                                                 <label class="field-label">
                                                     "Stock"
                                                     <input form="studio-save"
@@ -864,7 +873,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && card.standing.is_none()).then(|| view! {
+                                            {(card.kind == CardKind::Curse && !card.standing).then(|| view! {
                                                 <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
                                                     <input form="studio-save"
                                                         type="checkbox"
@@ -906,6 +915,23 @@ pub fn PackCardEditor(
                                                     </select>
                                                 </label>
                                             })}
+
+                                            {(card.kind != CardKind::Challenge).then(|| view! {
+                                                <label class="field-label">
+                                                    "Swipe word (optional)"
+                                                    <input form="studio-save"
+                                                        type="text"
+                                                        placeholder="Play"
+                                                        title="The word in the hand's \u{201c}Swipe up to …\u{201d} cue, such as Tag"
+                                                        class="input"
+                                                        prop:value=card.play_verb.clone().unwrap_or_default()
+                                                        on:input=move |ev| {
+                                                            let v = optional_text(event_target_value(&ev));
+                                                            update_selected(Box::new(move |c| c.play_verb = v));
+                                                        }
+                                                    />
+                                                </label>
+                                            })}
                                         </div>
 
                                         // Who the card is played on, and how long they have to answer it.
@@ -914,7 +940,11 @@ pub fn PackCardEditor(
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
-                                            let options: &[(TargetKind, &str)] = if is_curse {
+                                            let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
+                                            let options: &[(TargetKind, &str)] = if card.standing {
+                                                // Sending its proof can't choose a team.
+                                                &[(TargetKind::Hunted, "The Hunted")]
+                                            } else if is_curse {
                                                 &[
                                                     (TargetKind::Hunted, "The Hunted"),
                                                     (TargetKind::Hunter, "A Hunter team (player picks)"),
@@ -972,6 +1002,23 @@ pub fn PackCardEditor(
                                                         <p class="text-xs text-slate-400 sm:pt-6">
                                                             "The countdown starts once the target team has seen the card: a text gets through, a call is answered or someone opens the app."
                                                         </p>
+                                                    })}
+
+                                                    {(target == TargetKind::Hunted || immunity).then(|| view! {
+                                                        <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
+                                                            title="Like a tag, it waits until the Hunted's tag immunity runs out">
+                                                            <input form="studio-save"
+                                                                type="checkbox"
+                                                                prop:checked=immunity
+                                                                on:change=move |ev| {
+                                                                    let b = event_target_checked(&ev);
+                                                                    update_selected(Box::new(move |c| {
+                                                                        c.targeting.get_or_insert_with(TargetingSpec::default).not_during_tag_immunity = b;
+                                                                    }));
+                                                                }
+                                                            />
+                                                            "Not during tag immunity"
+                                                        </label>
                                                     })}
                                                 </div>
                                             }
@@ -1167,6 +1214,8 @@ pub fn PackCardEditor(
                                             <div class="flex flex-wrap items-center gap-1.5">
                                                 {[("none", "None"), ("single", "Single step"), ("checkpoints", "Checkpoints")]
                                                     .into_iter()
+                                                    // A card in every hand is played by its one proof.
+                                                    .filter(|(m, _)| !card.standing || *m == "single" || *m == verify_mode)
                                                     .map(|(m, lbl)| {
                                                         let active = verify_mode == m;
                                                         view! {
@@ -1219,7 +1268,33 @@ pub fn PackCardEditor(
                                         {match verify_mode {
                                             "single" => {
                                                 let v = card.verify.clone().unwrap_or_else(default_verify);
+                                                let lands = v.lands_within_secs;
                                                 view! {
+                                                    {(card.standing || lands.is_some()).then(|| view! {
+                                                        <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-start">
+                                                            <label class="field-label">
+                                                                "Must be approved within (seconds, optional)"
+                                                                <input form="studio-save"
+                                                                    type="number"
+                                                                    min="1"
+                                                                    max="4294967295"
+                                                                    placeholder="Any time"
+                                                                    title="Game time from sending the proof to its approval. Later than that, the card doesn't land."
+                                                                    class="input font-mono"
+                                                                    prop:value=lands.map(|d| d.to_string()).unwrap_or_default()
+                                                                    on:input=move |ev| {
+                                                                        let d = event_target_value(&ev).parse::<u32>().ok().filter(|d| *d > 0);
+                                                                        update_selected(Box::new(move |c| {
+                                                                            c.verify.get_or_insert_with(default_verify).lands_within_secs = d;
+                                                                        }));
+                                                                    }
+                                                                />
+                                                            </label>
+                                                            <p class="text-xs text-slate-400 sm:col-span-2 sm:pt-6">
+                                                                "The player's proof plays this card. Approved later than this, or after The Box has changed hands, it doesn't land. Time paused doesn't count."
+                                                            </p>
+                                                        </div>
+                                                    })}
                                                     <VerifyEditor
                                                         verify=v
                                                         tags=tags.clone()
@@ -1423,6 +1498,7 @@ pub fn PackCardEditor(
                                                     c.targeting = Some(TargetingSpec {
                                                         target: TargetKind::Hunted,
                                                         deadline_secs: None,
+                                                        ..TargetingSpec::default()
                                                     });
                                                     if !c.effects.iter().any(|e| matches!(e, CardEffectSpec::BoxFragile { .. })) {
                                                         c.effects.push(CardEffectSpec::BoxFragile {

@@ -160,7 +160,7 @@ pub async fn table(
     for (id, via, vars, pack_id, json, location) in rows {
         let card: CardDef = serde_json::from_str(&json)?;
         // A standing card is in every hand, so it fills no slot.
-        if location == "held" && card.standing.is_none() {
+        if location == "held" && !card.standing {
             held.push(card.kind);
         }
         let mine: Vec<&EffectRow> = effects.iter().filter(|e| e.instance == id).collect();
@@ -169,7 +169,7 @@ pub async fn table(
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
         status.in_play = in_play(&mine)?;
-        if location == "held" && card.standing.is_some() {
+        if location == "held" && card.standing {
             status.blocked = super::standing::blocked(conn, game.id, team, &card, unix_now()).await?;
         }
         for attempt in attempts.iter().filter(|a| a.instance_id == id) {
@@ -475,7 +475,7 @@ pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<Ga
         "SELECT d.id, d.pack_id, d.definition_json,
                 (SELECT count(*) FROM game_card_copies c WHERE c.game_card_id = d.id AND ",
         in_draw_pile!(),
-        ") FROM game_cards d WHERE d.game_id = ? AND d.standing IS NULL ORDER BY d.kind, d.pack_id, d.id"
+        ") FROM game_cards d WHERE d.game_id = ? AND NOT d.standing ORDER BY d.kind, d.pack_id, d.id"
     ))
     .bind(game)
     .fetch_all(conn)

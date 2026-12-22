@@ -251,7 +251,7 @@ fn GmHand(
         });
         // A standing card stays in every hand; one in play on the team can go.
         let removable = state.with_untracked(|s| {
-            s.card(id).is_some_and(|c| c.face.card().standing.is_none() || c.status.seal.is_some())
+            s.card(id).is_some_and(|c| !c.face.card().standing || c.status.seal.is_some())
         });
         let removing = move || confirm_remove.get() == Some(id);
         view! {
