@@ -771,6 +771,20 @@ pub enum CaptureMode {
     None,
 }
 
+impl CaptureMode {
+    /// What a team sends, in a word.
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Photo => "Photo",
+            Self::Video => "Clip",
+            Self::Audio => "Voice",
+            Self::Text => "Answer",
+            Self::Gps => "Location",
+            Self::None => "Confirm",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CameraFacing {

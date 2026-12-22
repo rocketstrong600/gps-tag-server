@@ -243,8 +243,9 @@
     }
     .card-lock[hidden] { display: none; }
     .card-lock svg { margin-right: .1rem; }
-    .card-lock .check-mark { --mark: 1rem; --ring: var(--color-slate-500); --ring-fill: transparent; }
-    /* A checkpoint's ring, filled with a tick once done, wherever it shows. */
+    :is(.card-lock, .active-seal) .check-mark { --mark: 1.05rem; --ring: var(--color-slate-200); --ring-fill: transparent; }
+    .card-lock .check-mark.waiting { --ring: var(--color-amber-300); }
+    /* A step's ring, filled once there's an answer, wherever it shows. */
     .check-mark {
         display: grid;
         place-items: center;
@@ -259,14 +260,15 @@
     .check-mark svg {
         width: 80%;
         fill: none;
-        stroke: white;
+        stroke: var(--ring, currentColor);
         stroke-width: 3.4;
         stroke-linecap: round;
         stroke-linejoin: round;
-        visibility: hidden;
     }
+    .check-mark.locked { opacity: .4; }
     .check-mark.done { background: var(--tick, #12805a); border-color: var(--tick, #12805a); }
-    .check-mark.done svg { visibility: visible; }
+    .check-mark.refused { background: #b4233a; border-color: #b4233a; }
+    .check-mark:is(.done, .refused) svg { stroke: white; }
     /* The rim belongs to both rotating faces, never the stationary perspective stage. */
     :is(.active-curse, .card-flight.incoming) .game-card-face {
         border-radius: 14px;
@@ -418,7 +420,8 @@
     .swipe-cue[hidden], .swipe-commit:focus-visible + .swipe-cue,
     .card-slot:not(.centred) .swipe-up:not(.chosen, .dragging) .swipe-cue,
     .fan-track:has(.dragging) .swipe-up:not(.dragging) .swipe-cue { display: none; }
-    .swipe-cue svg {
+    .swipe-cue .capture { width: 1.4rem; flex: none; }
+    .swipe-cue .way {
         width: 1.25rem;
         flex: none;
         fill: none;
@@ -427,11 +430,14 @@
         stroke-linecap: round;
         stroke-linejoin: round;
     }
-    .swipe-up:not(.dragging) .swipe-cue svg {
+    .swipe-up:not(.dragging) .swipe-cue .way {
         animation: swipe-hint calc(540ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
     }
     .swipe-cue.blocked { color: var(--color-amber-200); }
-    .swipe-cue.blocked svg, .swipe-up:not(.will-commit) .release-mark, .will-commit .lift-arrow { display: none; }
+    /* Sent, and nothing to do but carry on. */
+    .swipe-cue:has(.waits) { color: var(--color-slate-300); }
+    .swipe-cue.taps:not(.blocked) { cursor: pointer; }
+    .swipe-cue.blocked .way, .swipe-up:not(.will-commit) .release-mark, .will-commit .lift-arrow { display: none; }
     .will-commit .swipe-cue { color: var(--color-slate-950); background: var(--color-cyan-300); }
     @keyframes swipe-hint { to { transform: translateY(-5px); } }
     .inspection-face:has(.swipe-cue:not([hidden])) + .inspect-actions {
@@ -572,7 +578,7 @@
     .checkpoint-list li.complete:not(:last-child)::before { background: var(--tick); }
     :is(.card-inspection, .details-list) .checkpoint-list button {
         display: grid;
-        grid-template-columns: var(--mark) var(--icon) 1fr;
+        grid-template-columns: var(--mark) var(--icon) 1fr auto;
         align-items: center;
         column-gap: var(--col-gap);
         width: 100%;
@@ -583,10 +589,15 @@
         font: inherit;
         text-align: left;
     }
-    .checkpoint-list button:not(:disabled):active { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+    /* A step that can be sent looks like a button, and the others don't. */
+    .checkpoint-list button:not(:disabled) { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+    .checkpoint-list button:not(:disabled):active { background: color-mix(in srgb, var(--ink) 18%, transparent); }
+    .checkpoint-list .go { font: 1.5em/1 system-ui; }
+    .checkpoint-list button:disabled .go { display: none; }
     .checkpoint-list .check-mark { --ring: var(--ink); --ring-fill: white; }
     .checkpoint-list .step { min-width: 0; }
     .checkpoint-list .name { display: block; font-weight: 700; overflow-wrap: anywhere; }
+    :is(.checkpoint-list .evidence, .camera-brief)::first-letter { text-transform: uppercase; }
     .checkpoint-list .evidence, .checkpoint-list .reward {
         display: block;
         font-size: .83rem;
@@ -599,8 +610,7 @@
     /* Finished stops step back; only the tick and the rail stay strong. */
     .checkpoint-list .complete :is(.name, .capture) { font-weight: 400; opacity: .55; }
     .checkpoint-list .complete .evidence { display: none; }
-    /* A sent step waits on its check; a refused one says so in its row, in
-       place of what it needs, and the note above the list says why. */
+    /* How a sent step's check is going. */
     .checkpoint-list .attempt {
         display: block;
         margin-top: .15rem;
@@ -609,10 +619,6 @@
         line-height: 1.3;
         color: #6a4b00;
     }
-    .checkpoint-list .sent .check-mark { border-style: dashed; }
-    .checkpoint-list .rejected .check-mark { border-color: #b4233a; }
-    .checkpoint-list .rejected .attempt { color: #b4233a; }
-    .checkpoint-list .rejected .evidence { display: none; }
     .rejection {
         box-sizing: border-box;
         max-width: 100%;
@@ -625,14 +631,12 @@
         text-align: left;
         text-shadow: none;
     }
-    .rejection ~ .checkpoint-list.single { display: none; }
-    .rejection .reward { color: #066448; font-size: .85em; font-weight: 600; }
     .rejection p { margin: 0; }
     .rejection-title { font-weight: 700; color: #8f1a2d; }
     .rejection .rejection-reason { margin-top: .15em; font-size: .85em; line-height: 1.3; }
-    .rejection-actions { display: flex; flex-wrap: wrap; gap: .4em; margin-top: .5em; }
-    .card-inspection .rejection-actions button {
+    .card-inspection .rejection button {
         min-height: 44px;
+        margin-top: .5em;
         padding: .25em .85em;
         border: .1em solid #b4233a;
         border-radius: 999px;
@@ -641,8 +645,8 @@
         font-weight: 700;
         line-height: 1.2;
     }
-    .card-inspection .rejection-actions button:first-child { background: #b4233a; color: #fff; }
-    .rejection-actions button:disabled { opacity: .5; }
+    .rejection button:disabled { opacity: .5; }
+    .verdict { font-weight: 700; text-align: center; text-wrap: balance; }
     .show-details .card-extra { pointer-events: auto; }
     .inspection-face .game-card-face > [data-region="body"], .card-extra {
         transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
@@ -677,7 +681,6 @@
     .details-list .checkpoint-count { font-size: .8em; }
     .details-list .checkpoint-list :is(.evidence, .reward, .attempt) { font-size: .8em; color: inherit; }
     .details-list .checkpoint-list .evidence { opacity: .75; }
-    .details-list .checkpoint-list .rejected .attempt { color: #b4233a; }
     .inspect-actions { display: flex; justify-content: space-evenly; flex-wrap: wrap; gap: .15rem .5rem; margin-top: .5rem; }
     .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
     /* A card with actions can outgrow a short screen, so the dialog scrolls,
@@ -760,7 +763,9 @@
         .odds { flex-direction: column; }
         .card-inspection:has(.power-market) { width: min(72vw, 36rem); }
         .market-browse { height: 96dvh; }
-        .market-browse .swipe-cue { transform: translate(-50%, 50%); border-radius: .9rem; }
+        /* The card fills the height, so its tab sits on it. */
+        .swipe-cue { transform: translate(-50%, -.5rem); border-radius: .9rem; }
+        .market-browse .swipe-cue { transform: translate(-50%, 50%); }
         .pending-curse { position: absolute; left: 106%; bottom: 0; width: 7rem; }
     }
     @media (prefers-reduced-motion: reduce) {
@@ -771,7 +776,7 @@
         .card-details .details-list > *,
         .inspection-face .game-card-face > [data-region="body"] { transition: none; }
         .card-leaf { transform: none !important; }
-        .swipe-up:not(.dragging) .swipe-cue svg, .swipe-up.hop { animation: none; }
+        .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop { animation: none; }
         .swipe-up:not(.dragging) { transition-duration: 1ms; }
     }
 }

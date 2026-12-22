@@ -98,7 +98,7 @@ Some details are picked when you draw the card. If you draw *Find a red postbox*
 
 ## Proving you did it
 
-Open the challenge on the website and take the photo or record the clip there. You can’t pick an old photo from your gallery or reuse one submission for another challenge.
+Tap a challenge in your hand to hold it up. The tab on its bottom edge shows what it needs: a photo, a clip, an answer or your location. Swipe the card up, or tap the tab, to open the camera. Nothing is sent until you press Send, and the card stays in your hand until it’s approved. On a challenge with several stops the tab shows the next one, or the list if you can choose. You can’t pick an old photo from your gallery or reuse one submission for another challenge.
 
 Some challenges need sound, a clip of a particular length, a written answer or a fresh GPS location. A clip stops by itself when it reaches the card’s time limit. When you choose what to make, as in *Pictionary*, the card asks you to type what it shows before you send it, and the AI checks the photo against what you typed. A card can also ask which person in the clip is your teammate, as in *I Win!*. Others just check that you’re within X metres of a landmark, or work on the honour system. If your phone’s location is too rough to tell whether you’re close enough, the Gamemaster checks it instead.
 
@@ -110,7 +110,7 @@ A decision AI checks the evidence against the instructions on the card. For exam
 
 All three have to pass for this card. A different card might only need two out of three. A photo of a statue on someone’s phone or a printout doesn’t count.
 
-Once you’ve sent evidence, wait for the decision before sending more for the same challenge, or the same stop on a multi-stop one. If the AI is confident, it approves or rejects the submission. If it’s unsure or unavailable, the Gamemaster gets the evidence to check. If you’re rejected you can try again, or appeal to the Gamemaster if the card allows it. You can appeal a decision made by the AI or the location check, but not one the Gamemaster made. When the Gamemaster turns something down, they can say why, and you’ll see it with the decision. Some challenges go straight to the Gamemaster.
+Once you’ve sent evidence, wait for the decision before sending more for the same challenge, or the same stop on a multi-stop one. If the AI is confident, it approves or rejects the submission. If it’s unsure or unavailable, the Gamemaster gets the evidence to check. If you’re rejected you can try again, or appeal to the Gamemaster if the card allows it. You can appeal a decision made by the AI or the location check, but not one the Gamemaster made. When the Gamemaster turns something down, they can say why, and you’ll see it on the card. Some challenges go straight to the Gamemaster.
 
 The reward can also depend on what’s in the photo. A transport challenge could pay $40 for a tram, $60 for a train or $100 for a ferry.
 

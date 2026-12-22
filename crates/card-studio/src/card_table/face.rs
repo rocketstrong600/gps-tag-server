@@ -92,6 +92,14 @@ pub struct PlayerCheckpoint {
     pub reward: String,
 }
 
+impl PlayerCheckpoint {
+    /// What the evidence needs beyond being a photo or a clip, which its icon
+    /// says: "rear camera", "3–10 s".
+    pub fn needs(&self) -> Option<&str> {
+        self.evidence.as_deref()?.split_once(" · ").map(|(_, needs)| needs)
+    }
+}
+
 impl From<CardDef> for PlayerCard {
     fn from(card: CardDef) -> Self {
         Self::resolve(card, &BTreeMap::new())
@@ -182,7 +190,7 @@ fn proof(verify: &VerifySpec) -> Option<String> {
         parts.push("GPS required".into());
     }
     match verify.share_evidence_with {
-        EvidenceShareMode::Caster => parts.push("shared with the caster".into()),
+        EvidenceShareMode::Caster => parts.push("shared with the team that played it".into()),
         EvidenceShareMode::AllHunters => parts.push("shared with all Hunters".into()),
         EvidenceShareMode::None => {}
     }

@@ -511,6 +511,16 @@
     .camera-title { flex: 1; min-width: 0; }
     .camera-title h2 { font-size: 1.05rem; font-weight: 800; line-height: 1.2; overflow-wrap: anywhere; }
     .camera-title p { font-size: .88rem; color: var(--color-slate-300); overflow-wrap: anywhere; }
+    .camera-due {
+        flex: none;
+        padding: .3rem .7rem;
+        border: 1px solid var(--color-amber-300);
+        border-radius: 999px;
+        background: var(--color-amber-950);
+        font-size: .85rem;
+        font-weight: 700;
+        font-variant-numeric: tabular-nums;
+    }
     .camera-close {
         display: grid;
         place-items: center;

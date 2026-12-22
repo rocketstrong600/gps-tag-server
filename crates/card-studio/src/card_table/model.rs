@@ -13,7 +13,7 @@ use crate::{
     rules::{CurseOdds, ShopSettings},
     schema::{
         CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, CurseChannelDef, LoadedPack,
-        PackFontDef,
+        PackFontDef, SINGLE_STEP_CHECKPOINT,
     },
 };
 
@@ -321,6 +321,40 @@ impl TableCard {
         matches!(self.status.in_play, Some(InPlay::Returned { .. }))
     }
 
+    /// What the card waits for this team to send: a challenge in the hand, or
+    /// a card played on the team. A standing card's proof is its play
+    /// ([`TableState::play_check`]).
+    pub fn ask(&self) -> Option<Ask> {
+        let card = &self.face.card;
+        if card.standing || (card.kind != CardKind::Challenge && self.status.seal.is_none()) {
+            return None;
+        }
+        let single = card.checkpoints.is_empty();
+        let steps = if single { card.proof.as_slice() } else { card.checkpoints.as_slice() };
+        let stage = |step: &PlayerCheckpoint| self.status.attempt(&step.id).map(|a| &a.stage);
+        let (sent, ready): (Vec<_>, Vec<_>) = steps
+            .iter()
+            .filter(|step| self.status.checkpoint(&step.id) == CheckpointState::Open)
+            .partition(|step| stage(step).is_some_and(AttemptStage::in_flight));
+        match ready.as_slice() {
+            [] => Some(Ask::Waiting(stage(sent.first()?)?.label())),
+            [step] => {
+                let refused = matches!(stage(step), Some(AttemptStage::Rejected { .. }));
+                Some(Ask::Proof {
+                    key: step.id.clone(),
+                    capture: step.capture,
+                    word: match (single, refused) {
+                        (true, true) => "Retry".into(),
+                        (true, false) => step.capture.word().into(),
+                        (false, true) => format!("Retry {}", step.label),
+                        (false, false) => step.label.clone(),
+                    },
+                })
+            }
+            _ => Some(Ask::Steps),
+        }
+    }
+
     /// How the card enters the hand the first time the table sees it.
     pub fn arrival(&self) -> Arrival {
         use AcquiredVia::*;
@@ -334,6 +368,19 @@ impl TableCard {
             (_, CardKind::Powerup) => Arrival::FaceUp("power-shop"),
         }
     }
+}
+
+/// What a card waits for its team to send, as the tab it's swiped by offers
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ask {
+    /// The one step open now. `key` names it for the table's `checkpoint`
+    /// action, and `word` for the player.
+    Proof { key: String, capture: CaptureMode, word: String },
+    /// Several are open, for the team to choose from.
+    Steps,
+    /// It has all been sent, and this is how the check is going.
+    Waiting(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -526,6 +573,36 @@ impl CardStatus {
     pub fn attempt(&self, id: &str) -> Option<&Attempt> {
         self.attempts.get(id)
     }
+
+    /// Whether there's a verdict on a single proof to read: why it was turned
+    /// down, or how a standing card's play went.
+    pub fn verdict(&self) -> bool {
+        self.attempt(SINGLE_STEP_CHECKPOINT)
+            .is_some_and(|a| matches!(a.stage, AttemptStage::Rejected { .. } | AttemptStage::Approved { note: Some(_) }))
+    }
+
+    /// Where a step has got to, as its ring shows it.
+    pub fn mark(&self, id: &str) -> Mark {
+        match (self.checkpoint(id), self.attempt(id).map(|a| &a.stage)) {
+            (CheckpointState::Approved, _) => Mark::Done,
+            (CheckpointState::Locked, _) => Mark::Locked,
+            (_, Some(AttemptStage::Rejected { .. })) => Mark::Refused,
+            (_, Some(stage)) if stage.in_flight() => Mark::Waiting,
+            _ => Mark::Open,
+        }
+    }
+}
+
+/// A step's ring: empty until its proof is sent, faint while an earlier step
+/// is in the way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    Open,
+    Locked,
+    Waiting,
+    Refused,
+    Done,
 }
 
 /// Evidence sent for a step, and where it is.
@@ -1113,6 +1190,59 @@ mod tests {
         let parsed: TableState = serde_json::from_value(old).unwrap();
         assert_eq!(parsed.cards[0].status, CardStatus::default());
         assert!(!parsed.is_claim_lock(7));
+    }
+
+    #[test]
+    fn a_card_asks_for_the_one_step_its_team_can_send() {
+        use AttemptStage::*;
+        let card = |def| TableCard {
+            instance_id: 1,
+            face: CardFace { pack_id: "p".into(), card: test_card(def).into() },
+            acquired_via: AcquiredVia::Draw,
+            status: CardStatus::default(),
+        };
+        let stage = |card: &mut TableCard, key: &str, stage| {
+            card.status.attempts.insert(key.into(), Attempt { submission_id: 1, stage });
+        };
+        let refused = || Rejected { reason: None, appeal: false };
+        let proof = |key: &str, capture, word: &str| {
+            Some(Ask::Proof { key: key.into(), capture, word: word.into() })
+        };
+
+        let photo = json!({"capture": "photo", "reviewer": "gm_only"});
+        let mut single = card(json!({"kind": "challenge", "verify": photo}));
+        assert_eq!(single.ask(), proof("default", CaptureMode::Photo, "Photo"));
+        stage(&mut single, "default", WithGamemaster);
+        assert_eq!((single.ask(), single.status.verdict()), (Some(Ask::Waiting("With the Gamemaster")), false));
+        stage(&mut single, "default", refused());
+        assert_eq!((single.ask(), single.status.verdict()), (proof("default", CaptureMode::Photo, "Retry"), true));
+        // One finished in person asks for nothing, nor does a card to play
+        // until it has been played on the team.
+        assert_eq!(card(json!({"kind": "challenge"})).ask(), None);
+        let mut scrying = card(json!({"kind": "powerup", "verify": photo}));
+        assert_eq!(scrying.ask(), None);
+        scrying.status.seal = Some(Seal { kind: SealKind::Deadline, countdown: Countdown::AwaitingVerdict });
+        assert_eq!(scrying.ask(), proof("default", CaptureMode::Photo, "Photo"));
+
+        let steps = |mode: &str| card(json!({"kind": "challenge", "checkpoint_mode": mode, "checkpoints": [
+            {"id": "red", "label": "Red", "verify": photo},
+            {"id": "bridge", "label": "Bridge", "verify": {"capture": "video", "reviewer": "gm_only"}}]}));
+        // In order, there's only ever the next one.
+        let mut route = steps("sequential");
+        route.status.checkpoints = BTreeMap::from([("bridge".into(), CheckpointState::Locked)]);
+        assert_eq!(route.ask(), proof("red", CaptureMode::Photo, "Red"));
+        assert_eq!((route.status.mark("red"), route.status.mark("bridge")), (Mark::Open, Mark::Locked));
+        stage(&mut route, "red", Checking);
+        assert_eq!((route.ask(), route.status.mark("red")), (Some(Ask::Waiting("Checking…")), Mark::Waiting));
+        stage(&mut route, "red", refused());
+        assert_eq!(route.ask(), proof("red", CaptureMode::Photo, "Retry Red"));
+        // In any order the team chooses, until one is left to send.
+        let mut free = steps("any_order");
+        assert_eq!(free.ask(), Some(Ask::Steps));
+        stage(&mut free, "red", Checking);
+        assert_eq!(free.ask(), proof("bridge", CaptureMode::Video, "Bridge"));
+        free.status.checkpoints = BTreeMap::from([("bridge".into(), CheckpointState::Approved)]);
+        assert_eq!(free.ask(), Some(Ask::Waiting("Checking…")));
     }
 
     #[test]

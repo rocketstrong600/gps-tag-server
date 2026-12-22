@@ -38,8 +38,8 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       server.on("exit", code => reject(new Error("Test server exited " + code)));
       server.on("error", reject);
     });
-    const { url, red, admin, game } = fixture;
-    const open = async (permissions: string[], refuse = false) => {
+    const { url, red, blue, admin, game } = fixture;
+    const open = async (permissions: string[], refuse = false, team = red, cards = 5) => {
       const context = await browser.newContext({
         viewport: { width: 375, height: 667 }, hasTouch: true, reducedMotion: "reduce",
         geolocation: AWAY,
@@ -48,7 +48,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
           : permissions.filter(p => p === "geolocation"),
       });
       contexts.push(context);
-      await context.addCookies(red.cookies);
+      await context.addCookies(team.cookies);
       // The fake devices can't be refused, so a refusal is the browser's own error.
       if (refuse) await context.addInitScript(() => {
         navigator.mediaDevices.getUserMedia = () =>
@@ -59,17 +59,19 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       page.on("console", m => { if (m.type() === "error") console.error(m.text().slice(0, 650)); });
       page.setDefaultTimeout(10000);
       await page.goto(url, { timeout: 30000 });
-      await expect(page.locator(".card-slot")).toHaveCount(5);
+      await expect(page.locator(".card-slot")).toHaveCount(cards);
       return page;
     };
-    // Open a held card's proof and tap its row.
-    const prove = async (page: Page, title: string) => {
-      await page.getByRole("button", { name: new RegExp(`^${title}\\.`) }).press("Enter");
-      await page.locator(".inspect-actions").getByText("Proof", { exact: true }).tap();
-      await page.locator(".checkpoint-list li > button").first().tap();
+    // Hold a card up, and tap what the tab on its edge asks for.
+    const hold = (page: Page, title: string) =>
+      page.getByRole("button", { name: new RegExp(`^${title}\\.`) }).press("Enter");
+    const tab = (page: Page) => page.locator(".card-inspection[open] .swipe-cue");
+    const prove = async (page: Page, title: string, asks: string) => {
+      await hold(page, title);
+      await expect(tab(page)).toHaveText(asks);
+      await tab(page).tap();
       await expect(page.locator(".evidence-sheet")).toBeVisible();
     };
-    const attempt = (page: Page) => page.locator(".checkpoint-list .attempt");
     const rejection = (page: Page) => page.locator(".rejection");
     const putAway = async (page: Page) => {
       await page.keyboard.press("Escape");
@@ -81,7 +83,27 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
 
     if (browserName !== "webkit") {
       // A photo: shutter, review, send. Nobody can check it but the Gamemaster.
-      await prove(phone, "Historian");
+      // The card is swiped up to its camera. Pulled back down, it opens nothing.
+      await hold(phone, "Historian");
+      await expect(tab(phone)).toHaveText("Photo");
+      const card = (await phone.locator(".swipe-up").boundingBox())!;
+      const [x, y] = [card.x + card.width / 2, card.y + card.height / 2];
+      const drag = async (...heights: number[]) => {
+        await phone.mouse.move(x, y);
+        await phone.mouse.down();
+        for (const up of heights) await phone.mouse.move(x, y - up);
+      };
+      await drag(20, 60, 120);
+      await expect(phone.locator(".swipe-up")).toHaveClass(/will-commit/);
+      for (const up of [80, 30, 0]) await phone.mouse.move(x, y - up);
+      await phone.waitForTimeout(100);
+      await phone.mouse.move(x, y + 1);
+      await phone.mouse.up();
+      await expect(phone.locator(".swipe-up")).not.toHaveClass(/dragging/);
+      await expect(sheet).toBeHidden();
+      await drag(20, 60, 120, 180);
+      await phone.mouse.up();
+      await expect(sheet).toBeVisible();
       await expect(sheet.getByRole("heading")).toHaveText("Historian");
       const shutter = sheet.getByRole("button", { name: "Take photo" });
       await expect(shutter).toBeVisible();
@@ -98,47 +120,59 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       await sheet.getByLabel("Which monument is it?").fill("The Cenotaph");
       await sendPhoto.tap();
       await expect(sheet).toBeHidden();
-      await expect(attempt(phone)).toHaveText("With the Gamemaster");
-      await expect(phone.locator(".checkpoint-list li > button").first()).toBeDisabled();
+      // The card stays in the hand, and says so there too.
+      await expect(tab(phone)).toHaveText("With the Gamemaster");
+      await expect(phone.locator(".swipe-commit")).toBeDisabled();
       await putAway(phone);
+      const waiting = phone.getByRole("button", { name: /^Historian\..*With the Gamemaster/ });
+      await expect(phone.locator(".card-slot").filter({ has: waiting }).locator(".check-mark.waiting")).toHaveCount(1);
 
       // A clip stops by itself at its three-second limit.
-      await prove(phone, "Pedestrian");
+      await prove(phone, "Pedestrian", "Clip");
       await sheet.getByRole("button", { name: "Start recording" }).tap();
       await expect(sheet.getByRole("timer")).toHaveClass(/recording/);
       await expect(sheet.locator("video.take")).toBeVisible({ timeout: 8000 });
       await sheet.getByRole("button", { name: "Send" }).tap();
       await expect(sheet).toBeHidden({ timeout: 15000 });
-      await expect(attempt(phone)).toHaveText("With the Gamemaster");
+      await expect(tab(phone)).toHaveText("With the Gamemaster");
       await putAway(phone);
     }
 
     // A typed answer.
-    await prove(phone, "The Holy Mouth");
+    await prove(phone, "The Holy Mouth", "Answer");
     const send = sheet.getByRole("button", { name: "Send answer" });
     await expect(send).toBeDisabled();
     await sheet.getByLabel("Your answer").fill("The Trinity Inlet");
     await send.tap();
     await expect(sheet).toBeHidden();
-    await expect(attempt(phone)).toHaveText("With the Gamemaster");
+    await expect(tab(phone)).toHaveText("With the Gamemaster");
     await putAway(phone);
 
     // A location the rule refuses at once, and the appeal it allows.
-    await prove(phone, "Lagoon Dip");
+    await prove(phone, "Lagoon Dip", "Location");
     await sheet.getByRole("button", { name: "Send my location" }).tap();
     await expect(sheet).toBeHidden();
-    await expect(phone.locator(".checkpoint-list")).toBeHidden();
-    await expect(rejection(phone)).toContainText("wasn't accepted");
+    await expect(rejection(phone)).toContainText("Location wasn't accepted");
     await expect(rejection(phone).locator(".rejection-reason")).toHaveText(/You were about 4\d0 m from the spot/);
+    // The tab sends it again, and it's turned down again.
+    await expect(tab(phone)).toHaveText("Retry");
+    await tab(phone).tap();
+    await sheet.getByRole("button", { name: "Send my location" }).tap();
+    await expect(sheet).toBeHidden();
+    await expect(tab(phone)).toHaveText("Retry");
+    // Opened again later, the card opens at the reason.
+    await putAway(phone);
+    await expect(phone.locator(".check-mark.refused")).toHaveCount(1);
+    await hold(phone, "Lagoon Dip");
     await rejection(phone).getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
-    await expect(attempt(phone)).toHaveText("Appealed to the Gamemaster");
+    await expect(tab(phone)).toHaveText("Appealed to the Gamemaster");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
     await putAway(phone);
 
     // A phone that refused the camera hears why, rather than an error.
     if (browserName !== "webkit") {
       const refused = await open(["geolocation"], true);
-      await prove(refused, "Bird Watcher");
+      await prove(refused, "Bird Watcher", "Photo");
       await expect(refused.locator(".camera-blocked"))
         .toContainText("Access to the camera is blocked");
       await refused.getByRole("button", { name: "Close the camera" }).tap();
@@ -189,13 +223,48 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await (await entry("The Holy Mouth")).getByRole("button", { name: "Approve" }).click();
     await expect(riddle).toHaveCount(0);
     await expect(phone.locator(".card-slot")).toHaveCount(4);
-    // The verdict opens the card at its checkpoints by itself.
+    // The verdict opens the card at the reason by itself.
     await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
     await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
-    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection(phone).locator(".rejection-reason")).toHaveText("Still too far away");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
     await putAway(phone);
+
+    // Steps in any order: the tab offers the list, and each row its own form.
+    const other = await open(["camera", "microphone", "geolocation"], false, blue, 2);
+    await hold(other, "City Loop");
+    await expect(tab(other)).toHaveText("Steps");
+    await expect(other.locator(".inspect-actions").getByText("Checkpoints")).toHaveCount(0);
+    await tab(other).tap();
+    await expect(tab(other)).toBeHidden();
+    const plaque = other.getByRole("button", { name: /^Plaque, / });
+    await plaque.tap();
+    const form = other.locator(".evidence-sheet");
+    await expect(form.locator(".camera-title")).toHaveText("City LoopPlaque");
+    await expect(form.locator(".camera-brief")).toHaveText("$30");
+    await form.getByLabel("Your answer").fill("1926");
+    await form.getByRole("button", { name: "Send answer" }).tap();
+    await expect(form).toBeHidden();
+    await expect(plaque).toBeDisabled();
+    await expect(other.getByRole("button", { name: /^Library, / })).toBeEnabled();
+    await putAway(other);
+
+    // Steps in order: the tab holds the next one, once the last is approved.
+    if (browserName !== "webkit") {
+      await prove(other, "Rainbows", "Red");
+      await expect.poll(() => form.locator("video.viewfinder")
+        .evaluate(v => (v as HTMLVideoElement).videoWidth)).toBeGreaterThan(0);
+      await form.getByRole("button", { name: "Take photo" }).tap();
+      await form.getByRole("button", { name: "Send" }).tap();
+      await expect(form).toBeHidden();
+      await expect(tab(other)).toHaveText("With the Gamemaster");
+      const rings = other.locator(".card-inspection .card-lock .check-mark");
+      await expect(rings.first()).toHaveClass(/waiting/);
+      await (await entry("Rainbows")).getByRole("button", { name: "Approve" }).click();
+      await expect(tab(other)).toHaveText("Orange");
+      await expect(rings.first()).toHaveClass(/done/);
+      await expect(rings.nth(2)).toHaveClass(/locked/);
+    }
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.stdin.end();

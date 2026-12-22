@@ -148,8 +148,17 @@ test("a card that asks another team for something comes back with it", async ({ 
     const blue = await open("blue");
     await held(blue, "Scrying").first().press("Enter");
     const request = blue.getByRole("dialog", { name: "Scrying" });
-    await request.locator(".inspect-actions").getByText("Proof").click();
     await expect(request.getByRole("timer")).toBeVisible();
+    await expect(request.locator(".swipe-cue")).toHaveText("Photo");
+    // Playwright's WebKit can't open a camera: see camera.spec.ts.
+    if (browserName !== "webkit") {
+      await request.locator(".swipe-cue").click();
+      const camera = blue.locator(".evidence-sheet");
+      await expect(camera.getByRole("timer")).toHaveText(/^Due in 0?1:\d\d/);
+      await expect(camera).toContainText("shared with the team that played it");
+      await camera.getByRole("button", { name: "Close the camera" }).click();
+      await expect(request.locator(".swipe-cue")).toHaveText("Photo");
+    }
     await answer("Blue", "Scrying");
     // The photo is on the card in the fan.
     await expect(held(page, "Scrying")).toHaveAttribute("aria-label", /Back with an answer/);

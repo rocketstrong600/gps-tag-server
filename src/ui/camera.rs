@@ -1,7 +1,8 @@
-//! The evidence sheet: what a checkpoint's row opens on the player's table.
+//! The evidence sheet: what a card's tab, or a checkpoint's row, opens on the
+//! player's table.
 //! Photos, clips and voice recordings go through a full-screen viewfinder,
 //! with Retake and Send; typed answers, locations and honor-system steps get a
-//! short form. Either way the evidence lands as a submission, and the row
+//! short form. Either way the evidence lands as a submission, and the card
 //! shows how its check is going.
 //!
 //! The browser calls live in `device`, which the server build replaces with
@@ -10,8 +11,8 @@ use std::time::Duration;
 
 use card_studio::{
     capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS},
-    card_table::{InstanceId, PlayerCheckpoint, TableState},
-    schema::CaptureMode,
+    card_table::{Attempt, AttemptStage, Countdown, InstanceId, PlayerCheckpoint, TableState},
+    schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
 use leptos::{html, prelude::*, task::spawn_local};
 
@@ -36,13 +37,24 @@ pub async fn locate() -> Result<card_studio::gps::Position, String> {
     })
 }
 
-/// The checkpoint a row asked to send evidence for.
+/// The step a card asked to send evidence for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EvidenceRequest {
     pub instance: InstanceId,
     pub step: PlayerCheckpoint,
     /// The card's title, for the sheet's heading.
     pub title: String,
+    /// What to know before sending that the card doesn't show: which camera,
+    /// who sees it, what this step pays.
+    pub brief: Option<String>,
+}
+
+/// Evidence on its way in.
+enum Sent {
+    /// An answer, with the table it led to.
+    Answer(TableState),
+    /// A recording, by submission. The table has to be asked for.
+    Recording(i64),
 }
 
 /// Why the camera or microphone didn't open.
@@ -95,13 +107,14 @@ impl Refused {
 }
 
 /// A modal sheet over the table, open while `request` is set. Sending closes
-/// it and refreshes the table, whose row then shows the check.
+/// it and refreshes the table, whose card then shows the check.
 #[component]
 pub fn EvidenceSheet(
     request: RwSignal<Option<EvidenceRequest>>,
     table: LiveTable<TableState>,
     game_id: i64,
     team_id: i64,
+    now: Signal<i64>,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     // An upload in flight; the sheet stays open until it lands.
@@ -124,13 +137,37 @@ pub fn EvidenceSheet(
             request.set(None);
         }
     });
-    let finish = Callback::new(move |next: Option<TableState>| {
-        if let Some(next) = next {
-            table.take(next);
+    let finish = Callback::new(move |sent: Sent| {
+        match sent {
+            Sent::Answer(next) => table.take(next),
+            // Shown as sent until the next table arrives, or the card would
+            // offer the camera again for a moment. That table may have beaten
+            // the upload's own reply.
+            Sent::Recording(submission_id) => table.view.update(|view| {
+                let sent = request.with_untracked(|r| r.as_ref().map(|r| (r.instance, r.step.id.clone())));
+                let card = view.as_mut().zip(sent).and_then(|(table, (id, step))| {
+                    Some((table.cards.iter_mut().find(|c| c.instance_id == id)?, step))
+                });
+                if let Some((card, step)) = card {
+                    if card.status.attempt(&step).is_none_or(|a| a.submission_id < submission_id) {
+                        card.status.attempts.insert(step, Attempt { submission_id, stage: AttemptStage::Checking });
+                    }
+                }
+            }),
         }
         table.wrote(vec![ServerEvent::HandChanged { game_id, team_id }]);
         busy.set(false);
         request.set(None);
+    });
+    // A card on the clock keeps it in sight, whatever the camera is doing.
+    let state = table.state();
+    let due = Signal::derive(move || {
+        let id = request.with(|r| r.as_ref().map(|r| r.instance))?;
+        state.with(|s| {
+            let seal = s.card(id)?.status.seal.as_ref()?;
+            matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. })
+                .then(|| format!("{} {}", seal.kind.label(), seal.countdown.text(now.get())))
+        })
     });
     view! {
         <dialog node_ref=dialog class="evidence-sheet" aria-label="Send proof"
@@ -138,13 +175,39 @@ pub fn EvidenceSheet(
             on:cancel=move |ev: leptos::ev::Event| if busy.get_untracked() { ev.prevent_default() }>
             {move || request.get().map(|request| match request.step.capture {
                 CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio => view! {
-                    <Camera request=request busy=busy on_close=close on_sent=finish />
+                    <Camera request=request due=due busy=busy on_close=close on_sent=finish />
                 }.into_any(),
                 CaptureMode::Gps | CaptureMode::Text | CaptureMode::None => view! {
-                    <AnswerForm request=request busy=busy on_close=close on_sent=finish />
+                    <AnswerForm request=request due=due busy=busy on_close=close on_sent=finish />
                 }.into_any(),
             })}
         </dialog>
+    }
+}
+
+/// The sheet's heading: the card, the step, the time left and the way out.
+#[component]
+fn SheetBar(
+    request: EvidenceRequest,
+    due: Signal<Option<String>>,
+    #[prop(into)] sending: Signal<bool>,
+    close_label: &'static str,
+    on_close: Callback<()>,
+) -> impl IntoView {
+    let EvidenceRequest { step, title, brief, .. } = request;
+    view! {
+        <header class="camera-bar">
+            <div class="camera-title">
+                <h2>{title}</h2>
+                {(step.id != SINGLE_STEP_CHECKPOINT).then(|| view! { <p>{step.label}</p> })}
+            </div>
+            <Show when=move || due.with(Option::is_some)>
+                <span class="camera-due" role="timer">{move || due.get()}</span>
+            </Show>
+            <button type="button" class="camera-close" aria-label=close_label
+                disabled=sending on:click=move |_| on_close.run(())>"✕"</button>
+        </header>
+        {brief.map(|brief| view! { <p class="camera-brief">{brief}</p> })}
     }
 }
 
@@ -165,14 +228,11 @@ enum Phase {
 fn Camera(
     request: EvidenceRequest,
     busy: RwSignal<bool>,
+    due: Signal<Option<String>>,
     on_close: Callback<()>,
-    on_sent: Callback<Option<TableState>>,
+    on_sent: Callback<Sent>,
 ) -> impl IntoView {
-    let EvidenceRequest {
-        instance,
-        step,
-        title,
-    } = request;
+    let EvidenceRequest { instance, step, .. } = request.clone();
     let mode = step.capture;
     let require_gps = step.require_gps;
     let checkpoint = StoredValue::new(step.id.clone());
@@ -385,7 +445,7 @@ fn Camera(
                     return;
                 }
                 match sent {
-                    Ok(_) => return on_sent.run(None),
+                    Ok(submission) => return on_sent.run(Sent::Recording(submission)),
                     // A long take can outlast its token; one fresh token is
                     // enough, as it lasts as long as the first.
                     Err(refused) if refused.expired && !renewed => {
@@ -538,15 +598,8 @@ fn Camera(
 
     view! {
         <div class="camera" class:audio-only=audio_only>
-            <header class="camera-bar">
-                <div class="camera-title">
-                    <h2>{title}</h2>
-                    <p>{step.label.clone()}</p>
-                </div>
-                <button type="button" class="camera-close" aria-label="Close the camera"
-                    disabled=move || at(Phase::Sending) on:click=move |_| on_close.run(())>"✕"</button>
-            </header>
-            {step.evidence.clone().map(|brief| view! { <p class="camera-brief">{brief}</p> })}
+            <SheetBar request=request due=due sending=Signal::derive(move || at(Phase::Sending))
+                close_label="Close the camera" on_close=on_close />
             <div class="camera-stage">
                 <video node_ref=video class="viewfinder"
                     class:mirror=move || facing.get() == Facing::User
@@ -568,14 +621,11 @@ fn Camera(
 fn AnswerForm(
     request: EvidenceRequest,
     busy: RwSignal<bool>,
+    due: Signal<Option<String>>,
     on_close: Callback<()>,
-    on_sent: Callback<Option<TableState>>,
+    on_sent: Callback<Sent>,
 ) -> impl IntoView {
-    let EvidenceRequest {
-        instance,
-        step,
-        title,
-    } = request;
+    let EvidenceRequest { instance, step, .. } = request.clone();
     let mode = step.capture;
     let require_gps = step.require_gps;
     let checkpoint = StoredValue::new(step.id.clone());
@@ -609,7 +659,7 @@ fn AnswerForm(
             }
             working.set(Some(false));
             match submit_answer(instance, checkpoint.get_value(), text, gps).await {
-                Ok(next) => on_sent.run(Some(next)),
+                Ok(next) => on_sent.run(Sent::Answer(next)),
                 Err(e) => fail(error_text(&e)),
             }
         });
@@ -627,15 +677,8 @@ fn AnswerForm(
                 submit();
             }
         }>
-            <header class="camera-bar">
-                <div class="camera-title">
-                    <h2>{title}</h2>
-                    <p>{step.label.clone()}</p>
-                </div>
-                <button type="button" class="camera-close" aria-label="Close"
-                    disabled=move || working.with(Option::is_some) on:click=move |_| on_close.run(())>"✕"</button>
-            </header>
-            {step.evidence.clone().map(|brief| view! { <p class="camera-brief">{brief}</p> })}
+            <SheetBar request=request due=due sending=Signal::derive(move || working.with(Option::is_some))
+                close_label="Close" on_close=on_close />
             <p class="answer-intro">{intro}</p>
             {typed.then(|| view! {
                 <textarea class="answer-text" rows="3" maxlength=MAX_ANSWER_CHARS.to_string()

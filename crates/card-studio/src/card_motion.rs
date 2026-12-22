@@ -167,12 +167,20 @@ pub fn CardInspection(
     }
 }
 
+/// Have the swipeable card in a clicked element hop up, to show the way to go.
+pub fn hop(ev: &leptos::ev::MouseEvent) {
+    #[cfg(feature = "hydrate")]
+    browser::hop(ev);
+    #[cfg(not(feature = "hydrate"))]
+    let _ = ev;
+}
+
 /// Swipe a card up to commit its main action: play it, or buy it. The card
 /// follows the finger, and settles back unless it's let go far or fast
 /// enough. A tap still reaches the card. The cue on its lower edge names the
 /// action, with arrows for the way to go and a tick once letting go will do
 /// it, or says why it can't; tapped like a button, it has the card hop up
-/// instead. Keyboards and screen readers get the action as a button, hidden
+/// instead, unless `taps`. Keyboards and screen readers get the action as a button, hidden
 /// until it's focused.
 #[component]
 pub fn SwipeUp(
@@ -180,6 +188,13 @@ pub fn SwipeUp(
     /// `None` when the card has nothing to commit.
     #[prop(into)]
     action: Signal<Option<String>>,
+    /// Drawn beside the action's word, such as a camera.
+    #[prop(optional, into)]
+    icon: ViewFn,
+    /// The action only opens something that can be closed again, such as the
+    /// camera, so a tap on the cue does it too.
+    #[prop(optional)]
+    taps: bool,
     /// Why the action can't go now, shown in the cue instead.
     #[prop(optional, into)]
     blocked: Signal<Option<String>>,
@@ -239,13 +254,18 @@ pub fn SwipeUp(
                 } else {
                     action.get().unwrap_or_default()
                 }}</button>
-            <p class="swipe-cue" aria-hidden="true" class:blocked=move || blocked.with(Option::is_some)
-                hidden=move || action.with(Option::is_none) || raised.get() || thrown.get()>
-                <svg viewBox="0 0 24 24" aria-hidden="true">
+            <p class="swipe-cue" aria-hidden="true" class:taps=taps class:blocked=move || blocked.with(Option::is_some)
+                hidden=move || action.with(Option::is_none) || raised.get() || thrown.get()
+                on:click=move |ev| if taps && live() {
+                    ev.stop_propagation();
+                    on_commit.run(());
+                }>
+                <svg class="way" viewBox="0 0 24 24" aria-hidden="true">
                     <path class="lift-arrow" d="M5 18l7-7 7 7M5 11l7-7 7 7"/>
                     <path class="release-mark" d="M4 12l5 5L20 6"/>
                 </svg>
-                {move || blocked.get().or_else(|| action.get())}
+                {move || icon.run()}
+                <span>{move || blocked.get().or_else(|| action.get())}</span>
             </p>
         </div>
     }

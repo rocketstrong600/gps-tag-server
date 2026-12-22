@@ -593,7 +593,7 @@ fn PlayerTable(
             {move || table.error.get()}
         </p>
         <RevealedCard game_id=game_id revealed=revealed now=now />
-        <EvidenceSheet request=evidence table=table game_id=game_id team_id=team_id />
+        <EvidenceSheet request=evidence table=table game_id=game_id team_id=team_id now=now />
     }
 }
 
@@ -750,8 +750,8 @@ fn remembered_order() -> RwSignal<HandOrder> {
     order
 }
 
-/// The step a row's tap names: one of the card's checkpoints, or else its
-/// single proof for [`SINGLE_STEP_CHECKPOINT`].
+/// The step a swipe or a row's tap names: one of the card's checkpoints, or
+/// else its single proof for [`SINGLE_STEP_CHECKPOINT`].
 fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<EvidenceRequest> {
     let card = state.card(id)?.face.card();
     let step = card
@@ -760,10 +760,14 @@ fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<Evidenc
         .find(|step| step.id == key)
         .or(card.proof.as_ref().filter(|_| key == SINGLE_STEP_CHECKPOINT))
         .cloned()?;
+    // Not what the card shows already.
+    let reward = Some(step.reward.as_str()).filter(|r| !r.is_empty() && card.badge.as_deref() != Some(*r));
+    let brief: Vec<&str> = step.needs().into_iter().chain(reward).collect();
     Some(EvidenceRequest {
         instance: id,
-        step,
         title: card.title.clone(),
+        brief: (!brief.is_empty()).then(|| brief.join(" · ")),
+        step,
     })
 }
 

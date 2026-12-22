@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     card_drawing::CardDrawing,
-    card_motion::{Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
+    card_motion::{hop, Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::CurseOdds,
     schema::{CaptureMode, CardKind, SINGLE_STEP_CHECKPOINT},
@@ -156,19 +156,35 @@ struct Table {
 impl Table {
     fn open(self, selection: TableSelection) {
         self.error.set(String::new());
-        // A card in play opens at what it has to tell.
+        // A card in play opens at what it has to tell, and one whose proof
+        // was turned down at why.
         let tells = matches!(selection, TableSelection::Card(id, _) if self.reading_label(id).is_some());
-        self.side.set(if tells { Side::Reading } else { Side::Front });
+        let refused = matches!(selection, TableSelection::Card(id, _) if self.refused(id));
+        self.side.set(match (refused, tells) {
+            (true, _) => Side::Steps,
+            (_, true) => Side::Reading,
+            _ => Side::Front,
+        });
         self.selection.set(Some(selection));
     }
 
-    /// Open a card at its checkpoints, or turn it there if it's already open.
+    /// Whether the card's single proof was turned down, and is still to do.
+    fn refused(self, id: InstanceId) -> bool {
+        !self.gm && self.state.with_untracked(|s| {
+            s.card(id).is_some_and(|c| {
+                !c.face.card.standing && c.face.card.checkpoints.is_empty() && c.status.mark(SINGLE_STEP_CHECKPOINT) == Mark::Refused
+            })
+        })
+    }
+
+    /// Open a card at its checkpoints or verdict, or turn it there if it's
+    /// already open. It never takes the place of another card, whose camera
+    /// may be open: the mark on it in the hand says there's news.
     fn open_steps(self, id: InstanceId, anchor: CardAnchor) {
-        let open = self
-            .selection
-            .with_untracked(|s| matches!(s, Some(TableSelection::Card(open, _)) if *open == id));
-        if !open {
-            self.open(TableSelection::Card(id, anchor));
+        match self.selection.get_untracked() {
+            None => self.open(TableSelection::Card(id, anchor)),
+            Some(TableSelection::Card(open, _)) if open == id => {}
+            Some(_) => return,
         }
         self.side.set(Side::Steps);
     }
@@ -423,20 +439,46 @@ fn CaptureIcon(capture: CaptureMode) -> impl IntoView {
         CaptureMode::Video => "M3 6h12v12H3ZM15 10l6-3v10l-6-3",
         CaptureMode::Audio => "M9 3h6v11H9ZM5 11a7 7 0 0 0 14 0M12 18v3",
         CaptureMode::Gps => "M12 21s7-6.2 7-12a7 7 0 0 0-14 0c0 5.8 7 12 7 12ZM14.5 9a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0",
-        CaptureMode::Text | CaptureMode::None => "M4 20h4L19 9l-4-4L4 16ZM13 7l4 4",
+        CaptureMode::Text => "M4 20h4L19 9l-4-4L4 16ZM13 7l4 4",
+        CaptureMode::None => "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M8 12.5l2.7 2.7L16 9.5",
     };
+    view! { <Icon path=path /> }
+}
+
+const LIST: &str = "M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01";
+
+/// Proof that's being checked: on the swipe's tab it quietens the words too.
+#[component]
+fn WaitsIcon() -> impl IntoView {
+    view! { <span class="waits"><Icon path="M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M12 7v5l3.5 2" /></span> }
+}
+
+#[component]
+fn Icon(path: &'static str) -> impl IntoView {
     view! { <svg class="capture" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
     stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d=path/></svg> }
 }
 
-/// The seal and checkpoint ticks laid over a card.
+/// The seal and checkpoint rings laid over a card.
 #[component]
-fn Markers(table: Table, id: InstanceId, #[prop(into)] front: Signal<bool>) -> impl IntoView {
+fn Markers(
+    table: Table,
+    id: InstanceId,
+    #[prop(into)] front: Signal<bool>,
+    /// In the fan, where there's no tab to say how a single proof is going.
+    #[prop(optional)]
+    fan: bool,
+) -> impl IntoView {
     let status = table.status(id);
     let locked = table.claim_lock(id);
     let steps = checkpoint_ids(table, id);
     let multi = !steps.is_empty();
     let seal = Memo::new(move |_| status.with(|s| s.seal.clone()));
+    let single = Memo::new(move |_| {
+        let mark = status.with(|s| s.mark(SINGLE_STEP_CHECKPOINT));
+        (fan && !multi && matches!(mark, Mark::Waiting | Mark::Refused)).then_some(mark)
+    });
+    let proof_mark = move || single.get().map(|mark| view! { <CheckMark mark=mark /> });
     view! {
         {table.returned(id).then(|| view! {
             <Show when=move || front.get()><span class="active-seal benefit">"Answered"</span></Show>
@@ -447,8 +489,9 @@ fn Markers(table: Table, id: InstanceId, #[prop(into)] front: Signal<bool>) -> i
                 <span class="active-seal" class:benefit=seal.kind == SealKind::Benefit
                     class:deadline=seal.kind == SealKind::Deadline>
                     {matches!(seal.kind, SealKind::Assigned { .. }).then(|| view! { <LockIcon /> })}
+                    {proof_mark}
                     {if countdown == Countdown::AwaitingVerdict {
-                        view! { <span>"Clock paused for review"</span> }.into_any()
+                        view! { <span>"Sent in time"</span> }.into_any()
                     } else {
                         view! {
                             {seal.kind.label()}" "
@@ -458,26 +501,34 @@ fn Markers(table: Table, id: InstanceId, #[prop(into)] front: Signal<bool>) -> i
                 </span>
             }
         })}
-        <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some) || (!multi && !locked.get())
+        <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some)
+            || (!multi && !locked.get() && single.with(Option::is_none))
             aria-hidden="true">
+            {proof_mark}
             <Show when=move || locked.get()>
                 <LockIcon />
             </Show>
             {steps.into_iter().map(|step| {
-                let done = Memo::new(move |_| status.with(|s| s.checkpoint(&step) == CheckpointState::Approved));
-                view! { <CheckMark done=done /> }
+                view! { <CheckMark mark=Signal::derive(move || status.with(|s| s.mark(&step))) /> }
             }).collect_view()}
         </span>
     }
 }
 
-/// A checkpoint's ring, filled with a tick once it's done: the same mark in the
-/// checkpoint list and on the card's progress pill.
+/// A step's ring: a clock while its proof is checked, a tick once it's done.
+/// The same mark in the checkpoint list and on the card's progress pill.
 #[component]
-fn CheckMark(#[prop(into)] done: Signal<bool>) -> impl IntoView {
+fn CheckMark(#[prop(into)] mark: Signal<Mark>) -> impl IntoView {
+    let drawn = move || match mark.get() {
+        Mark::Open => ("check-mark", ""),
+        Mark::Locked => ("check-mark locked", ""),
+        Mark::Waiting => ("check-mark waiting", "M12 5v7l4.5 2.5"),
+        Mark::Refused => ("check-mark refused", "M12 5v8M12 18.5v.01"),
+        Mark::Done => ("check-mark done", "M6 12.5 10.2 16.5 18 8"),
+    };
     view! {
-        <span class="check-mark" class:done=done aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M6 12.5 10.2 16.5 18 8"/></svg>
+        <span class=move || drawn().0 aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d=move || drawn().1/></svg>
         </span>
     }
 }
@@ -541,7 +592,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     let returned = table.returned(id);
     let total = checkpoint_ids(table, id).len();
     // A player whose step is refused is shown the card at its checkpoints,
-    // where the note says why. Refusals already there on arrival aren't news.
+    // or verdict, which says why. Refusals already there on arrival aren't news.
     if !table.gm {
         let refused = move |s: &CardStatus| {
             // A standing card's approval is news too: it says how the play went.
@@ -589,6 +640,9 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
             if locked.get() {
                 text.push_str(". Mandatory");
             }
+            for attempt in s.attempts.values().filter(|a| !matches!(a.stage, AttemptStage::Approved { .. })) {
+                text.push_str(&format!(". {}", attempt.stage.label()));
+            }
             if total > 0 {
                 let done = s
                     .checkpoints
@@ -604,7 +658,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
         <CardSlot anchor=anchor arrival=arrival>
             <div aria-hidden="true" inert=drawn class:active-curse=is_curse(status)>
                 <CardFaceView face=face drawing=photo />
-                <Markers table=table id=id front=Signal::stored(!drawn) />
+                <Markers table=table id=id front=Signal::stored(!drawn) fan=true />
             </div>
             <button class="hand-pick" aria-label=spoken
                 on:click=move |_| table.open(TableSelection::Card(id, anchor))></button>
@@ -906,6 +960,7 @@ fn CardInspector(
     // team, not in the hand of the team that plays it, unless the proof is
     // how it's played: a standing card.
     let standing = card.standing;
+    let standing_capture = card.proof.as_ref().filter(|_| standing).map(|proof| proof.capture);
     let sealed = status.with_untracked(|s| s.seal.is_some());
     let provable = match standing {
         // The player's own copy; the one in play on the Hunted asks nothing.
@@ -926,7 +981,16 @@ fn CardInspector(
         card.proof.into_iter().filter(|_| !table.gm).collect()
     };
     let has_steps = !steps.is_empty();
-    let steps_label = if multi { "Checkpoints" } else { "Proof" };
+    // A single proof is sent from the front, so it has a side of its own only
+    // once there's a verdict to read there.
+    let steps_side = Memo::new(move |_| has_steps && (multi || status.with(CardStatus::verdict)));
+    Effect::new(move |_| {
+        if !steps_side.get() && side.get_untracked() == Side::Steps {
+            side.set(Side::Front);
+        }
+    });
+    let steps_label = if multi { "Checkpoints" } else { "Verdict" };
+    let ask = Memo::new(move |_| (!table.gm).then(|| table.state.with(|s| s.card(id)?.ask())).flatten());
     let (fonts, on_face) = table.catalog.with_value(|c| {
         c.style(&pack_id)
             .and_then(|style| {
@@ -955,14 +1019,14 @@ fn CardInspector(
         view! {
             <CardFaceView face=face back=Some(back.into()) details=Some(details)
                 details_content=face_steps drawing=drawing />
-            {panel_steps.map(|checklist| view! {
-                <div class="card-extra" style=fonts inert=move || !details.get()
+            {panel_steps.map(|checklist| move || steps_side.get().then(|| view! {
+                <div class="card-extra" style=fonts.clone() inert=move || !details.get()
                     aria-hidden=move || (!details.get()).to_string()>
                     {checklist()}
                 </div>
-            })}
+            }))}
             {has_steps.then(|| view! {
-                <button class="hand-pick" hidden=move || details.get() || back.get() aria-label=steps_label
+                <button class="hand-pick" hidden=move || details.get() || back.get() || !steps_side.get() aria-label=steps_label
                     aria-pressed=move || details.get().to_string() on:click=move |_| toggle(Side::Steps)></button>
             })}
             {(!has_steps).then(|| view! {
@@ -975,7 +1039,8 @@ fn CardInspector(
         }
     };
     // A held curse or power-up is played by swiping it up, face up. A
-    // standing card's swipe opens the camera for the proof that plays it.
+    // standing card's swipe opens the camera for the proof that plays it, as
+    // any other card's does for the proof it asks for.
     let inspected = match table.actions.play {
         Some(play) if table.state.with_untracked(|s| s.play_check(id, 0).is_some()) => {
             let check = Memo::new(move |_| {
@@ -994,10 +1059,48 @@ fn CardInspector(
                 false => play.run(id),
             };
             view! {
-                <SwipeUp action=action blocked=blocked
+                <SwipeUp action=action blocked=blocked taps=standing
+                    icon=move || standing_capture.map(|capture| match status.with(|s| s.mark(SINGLE_STEP_CHECKPOINT)) {
+                        Mark::Waiting => view! { <WaitsIcon /> }.into_any(),
+                        _ => view! { <CaptureIcon capture=capture /> }.into_any(),
+                    })
                     raised=Signal::derive(move || throw.get() == Some(Throw::Aiming(id)))
                     thrown=Signal::derive(move || throw.get() == Some(Throw::Flying(id)))
                     on_commit=Callback::new(commit)>
+                    {surface()}
+                </SwipeUp>
+            }
+            .into_any()
+        }
+        _ if has_steps && !table.gm => {
+            // On the list of steps, each has its own row.
+            let action = Signal::derive(move || {
+                if back.get() || (multi && details.get()) {
+                    return None;
+                }
+                Some(match ask.get()? {
+                    Ask::Proof { word, .. } => word,
+                    Ask::Steps => "Steps".to_string(),
+                    Ask::Waiting(_) => "Proof".to_string(),
+                })
+            });
+            let blocked = Signal::derive(move || match ask.get() {
+                Some(Ask::Waiting(stage)) => Some(stage.to_string()),
+                _ if table.paused.get() => Some("Paused".to_string()),
+                _ => None,
+            });
+            let commit = move |()| match ask.get_untracked() {
+                Some(Ask::Proof { key, .. }) => table.actions.checkpoint.run((id, key)),
+                Some(Ask::Steps) => side.set(Side::Steps),
+                Some(Ask::Waiting(_)) | None => {}
+            };
+            view! {
+                <SwipeUp action=action blocked=blocked taps=true on_commit=Callback::new(commit)
+                    icon=move || ask.get().map(|ask| match ask {
+                        Ask::Proof { capture, .. } => view! { <CaptureIcon capture=capture /> }.into_any(),
+                        Ask::Steps => view! { <Icon path=LIST /> }.into_any(),
+                        Ask::Waiting(_) => view! { <WaitsIcon /> }.into_any(),
+                    })>
                     {surface()}
                 </SwipeUp>
             }
@@ -1015,17 +1118,20 @@ fn CardInspector(
                             back.set(false);
                         } else if side.get_untracked() != Side::Front {
                             side.set(Side::Front);
+                        } else {
+                            hop(&ev);
                         }
                     }
                 }>
                 {inspected}
             </div>
             <div class="inspect-actions">
-                {has_steps.then(|| view! {
+                // Not beside a tab that opens the same list.
+                <Show when=move || steps_side.get() && (details.get() || ask.with(|a| *a != Some(Ask::Steps)))>
                     <button on:click=move |_| toggle(Side::Steps)>
                         {move || if details.get() { "Front" } else { steps_label }}
                     </button>
-                })}
+                </Show>
                 {move || reading_label.get().map(|label| view! {
                     <button on:click=move |_| toggle(Side::Reading)>
                         {move || if side.get() == Side::Reading { "Front" } else { label }}
@@ -1058,8 +1164,8 @@ fn CardInspector(
     .into_any()
 }
 
-/// A challenge's checkpoints, or its single proof, each a button that asks to
-/// complete it, with the latest attempt under it.
+/// A challenge's checkpoints, each a button that asks to complete it, with the
+/// latest attempt under it, or the verdict on a card's single proof.
 #[component]
 fn Checklist(
     table: Table,
@@ -1070,23 +1176,38 @@ fn Checklist(
 ) -> impl IntoView {
     let status = table.status(id);
     let locked = table.claim_lock(id);
+    let refused = steps
+        .iter()
+        .map(|s| (s.id.clone(), if multi { s.label.clone() } else { s.capture.word().to_string() }))
+        .collect();
+    if !multi {
+        // How a standing card's play went.
+        let note = move || {
+            status.with(|s| match &s.attempt(SINGLE_STEP_CHECKPOINT)?.stage {
+                AttemptStage::Approved { note } => note.clone(),
+                _ => None,
+            })
+        };
+        return view! {
+            <Rejections table=table id=id steps=refused />
+            {move || note().map(|note| view! { <p class="verdict">{note}</p> })}
+        }
+        .into_any();
+    }
     view! {
             <Show when=move || locked.get()>
                 <p class="checkpoint-lock"><LockIcon />"Finish to unlock claims"</p>
             </Show>
-            <Rejections table=table id=id
-                reward=steps.first().filter(|s| !multi && !s.reward.is_empty()).map(|s| s.reward.clone())
-                steps=steps.iter().map(|s| (s.id.clone(), s.label.clone())).collect() />
-            {multi.then(|| view! {
-                <p class="checkpoint-count">{move || status.with(|s| {
-                    let remaining = s.checkpoints.values().filter(|&&v| v != CheckpointState::Approved).count();
-                    format!("{remaining} of {} remaining", s.checkpoints.len())
-                })}</p>
-            })}
-            <ol class="checkpoint-list" class:single=!multi>
+            <Rejections table=table id=id steps=refused />
+            <p class="checkpoint-count">{move || status.with(|s| {
+                let remaining = s.checkpoints.values().filter(|&&v| v != CheckpointState::Approved).count();
+                format!("{remaining} of {} remaining", s.checkpoints.len())
+            })}</p>
+            <ol class="checkpoint-list">
                 {steps.into_iter().map(|step| view! { <StepRow table=table id=id step=step /> }).collect_view()}
             </ol>
     }
+    .into_any()
 }
 
 /// A still checklist for the Card Studio preview: the first step done, the
@@ -1105,16 +1226,16 @@ pub fn ChecklistSample(
         <ol class="checkpoint-list">
             {steps.into_iter().enumerate().map(|(i, step)| {
                 let done = i == 0;
-                let evidence = step.evidence.filter(|_| !done);
+                let needs = step.needs().filter(|_| !done).map(str::to_string);
                 let reward = step.reward;
                 view! {
                     <li class:complete=done>
                         <button type="button" tabindex="-1">
-                            <CheckMark done=done />
+                            <CheckMark mark=if done { Mark::Done } else { Mark::Open } />
                             <CaptureIcon capture=step.capture />
                             <span class="step">
                                 <span class="name">{step.label}</span>
-                                {evidence.map(|e| view! { <span class="evidence">{e}</span> })}
+                                {needs.map(|n| view! { <span class="evidence">{n}</span> })}
                                 {(!reward.is_empty()).then(|| view! { <span class="reward">{reward}</span> })}
                             </span>
                         </button>
@@ -1125,10 +1246,10 @@ pub fn ChecklistSample(
     }
 }
 
-/// A note for each refused step, above the list: what was refused, why, and
-/// what the team can do. On a single proof it replaces the row, reward and all.
+/// A note for each refused step: what was refused, why, and the appeal when
+/// the card allows one. The card's tab or the step's row sends it again.
 #[component]
-fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>, reward: Option<String>) -> impl IntoView {
+fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>) -> impl IntoView {
     let status = table.status(id);
     let refused = Memo::new(move |_| {
         status.with(|s| {
@@ -1139,7 +1260,7 @@ fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>, reward
                     Attempt {
                         submission_id,
                         stage: AttemptStage::Rejected { reason, appeal },
-                    } => Some((key.clone(), label.clone(), *submission_id, reason.clone(), *appeal)),
+                    } => Some((label.clone(), *submission_id, reason.clone(), *appeal)),
                     _ => None,
                 })
                 .collect::<Vec<_>>()
@@ -1149,23 +1270,16 @@ fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>, reward
         refused
             .get()
             .into_iter()
-            .map(|(key, label, submission, reason, appeal)| {
-                let retry = (!table.gm).then(|| view! {
-                    <button type="button" disabled=move || table.paused.get()
-                        on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>"Try again"</button>
-                });
+            .map(|(label, submission, reason, appeal)| {
                 let appeal = table.actions.appeal.filter(|_| appeal).map(|run| view! {
                     <button type="button" disabled=move || table.paused.get()
                         on:click=move |_| run.run(submission)>"Appeal to the Gamemaster"</button>
                 });
-                let actions = (retry.is_some() || appeal.is_some())
-                    .then(|| view! { <div class="rejection-actions">{retry}{appeal}</div> });
                 view! {
                     <div class="rejection" role="alert">
                         <p class="rejection-title">{format!("{label} wasn't accepted")}</p>
                         {reason.map(|r| view! { <p class="rejection-reason">{r}</p> })}
-                        {reward.clone().map(|text| view! { <p class="reward">{text}</p> })}
-                        {actions}
+                        {appeal}
                     </div>
                 }
             })
@@ -1176,6 +1290,7 @@ fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>, reward
 /// One step: its button, what it needs and pays, and the latest attempt.
 #[component]
 fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoView {
+    let needs = step.needs().map(str::to_string);
     let PlayerCheckpoint {
         id: key,
         label,
@@ -1197,13 +1312,10 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
     let rejected = move || {
         attempt.with(|a| a.as_ref().is_some_and(|a| matches!(a.stage, AttemptStage::Rejected { .. })))
     };
-    let mut spoken = evidence.clone().unwrap_or_default();
+    let mut spoken = evidence.unwrap_or_default();
     if table.gm {
         spoken.push_str(" · Approve");
     }
-    // A plain photo already has a camera beside the step. Keep requirements
-    // such as a rear camera, GPS or sharing, and always speak the full text.
-    let evidence = evidence.filter(|e| table.gm || capture != CaptureMode::Photo || e != "Photo");
     let name = label.clone();
     let spoken_state = move || match state.get() {
         CheckpointState::Approved => "done".to_string(),
@@ -1219,6 +1331,10 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
             None => spoken.clone(),
         },
     };
+    let mark = {
+        let key = key.clone();
+        Memo::new(move |_| status.with(|s| s.mark(&key)))
+    };
     // The Gamemaster can still approve a step that's waiting; a player waits.
     let waiting = move || !table.gm && in_flight();
     view! {
@@ -1228,18 +1344,20 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
             <button disabled=move || state.get() != CheckpointState::Open || table.paused.get() || waiting()
                 aria-label=move || format!("{name}, {}", spoken_state())
                 on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>
-                <CheckMark done=Signal::derive(move || state.get() == CheckpointState::Approved) />
+                <CheckMark mark=mark />
                 <CaptureIcon capture=capture />
                 <span class="step">
                     <span class="name">{label}</span>
                     {move || (table.gm && state.get() == CheckpointState::Open).then_some("Approve ›")}
-                    {evidence.map(|e| view! { <span class="evidence">{e}</span> })}
+                    {needs.map(|n| view! { <span class="evidence">{n}</span> })}
                     {(!reward.is_empty()).then(|| view! { <span class="reward">{reward}</span> })}
-                    {move || (state.get() == CheckpointState::Open).then(|| attempt.get()).flatten().map(|a| {
+                    // The note above the list says why one was turned down.
+                    {move || (state.get() == CheckpointState::Open && !rejected()).then(|| attempt.get()).flatten().map(|a| {
                         let text = a.stage.summary();
                         view! { <span class="attempt">{text}</span> }
                     })}
                 </span>
+                {(!table.gm).then(|| view! { <span class="go" aria-hidden="true">"›"</span> })}
             </button>
         </li>
     }

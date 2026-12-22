@@ -2,7 +2,8 @@
 
 One team holds a challenge of each kind the evidence sheet handles: a photo,
 a short clip, a typed answer and a location with a GPS rule, and a second
-photo for a phone that refuses the camera. The server has no Decision Model
+photo for a phone that refuses the camera. The other team holds two cards with
+steps: photos in order, and one of each kind in any order. The server has no Decision Model
 key, so the photo and the clip wait for the Gamemaster, while the location is
 judged on the spot.
 """
@@ -33,7 +34,29 @@ capture = "gps"
 reviewer = "auto_gps"
 allow_appeal = true
 gps_rule = { lat = -16.9190, lon = 145.7781, radius_m = 50.0 }
-"""
+
+[[cards]]
+id = "city-loop"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_treasure_hunt"
+title = "City Loop"
+body = "Visit all three, in whichever order suits you."
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+""" + "".join(f"""
+[[cards.checkpoints]]
+id = "{id}"
+label = "{label}"
+reward_cash = 30
+
+[cards.checkpoints.verify]
+capture = "{capture}"
+reviewer = "gm_only"
+""" for id, label, capture in (("library", "Library", "photo"), ("plaque", "Plaque", "text"), ("bridge", "Bridge", "video")))
 
 
 def cookies(session):
@@ -82,5 +105,8 @@ with server() as (url, password, db):
     for key in ("monument", "traffic", "example-riddle", "lagoon", "pelican"):
         card = next(row for row in cards if row["card"]["id"] == key)
         gm.call("admin_grant_card", game_id=game, team_id=red["team"], game_card_id=card["game_card_id"])
-    print("FIXTURE " + json.dumps(dict(url=url, game=game, admin=cookies(gm), red=red)), flush=True)
+    for key in ("rainbows", "city-loop"):
+        card = next(row for row in cards if row["card"]["id"] == key)
+        gm.call("admin_grant_card", game_id=game, team_id=teams[1]["team"], game_card_id=card["game_card_id"])
+    print("FIXTURE " + json.dumps(dict(url=url, game=game, admin=cookies(gm), red=red, blue=teams[1])), flush=True)
     sys.stdin.read()

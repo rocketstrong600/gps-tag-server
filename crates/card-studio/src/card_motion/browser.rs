@@ -1019,6 +1019,17 @@ impl Drag {
     }
 }
 
+/// [`super::hop`].
+pub fn hop(ev: &web_sys::MouseEvent) {
+    let card = ev
+        .current_target()
+        .and_then(|t| t.dyn_into::<Element>().ok())
+        .and_then(|t| query(&t, ".swipe-up.live"));
+    if let Some(card) = card {
+        let _ = card.class_list().add_1("hop");
+    }
+}
+
 /// The swipe behind [`SwipeUp`](super::SwipeUp). The card follows the finger
 /// through `--lift`, upwards freely and downwards with resistance. CSS
 /// settles it back, raises it or throws it.
@@ -1174,7 +1185,7 @@ impl Swipe {
                     && ev
                         .target()
                         .and_then(|t| t.dyn_into::<Element>().ok())
-                        .is_some_and(|t| t.closest(".swipe-cue").ok().flatten().is_some())
+                        .is_some_and(|t| t.closest(".swipe-cue:not(.taps)").ok().flatten().is_some())
                 {
                     // Nor does the tap turn the card over.
                     ev.stop_propagation();

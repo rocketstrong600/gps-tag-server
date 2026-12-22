@@ -72,15 +72,14 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     const hand = phone.locator(".card-slot");
     await expect(hand).toHaveCount(4);
     const sheet = phone.locator(".evidence-sheet");
-    const attempt = phone.locator(".checkpoint-list .attempt");
+    const tab = phone.locator(".card-inspection[open] .swipe-cue");
     const rejection = phone.locator(".rejection");
     const open = async (title: string) => {
       await phone.getByRole("button", { name: new RegExp(`^${title}\\.`) }).press("Enter");
-      await phone.locator(".inspect-actions").getByText("Proof", { exact: true }).tap();
     };
     const prove = async (page: Page, title: string) => {
       await open(title);
-      await page.locator(".checkpoint-list li > button").first().tap();
+      await tab.tap();
       await expect(sheet).toBeVisible();
     };
     const answer = async (title: string, text: string) => {
@@ -110,24 +109,23 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     // A confident fail: rejected with a reason that doesn't give the answer
     // away, and the card allows an appeal.
     await answer("Riddle Me", "A door");
-    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection).toContainText("wasn't accepted");
     await expect(rejection.locator(".rejection-reason")).toHaveText("That answer wasn't accepted.");
     await rejection.getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
     await expect(rejection).toHaveCount(0);
-    await expect(attempt).toHaveText("Appealed to the Gamemaster");
+    await expect(tab).toHaveText("Appealed to the Gamemaster");
     await putAway();
 
     // A coin toss goes to the Gamemaster.
     await answer("Coin Toss", "Heads");
-    await expect(attempt).toHaveText("With the Gamemaster");
+    await expect(tab).toHaveText("With the Gamemaster");
     await putAway();
 
     // The server stops mid-call. Restarted, it asks again at once instead of
     // waiting out the lease, and the phone hears the result.
     await answer("Slow Proof", "Something");
     await heard("HUNG");
-    await expect(attempt).toHaveText("Checking…");
+    await expect(tab).toHaveText("Checking…");
     await putAway();
     server.stdin.write("restart\n");
     await heard("RESTARTED");
@@ -168,12 +166,11 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     await coin.getByRole("button", { name: "Reject…" }).click();
     await coin.getByRole("button", { name: "Reject", exact: true }).click();
     await expect(queue.getByRole("article")).toHaveCount(0);
-    // The verdict opens the card at its checkpoints by itself.
+    // The verdict opens the card at the reason by itself.
     await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
     await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
-    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection.locator(".rejection-reason")).toHaveText("The Gamemaster didn't accept this.");
-    await expect(rejection.getByRole("button", { name: "Try again" })).toBeVisible();
+    await expect(tab).toHaveText("Retry");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
   } finally {
     await Promise.all(contexts.map(context => context.close()));
