@@ -4,7 +4,7 @@ use sqlx::SqlitePool;
 
 use crate::server::{
     ai::Decisions, comms::CommsQueue, config::ServerConfig, effects::EffectsManager,
-    events::EventBus, mqtt::BoxManager,
+    events::EventBus, login::Logins, mqtt::BoxManager,
 };
 
 /// Derive FromRef to allow multiple items in state, using Axum's
@@ -19,4 +19,5 @@ pub struct AppState {
     pub comms: CommsQueue,
     pub effects: EffectsManager,
     pub decisions: Decisions,
+    pub logins: Logins,
 }

@@ -7,6 +7,7 @@ use gps_tag_server::server::{
     ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
     effects::EffectsManager,
     events::{self, EventBus},
+    login::Logins,
     media,
     mqtt::BoxManager,
     pack_snapshot, packs,
@@ -105,6 +106,7 @@ async fn main() {
         comms: comms_queue,
         effects: EffectsManager::new(),
         decisions: ai::Decisions::new(),
+        logins: Logins::default(),
     };
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());

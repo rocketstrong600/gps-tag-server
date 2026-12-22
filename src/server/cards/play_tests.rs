@@ -361,10 +361,13 @@ async fn lethargy_not_it_blockers_and_swaps() {
         .await;
     let red_before = game.keys(RED).await.into_iter().filter(|k| k == "task").count();
     let blue_before = game.keys(BLUE).await.into_iter().filter(|k| k == "task").count();
+    assert_eq!(red_before, 0);
     let swap = game.grant(BLUE, "swap").await;
     game.play(BLUE, play(swap, Some(RED))).await.unwrap();
     assert_eq!(game.keys(RED).await.into_iter().filter(|k| k == "task").count(), blue_before);
-    assert_eq!(game.keys(BLUE).await.into_iter().filter(|k| k == "task").count(), red_before);
+    // Red had nothing to give, so Blue draws the challenge it owes.
+    assert_eq!(game.keys(BLUE).await.into_iter().filter(|k| k == "task").count(), 1);
+    assert!(matches!(game.lock(BLUE).await, Some(Lock::Picked(_))));
 }
 
 #[tokio::test]
@@ -1523,4 +1526,75 @@ mod box_curses {
             tx.commit().await.unwrap();
         }
     }
+}
+
+#[tokio::test]
+async fn a_clock_that_cannot_run_out_is_called_off_and_the_rest_still_run_out() {
+    let late = |id: &str| {
+        curse(id, 30, json!({"on_expire": [{"type": "add_time_secs", "delta": -90, "reason": "Late"}]}))
+    };
+    let game = start(
+        &[late("broken"), late("sound")],
+        "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+         VALUES (1, 1, 'time_secs', 300, 'Seed', 'admin'), (1, 3, 'time_secs', 300, 'Seed', 'admin');",
+    )
+    .await;
+    for (card, team) in [("broken", RED), ("sound", GREEN)] {
+        let source = game.grant(BLUE, card).await;
+        game.run_sql(&format!(
+            "INSERT INTO timed_effects (game_id, kind, effect_type, label, target_team_id, source_team_id,
+                source_instance_id, duration_secs, remaining_secs, started_at)
+             VALUES (1, 'curse', 'deadline', '{card}', {team}, {BLUE}, {source}, 60, 60, {})",
+            unix_now()
+        ))
+        .await;
+    }
+    // Nothing can read the first card any more, so its penalty can't run.
+    game.sql("UPDATE game_cards SET definition_json = '{}' WHERE card_key = 'broken'").await;
+    game.run_clock(61).await;
+
+    let ended: Vec<(i64, String)> =
+        sqlx::query_as("SELECT target_team_id, status FROM timed_effects ORDER BY id")
+            .fetch_all(&game.pool)
+            .await
+            .unwrap();
+    assert_eq!(ended, [(RED, "cancelled".to_string()), (GREEN, "expired".to_string())]);
+    assert_eq!(game.balance(RED, "time_secs").await, 300, "called off, so no penalty");
+    assert_eq!(game.balance(GREEN, "time_secs").await, 210);
+}
+
+#[tokio::test]
+async fn a_team_left_with_nothing_to_pick_draws_its_lock_or_is_let_off() {
+    let cards = |copies: u32| {
+        [
+            challenge("task", json!({"copies": copies})),
+            power("swap", "any", json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
+        ]
+    };
+    const NO_DEAL: &str = "UPDATE game_sessions SET starting_challenges = 0;";
+    const OWES_A_PICK: &str = "INSERT INTO team_challenge_locks (game_id, team_id, reason, created_at) VALUES (1, 1, 'claim', 0)";
+
+    // Blue has no challenges, so the swap empties Red's hand. With a copy
+    // left in the deck, that becomes Red's mandatory challenge.
+    let game = start(&cards(2), NO_DEAL).await;
+    game.grant(RED, "task").await;
+    game.sql(OWES_A_PICK).await;
+    let swap = game.grant(BLUE, "swap").await;
+    game.play(BLUE, play(swap, Some(RED))).await.unwrap();
+    let drawn = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+    assert_eq!(game.lock(RED).await, Some(Lock::Picked(drawn)));
+
+    // With the deck empty there's nothing to finish, so nothing to wait for.
+    let game = start(&cards(1), NO_DEAL).await;
+    game.grant(RED, "task").await;
+    game.sql(OWES_A_PICK).await;
+    let swap = game.grant(BLUE, "swap").await;
+    game.play(BLUE, play(swap, Some(RED))).await.unwrap();
+    assert_eq!(game.lock(RED).await, None);
+}
+
+#[test]
+fn a_bearing_just_short_of_north_reads_as_zero() {
+    let (_, text) = play::bearing_text(THE_BOX, at(THE_BOX.lat + 1.0, THE_BOX.lon - 0.002));
+    assert_eq!(text, "0° N");
 }

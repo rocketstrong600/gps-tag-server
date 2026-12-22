@@ -6,6 +6,7 @@
 //! effect ends.
 use super::*;
 use card_studio::schema::ActionHook;
+use sqlx::Connection;
 
 use super::{
     actions::Hook,
@@ -150,6 +151,10 @@ macro_rules! due_at {
 /// End every running effect in `game` whose clock ran out by `now`, with its
 /// hooks. A channel cooldown dates from the curse's own deadline, so it may
 /// be due already: keep going until nothing is.
+///
+/// Each effect ends in its own savepoint. One whose ending fails is called off
+/// without its hooks, so it can't keep the game's other clocks from running
+/// out, or stop the game from being paused.
 pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now: i64) -> Result<Changes> {
     let mut changes = Changes::default();
     for _ in 0..8 {
@@ -169,10 +174,36 @@ pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now
         if due.is_empty() {
             break;
         }
-        let ended = end(tx, rng, game, now, &due, Ending::Expired).await?;
-        changes.absorb(None, ended);
+        for id in due {
+            let mut attempt = tx.begin().await?;
+            match end(&mut attempt, rng, game, now, &[id], Ending::Expired).await {
+                Ok(ended) => {
+                    attempt.commit().await?;
+                    changes.absorb(None, ended);
+                }
+                Err(e) => {
+                    attempt.rollback().await?;
+                    eprintln!("Effect {id} in game {game} couldn't run out, so it was called off: {e}");
+                    call_off(tx, id, now).await?;
+                    changes.effects = true;
+                }
+            }
+        }
     }
     Ok(changes)
+}
+
+/// End an effect without its hooks, as cancelled.
+async fn call_off(tx: &mut Tx<'_>, id: i64, now: i64) -> Result<()> {
+    sqlx::query(
+        "UPDATE timed_effects SET status = 'cancelled', started_at = NULL, awaiting_notice = 0, ended_at = ?
+         WHERE id = ? AND status = 'active'",
+    )
+    .bind(now)
+    .bind(id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 /// Games with a running effect whose clock ran out by `now`.

@@ -55,7 +55,13 @@ pub async fn admin_remove_box_key(box_id: String) -> Result<(), ServerFnError> {
 #[server]
 pub async fn admin_list_boxes() -> Result<Vec<BoxSnapshot>, ServerFnError> {
     require_admin().await?;
-    Ok(boxes()?.list_boxes())
+    let boxes = boxes()?;
+    if boxes.stopped() {
+        return Err(ServerFnError::new(
+            "The connection to the Boxes has stopped. Restart the server to get it back.",
+        ));
+    }
+    Ok(boxes.list_boxes())
 }
 
 #[server]

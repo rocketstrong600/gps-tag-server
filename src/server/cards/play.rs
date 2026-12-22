@@ -187,7 +187,8 @@ pub(super) async fn other_teams(conn: &mut sqlx::SqliteConnection, game: i64, te
 /// The bearing from `fix` to the signature, as a player reads it.
 pub(crate) fn bearing_text(fix: Position, signature: Position) -> (f64, String) {
     let bearing = gps::bearing_deg(fix, signature);
-    let text = format!("{:.0}° {}", bearing, gps::compass_point(bearing));
+    // Rounded before it's wrapped, so 359.7° reads as 0°, not 360°.
+    let text = format!("{}° {}", bearing.round() as i64 % 360, gps::compass_point(bearing));
     (bearing, text)
 }
 
@@ -877,7 +878,7 @@ impl Turn<'_, '_> {
             let held = Held::load(self.tx, self.game, team, id).await?;
             self.close(&held, "discarded").await?;
         }
-        Ok(())
+        self.repick(team).await
     }
 
     /// *Change of Plans*: the two teams trade their loose challenges.
@@ -890,7 +891,8 @@ impl Turn<'_, '_> {
                 self.move_card(&held, to).await?;
             }
         }
-        Ok(())
+        self.repick(self.team).await?;
+        self.repick(other).await
     }
 
     /// Start the wait before a power-up's next press.

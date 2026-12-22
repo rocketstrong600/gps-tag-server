@@ -20,14 +20,8 @@ use crate::{
         BoxHold, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType, ServerEvent, Team,
         TeamScore,
     },
+    server::unix_now,
 };
-
-#[cfg(feature = "ssr")]
-pub(crate) fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
 
 /// Close any currently open `box_holds` span for `game_id` at `now` with `end_reason`.
 #[cfg(feature = "ssr")]

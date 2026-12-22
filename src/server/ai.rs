@@ -31,8 +31,8 @@ use super::{
     cards::{self, Settle, Settled},
     config::ServerConfig,
     state::AppState,
+    unix_now,
 };
-use crate::api::ledger::unix_now;
 
 /// Submissions decided at once. Each holds its evidence in memory.
 const MAX_IN_FLIGHT: usize = 3;
@@ -41,6 +41,8 @@ const MAX_IN_FLIGHT: usize = 3;
 const LEASE_SECS: i64 = 300;
 /// Attempts before a failing call goes to the Gamemaster instead.
 const MAX_ATTEMPTS: i64 = 4;
+/// The wait before loading a submission that wouldn't load again.
+const RELOAD_SECS: i64 = 15;
 /// The longest the worker sleeps, as a backstop for missed wake-ups.
 const IDLE_POLL: Duration = Duration::from_secs(60);
 /// One HTTP request to the Gemini API, including an upload.
@@ -165,11 +167,23 @@ async fn decide(
     id: i64,
     deadline: tokio::time::Instant,
 ) {
-    let job = match tokio::time::timeout_at(deadline, Job::load(&state.pool, id)).await {
-        Ok(Ok(Some(job))) => job,
-        Ok(Ok(None)) => return,
-        Ok(Err(e)) => return eprintln!("Decision worker couldn't load submission {id}: {e}"),
-        Err(_) => return eprintln!("Decision worker took too long to load submission {id}"),
+    let loaded = tokio::time::timeout_at(deadline, Job::load(&state.pool, id))
+        .await
+        .unwrap_or_else(|_| Err(ServerFnError::new("Loading it took too long")));
+    let job = match loaded {
+        Ok(Some(job)) => job,
+        Ok(None) => return,
+        Err(e) => {
+            eprintln!("Decision worker couldn't load submission {id}: {e}");
+            match unreadable(&state.pool, id, &message(&e), unix_now()).await {
+                Ok(Some(settled)) => {
+                    cards::publish(&state, settled.game, settled.team, &settled.changes)
+                }
+                Ok(None) => {}
+                Err(e) => eprintln!("Decision worker couldn't hand submission {id} over: {e}"),
+            }
+            return;
+        }
     };
     let box_fix = || latest_box_fix(&state);
     let ruling = tokio::time::timeout_at(
@@ -188,6 +202,34 @@ async fn decide(
         Ok(None) => {}
         Err(e) => eprintln!("Decision worker couldn't settle submission {id}: {e}"),
     }
+}
+
+/// A submission that wouldn't load is tried again soon, like a failed call,
+/// then goes to the Gamemaster.
+pub(crate) async fn unreadable(
+    pool: &SqlitePool,
+    id: i64,
+    error: &str,
+    now: i64,
+) -> Result<Option<Settled>, ServerFnError> {
+    let retried = sqlx::query(
+        "UPDATE submissions SET next_attempt_at = ?, last_error = ?
+         WHERE id = ? AND status = 'pending' AND attempts < ?",
+    )
+    .bind(now + RELOAD_SECS)
+    .bind(error)
+    .bind(id)
+    .bind(MAX_ATTEMPTS)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    if retried > 0 {
+        return Ok(None);
+    }
+    let note = Settle::Review {
+        note: Some(format!("The game couldn't read this one: {error}")),
+    };
+    settle_with(pool, id, "ai", note, None, now).await
 }
 
 /// A pending submission with everything needed to rule on it.

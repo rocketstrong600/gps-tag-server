@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::{fs, io::ErrorKind, path::Path};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(default)]
+// A misspelt key would otherwise leave its default in force, such as a
+// `dev_mode` that never went off.
+#[serde(default, deny_unknown_fields)]
 pub struct ServerConfig {
     /// When `true`, allows local HTTP, the default admin password, and optional stderr code logs.
     /// Set to `false` for production deployments to enforce HTTPS, a strong admin password,
@@ -12,7 +14,8 @@ pub struct ServerConfig {
     pub db_path: String,
     /// Where the embedded MQTT broker listens. Boxes log in with tokens from their
     /// registered keys (`box_keys`). In production TLS is terminated in front of it
-    /// (nginx `stream` on 8883), so it listens on loopback only.
+    /// (nginx `stream` on 8883), so it listens on loopback only. For a Box on the
+    /// same network and no TLS front, set it to `0.0.0.0:1883` in dev mode.
     pub mqtt_bind: String,
     /// Path to the compiled `box_logic.wasm` served over `/api/box/logic.wasm`.
     pub box_wasm_path: String,
@@ -53,7 +56,7 @@ impl Default for ServerConfig {
             dev_mode: true,
             admin_password: "AdminAdmin".to_string(),
             db_path: "game.db".to_string(),
-            mqtt_bind: "0.0.0.0:1883".to_string(),
+            mqtt_bind: "127.0.0.1:1883".to_string(),
             box_wasm_path: "crates/box-logic/target/wasm32-unknown-unknown/release/box_logic.wasm"
                 .to_string(),
             public_base_url: "http://10.42.0.1:3000".to_string(),
@@ -155,17 +158,32 @@ pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
         Ok(content) => toml::from_str(&content)
             .unwrap_or_else(|e| panic!("Invalid TOML in {}: {e}", path.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => {
-            let cfg = ServerConfig::default();
-            let text = toml::to_string_pretty(&cfg).expect("serialize default config");
-            fs::write(path, text).expect("write default config.toml");
-            eprintln!(
-                "Created default {} --Please change default admin_password",
-                path.display()
-            );
+            let cfg = ServerConfig {
+                admin_password: random_password(),
+                ..ServerConfig::default()
+            };
+            write_new(path, &toml::to_string_pretty(&cfg).expect("serialize default config"))
+                .unwrap_or_else(|e| panic!("Failed to write {}: {e}", path.display()));
+            eprintln!("Created {}. Your Gamemaster password is in it.", path.display());
             cfg
         }
         Err(e) => panic!("Failed to read {}: {e}", path.display()),
     }
+}
+
+fn random_password() -> String {
+    use rand::{distr::Alphanumeric, Rng};
+    rand::rng().sample_iter(Alphanumeric).take(16).map(char::from).collect()
+}
+
+/// Write a file that holds secrets, readable only by its owner.
+fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(text.as_bytes())
 }
 
 #[cfg(test)]
@@ -181,6 +199,22 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_config_is_written_privately_with_its_own_password() {
+        let path = std::env::temp_dir().join(format!("gps-tag-config-{}.toml", uuid::Uuid::new_v4()));
+        let cfg = open_config(&path);
+        assert_ne!(cfg.admin_password, ServerConfig::default().admin_password);
+        assert!(cfg.admin_password.len() >= 12);
+        assert_eq!(open_config(&path).admin_password, cfg.admin_password);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        fs::remove_file(path).unwrap();
+        assert!(toml::from_str::<ServerConfig>("dev_mod = false").is_err());
+    }
+
+    #[test]
     fn dev_mode_allows_defaults_and_prod_enforces_hardening() {
         let mut cfg = ServerConfig::default();
         assert!(cfg.dev_mode);
@@ -188,12 +222,12 @@ mod tests {
         assert!(cfg.effective_log_conf_codes());
         assert!(cfg.validate().is_ok());
 
-        // Production with the defaults fails on the admin password, both URLs and the MQTT listener.
+        // Production with the defaults fails on the admin password and both URLs.
         cfg.dev_mode = false;
         assert!(cfg.effective_secure_cookies());
         assert!(!cfg.effective_log_conf_codes());
         let errs = cfg.validate().unwrap_err();
-        assert_eq!(errs.len(), 4, "{errs:?}");
+        assert_eq!(errs.len(), 3, "{errs:?}");
 
         // An https public_base_url also serves the Box, once MQTT is on loopback.
         cfg.admin_password = "super-secret-gm-password".into();

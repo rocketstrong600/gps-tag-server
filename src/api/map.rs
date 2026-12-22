@@ -8,8 +8,8 @@ use crate::models::Sector;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{app_state, auth::require_admin, db, games::game_on, hand::seat},
-    models::GameStatus,
+    api::{app_state, auth::require_admin, db, events, games::game_on, hand::seat},
+    models::{GameStatus, ServerEvent},
     server::{ai::latest_box_fix, sectors},
 };
 
@@ -69,6 +69,7 @@ pub async fn admin_add_sector(game_id: i64, name: String, outline: Vec<LonLat>) 
     .fetch_one(&mut *tx)
     .await?;
     tx.commit().await?;
+    changed(game_id)?;
     Ok(Sector {
         id,
         name,
@@ -88,6 +89,7 @@ pub async fn admin_restack_sector(game_id: i64, id: i64, front: bool) -> Result<
     editable(&mut tx, game_id).await?;
     let list = restack(&mut tx, game_id, id, front).await?;
     tx.commit().await?;
+    changed(game_id)?;
     Ok(list)
 }
 
@@ -137,6 +139,7 @@ pub async fn admin_rename_sector(game_id: i64, id: i64, revision: i64, name: Str
     )
     .await?;
     tx.commit().await?;
+    changed(game_id)?;
     Ok(write)
 }
 
@@ -163,6 +166,7 @@ pub async fn admin_reshape_sector(
     )
     .await?;
     tx.commit().await?;
+    changed(game_id)?;
     Ok(write)
 }
 
@@ -226,6 +230,13 @@ pub async fn admin_delete_sector(game_id: i64, id: i64) -> Result<(), ServerFnEr
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
+    changed(game_id)
+}
+
+/// Tell open maps to read the sectors again.
+#[cfg(feature = "ssr")]
+fn changed(game_id: i64) -> Result<(), ServerFnError> {
+    events()?.emit_game(game_id, ServerEvent::SectorsChanged { game_id });
     Ok(())
 }
 

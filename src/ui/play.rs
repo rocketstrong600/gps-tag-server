@@ -14,7 +14,7 @@ use leptos::prelude::*;
 use crate::{
     api::{
         map::get_sectors,
-        play::{clear_blocker, get_channel_statuses, get_team_intel, press_power_up, read_bearing},
+        play::{clear_blocker, get_rival_channel, get_team_intel, press_power_up, read_bearing},
     },
     models::Sector,
     ui::{
@@ -204,21 +204,16 @@ pub fn PlayTray(
         let channel = channel.clone();
         move || {
             live.version(Feed::Decks(game_id));
-            let teams = teams.get();
             let channel = channel.clone();
+            // A team whose channel couldn't be read stays open to choose: the
+            // server checks the play anyway.
             async move {
-                let mut states = BTreeMap::new();
-                let Some(channel) = channel else {
-                    return states;
-                };
-                for rival in teams {
-                    if let Ok(list) = get_channel_statuses(rival.id).await {
-                        if let Some(status) = list.into_iter().find(|s| s.key == channel) {
-                            states.insert(rival.id, status.state);
-                        }
-                    }
+                match channel {
+                    Some(channel) => get_rival_channel(channel).await.unwrap_or_default(),
+                    None => Vec::new(),
                 }
-                states
+                .into_iter()
+                .collect::<BTreeMap<_, _>>()
             }
         }
     });
@@ -550,7 +545,7 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
                 let map = move || {
                     let id = mapped.get()?;
                     let (_, drawn, answer, spots) = places.iter().find(|(r, ..)| *r == id)?.clone();
-                    Some(view! { <IntelMap drawn=drawn answer=answer spots=spots /> })
+                    Some(view! { <IntelMap game_id=game_id drawn=drawn answer=answer spots=spots /> })
                 };
                 view! {
                     <section class="card space-y-3" aria-labelledby="team-intel">
@@ -605,11 +600,15 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
 /// The sectors *Echo* looked at (`drawn`) with its answer picked out, or
 /// the game's sectors now behind where a team sent its proof from.
 #[component]
-fn IntelMap(drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
+fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
     if !drawn.is_empty() {
         return view! { <SectorMap sectors=drawn answer=answer spots=spots /> }.into_any();
     }
-    let current = LocalResource::new(get_sectors);
+    let live = use_live_events();
+    let current = LocalResource::new(move || {
+        live.version(Feed::Sectors(game_id));
+        get_sectors()
+    });
     let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
     view! { <SectorMap sectors=sectors answer=answer spots=spots /> }.into_any()
 }

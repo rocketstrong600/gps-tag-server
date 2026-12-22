@@ -9,6 +9,7 @@ use crate::{
     server::{
         cards::{self, BoxOp, Changes},
         state::AppState,
+        unix_now,
     },
 };
 
@@ -64,22 +65,24 @@ impl EffectsManager {
     }
 }
 
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 /// Expire every running effect whose deadline has passed at `now`, one game
-/// per transaction, and tell each game what changed.
+/// per transaction, and tell each game what changed. A game that fails is
+/// tried again on the next sweep, without holding up the rest.
 async fn expire_due_effects(state: &AppState, now: i64) -> Result<(), ServerFnError> {
     for game in cards::games_due(&state.pool, now).await? {
-        let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
-        let changes = expire_due_game_effects_tx(&mut tx, game, now).await?;
-        tx.commit().await?;
-        cards::publish_game(state, game, &changes);
+        match expire_due_in(state, game, now).await {
+            Ok(changes) => cards::publish_game(state, game, &changes),
+            Err(e) => eprintln!("EffectsManager couldn't expire effects in game {game}: {e}"),
+        }
     }
     Ok(())
+}
+
+async fn expire_due_in(state: &AppState, game: i64, now: i64) -> Result<Changes, ServerFnError> {
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let changes = expire_due_game_effects_tx(&mut tx, game, now).await?;
+    tx.commit().await?;
+    Ok(changes)
 }
 
 /// Settle any running effects in `game_id` whose deadline has already elapsed

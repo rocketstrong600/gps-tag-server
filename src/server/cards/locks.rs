@@ -84,6 +84,43 @@ impl Turn<'_, '_> {
         Ok(self.draw("challenge", "draw").await?.map(Lock::Picked))
     }
 
+    /// Move the team's open lock on to `next`, or clear it.
+    async fn set_lock(&mut self, next: Option<Lock>) -> Result<()> {
+        let picked = match next {
+            Some(Lock::Picked(id)) => Some(id),
+            _ => None,
+        };
+        sqlx::query(
+            "UPDATE team_challenge_locks SET instance_id = ?, cleared_at = ?
+            WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL",
+        )
+        .bind(picked)
+        .bind(next.is_none().then_some(self.now))
+        .bind(self.game)
+        .bind(self.team)
+        .execute(&mut **self.tx)
+        .await?;
+        self.changes.changed = true;
+        Ok(())
+    }
+
+    /// After a card took challenges out of `team`'s hand: if the team still
+    /// owed a pick and has nothing left to pick from, it draws its mandatory
+    /// challenge, or is let off when there's nothing to draw.
+    pub(super) async fn repick(&mut self, team: i64) -> Result<()> {
+        if open_lock(self.tx, self.game, team).await? != Some(Lock::Pending) {
+            return Ok(());
+        }
+        let mut turn = Turn::new(self.tx, self.rng, self.game, team, self.now);
+        let next = turn.next_lock(None).await?;
+        if next != Some(Lock::Pending) {
+            turn.set_lock(next).await?;
+        }
+        let changes = turn.changes;
+        self.changes.absorb((team != self.team).then_some(team), changes);
+        Ok(())
+    }
+
     pub(super) async fn pick(&mut self, id: i64) -> Result<()> {
         self.held(id).await?.require_challenge()?;
         let update = sqlx::query(
@@ -144,20 +181,7 @@ impl Turn<'_, '_> {
                 // Find a replacement before discarding, so removal can't instantly
                 // re-deal the same card. An exhausted deck can't block a claim.
                 let next = self.next_lock(Some(id)).await?;
-                let picked = match next {
-                    Some(Lock::Picked(id)) => Some(id),
-                    _ => None,
-                };
-                sqlx::query(
-                    "UPDATE team_challenge_locks SET instance_id = ?, cleared_at = ?
-                    WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL",
-                )
-                .bind(picked)
-                .bind(next.is_none().then_some(self.now))
-                .bind(self.game)
-                .bind(self.team)
-                .execute(&mut **self.tx)
-                .await?;
+                self.set_lock(next).await?;
             }
         }
         self.close(&held, "removed").await?;

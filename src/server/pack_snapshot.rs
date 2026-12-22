@@ -586,7 +586,7 @@ pub async fn refresh_game_packs_tx(
         ));
     }
     // A standing card the refresh added goes into every hand.
-    crate::server::cards::deal_standing_tx(tx, game_id, crate::api::ledger::unix_now())
+    crate::server::cards::deal_standing_tx(tx, game_id, crate::server::unix_now())
         .await
         .map_err(|e| format!("Deal standing cards: {e}"))?;
     Ok(refresh)

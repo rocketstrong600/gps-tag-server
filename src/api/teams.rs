@@ -3,6 +3,9 @@ use leptos::prelude::*;
 use crate::models::{AdminGameRoster, LobbyRoster, Team};
 
 #[cfg(feature = "ssr")]
+use rand::seq::SliceRandom;
+
+#[cfg(feature = "ssr")]
 use crate::{
     api::{
         auth::{require_admin, require_confirmed_player},
@@ -104,23 +107,6 @@ async fn assign_player_tx(
     }
 
     Ok(())
-}
-
-/// Get Team
-#[server]
-pub async fn get_team(team_id: i64) -> Result<Team, ServerFnError> {
-    let pool = db()?;
-
-    let team = sqlx::query_as::<_, Team>(
-        "SELECT id, game_id, team_name
-        FROM teams
-        WHERE id=?
-        LIMIT 1",
-    )
-    .bind(team_id)
-    .fetch_one(&pool)
-    .await?;
-    Ok(team)
 }
 
 /// Get teams and non-sensitive player info for the active game's lobby
@@ -310,13 +296,13 @@ pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, 
             "Starting cash",
             crate::models::LedgerSourceType::StartingCash,
             None,
-            crate::api::ledger::unix_now(),
+            crate::server::unix_now(),
         )
         .await?;
     }
     // A late team holds the standing cards too, such as photo tag.
     if matches!(game.status, GameStatus::Running | GameStatus::Paused) {
-        crate::server::cards::deal_standing_tx(&mut tx, game.id, crate::api::ledger::unix_now())
+        crate::server::cards::deal_standing_tx(&mut tx, game.id, crate::server::unix_now())
             .await?;
     }
     tx.commit().await?;
@@ -430,29 +416,43 @@ pub(crate) async fn auto_assign_teams_tx(
         }
     }
 
+    // Once a game is under way, teams keep their players: a reshuffle would
+    // hand people another team's cards, cash and time.
+    let shuffle_all = game.status == GameStatus::Setup;
     let mut player_ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM players WHERE game_id = ? AND number_confirmed = 1 ORDER BY id ASC",
+        "SELECT id FROM players WHERE game_id = ? AND number_confirmed = 1 AND (? OR team_id IS NULL)",
     )
     .bind(game.id)
+    .bind(shuffle_all)
     .fetch_all(&mut **tx)
     .await?;
+    player_ids.shuffle(&mut rand::rng());
 
-    // Fisher-Yates shuffle using CSPRNG bytes from Uuid::new_v4
-    for i in (1..player_ids.len()).rev() {
-        let bytes = uuid::Uuid::new_v4();
-        let r = u64::from_le_bytes(bytes.as_bytes()[0..8].try_into().unwrap()) as usize;
-        player_ids.swap(i, r % (i + 1));
+    let mut sizes: Vec<(i64, i64)> = Vec::with_capacity(team_ids.len());
+    for team in team_ids {
+        let staying: i64 = match shuffle_all {
+            true => 0,
+            false => {
+                sqlx::query_scalar("SELECT count(*) FROM players WHERE team_id = ? AND number_confirmed = 1")
+                    .bind(team)
+                    .fetch_one(&mut **tx)
+                    .await?
+            }
+        };
+        sizes.push((staying, team));
     }
-
-    for (idx, player_id) in player_ids.into_iter().enumerate() {
-        let tid = team_ids[idx % team_ids.len()];
-        assign_player_tx(tx, game.id, player_id, Some(tid)).await?;
+    for player_id in player_ids {
+        // The smallest team, so sizes stay within one of each other.
+        let Some(smallest) = sizes.iter_mut().min() else { break };
+        assign_player_tx(tx, game.id, player_id, Some(smallest.1)).await?;
+        smallest.0 += 1;
     }
 
     Ok(())
 }
 
-/// Randomly distribute confirmed players evenly across teams (creating default teams if none exist)
+/// Randomly spread confirmed players evenly across the teams, creating some if
+/// there are none. Once the game has started, only players without a team move.
 #[server]
 pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
@@ -474,6 +474,52 @@ pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn auto_assign_shuffles_everyone_in_setup_and_only_newcomers_after() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 1, 'SPEC', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
+             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (1,1,1,'A','1','h',1,''), (2,1,1,'B','2','h',1,''), (3,1,1,'C','3','h',1,''),
+                    (4,1,NULL,'D','4','h',1,''), (5,1,NULL,'E','5','h',0,'');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let teams = |pool: sqlx::SqlitePool| async move {
+            sqlx::query_scalar::<_, Option<i64>>("SELECT team_id FROM players ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let assign = |pool: sqlx::SqlitePool| async move {
+            let mut tx = pool.begin().await.unwrap();
+            let game = game_on(&mut *tx, 1).await.unwrap().unwrap();
+            auto_assign_teams_tx(&mut tx, &game).await.unwrap();
+            tx.commit().await.unwrap();
+        };
+
+        // Running: Red keeps its three, and the newcomer joins the smaller team.
+        sqlx::query("UPDATE game_sessions SET status = 'running'").execute(&pool).await.unwrap();
+        assign(pool.clone()).await;
+        assert_eq!(teams(pool.clone()).await, [Some(1), Some(1), Some(1), Some(2), None]);
+
+        // Setup: everyone is dealt out again, evenly. Unconfirmed players wait.
+        sqlx::query("UPDATE game_sessions SET status = 'setup'").execute(&pool).await.unwrap();
+        assign(pool.clone()).await;
+        let after = teams(pool).await;
+        assert_eq!(after[4], None);
+        assert_eq!(after.iter().filter(|t| **t == Some(1)).count(), 2);
+        assert_eq!(after.iter().filter(|t| **t == Some(2)).count(), 2);
+    }
 
     #[tokio::test]
     async fn running_and_paused_holders_need_a_verified_member() {

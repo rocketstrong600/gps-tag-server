@@ -42,11 +42,11 @@ use rand::{rngs::StdRng, SeedableRng};
 use std::collections::{BTreeMap, BTreeSet};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
-use super::{cookies::SESSION_MAX_AGE_SECS, state::AppState};
+use super::{cookies::SESSION_MAX_AGE_SECS, state::AppState, unix_now};
 use crate::{
     api::{
         games,
-        ledger::{record_ledger_tx, record_time_delta_tx, unix_now},
+        ledger::{record_ledger_tx, record_time_delta_tx},
     },
     models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent},
 };

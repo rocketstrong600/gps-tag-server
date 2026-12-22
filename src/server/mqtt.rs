@@ -2,8 +2,11 @@ use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt,
     net::SocketAddr,
-    sync::{Arc, Mutex, RwLock},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, RwLock,
+    },
+    time::Duration,
 };
 
 use box_proto::{
@@ -25,6 +28,7 @@ use crate::{
         config::ServerConfig,
         events::EventBus,
         state::AppState,
+        unix_now,
     },
 };
 
@@ -97,6 +101,21 @@ struct BoxManagerInner {
     reports: mpsc::UnboundedSender<BoxReport>,
     /// Taken by [`BoxManager::serve_curses`].
     unserved: Mutex<Option<mpsc::UnboundedReceiver<BoxReport>>>,
+    /// Set once the broker stops, which only a server restart fixes.
+    stopped: AtomicBool,
+}
+
+/// A command waiting for its ack. Dropping it, answered or not, takes the
+/// waiter out of `pending_acks`.
+struct AckWaiter<'a> {
+    pending: &'a Mutex<HashMap<String, (String, oneshot::Sender<CommandAck>)>>,
+    req_id: String,
+}
+
+impl Drop for AckWaiter<'_> {
+    fn drop(&mut self) {
+        self.pending.lock().unwrap().remove(&self.req_id);
+    }
 }
 
 #[derive(Clone)]
@@ -126,6 +145,11 @@ impl BoxManager {
             .mqtt_bind
             .parse()
             .map_err(|e| format!("Invalid mqtt_bind '{}': {e}", cfg.mqtt_bind))?;
+
+        // The broker binds on its own thread and only logs a failure there, so
+        // find out now whether the address is free.
+        std::net::TcpListener::bind(listen)
+            .map_err(|e| format!("The MQTT broker can't listen on {listen}: {e}"))?;
 
         // Every Box logs in with a token signed by its registered key (`box_keys`).
         let login_keys = keys.clone();
@@ -208,6 +232,7 @@ impl BoxManager {
                 events: events.clone(),
                 reports,
                 unserved: Mutex::new(Some(unserved)),
+                stopped: AtomicBool::new(false),
             }),
         };
 
@@ -250,6 +275,28 @@ impl BoxManager {
             box_id: box_id.to_string(),
         });
         Ok(())
+    }
+
+    /// Whether the broker has stopped, so no Box can be reached until the
+    /// server restarts.
+    pub fn stopped(&self) -> bool {
+        self.inner.stopped.load(Ordering::Relaxed)
+    }
+
+    /// The broker is gone: take every Box for offline, so nothing waits on one
+    /// and the Gamemaster sees it.
+    fn broker_stopped(&self) {
+        self.inner.stopped.store(true, Ordering::Relaxed);
+        let ids: Vec<String> = {
+            let mut boxes = self.inner.boxes.write().unwrap();
+            boxes.values_mut().for_each(|b| b.online = false);
+            boxes.keys().cloned().collect()
+        };
+        for box_id in ids {
+            self.inner
+                .events
+                .emit_admins_and_spectators(ServerEvent::BoxUpdated { box_id });
+        }
     }
 
     pub fn list_boxes(&self) -> Vec<BoxSnapshot> {
@@ -387,19 +434,16 @@ impl BoxManager {
             .lock()
             .unwrap()
             .insert(req_id.clone(), (box_id.to_string(), tx));
+        let waiter = AckWaiter {
+            pending: &self.inner.pending_acks,
+            req_id,
+        };
 
-        if let Err(e) = self.publish_command(box_id, req_id.clone(), cmd) {
-            self.inner.pending_acks.lock().unwrap().remove(&req_id);
-            return Err(e);
-        }
-
+        self.publish_command(box_id, waiter.req_id.clone(), cmd)?;
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(ack)) => Ok(ack),
             Ok(Err(_)) => Err("Command ack channel closed".to_string()),
-            Err(_) => {
-                self.inner.pending_acks.lock().unwrap().remove(&req_id);
-                Err(format!("Timed out waiting for ack from '{box_id}'"))
-            }
+            Err(_) => Err(format!("Timed out waiting for ack from '{box_id}'")),
         }
     }
 
@@ -625,18 +669,15 @@ async fn run_link_consumer(mgr: BoxManager, mut link_rx: LinkRx, events: EventBu
             }
             Ok(Some(_)) => {}
             Ok(None) => continue,
+            // The router hung up, which it only does when it dies, and
+            // `rumqttd` can't start another beside its old listener.
             Err(e) => {
-                eprintln!("MQTT local link consumer stopped: {e}");
+                eprintln!("MQTT broker stopped, so no Box can be reached until the server restarts: {e}");
+                mgr.broker_stopped();
                 break;
             }
         }
     }
-}
-
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// A Box logs in with its box id as the username, a token from its key as the
@@ -753,5 +794,53 @@ mod tests {
         send(BoxChannel::Telemetry, &telemetry);
         send(BoxChannel::Telemetry, &telemetry);
         assert_eq!(caught_up(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_unanswered_command_leaves_no_waiter_and_a_dead_broker_shows() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let keys = BoxKeys::load(pool.clone()).await.unwrap();
+        let key = BoxKey::generate().unwrap().0;
+        keys.register("box-1", &key.public_key().to_string()).await.unwrap();
+        let cfg = ServerConfig {
+            mqtt_bind: "127.0.0.1:0".into(),
+            ..ServerConfig::default()
+        };
+        let mgr = BoxManager::start(&cfg, pool, EventBus::new(), keys).unwrap();
+
+        let minute = Duration::from_secs(60);
+        let abandoned = tokio::time::timeout(
+            Duration::from_millis(20),
+            mgr.send_command("box-1", BoxCommand::Ping, minute),
+        );
+        assert!(abandoned.await.is_err());
+        assert!(mgr.inner.pending_acks.lock().unwrap().is_empty());
+
+        mgr.heard_from("box-1", 0, |_| {});
+        assert!(mgr.list_boxes()[0].online && !mgr.stopped());
+        mgr.broker_stopped();
+        assert!(!mgr.list_boxes()[0].online && mgr.stopped());
+    }
+
+    #[tokio::test]
+    async fn a_taken_mqtt_address_stops_the_server_from_starting() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let keys = BoxKeys::load(pool.clone()).await.unwrap();
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let cfg = ServerConfig {
+            mqtt_bind: taken.local_addr().unwrap().to_string(),
+            ..ServerConfig::default()
+        };
+        assert!(BoxManager::start(&cfg, pool, EventBus::new(), keys).is_err());
     }
 }

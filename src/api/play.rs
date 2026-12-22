@@ -2,7 +2,7 @@
 //! action returns the table it produced and what it did in words, so the
 //! player sees the result without waiting for the SSE refetch.
 use card_studio::{
-    card_table::{ChannelStatus, InstanceId, TableState},
+    card_table::{ChannelState, InstanceId, TableState},
     gps::Position,
 };
 use leptos::prelude::*;
@@ -22,7 +22,7 @@ use crate::{
     server::{
         ai::latest_box_fix,
         cards::{self, Action, BoxFix, Field},
-        places,
+        places, unix_now,
     },
 };
 
@@ -32,13 +32,6 @@ pub struct PlayOutcome {
     pub table: TableState,
     /// What happened, in words for the player.
     pub message: Option<String>,
-}
-
-#[cfg(feature = "ssr")]
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// Where The Box is, as the server last heard, and when it took that fix.
@@ -208,22 +201,24 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
         .collect())
 }
 
-/// Which curse channels are free on `team_id`, for choosing whom to curse.
-/// Every team can see that a channel is busy, but not with what.
+/// How one curse channel stands on every other team, for choosing whom to
+/// curse. Every team can see that a channel is busy, but not with what.
 #[server]
-pub async fn get_channel_statuses(team_id: i64) -> Result<Vec<ChannelStatus>, ServerFnError> {
+pub async fn get_rival_channel(channel: String) -> Result<Vec<(i64, ChannelState)>, ServerFnError> {
     let seat = seat().await?;
     let mut tx = db()?.begin().await?;
     let game = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let in_game: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
-        .bind(team_id)
+    let rivals: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams WHERE game_id = ? AND id <> ? ORDER BY id")
         .bind(game.id)
-        .fetch_one(&mut *tx)
+        .bind(seat.team)
+        .fetch_all(&mut *tx)
         .await?;
-    if !in_game {
-        return Err(ServerFnError::new("Team not found"));
+    let mut states = Vec::with_capacity(rivals.len());
+    for rival in rivals {
+        let statuses = cards::channels::statuses(&mut tx, game.id, rival, game.hunted_team_id).await?;
+        states.extend(statuses.into_iter().find(|s| s.key == channel).map(|s| (rival, s.state)));
     }
-    cards::channels::statuses(&mut tx, game.id, team_id, game.hunted_team_id).await
+    Ok(states)
 }

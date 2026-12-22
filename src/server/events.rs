@@ -120,6 +120,7 @@ fn event_summary(ev: &ServerEvent) -> String {
         }
         ServerEvent::CardNoticesChanged { game_id } => format!("card_notices_changed({game_id})"),
         ServerEvent::ReviewQueueChanged { game_id } => format!("review_queue_changed({game_id})"),
+        ServerEvent::SectorsChanged { game_id } => format!("sectors_changed({game_id})"),
         ServerEvent::DecksChanged { game_id } => format!("decks_changed({game_id})"),
         ServerEvent::BoxUpdated { box_id } => format!("box_updated({box_id})"),
         ServerEvent::DevPing { seq, .. } => format!("dev_ping(#{seq})"),
@@ -146,9 +147,7 @@ impl EventBus {
 
     pub fn emit(&self, audience: EventAudience, event: ServerEvent) {
         let seq = self.telemetry.emitted_total.fetch_add(1, Ordering::Relaxed) + 1;
-        let unix_secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64);
+        let unix_secs = crate::server::unix_now();
         if let Ok(mut buf) = self.telemetry.recent.lock() {
             if buf.len() >= RECENT_EVENTS_CAP {
                 buf.pop_back();

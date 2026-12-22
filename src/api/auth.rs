@@ -4,11 +4,13 @@ use crate::models::Player;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{comms, db, events, games::get_active_game_id, srv_cfg},
+    api::{app_state, comms, db, events, games::get_active_game_id, srv_cfg},
     models::ServerEvent,
     server::{
         comms::{cancel_verification_tx, queue_verification_tx},
         cookies,
+        login::{same_secret, Door},
+        unix_now,
     },
 };
 
@@ -19,12 +21,11 @@ const VERIFY_CODE_TTL_SECS: i64 = 15 * 60;
 #[cfg(feature = "ssr")]
 const MAX_VERIFY_ATTEMPTS: i64 = 5;
 
+/// Sign-ups one game takes in [`SIGNUP_WINDOW_SECS`].
 #[cfg(feature = "ssr")]
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
+const MAX_SIGNUPS_IN_WINDOW: i64 = 60;
+#[cfg(feature = "ssr")]
+const SIGNUP_WINDOW_SECS: i64 = 10 * 60;
 
 #[cfg(feature = "ssr")]
 fn generate_conf_code() -> String {
@@ -81,25 +82,16 @@ pub async fn create_player(
     phone_contact: String,
     pin: String,
 ) -> Result<Player, ServerFnError> {
-    use argon2::{password_hash::PasswordHasher, Argon2};
-
     let clean_name = player_name.trim();
     let clean_phone = parse_phone(&phone_contact)?;
-    if clean_name.is_empty() || clean_name.len() > 40 {
+    if clean_name.is_empty() || clean_name.chars().count() > 40 {
         return Err(ServerFnError::new("Player name must be 1–40 characters"));
     }
     if pin.len() < 4 || pin.len() > 32 {
         return Err(ServerFnError::new("PIN must be 4–32 characters"));
     }
 
-    let pin_hash = tokio::task::spawn_blocking(move || {
-        Argon2::default()
-            .hash_password(pin.as_bytes())
-            .map(|h| h.to_string())
-    })
-    .await
-    .map_err(|e| ServerFnError::new(format!("Password hashing task failed: {e}")))?
-    .map_err(|e| ServerFnError::new(format!("Password hashing failed: {e}")))?;
+    let pin_hash = app_state()?.logins.hash_pin(pin).await?;
 
     let pool = db()?;
     let (player, token, code) =
@@ -121,6 +113,20 @@ async fn register_player(
 ) -> Result<(Player, String, String), ServerFnError> {
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
+    // Anyone who can open the page can sign up any number, and each one is a
+    // text from the game's SIM.
+    let recent: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM players WHERE game_id = ? AND last_code_sent_at > ?",
+    )
+    .bind(game_id)
+    .bind(now - SIGNUP_WINDOW_SECS)
+    .fetch_one(&mut *tx)
+    .await?;
+    if recent >= MAX_SIGNUPS_IN_WINDOW {
+        return Err(ServerFnError::new(
+            "A lot of players are signing up right now. Try again in a few minutes.",
+        ));
+    }
     let code = generate_conf_code();
     let player = sqlx::query_as::<_, Player>(
         "INSERT INTO players (
@@ -167,44 +173,36 @@ pub async fn player_login(identifier: String, pin: String) -> Result<bool, Serve
     let trimmed = identifier.trim();
     let normalized_phone = normalize_phone(trimmed);
 
-    let login_info: Option<(i64, String)> = sqlx::query_as(
-        "SELECT id, pin
+    let login_info: Option<(i64, String, bool)> = sqlx::query_as(
+        "SELECT id, pin, phone_number = ?
          FROM players
          WHERE game_id = ?
            AND (player_name = ? COLLATE NOCASE OR phone_number = ?)
          LIMIT 1",
     )
+    .bind(&normalized_phone)
     .bind(get_active_game_id().await?)
     .bind(trimmed)
     .bind(&normalized_phone)
     .fetch_optional(&pool)
     .await?;
 
-    if let Some((player_id, stored_hash)) = login_info {
-        use argon2::{
-            password_hash::{phc::PasswordHash, PasswordVerifier},
-            Argon2,
-        };
-
-        let verified = tokio::task::spawn_blocking(move || {
-            PasswordHash::new(&stored_hash).ok().is_some_and(|h| {
-                Argon2::default()
-                    .verify_password(pin.as_bytes(), &h)
-                    .is_ok()
-            })
-        })
-        .await
-        .unwrap_or(false);
-
-        if verified {
-            create_player_session(&pool, player_id).await?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+    let Some((player_id, stored_hash, by_phone)) = login_info else {
+        return Ok(false);
+    };
+    let door = if by_phone {
+        Door::PlayerByPhone(player_id)
     } else {
-        Ok(false)
+        Door::PlayerByName(player_id)
+    };
+    let logins = app_state()?.logins;
+    logins.knock(door)?;
+    if !logins.check_pin(pin, stored_hash).await? {
+        return Ok(false);
     }
+    logins.opened(door);
+    create_player_session(&pool, player_id).await?;
+    Ok(true)
 }
 
 /// Logout as player
@@ -509,10 +507,11 @@ pub async fn require_admin() -> Result<(), ServerFnError> {
 /// Login as admin (gamemaster) with password; returns true if password was correct.
 #[server]
 pub async fn admin_login(password: String) -> Result<bool, ServerFnError> {
-    let stored_password = srv_cfg()?.admin_password;
-
-    if stored_password == password {
-        let pool = db()?;
+    let state = app_state()?;
+    state.logins.knock(Door::Gamemaster)?;
+    if same_secret(&state.server_config.admin_password, &password) {
+        state.logins.opened(Door::Gamemaster);
+        let pool = state.pool;
         let token = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO auth_sessions (token, player_id, is_admin) VALUES (?, NULL, 1)")
             .bind(&token)

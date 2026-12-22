@@ -21,6 +21,8 @@ pub(crate) const BLOCKER: &str = "replace_hand_card_blocker";
 pub(crate) const HOTTER_COLDER: &str = "hotter_colder";
 pub(crate) const BEARING: &str = "bearing";
 pub(crate) const LETHARGY: &str = "lethargy";
+/// A timer the Gamemaster started by hand. It only counts down.
+pub(crate) const MANUAL_TIMER: &str = "manual_timer";
 /// Run on The Box itself.
 pub(crate) const BOX_CURSES: [&str; 3] = ["box_fragile", "box_dont_move", "box_speed_limit"];
 /// Move the signature The Box reports to Hunters.

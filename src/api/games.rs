@@ -12,14 +12,16 @@ use crate::{
     api::{
         auth::{active_player_on, is_admin, require_admin},
         boxes, db, effects_mgr, events,
-        ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx, unix_now},
+        ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx},
         srv_cfg,
         teams::auto_assign_teams_tx,
     },
     models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
+        cards::{box_curses::BoxReport, BoxOp},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
         pack_snapshot::{seed_default_enabled_packs_tx, snapshot_game_packs_tx},
+        unix_now,
     },
 };
 
@@ -163,6 +165,8 @@ pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
         .await?;
     let uploads = crate::api::app_state()?.server_config.uploads_dir.clone();
     crate::server::media::remove_game_uploads(&uploads, id).await;
+    // Its curses went with it, so a Box still enforcing one should stop.
+    boxes()?.report(BoxReport::Curses(vec![BoxOp::Resync]));
     events()?.emit_all(ServerEvent::GameChanged { game_id: id });
     Ok(())
 }

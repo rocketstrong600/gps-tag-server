@@ -11,14 +11,17 @@ use crate::{
         auth::{active_player_on, is_admin_on, require_admin},
         db, effects_mgr, events,
         games::game_on,
-        ledger::unix_now,
         spectator::is_spectator_of_with_code,
     },
     models::{
         BoxHold, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason, HoldStartReason,
         LedgerCurrency, LedgerSourceType, ServerEvent, Team, TeamLedgerEntry, TimedEffectView,
     },
-    server::effects::{effect_hidden, project_effect_view, EffectViewer, TimedEffectRow},
+    server::{
+        cards::effect::MANUAL_TIMER,
+        effects::{effect_hidden, project_effect_view, EffectViewer, TimedEffectRow},
+        unix_now,
+    },
 };
 
 #[cfg(feature = "ssr")]
@@ -525,11 +528,6 @@ pub async fn admin_create_timed_effect(
     }
 
     let now = unix_now();
-    let effect_type: String = clean_label
-        .to_ascii_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
     let clean_channel = channel_key
         .map(|c| c.trim().to_string())
         .filter(|c| !c.is_empty());
@@ -544,7 +542,9 @@ pub async fn admin_create_timed_effect(
     )
     .bind(game_id)
     .bind(kind)
-    .bind(effect_type)
+    // Its name is only a label: a type of its own keeps a timer called
+    // "Lethargy" from acting like the curse.
+    .bind(MANUAL_TIMER)
     .bind(clean_label)
     .bind(instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(consequence.as_deref().map(str::trim).filter(|s| !s.is_empty()))

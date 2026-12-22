@@ -1,12 +1,12 @@
 //! Durable outbound SMS & VoLTE voice-call queue drained over MQTT via the box SIM.
 //!
-//! Items are processed sequentially so the single cellular SIM voice channel never
-//! collides with overlapping calls, with automatic retry backoff and optional SMS
-//! fallback if a voice call goes unanswered or fails.
+//! Items are processed one at a time, the most urgent first, so the single cellular
+//! SIM voice channel never collides with overlapping calls, with automatic retry
+//! backoff and optional SMS fallback if a voice call goes unanswered or fails.
 
 use std::{
     sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::Duration,
 };
 
 use box_proto::BoxCommand;
@@ -20,6 +20,7 @@ use crate::{
         cards::{self, Notice},
         events::EventBus,
         state::AppState,
+        unix_now,
     },
 };
 
@@ -196,7 +197,6 @@ impl CommsQueue {
     }
 }
 
-/// The queue stores a reference to the current verification, never a second copy of the code.
 /// A message to every phone on a team.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Outgoing<'a> {
@@ -249,6 +249,8 @@ pub(crate) async fn queue_team_tx(
     .rows_affected())
 }
 
+/// Queue a player's verification text. The queue refers to the player's
+/// current code and never stores a copy of it.
 pub(crate) async fn queue_verification_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     player_id: i64,
@@ -328,7 +330,11 @@ async fn claim_next(pool: &SqlitePool) -> Result<Option<Claimed>, sqlx::Error> {
                    WHERE p.id = q.player_id AND p.game_id = q.game_id AND p.number_confirmed = 0
                      AND p.phone_number = q.to_number AND p.code_expires_at = q.expires_at
                ))
-             ORDER BY q.id ASC LIMIT 1
+             -- One SIM does everything, so what a team is waiting on goes first:
+             -- a notice that starts a deadline, then a sign-up code. Calls hold
+             -- the line for minutes, so they wait for the texts.
+             ORDER BY q.effect_id IS NULL, q.purpose IS NOT 'verify', q.channel = 'call', q.id
+             LIMIT 1
          )
          RETURNING id, game_id, channel, to_number, purpose IS 'verify' AS is_verification,
                    CASE WHEN purpose = 'verify' THEN
@@ -516,12 +522,6 @@ async fn mark_attempt_failed(
     Ok(())
 }
 
-fn unix_now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,6 +666,39 @@ mod tests {
         assert_eq!(names, ["Alex", "Bea"]);
         assert!(red[0].recipients.iter().all(|r| r.status == CommsStatus::Pending));
         assert_eq!(queue.team_messages(1, 2).await.unwrap()[0].recipients.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn deadline_notices_and_codes_go_before_other_messages_and_calls() {
+        let queue = verification_fixture().await;
+        let pool = &queue.pool;
+        for sql in [
+            "DELETE FROM comms_queue",
+            "INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red')",
+            "INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (2, 1, 1, 'Bea', '0400000002', 'hash', 1, '')",
+            "INSERT INTO timed_effects (id, game_id, kind, effect_type, label, duration_secs, remaining_secs)
+             VALUES (9, 1, 'curse', 'deadline', 'Scrying', 180, 180)",
+        ] {
+            sqlx::query(sql).execute(pool).await.unwrap();
+        }
+        queue.enqueue_call(None, "0400000003", "hello.wav", None).await.unwrap();
+        queue.enqueue_team_sms(1, 1, "Meet at the bridge").await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        queue_verification_tx(&mut tx, 1).await.unwrap();
+        queue_team_tx(&mut tx, 1, 1, "card", Outgoing::Sms("Scrying: send a photo"), Some(9))
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut order = Vec::new();
+        while let Some(next) = claim_next(pool).await.unwrap() {
+            order.push(next.item.body);
+        }
+        assert_eq!(
+            order,
+            ["Scrying: send a photo", "GPS Tag verification code: 000001", "Meet at the bridge", "hello.wav"]
+        );
     }
 
     #[tokio::test]

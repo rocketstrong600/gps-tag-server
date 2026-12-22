@@ -549,6 +549,25 @@ async fn transient_failures_back_off_then_reach_the_gamemaster() {
 }
 
 #[tokio::test]
+async fn a_submission_that_wont_load_is_retried_then_reaches_the_gamemaster() {
+    let game = game().await;
+    let id = game.photo(PHOTO, JPEG).await;
+    game.sql("UPDATE game_card_instances SET vars_json = '{\"n\": 1}'").await;
+    let mut now = NOW;
+    for _ in 1..4 {
+        assert_eq!(ai::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
+        assert!(Job::load(&game.pool, id).await.is_err());
+        assert!(ai::unreadable(&game.pool, id, "bad card", now).await.unwrap().is_none());
+        assert_eq!(game.status(id).await.0, "pending");
+        now += 15;
+    }
+    assert_eq!(ai::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
+    game.sql("UPDATE game_card_instances SET vars_json = '{}'").await;
+    assert!(ai::unreadable(&game.pool, id, "bad card", now).await.unwrap().is_some());
+    assert_eq!(game.status(id).await.0, "needs_review");
+}
+
+#[tokio::test]
 async fn paused_games_wait_and_unconfigured_servers_send_to_review() {
     let game = game().await;
     let id = game.photo(PHOTO, JPEG).await;

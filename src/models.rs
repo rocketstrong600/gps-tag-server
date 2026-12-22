@@ -464,6 +464,10 @@ pub enum ServerEvent {
     ReviewQueueChanged {
         game_id: i64,
     },
+    /// The Gamemaster drew, renamed, restacked or removed an *Echo* sector.
+    SectorsChanged {
+        game_id: i64,
+    },
     /// Cards left or rejoined the shared draw piles, so every team's pile counts
     /// and shop odds may have moved.
     DecksChanged {

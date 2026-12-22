@@ -134,9 +134,7 @@ pub async fn require_box_token(
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "));
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
+    let now = crate::server::unix_now();
     match token.map(|token| state.boxes.keys().authenticate(token.trim(), now)) {
         Some(Ok(_)) => next.run(request).await,
         refused => {

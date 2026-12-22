@@ -30,6 +30,8 @@ pub enum Feed {
     },
     /// Evidence waiting for the Gamemaster.
     ReviewQueue(i64),
+    /// The game's *Echo* sectors.
+    Sectors(i64),
     Boxes,
     Comms,
 }
@@ -146,6 +148,10 @@ impl Changes {
             ServerEvent::DecksChanged { game_id } => {
                 changed(&[Decks(game_id)]);
                 "decks_changed"
+            }
+            ServerEvent::SectorsChanged { game_id } => {
+                changed(&[Sectors(game_id)]);
+                "sectors_changed"
             }
             ServerEvent::BoxUpdated { .. } => {
                 changed(&[Boxes]);

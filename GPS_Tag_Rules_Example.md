@@ -358,7 +358,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Change of Plans
 
-**Effect** — Swap hands with another team. Steps already finished on a challenge stay finished, and the team that did them keeps what they paid.
+**Effect** — Swap challenge cards with another team of your choice. You each keep your curses, your power-ups, your mandatory challenge and any challenge that’s on the clock. Steps already finished on a challenge stay finished, and the team that did them keeps what they paid.
 
 # Running the Game
 

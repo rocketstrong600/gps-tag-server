@@ -8,6 +8,7 @@ pub mod config;
 pub mod cookies;
 pub mod effects;
 pub mod events;
+pub mod login;
 pub mod media;
 pub mod mqtt;
 pub mod pack_snapshot;
@@ -17,6 +18,13 @@ pub mod review;
 pub mod sectors;
 pub mod state;
 pub mod submissions;
+
+/// The time now, in Unix seconds, as every ledger and clock stores it.
+pub(crate) fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
 
 #[cfg(test)]
 mod ai_tests;
