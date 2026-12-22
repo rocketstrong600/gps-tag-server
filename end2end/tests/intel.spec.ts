@@ -114,7 +114,11 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
   test.skip(browserName === "webkit", "Playwright's WebKit can't walk");
   await hunting(phone(browser, browserName), async (page, context) => {
     const card = await play(page, "Thermometer");
-    await expect(card.locator(".reading-text")).toContainText("Starting reading taken");
+    const headline = card.locator(".reading-headline");
+    const lit = card.locator(".gauge .lit");
+    await expect(headline).toHaveText("Lukewarm");
+    await expect(lit).toHaveText("Lukewarm");
+    await expect(card.locator(".reading-text")).toContainText("Reading 1 of 4.");
     await expect(card.locator(".reading-mark")).toHaveCount(1);
     const move = async (latitude: number, longitude: number) => {
       await context.setGeolocation({ latitude, longitude, accuracy: 6 });
@@ -122,18 +126,22 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
       await page.waitForTimeout(5500);
       await card.getByRole("button", { name: /Take a reading/ }).click();
     };
-    await move(-16.9206, 145.7761);
-    await expect(card.locator(".reading-headline")).toHaveText("Hotter");
-    await move(-16.9236, 145.7731);
-    await expect(card.locator(".reading-headline")).toHaveText("Colder");
+    await move(-16.9187, 145.7781);
+    await expect(headline).toHaveText("You're on fire");
+    await expect(card.locator(".reading-text")).toContainText("warmer than the last one");
+    await expect(card.locator(".reading-mark.newest .flame")).toBeVisible();
+    await move(-16.9386, 145.7781);
+    await expect(headline).toHaveText("Really cold");
+    await expect(lit).toHaveText("Really cold");
+    await expect(card.locator(".reading-text")).toContainText("colder than the last one");
     await expect(card.locator(".reading-mark")).toHaveCount(3);
-    await expect(card.locator(".reading-mark.newest")).toHaveClass(/colder/);
+    await expect(card.locator(".reading-mark.newest")).toHaveClass(/really-cold/);
     // Tapping the card turns it to its front, and it opens at its readings again.
     await card.getByRole("button", { name: "Front" }).click();
     await expect(card.getByRole("button", { name: "Readings", exact: true }).last()).toBeVisible();
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Thermometer\./ }).first().click({ force: true });
-    await expect(card.locator(".reading-headline")).toHaveText("Colder");
+    await expect(headline).toHaveText("Really cold");
   });
 });
 

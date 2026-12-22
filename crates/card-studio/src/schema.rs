@@ -8,7 +8,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID};
+use crate::{
+    decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
+    gps::HeatScale,
+};
 
 pub const PACK_SCHEMA_VERSION: u32 = 1;
 
@@ -560,7 +563,7 @@ impl CardDef {
         self.effects.iter().any(|e| {
             matches!(
                 e,
-                CardEffectSpec::Bearing { .. } | CardEffectSpec::WithinRadius { .. } | CardEffectSpec::HotterColder {}
+                CardEffectSpec::Bearing { .. } | CardEffectSpec::WithinRadius { .. } | CardEffectSpec::HotterColder { .. }
             )
         })
     }
@@ -1177,8 +1180,12 @@ pub enum CardEffectSpec {
     WithinRadius {
         radius_m: f64,
     },
-    /// *Thermometer*: hotter or colder than the previous press (pair with `[cards.usage]`).
-    HotterColder {},
+    /// *Thermometer*: how hot or cold the player is, from the distance to the
+    /// signature, at each press (pair with `[cards.usage]`).
+    HotterColder {
+        #[serde(flatten)]
+        scale: HeatScale,
+    },
     /// *Take-Out*: the name of the nearest `place_type` (e.g. `"restaurant"`) to the signature.
     NearestPlace {
         place_type: String,
@@ -1235,7 +1242,7 @@ impl CardEffectSpec {
             CardEffectSpec::Bearing { .. } => "bearing",
             CardEffectSpec::Sector {} => "sector",
             CardEffectSpec::WithinRadius { .. } => "within_radius",
-            CardEffectSpec::HotterColder {} => "hotter_colder",
+            CardEffectSpec::HotterColder { .. } => "hotter_colder",
             CardEffectSpec::NearestPlace { .. } => "nearest_place",
             CardEffectSpec::SwapHands {} => "swap_hands",
             CardEffectSpec::AssignChallenge { .. } => "assign_challenge",
@@ -2186,7 +2193,14 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
                         .push(format!("Card '{id}' custom effect needs a handler"));
                 }
             }
-            CardEffectSpec::HotterColder {} | CardEffectSpec::SwapHands {} | CardEffectSpec::Sector {} => {}
+            CardEffectSpec::HotterColder { scale } => {
+                if !scale.is_valid() {
+                    report.errors.push(format!(
+                        "Card '{id}' hotter_colder hottest_m must be > 0 and less than coldest_m"
+                    ));
+                }
+            }
+            CardEffectSpec::SwapHands {} | CardEffectSpec::Sector {} => {}
         }
 
         // Effects that only make sense for one side or need one target team.
@@ -2209,7 +2223,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             CardEffectSpec::Bearing { .. }
                 | CardEffectSpec::Sector {}
                 | CardEffectSpec::WithinRadius { .. }
-                | CardEffectSpec::HotterColder {}
+                | CardEffectSpec::HotterColder { .. }
                 | CardEffectSpec::NearestPlace { .. }
         );
         if reads_signature && card.kind != CardKind::Powerup {

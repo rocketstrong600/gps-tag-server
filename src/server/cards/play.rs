@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use super::*;
 use box_proto::BoxCurseKind;
 use card_studio::{
-    card_drawing::Warmth,
     card_table::{format_duration, PlayRequest},
     card_view::interpolate_vars,
     decision::CheckOutcome,
@@ -88,7 +87,7 @@ fn lasts(effect: &CardEffectSpec, card: &CardDef) -> bool {
         BoxFragile { .. } | BoxDontMove { .. } | BoxSpeedLimit { .. } => true,
         BoxProjection { .. } | BoxDecoy { .. } | Bearing { .. } => true,
         Lethargy { .. } | Stranded { .. } | ReplaceHandCardBlocker { .. } => true,
-        HotterColder {} => card.usage.as_ref().is_some_and(|u| u.charges > 1),
+        HotterColder { .. } => card.usage.as_ref().is_some_and(|u| u.charges > 1),
         Sector {} | WithinRadius { .. } | NearestPlace { .. } | SwapHands {} => false,
         AssignChallenge { .. } | Custom { .. } => false,
     }
@@ -552,7 +551,7 @@ impl Turn<'_, '_> {
                 self.intel(Some(play.held.id), "within_radius", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
-            HotterColder {} => {
+            HotterColder { scale } => {
                 let fix = play.need_fix()?;
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                 let usage = card.usage.clone().unwrap_or(card_studio::schema::CardUsageSpec {
@@ -560,20 +559,9 @@ impl Turn<'_, '_> {
                     cooldown_secs: 0,
                     expires_after_secs: None,
                 });
-                let summary = match usage.charges > 1 {
-                    true => format!("Starting reading taken (1 of {}).", usage.charges),
-                    false => "Starting reading taken.".to_string(),
-                };
-                let summary = signature.aged(&summary, self.now);
-                let charges = Charges {
-                    used: 1,
-                    total: usage.charges,
-                    cooldown_secs: usage.cooldown_secs,
-                    last_m: gps::distance_m(fix, signature.position),
-                    last_accuracy_m: fix.accuracy_m + signature.position.accuracy_m,
-                    trail: vec![Warmth::Start],
-                    said: summary.clone(),
-                };
+                let mut charges = Charges::new(&usage, *scale);
+                let summary = signature.aged(&charges.read(fix, signature.position), self.now);
+                charges.said = summary.clone();
                 let instance = match lasts(spec, card) {
                     true => {
                         let (_, instance) = play.seat()?;

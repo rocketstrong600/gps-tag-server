@@ -1,5 +1,5 @@
 //! What a card tells its team, drawn on the card itself: a compass, a ring
-//! around you, a trail of hotter and colder. [`CardView`](crate::card_view::CardView)
+//! around you, a scale from really cold to on fire. [`CardView`](crate::card_view::CardView)
 //! puts a drawing over the card's art and says through [`DrawnOn`] whether the
 //! art behind it is light or dark, so every drawing keeps its contrast on any
 //! pack's cards. The host supplies the drawing, so maps and photos from the
@@ -9,11 +9,10 @@
 //! sets by tone (`style/card-reading.css`), and are hidden from screen
 //! readers: the caption under each says the same thing in words.
 use leptos::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::{
     decision::CheckOutcome,
-    gps::{turn_deg, Temperature, FACING_DEG},
+    gps::{turn_deg, Heat, FACING_DEG},
 };
 
 /// Whether the art behind a drawing is light, which wants dark ink, or dark.
@@ -146,13 +145,16 @@ pub fn Reading(
     /// The answer in a word or two, above the drawing.
     #[prop(optional, into)]
     headline: Signal<String>,
+    /// Puts the headline on this level's colour.
+    #[prop(optional, into)]
+    heat: Signal<Option<Heat>>,
     #[prop(into)] text: Signal<String>,
     /// More under the words, such as a button.
     #[prop(optional, into)]
     extra: ViewFn,
 ) -> impl IntoView {
     view! {
-        <p class="reading-headline" hidden=move || headline.with(String::is_empty)>{headline}</p>
+        <p class=move || format!("reading-headline {}", heat.get().map(heat_class).unwrap_or_default()) hidden=move || headline.with(String::is_empty)>{headline}</p>
         <div class="reading-art">{art.run()}</div>
         <p class="reading-text" hidden=move || text.with(String::is_empty)>{text}</p>
         {extra.run()}
@@ -248,121 +250,112 @@ pub fn RangeRing(radius_m: f64, outcome: Option<CheckOutcome>) -> impl IntoView 
     }
 }
 
-/// One reading of a *Thermometer*: where it started, or how it compares with
-/// the reading before.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Warmth {
-    Start,
-    #[serde(untagged)]
-    Than(Temperature),
-}
-
-impl Warmth {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Start => "Starting reading",
-            Self::Than(t) => t.label(),
-        }
-    }
-
-    fn key(self) -> &'static str {
-        match self {
-            Self::Start => "start",
-            Self::Than(Temperature::Hotter) => "hotter",
-            Self::Than(Temperature::Colder) => "colder",
-            Self::Than(Temperature::Same) => "same",
-        }
-    }
-
-    fn step(self) -> i32 {
-        match self {
-            Self::Than(Temperature::Hotter) => 1,
-            Self::Than(Temperature::Colder) => -1,
-            _ => 0,
-        }
+/// Sets a level's colour, and the ink that reads on it, for whatever wears it.
+fn heat_class(heat: Heat) -> &'static str {
+    match heat {
+        Heat::ReallyCold => "heat really-cold",
+        Heat::Cold => "heat cold",
+        Heat::Lukewarm => "heat lukewarm",
+        Heat::Warm => "heat warm",
+        Heat::Hot => "heat hot",
+        Heat::ReallyHot => "heat really-hot",
+        Heat::Burning => "heat burning",
+        Heat::OnFire => "heat on-fire",
     }
 }
 
-/// Where each reading in `trail` sits in a 200 by 120 box: along by its turn
-/// among `total`, and a step up when it was hotter or down when colder. The
-/// steps are all one size, so the trail gives away no distance.
-fn trail_points(trail: &[Warmth], total: usize) -> Vec<(f64, f64)> {
-    let mut level = 0;
-    let levels: Vec<i32> = trail
-        .iter()
-        .map(|w| {
-            level += w.step();
-            level
-        })
-        .collect();
-    let (low, high) = levels.iter().fold((0, 0), |(l, h), &v| (l.min(v), h.max(v)));
-    let rise = f64::from((high - low).max(1));
-    let step = (80. / rise).min(34.);
-    let middle = f64::from(high + low) / 2.;
-    let gap = 160. / (total.max(trail.len()).max(2) - 1) as f64;
-    levels
-        .into_iter()
-        .enumerate()
-        .map(|(i, v)| (-80. + gap * i as f64, (middle - f64::from(v)) * step))
-        .collect()
+/// The height of one level on a [`HeatGauge`], whose levels fill it from -68
+/// to 68.
+const LEVEL: f64 = 17.;
+
+/// The middle of a level, hottest at the top.
+fn level_y(heat: Heat) -> f64 {
+    let up = Heat::ALL.iter().position(|&h| h == heat).unwrap_or_default();
+    68. - LEVEL * (up as f64 + 0.5)
 }
 
-/// The readings so far as a trail that climbs as you get warmer, with a mark
-/// for each one left.
+/// How much of the tube is full at a level, in percent from the bulb at 58 to
+/// its top at -61. The coldest level is all in the bulb.
+fn filled(heat: Heat) -> f64 {
+    ((58. - level_y(heat)) / 119. * 100.).max(0.)
+}
+
+/// Where each reading sits across a [`HeatGauge`], and how big a mark there's
+/// room for.
+fn reading_marks(heats: &[Heat], total: usize) -> (Vec<(f64, f64)>, f64) {
+    const ROOM: f64 = 60.;
+    let gap = ROOM / total.max(heats.len()).max(1) as f64;
+    let points = heats.iter().enumerate().map(|(i, &h)| (32. + gap * (i as f64 + 0.5), level_y(h))).collect();
+    (points, (gap * 0.36).min(5.))
+}
+
+/// A thermometer up to the last of `heats`, beside every level it can show
+/// with that one lit. The readings before it are marked along the levels, so
+/// the team can see which way they've been going.
 #[component]
-pub fn WarmthTrail(
-    #[prop(into)] trail: Signal<Vec<Warmth>>,
+pub fn HeatGauge(
+    #[prop(into)] heats: Signal<Vec<Heat>>,
     /// How many readings the card gives in all.
     #[prop(into)]
     total: Signal<usize>,
 ) -> impl IntoView {
-    let shape = move || {
-        let trail = trail.get();
-        let total = total.get().max(trail.len());
-        let points = trail_points(&trail, total);
+    let now = Memo::new(move |_| heats.with(|h| h.last().copied()));
+    let levels = Heat::ALL
+        .map(|heat| {
+            view! {
+                <g class=format!("level {}", heat_class(heat)) class:lit=move || now.get() == Some(heat)
+                    transform=format!("translate(0 {})", level_y(heat))>
+                    <rect x="-70" y="-7.75" width="166" height="15.5" rx="4.5" />
+                    <text x="-63" dy=".35em">{heat.label()}</text>
+                </g>
+            }
+        })
+        .collect_view();
+    let tube = "M-85 58V-61";
+    let marks = move || {
+        let heats = heats.get();
+        let (points, r) = reading_marks(&heats, total.get());
         let line = points
             .iter()
             .enumerate()
             .map(|(i, (x, y))| format!("{}{x:.1} {y:.1}", if i == 0 { "M" } else { "L" }))
             .collect::<String>();
-        let (last_x, last_y) = points.last().copied().unwrap_or((-80., 0.));
-        let gap = 160. / (total.max(2) - 1) as f64;
-        let left = (1..=total - trail.len())
-            .map(|i| {
-                let x = if trail.is_empty() { last_x + gap * (i - 1) as f64 } else { last_x + gap * i as f64 };
-                view! { <circle class="to-come" cx=x cy=last_y r="7" /> }
-            })
-            .collect_view();
-        let newest = trail.len().saturating_sub(1);
-        let taken = trail
+        let newest = heats.len().saturating_sub(1);
+        let marks = heats
             .iter()
             .zip(points)
             .enumerate()
-            .map(|(i, (warmth, (x, y)))| {
-                // An arrow in each mark, so it doesn't rest on colour.
-                let arrow = match warmth.step() {
-                    1 => "M0 5V-5M-4-1 0-5 4-1",
-                    -1 => "M0-5V5M-4 1 0 5 4 1",
-                    _ if *warmth == Warmth::Start => "",
-                    _ => "M-4-2H4M-4 2H4",
+            .map(|(i, (&heat, (x, y)))| {
+                let r = if i == newest { r * 1.25 } else { r };
+                let mark = match heat {
+                    Heat::OnFire => view! {
+                        <g class="flame">
+                            <path d="M.3-1.6C.8-.7 1.3-.3 1.3.5 1.3 1.3.7 1.8 0 1.8S-1.3 1.3-1.3.5C-1.3 0-1-.4-.8-.8-.5-.6-.3-.4-.2-.1.2-.5.4-1 .3-1.6Z" />
+                            <path class="core" d="M.1-.2C.4.3.7.5.7.9.7 1.4.4 1.6 0 1.6S-.7 1.4-.7.9C-.7.6-.5.4-.3.2-.2.4-.1.5 0 .6.1.4.2.1.1-.2Z" />
+                        </g>
+                    }
+                    .into_any(),
+                    _ => view! { <circle r="1" /> }.into_any(),
                 };
-                let r = if i == newest { 14. } else { 10. };
                 view! {
-                    <g class=format!("reading-mark {}", warmth.key()) class:newest=i == newest
-                        transform=format!("translate({x:.1} {y:.1})")>
-                        <circle r=r />
-                        <path d=arrow />
-                    </g>
+                    <g class=format!("reading-mark {}", heat_class(heat)) class:newest=i == newest
+                        transform=format!("translate({x:.1} {y:.1}) scale({r:.2})")>{mark}</g>
                 }
             })
             .collect_view();
-        view! { <path class="trail" d=line />{left}{taken} }
+        view! { <path class="so-far" d=line />{marks} }
     };
     view! {
-        <svg class="reading-shape warmth" viewBox="-100 -64 200 128" aria-hidden="true">
-            <rect class="plate" x="-99" y="-63" width="198" height="126" rx="16" />
-            {shape}
+        <svg class="reading-shape gauge" viewBox="-100 -72 200 144" aria-hidden="true">
+            <rect class="plate" x="-99" y="-71" width="198" height="142" rx="12" />
+            {levels}
+            {marks}
+            <g class=move || now.get().map(heat_class).unwrap_or_default()>
+                <path class="glass" d=tube />
+                <circle class="glass-bulb" cx="-85" cy="58" r="9" />
+                <path class="mercury" d=tube pathLength="100" style=move || format!("--filled: {:.1}", now.get().map_or(0., filled)) />
+                <circle class="bulb" cx="-85" cy="58" r="7" />
+            </g>
         </svg>
     }
 }
@@ -412,23 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn a_trail_climbs_as_it_warms_and_stays_in_its_box() {
-        use Temperature::*;
-        let trail = [Warmth::Start, Warmth::Than(Hotter), Warmth::Than(Same), Warmth::Than(Colder)];
-        let points = trail_points(&trail, 4);
-        assert!(points[1].1 < points[0].1 && points[2].1 == points[1].1 && points[3].1 == points[0].1);
-        assert_eq!((points[0].0, points[3].0), (-80., 80.));
-        let long: Vec<Warmth> = std::iter::once(Warmth::Start).chain([Warmth::Than(Hotter); 9]).collect();
-        assert!(trail_points(&long, 10).iter().all(|&(x, y)| x.abs() <= 80. && y.abs() <= 45.));
-        assert_eq!(trail_points(&[Warmth::Start], 1), [(-80., 0.)]);
-        assert!(trail_points(&[], 3).is_empty());
-    }
-
-    #[test]
-    fn a_warmth_is_one_word_in_json() {
-        let json = r#"["start","hotter","same"]"#;
-        let trail: Vec<Warmth> = serde_json::from_str(json).unwrap();
-        assert_eq!(trail, [Warmth::Start, Warmth::Than(Temperature::Hotter), Warmth::Than(Temperature::Same)]);
-        assert_eq!(serde_json::to_string(&trail).unwrap(), json);
+    fn readings_sit_on_their_levels_and_stay_on_the_scale() {
+        assert_eq!(Heat::ALL.map(level_y), [59.5, 42.5, 25.5, 8.5, -8.5, -25.5, -42.5, -59.5]);
+        let full = Heat::ALL.map(filled);
+        assert!(full.is_sorted() && full[0] == 0. && full[7] > 95. && full[7] <= 100., "{full:?}");
+        let (points, r) = reading_marks(&[Heat::Warm, Heat::Hot, Heat::Hot, Heat::Cold], 4);
+        assert_eq!(points, [(39.5, 8.5), (54.5, -8.5), (69.5, -8.5), (84.5, 42.5)]);
+        assert_eq!(r, 5.);
+        // However many a card gives, the marks fit side by side.
+        let (points, r) = reading_marks(&[Heat::OnFire; 20], 20);
+        assert!(points[0].0 - r >= 32. && points[19].0 + r <= 92. && points[1].0 - points[0].0 > 2. * r);
+        assert_eq!(reading_marks(&[], 0).0, []);
     }
 }

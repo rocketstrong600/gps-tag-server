@@ -196,7 +196,7 @@ overflow = "scroll"
 #### Readings
 
 What a card tells its team is drawn on the card itself: *Echo*'s map, the ring
-around you for *Farsighted* and *Nearsighted*, *Thermometer*'s trail, the place
+around you for *Farsighted* and *Nearsighted*, *Thermometer*'s scale, the place
 *Take-Out* names, the photo or location another team sent for a *Scrying* or
 *Radar*. It goes on the details face, in a `reading` region:
 
@@ -695,7 +695,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 | `bearing` | `duration_secs` | *Dowsing*: the bearing from the player to the signature, on a live compass on the card while it lasts |
 | `sector` | — | *Echo*: which of the sectors the Gamemaster drew on the game's map holds the signature, or that it's outside them all. Where sectors overlap, it names the one on top, which is the newest unless the Gamemaster restacks them. It can't be played until there are at least two. |
 | `within_radius` | `radius_m` | *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player |
-| `hotter_colder` | — | *Thermometer*: hotter or colder than the last press (pair with `[cards.usage]`) |
+| `hotter_colder` | `hottest_m` (default 40), `coldest_m` (default 2000) | *Thermometer*: how hot or cold the player is at each press (pair with `[cards.usage]`). The eight levels go from "You're on fire" within `hottest_m` of the signature to "Really cold" beyond `coldest_m`. The six between are spread evenly by ratio, so with the defaults each one hotter is about half the distance. A poor location fix holds the reading back from the hottest levels |
 | `nearest_place` | `place_type` (e.g. `"restaurant"`) | *Take-Out*: the nearest such place to the signature, within 1.5 km. The server saves the places around The Box while the game is on, so it answers even if the outside map service is busy |
 | `swap_hands` | — | *Change of Plans*: swap challenge hands with the target team |
 | `assign_challenge` | `input` (an `own_hand_card` play input) | *Not It*: the target must complete the chosen challenge before `deadline_secs` |

@@ -209,38 +209,110 @@ impl Spoof {
     }
 }
 
-/// A *Thermometer* reading against the previous one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// How warm a *Thermometer* reads, coldest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Temperature {
+pub enum Heat {
+    ReallyCold,
+    Cold,
+    Lukewarm,
+    Warm,
+    Hot,
+    ReallyHot,
+    Burning,
+    OnFire,
+}
+
+impl Heat {
+    pub const ALL: [Self; 8] = [
+        Self::ReallyCold,
+        Self::Cold,
+        Self::Lukewarm,
+        Self::Warm,
+        Self::Hot,
+        Self::ReallyHot,
+        Self::Burning,
+        Self::OnFire,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReallyCold => "Really cold",
+            Self::Cold => "Cold",
+            Self::Lukewarm => "Lukewarm",
+            Self::Warm => "Warm",
+            Self::Hot => "Hot",
+            Self::ReallyHot => "Really hot",
+            Self::Burning => "Burning",
+            Self::OnFire => "You're on fire",
+        }
+    }
+}
+
+/// The distances a *Thermometer*'s levels are spread between. Each level in
+/// between ends the same fraction closer than the one before, so the words
+/// change more often as you close in.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HeatScale {
+    /// On fire at this distance or nearer.
+    pub hottest_m: f64,
+    /// Really cold beyond this one.
+    pub coldest_m: f64,
+}
+
+impl Default for HeatScale {
+    fn default() -> Self {
+        Self { hottest_m: 40.0, coldest_m: 2000.0 }
+    }
+}
+
+impl HeatScale {
+    pub fn is_valid(self) -> bool {
+        self.coldest_m.is_finite() && self.hottest_m > 0.0 && self.hottest_m < self.coldest_m
+    }
+
+    pub fn heat(self, distance_m: f64) -> Heat {
+        let edges = Heat::ALL.len() - 1;
+        let ratio = self.coldest_m / self.hottest_m;
+        // The furthest each level reaches, hottest first.
+        let reaches = |i: usize| self.hottest_m * ratio.powf(i as f64 / (edges - 1) as f64);
+        let level = (0..edges).find(|&i| distance_m <= reaches(i)).unwrap_or(edges);
+        Heat::ALL[edges - level]
+    }
+}
+
+/// A *Thermometer* reading against the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeatChange {
     /// Closer to the signature than last time.
-    Hotter,
+    Warmer,
     Colder,
     /// Too small a change for the fixes to tell apart.
     Same,
 }
 
-impl Temperature {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Hotter => "Hotter",
-            Self::Colder => "Colder",
-            Self::Same => "About the same",
+impl HeatChange {
+    /// Compare two distances to the signature. A change smaller than the
+    /// fixes' accuracy (and never less than 5 m) is too small to call.
+    pub fn between(previous_m: f64, current_m: f64, accuracy_m: f64) -> Self {
+        let change = current_m - previous_m;
+        let doubt = accuracy_m.max(5.0);
+        if change < -doubt {
+            Self::Warmer
+        } else if change > doubt {
+            Self::Colder
+        } else {
+            Self::Same
         }
     }
-}
 
-/// Compare two distances to the signature. A change smaller than the fixes'
-/// accuracy (and never less than 5 m) is too small to call.
-pub fn temperature(previous_m: f64, current_m: f64, accuracy_m: f64) -> Temperature {
-    let change = current_m - previous_m;
-    let doubt = accuracy_m.max(5.0);
-    if change < -doubt {
-        Temperature::Hotter
-    } else if change > doubt {
-        Temperature::Colder
-    } else {
-        Temperature::Same
+    pub fn than_last(self) -> &'static str {
+        match self {
+            Self::Warmer => "warmer than the last one",
+            Self::Colder => "colder than the last one",
+            Self::Same => "about the same as the last one",
+        }
     }
 }
 
@@ -494,13 +566,26 @@ mod tests {
 
     #[test]
     fn small_changes_read_the_same() {
-        use Temperature::*;
-        assert_eq!(temperature(400.0, 300.0, 10.0), Hotter);
-        assert_eq!(temperature(300.0, 400.0, 10.0), Colder);
-        assert_eq!(temperature(300.0, 292.0, 10.0), Same);
+        use HeatChange::*;
+        assert_eq!(HeatChange::between(400.0, 300.0, 10.0), Warmer);
+        assert_eq!(HeatChange::between(300.0, 400.0, 10.0), Colder);
+        assert_eq!(HeatChange::between(300.0, 292.0, 10.0), Same);
         // Never finer than 5 m, however precise the fixes claim to be.
-        assert_eq!(temperature(300.0, 296.0, 0.0), Same);
-        assert_eq!(temperature(300.0, 294.0, 0.0), Hotter);
+        assert_eq!(HeatChange::between(300.0, 296.0, 0.0), Same);
+        assert_eq!(HeatChange::between(300.0, 294.0, 0.0), Warmer);
+    }
+
+    #[test]
+    fn it_gets_hotter_all_the_way_in() {
+        let scale = HeatScale::default();
+        let levels = [5000.0, 1500.0, 800.0, 400.0, 200.0, 100.0, 60.0, 10.0].map(|m| scale.heat(m));
+        assert_eq!(levels, Heat::ALL);
+        assert!(Heat::ALL.is_sorted());
+        // The ends are the card's own distances.
+        assert_eq!((scale.heat(40.0), scale.heat(41.0)), (Heat::OnFire, Heat::Burning));
+        assert_eq!((scale.heat(1999.0), scale.heat(2001.0)), (Heat::Cold, Heat::ReallyCold));
+        let small = HeatScale { hottest_m: 10.0, coldest_m: 200.0 };
+        assert_eq!((small.heat(9.0), small.heat(40.0), small.heat(300.0)), (Heat::OnFire, Heat::Hot, Heat::ReallyCold));
     }
 
     #[test]

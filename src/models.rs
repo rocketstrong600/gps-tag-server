@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use card_studio::{
-    card_drawing::Warmth, card_table::CardFace, decision::CheckOutcome, gps::Position, schema::CaptureMode,
+    card_table::CardFace, decision::CheckOutcome, gps::{Heat, Position}, schema::CaptureMode,
 };
 use serde::{Deserialize, Serialize};
 
@@ -720,7 +720,7 @@ pub enum Finding {
     /// *Dowsing*'s first bearing, in degrees from true north.
     Bearing { bearing_deg: f64 },
     /// *Thermometer*: every reading so far, of `total`.
-    Temperature { trail: Vec<Warmth>, total: u16 },
+    Temperature { heats: Vec<Heat>, total: u16 },
     /// *Farsighted* and *Nearsighted*.
     WithinRadius {
         radius_m: f64,

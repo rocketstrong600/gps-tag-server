@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    card_drawing::Warmth,
+    gps::Heat,
     card_motion::Arrival,
     gps::Position,
     card_view::resolve_asset_url,
@@ -412,7 +412,7 @@ pub enum InPlay {
         next: Option<Countdown>,
         /// Every reading so far, and the last one in words.
         #[serde(default)]
-        trail: Vec<Warmth>,
+        heats: Vec<Heat>,
         #[serde(default)]
         said: String,
     },
@@ -1032,8 +1032,8 @@ mod tests {
                         used: 1,
                         total: 3,
                         next: Some(Countdown::WaitingForNotice { duration_secs: 60 }),
-                        trail: vec![Warmth::Start],
-                        said: "Starting reading taken.".into(),
+                        heats: vec![Heat::Warm],
+                        said: "Warm: reading 1 of 3.".into(),
                     }),
                     blocked: Some(PlayBlock {
                         reason: "Tag immunity".into(),

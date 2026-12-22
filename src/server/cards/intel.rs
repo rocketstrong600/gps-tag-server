@@ -108,7 +108,7 @@ pub async fn reports(conn: &mut SqliteConnection, game: i64, team: i64, only: Op
 #[cfg(test)]
 mod tests {
     use super::*;
-    use card_studio::{card_drawing::Warmth, decision::CheckOutcome, gps::Temperature};
+    use card_studio::{decision::CheckOutcome, gps::Heat};
 
     fn row(kind: &str, payload: serde_json::Value) -> Row {
         Row {
@@ -146,10 +146,11 @@ mod tests {
             Finding::WithinRadius { radius_m: 50.0, outcome: None }
         );
         assert_eq!(
-            finding("temperature", json!({"reading": "colder", "trail": ["start", "colder"], "total": 4})),
-            Finding::Temperature { trail: vec![Warmth::Start, Warmth::Than(Temperature::Colder)], total: 4 }
+            finding("temperature", json!({"heats": ["warm", "really_cold"], "total": 4})),
+            Finding::Temperature { heats: vec![Heat::Warm, Heat::ReallyCold], total: 4 }
         );
-        for (kind, payload) in [("temperature", json!({"reading": "start"})), ("swap_hands", json!({})), ("nearest_place", json!([]))] {
+        // Readings from before they had levels are only words now.
+        for (kind, payload) in [("temperature", json!({"trail": ["start", "hotter"], "total": 4})), ("swap_hands", json!({})), ("nearest_place", json!([]))] {
             assert_eq!(finding(kind, payload), Finding::Words, "{kind}");
         }
     }

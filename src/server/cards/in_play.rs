@@ -1,10 +1,7 @@
 //! What a team can still do with a card that's in play: press a power-up
 //! with charges again, pay off a blocker, read a *Dowsing* bearing.
 use super::*;
-use card_studio::{
-    card_drawing::Warmth,
-    gps::{self, Position},
-};
+use card_studio::gps::Position;
 use sqlx::SqliteConnection;
 
 use super::{
@@ -43,7 +40,7 @@ async fn live(
 }
 
 impl Turn<'_, '_> {
-    /// Another *Thermometer* reading: hotter or colder than the last.
+    /// Another *Thermometer* reading.
     pub(super) async fn press(&mut self, instance: i64, fix: Position, field: &Field) -> Result<()> {
         if self.powerups_blocked().await? {
             return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
@@ -60,14 +57,7 @@ impl Turn<'_, '_> {
         let mut charges: Charges = effect::params(&json)?;
         let session = self.session().await?;
         let signature = signature(self.tx, &session, field.box_fix, self.now).await?;
-        let now_m = gps::distance_m(fix, signature.position);
-        let accuracy = fix.accuracy_m + signature.position.accuracy_m;
-        let reading = gps::temperature(charges.last_m, now_m, accuracy.max(charges.last_accuracy_m));
-        charges.used += 1;
-        charges.last_m = now_m;
-        charges.last_accuracy_m = accuracy;
-        charges.trail.push(Warmth::Than(reading));
-        let summary = signature.aged(&format!("{}: reading {} of {}.", reading.label(), charges.used, charges.total), self.now);
+        let summary = signature.aged(&charges.read(fix, signature.position), self.now);
         charges.said = summary.clone();
         let payload = charges.payload(signature.fixed_at);
         sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")

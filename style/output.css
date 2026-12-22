@@ -2344,7 +2344,6 @@
     --good: #4ade80;
     --bad: #fb7185;
     --warm: #fb923c;
-    --cool: #60a5fa;
     color: var(--ink);
   }
   .card-reading[data-tone="light"] {
@@ -2354,7 +2353,6 @@
     --good: #12805a;
     --bad: #b4233a;
     --warm: #c2410c;
-    --cool: #1d4ed8;
   }
   .reading {
     gap: 1.1cqh;
@@ -2391,6 +2389,17 @@
   .reading-headline {
     font-size: 1.8em;
     line-height: 1.05;
+  }
+  .reading-headline.heat {
+    align-self: center;
+    margin: .8cqh 0 .3cqh;
+    padding: .16em .6em .2em;
+    border-radius: 999px;
+    background: var(--heat);
+    color: var(--on-heat);
+    text-shadow: none;
+    border: .25cqh solid var(--ink);
+    transition: background-color calc(160ms * var(--card-tempo, 1)), color calc(160ms * var(--card-tempo, 1));
   }
   .reading-text {
     font-weight: 600;
@@ -2545,43 +2554,136 @@
   .range text {
     font-size: 13px;
   }
-  .warmth .trail {
-    fill: none;
-    stroke: var(--ink);
-    @supports (color: color-mix(in lab, red, red)) {
-      stroke: color-mix(in srgb, var(--ink) 60%, transparent);
-    }
-    stroke-width: 3;
+  .heat {
+    --on-heat: #0b1020;
   }
-  .warmth .to-come {
-    fill: none;
-    stroke: var(--ink);
+  .heat:is(.really-cold, .cold, .burning, .on-fire) {
+    --on-heat: #fff;
+  }
+  .heat.really-cold {
+    --heat: #1e3a8a;
+  }
+  .heat.cold {
+    --heat: #2563eb;
+  }
+  .heat.lukewarm {
+    --heat: #67d3e0;
+  }
+  .heat.warm {
+    --heat: #fff07a;
+  }
+  .heat.hot {
+    --heat: #ffb020;
+  }
+  .heat.really-hot {
+    --heat: #f26a0c;
+  }
+  .heat.burning {
+    --heat: #c9151f;
+  }
+  .heat.on-fire {
+    --heat: #7a0714;
+  }
+  .reading-headline.on-fire {
+    animation: fire-glows calc(360ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+  }
+  .gauge .level rect {
+    fill: var(--heat);
     @supports (color: color-mix(in lab, red, red)) {
-      stroke: color-mix(in srgb, var(--ink) 45%, transparent);
+      fill: color-mix(in srgb, var(--heat) 38%, var(--paper));
     }
+    transition: fill calc(160ms * var(--card-tempo, 1));
+  }
+  .gauge .level text {
+    font-size: 11px;
+    text-anchor: start;
+    font-weight: 700;
+  }
+  .gauge .level.lit rect {
+    fill: var(--heat);
+    stroke: var(--ink);
     stroke-width: 2;
-    stroke-dasharray: 4 3;
   }
-  .reading-mark circle {
-    fill: var(--ink);
-    stroke: var(--paper);
-    stroke-width: 2.5;
+  .gauge .level.lit text {
+    fill: var(--on-heat);
+    font-size: 12px;
+    font-weight: 800;
   }
-  .reading-mark path {
+  .gauge :is(.glass, .mercury) {
     fill: none;
-    stroke: var(--paper);
-    stroke-width: 2.6;
     stroke-linecap: round;
+  }
+  .gauge .glass {
+    stroke: var(--ink);
+    stroke-width: 10;
+  }
+  .gauge .glass-bulb {
+    fill: var(--ink);
+  }
+  .gauge .mercury {
+    stroke: var(--heat);
+    stroke-width: 6;
+    stroke-dasharray: var(--filled) 200;
+    transition: stroke-dasharray calc(320ms * var(--card-tempo, 1)) cubic-bezier(.3,1.2,.4,1), stroke calc(320ms * var(--card-tempo, 1));
+    animation: mercury-rises calc(320ms * var(--card-tempo, 1)) cubic-bezier(.2,.8,.3,1);
+  }
+  .gauge .bulb {
+    fill: var(--heat);
+    transition: fill calc(320ms * var(--card-tempo, 1));
+  }
+  .gauge .so-far {
+    fill: none;
+    stroke: var(--ink);
+    stroke-width: 2;
     stroke-linejoin: round;
   }
-  .reading-mark.hotter circle {
-    fill: var(--warm);
+  .reading-mark circle {
+    fill: var(--heat);
+    stroke: var(--ink);
+    stroke-width: .35;
   }
-  .reading-mark.colder circle {
-    fill: var(--cool);
+  .reading-mark.newest circle {
+    fill: var(--on-heat);
+    stroke: var(--on-heat);
   }
-  .reading-mark.newest path {
-    transform: scale(1.35);
+  .flame path {
+    fill: #ff8a1f;
+    stroke: #7a0714;
+    stroke-width: .3;
+    paint-order: stroke;
+    stroke-linejoin: round;
+  }
+  .flame .core {
+    fill: #fff07a;
+    stroke: none;
+  }
+  .newest .flame {
+    transform-origin: 0 1.8px;
+    animation: flame-flickers calc(240ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+  }
+  @keyframes flame-flickers {
+    from {
+      transform: scale(1.15, 1.1) skewX(-4deg);
+    }
+    50% {
+      transform: scale(1.05, 1.3) skewX(3deg);
+    }
+    to {
+      transform: scale(1.2, 1.2) skewX(-2deg);
+    }
+  }
+  @keyframes fire-glows {
+    from {
+      box-shadow: 0 0 .4cqh #ff8a1f;
+    }
+    to {
+      box-shadow: 0 0 1.2cqh .3cqh #ff8a1f;
+    }
+  }
+  @keyframes mercury-rises {
+    from {
+      stroke-dasharray: 0 200;
+    }
   }
   .place .pin {
     fill: var(--mark);
@@ -2635,8 +2737,14 @@
     .inspection-face.revealed {
       animation: none;
     }
-    .compass :is(.dial, .upright, .needle) {
+    .compass :is(.dial, .upright, .needle), .reading-headline.heat, .gauge * {
       transition: none;
+    }
+    .gauge .mercury, .newest .flame, .reading-headline.on-fire {
+      animation: none;
+    }
+    .reading-headline.on-fire {
+      box-shadow: 0 0 .8cqh #ff8a1f;
     }
   }
   .page-narrow:has(> .game-screen) {

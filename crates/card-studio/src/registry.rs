@@ -9,9 +9,12 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::schema::{
-    CardActionSpec, CardDef, CardEffectSpec, CardKind, NumberOrInput, PlayInputSpec,
-    PlayInputType,
+use crate::{
+    gps::HeatScale,
+    schema::{
+        CardActionSpec, CardDef, CardEffectSpec, CardKind, NumberOrInput, PlayInputSpec,
+        PlayInputType,
+    },
 };
 
 /// The editor widget for one field.
@@ -330,10 +333,23 @@ pub static EFFECTS: &[EntryDef] = &[
     EntryDef {
         type_name: "hotter_colder",
         label: "Hotter / colder",
-        summary: "Hotter or colder than the last press. Give the card usage charges.",
+        summary: "How hot or cold the player is, in eight steps from really cold to on fire. Give the card usage charges.",
         kinds: POWERUP,
-        fields: &[],
-        default: || json(CardEffectSpec::HotterColder {}),
+        fields: &[
+            field(
+                "hottest_m",
+                "On fire within (m)",
+                "",
+                FieldKind::Float { min: 1.0 },
+            ),
+            field(
+                "coldest_m",
+                "Really cold beyond (m)",
+                "The other steps are spread between the two.",
+                FieldKind::Float { min: 1.0 },
+            ),
+        ],
+        default: || json(CardEffectSpec::HotterColder { scale: HeatScale::default() }),
     },
     EntryDef {
         type_name: "nearest_place",
@@ -745,7 +761,7 @@ mod tests {
             | CardEffectSpec::Bearing { .. }
             | CardEffectSpec::Sector {}
             | CardEffectSpec::WithinRadius { .. }
-            | CardEffectSpec::HotterColder {}
+            | CardEffectSpec::HotterColder { .. }
             | CardEffectSpec::NearestPlace { .. }
             | CardEffectSpec::SwapHands {}
             | CardEffectSpec::AssignChallenge { .. }

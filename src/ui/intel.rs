@@ -4,11 +4,11 @@
 //! Log drawer's Intel lists them all, each opening its card again
 //! ([`TeamIntel`]).
 use card_studio::{
-    card_drawing::{CardDrawing, CompassDial, PlaceSign, RangeRing, Reading, Warmth, WarmthTrail},
+    card_drawing::{CardDrawing, CompassDial, HeatGauge, PlaceSign, RangeRing, Reading},
     card_motion::CardInspection,
     card_table::{CardCatalog, CardFaceView, InPlay, InstanceId, TableState},
     card_view::BlankCard,
-    gps::Position,
+    gps::{Heat, Position},
     schema::CaptureMode,
 };
 use leptos::prelude::*;
@@ -64,23 +64,23 @@ pub fn InPlayReading(
     #[derive(Clone, Copy, PartialEq)]
     enum Kind {
         Compass,
-        Trail,
+        Heat,
     }
     let in_play = Memo::new(move |_| state.with(|s| s.card(id)?.status.in_play.clone()));
     // Built once for the kind of reading; the numbers change under it.
     let kind = Memo::new(move |_| {
         in_play.with(|p| match p {
             Some(InPlay::Bearing) => Some(Kind::Compass),
-            Some(InPlay::Charges { .. }) => Some(Kind::Trail),
+            Some(InPlay::Charges { .. }) => Some(Kind::Heat),
             Some(InPlay::Blocker { .. }) | None => None,
         })
     });
     move || match kind.get() {
         None => ().into_any(),
         Some(Kind::Compass) => view! { <DowsingCompass id=id paused=paused /> }.into_any(),
-        Some(Kind::Trail) => {
-            let trail = Memo::new(move |_| match in_play.get() {
-                Some(InPlay::Charges { trail, .. }) => trail,
+        Some(Kind::Heat) => {
+            let heats = Memo::new(move |_| match in_play.get() {
+                Some(InPlay::Charges { heats, .. }) => heats,
                 _ => Vec::new(),
             });
             let total = Memo::new(move |_| match in_play.get() {
@@ -92,8 +92,7 @@ pub fn InPlayReading(
                 _ => String::new(),
             };
             view! {
-                <Trail trail=trail total=total said=Signal::derive(said)
-                    hint="Move, then take another reading to hear if you're warmer." />
+                <HowHot heats=heats total=total said=Signal::derive(said) hint="Move, then take another reading." />
             }
             .into_any()
         }
@@ -102,22 +101,20 @@ pub fn InPlayReading(
 
 /// *Thermometer*'s readings, with the last one in a word.
 #[component]
-fn Trail(
-    #[prop(into)] trail: Signal<Vec<Warmth>>,
+fn HowHot(
+    #[prop(into)] heats: Signal<Vec<Heat>>,
     #[prop(into)] total: Signal<usize>,
     said: Signal<String>,
     /// What to do next, while the card is still in play.
     #[prop(optional)]
     hint: &'static str,
 ) -> impl IntoView {
-    let headline = Memo::new(move |_| match trail.with(|t| t.last().copied()) {
-        Some(Warmth::Than(t)) => t.label().to_string(),
-        _ => String::new(),
-    });
+    let heat = Memo::new(move |_| heats.with(|h| h.last().copied()));
+    let headline = Memo::new(move |_| heat.get().map(Heat::label).unwrap_or_default().to_string());
     let text = move || headline.with(|h| after(h, &said.get()));
     view! {
-        <Reading headline=headline text=Signal::derive(text)
-            art=move || view! { <WarmthTrail trail=trail total=total /> }
+        <Reading headline=headline heat=heat text=Signal::derive(text)
+            art=move || view! { <HeatGauge heats=heats total=total /> }
             extra=move || (!hint.is_empty()).then(|| view! { <p class="reading-hint">{hint}</p> }) />
     }
 }
@@ -142,8 +139,8 @@ fn finding(game_id: i64, report: &IntelReport) -> AnyView {
                 extra=move || view! { <p class="reading-hint">"North is at the top."</p> } />
         }
         .into_any(),
-        Finding::Temperature { trail, total } => view! {
-            <Trail trail=Signal::stored(trail) total=Signal::stored(usize::from(total)) said=Signal::stored(summary) />
+        Finding::Temperature { heats, total } => view! {
+            <HowHot heats=Signal::stored(heats) total=Signal::stored(usize::from(total)) said=Signal::stored(summary) />
         }
         .into_any(),
         Finding::WithinRadius { radius_m, outcome } => {
@@ -324,9 +321,9 @@ mod tests {
     #[test]
     fn the_answer_isnt_said_twice() {
         assert_eq!(after("Yes", "Yes: The Box is within 50 m of you."), "The Box is within 50 m of you.");
-        assert_eq!(after("Hotter", "Hotter: reading 2 of 4. Based"), "Reading 2 of 4. Based");
+        assert_eq!(after("Hot", "Hot: reading 2 of 4. Based"), "Reading 2 of 4. Based");
         assert_eq!(after("", "Starting reading taken."), "Starting reading taken.");
-        // A report from before the answer led with one.
-        assert_eq!(after("Hotter", "Hotter (reading 2 of 4)."), "Hotter (reading 2 of 4).");
+        // Only a whole answer is dropped.
+        assert_eq!(after("Hot", "Hotter: reading 2 of 4."), "Hotter: reading 2 of 4.");
     }
 }

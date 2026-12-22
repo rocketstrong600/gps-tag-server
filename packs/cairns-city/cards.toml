@@ -2059,7 +2059,7 @@ kind = "powerup"
 category = "Hunter"
 template = "powerup"
 title = "Thermometer"
-body = "Take up to 4 readings within 2 minutes, whenever you choose. Each one after the first tells you if you are getting hotter or colder."
+body = "Take up to 4 readings within 2 minutes, whenever you choose. Each one tells you how close you are, from really cold to on fire."
 used_by = "hunter"
 checkpoint_mode = "any_order"
 
@@ -2074,6 +2074,8 @@ expires_after_secs = 120
 
 [[cards.effects]]
 type = "hotter_colder"
+hottest_m = 40.0
+coldest_m = 2000.0
 
 [[cards]]
 id = "take-out"

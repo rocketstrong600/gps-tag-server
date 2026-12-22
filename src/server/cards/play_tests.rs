@@ -3,10 +3,9 @@
 use super::*;
 use crate::models::{Finding, IntelReport};
 use card_studio::{
-    card_drawing::Warmth,
     card_table::{ChannelState, Countdown, InPlay, SealKind, TableState},
     decision::CheckOutcome,
-    gps::{self, Position, Temperature},
+    gps::{self, Heat, Position},
     schema::CaptureMode,
 };
 
@@ -442,11 +441,11 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let thermometer = game.grant(RED, "thermometer").await;
     game.play_with(RED, located(thermometer, at(-16.93, 145.7781)), field()).await.unwrap();
     let card = game.table_of(RED).await.cards.into_iter().find(|c| c.instance_id == thermometer).unwrap();
-    let Some(InPlay::Charges { used: 1, total: 2, next: Some(Countdown::Running { .. }), trail, said }) = card.status.in_play else {
+    let Some(InPlay::Charges { used: 1, total: 2, next: Some(Countdown::Running { .. }), heats, said }) = card.status.in_play else {
         panic!("{:?}", card.status);
     };
-    assert_eq!(trail, [Warmth::Start]);
-    assert_eq!(said, fresh("Starting reading taken (1 of 2)."));
+    assert_eq!(heats, [Heat::Cold]);
+    assert_eq!(said, fresh("Cold: reading 1 of 2."));
     assert!(matches!(card.status.seal, Some(ref s) if s.kind == SealKind::Benefit));
     let press = || Action::Press {
         instance_id: thermometer,
@@ -456,10 +455,10 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     game.refused("red", RED, press(), "Wait for the next reading").await;
     game.run_clock(61).await;
     let changes = game.act("red", RED, press()).await.unwrap();
-    assert_eq!(changes.played.as_ref().unwrap(), &fresh("Hotter: reading 2 of 2."));
-    // The last reading spends the card, so its report has the whole trail.
-    let trail = vec![Warmth::Start, Warmth::Than(Temperature::Hotter)];
-    assert_eq!(game.learned(RED, &changes).await.finding, Finding::Temperature { trail, total: 2 });
+    assert_eq!(changes.played.as_ref().unwrap(), &fresh("Hot: reading 2 of 2, warmer than the last one."));
+    // The last reading spends the card, so its report has them all.
+    let heats = vec![Heat::Cold, Heat::Hot];
+    assert_eq!(game.learned(RED, &changes).await.finding, Finding::Temperature { heats, total: 2 });
     assert_eq!(game.fate(thermometer).await, ("spent".into(), Some("expired".into())));
 
     // Take-Out names the place looked up before the play, unless the
