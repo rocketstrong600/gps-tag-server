@@ -22,7 +22,7 @@ use crate::{
     },
     models::{GameStatus, ServerEvent},
     ui::{
-        error_text,
+        error_note, error_text,
         events::{use_live_events, Feed},
         hand::{CatalogScope, LiveTable},
         live_game::LiveGame,
@@ -96,6 +96,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
             </div>
             <ClientOnly>
                 <CardNotices game_id=game_id teams=teams />
+                {move || backfires.get().and_then(Result::err).map(|e| error_note(&e))}
                 {move || backfires.get().and_then(Result::ok).filter(|b| !b.is_empty()).map(|alerts| view! {
                     <ul class="space-y-2" aria-label="Backfires to enforce">
                         {alerts.into_iter().map(|alert| view! {
@@ -377,7 +378,7 @@ fn CardNotices(game_id: i64, teams: Memo<Vec<(i64, String)>>) -> impl IntoView {
                     </div>
                 }
             }).collect_view().into_any(),
-            Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+            Err(e) => error_note(&e),
         })}
         <p role="alert" hidden=move || error.with(String::is_empty)>{move || error.get()}</p>
     }
@@ -514,7 +515,7 @@ fn GrantPicker(
                     </form>
                 }.into_any()
             }
-            Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+            Err(e) => error_note(&e),
         })}
     }
 }

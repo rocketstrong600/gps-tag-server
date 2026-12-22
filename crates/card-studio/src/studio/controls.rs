@@ -5,6 +5,7 @@ use leptos::prelude::*;
 
 use crate::{
     api::StudioSavePackManifest,
+    errors::failure,
     schema::{CardDef, LoadedPack, PackManifest},
 };
 
@@ -86,10 +87,7 @@ pub(super) fn EditorToolbar(
                     </div>
                 })
             }}
-            {move || result.with(|r| match r {
-                Some(Err(e)) => Some(view! { <p role="alert" class="alert-error">{e.to_string()}</p> }),
-                _ => None,
-            })}
+            {failure(result)}
         </form>
     }
 }

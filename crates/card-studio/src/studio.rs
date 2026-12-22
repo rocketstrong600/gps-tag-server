@@ -15,6 +15,7 @@ use crate::{
         studio_get_pack, studio_list_packs, StudioCreatePack, StudioDeletePack, StudioDuplicatePack,
     },
     card_view::{CardView, PackFontsStyle},
+    errors::{error_note, failure},
     schema::{CardKind, LoadedPack},
     studio::{
         assets_editor::PackAssetsAndFontsEditor, card_editor::PackCardEditor,
@@ -293,20 +294,11 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                     </div>
                 </Show>
 
-                {move || import_err.get().map(|e| view! { <div class="alert-error whitespace-pre-wrap text-xs">{e}</div> })}
+                {move || import_err.get().map(|e| view! { <div class="alert-error whitespace-pre-wrap text-xs" role="alert">{e}</div> })}
                 {move || import_ok.get().map(|m| view! { <div class="alert-success text-xs">{m}</div> })}
-                {move || match create_pack.value().get() {
-                    Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                    _ => ().into_any(),
-                }}
-                {move || match duplicate_pack.value().get() {
-                    Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                    _ => ().into_any(),
-                }}
-                {move || match delete_pack.value().get() {
-                    Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                    _ => ().into_any(),
-                }}
+                {failure(create_pack.value())}
+                {failure(duplicate_pack.value())}
+                {failure(delete_pack.value())}
 
                 // Collapsible Create New Pack form
                 <Show when=move || show_create.get()>
@@ -592,10 +584,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                 }
                                 .into_any()
                             }
-                            Err(e) => view! {
-                                <div class="alert-error">{format!("Could not list packs: {e}")}</div>
-                            }
-                            .into_any(),
+                            Err(e) => error_note(&e),
                         })
                     }}
                 </Transition>
@@ -751,10 +740,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                             }
                             .into_any()
                         }
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load pack: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

@@ -8,6 +8,7 @@ use crate::{
     },
     models::AdminHomeState,
     ui::{
+        error_note,
         admin::{AdminHeader, AdminLoginCard},
         events::use_live_events,
     },
@@ -45,10 +46,7 @@ pub fn AdminPacksPage() -> impl IntoView {
                             </div>
                         }
                         .into_any(),
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Error: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Suspense>

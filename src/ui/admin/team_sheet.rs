@@ -11,8 +11,8 @@ use crate::{
     api::ledger::AdminSetHunted,
     models::{GameStatus, ServerEvent, TeamScore},
     ui::{
+        failure,
         admin::controls::{plural, AdjustForm, MessageForm, TimerForm},
-        error_text,
         events::use_live_events,
         live_game::LiveGame,
         scoreboard::format_duration,
@@ -168,9 +168,7 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                             })}
                             <button type="button" class="btn-secondary" on:click=move |_| open_hand.run(team_id)>"Hand & grant →"</button>
                         </div>
-                        {move || give_box.value().get().and_then(Result::err).map(|e| view! {
-                            <p class="alert-error" role="alert">{error_text(&e)}</p>
-                        })}
+                        {failure(give_box.value())}
                         <div role="tablist" aria-label="Actions" class="tab-bar">
                             {move || sections().into_iter().map(|(s, label)| view! {
                                 <button type="button" role="tab" aria-selected=move || (shown.get() == s).to_string()

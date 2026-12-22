@@ -1,5 +1,5 @@
-use box_proto::{BoxEvent, BoxOnlineStatus};
-use leptos::prelude::*;
+use box_proto::{BoxEvent, BoxOnlineStatus, CommandAck};
+use leptos::{prelude::*, reactive::signal::MappedSignal};
 
 use crate::{
     api::{
@@ -10,7 +10,7 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::events::{use_live_events, Feed},
+    ui::{alert, error_note, failure, events::{use_live_events, Feed}},
 };
 
 fn short_sha(sha: &str) -> &str {
@@ -53,6 +53,26 @@ fn format_box_event(ev: &BoxEvent) -> String {
     }
 }
 
+fn done(text: String) -> AnyView {
+    view! { <p class="alert-success" role="status">{text}</p> }.into_any()
+}
+
+/// What a Box said to a command: `ok` when it worked, its own words if not.
+fn ack_note(
+    result: MappedSignal<Option<Result<CommandAck, ServerFnError>>>,
+    ok: fn(&CommandAck) -> String,
+) -> impl Fn() -> Option<AnyView> {
+    move || {
+        result.with(|result| {
+            Some(match result.as_ref()? {
+                Ok(ack) if ack.ok => done(ok(ack)),
+                Ok(ack) => alert(ack.message.clone().unwrap_or_else(|| "The Box refused.".into())),
+                Err(e) => error_note(e),
+            })
+        })
+    }
+}
+
 #[component]
 pub fn AdminBoxPanel() -> impl IntoView {
     let live = use_live_events();
@@ -75,83 +95,18 @@ pub fn AdminBoxPanel() -> impl IntoView {
                 <span class="meta-text">"MQTT, token login"</span>
             </div>
 
-            {move || match ping.value().get() {
-                Some(Ok(ack)) if ack.ok => {
-                    let msg = ack
-                        .rtt_ms
-                        .map(|ms| format!("Ping OK ({ms} ms)"))
-                        .unwrap_or_else(|| "Ping OK".to_string());
-                    view! { <div class="alert-success">{msg}</div> }.into_any()
-                }
-                Some(Ok(ack)) => {
-                    let msg = ack.message.unwrap_or_else(|| "Box rejected ping".to_string());
-                    view! { <div class="alert-error">{msg}</div> }.into_any()
-                }
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("Ping failed: {e}")}</div> }.into_any()
-                }
-                None => ().into_any(),
-            }}
-
-            {move || match beep.value().get() {
-                Some(Ok(ack)) if ack.ok => {
-                    view! { <div class="alert-success">"Beep sent."</div> }.into_any()
-                }
-                Some(Ok(ack)) => {
-                    let msg = ack.message.unwrap_or_else(|| "Beep failed".to_string());
-                    view! { <div class="alert-error">{msg}</div> }.into_any()
-                }
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("Beep failed: {e}")}</div> }.into_any()
-                }
-                None => ().into_any(),
-            }}
-
-            {move || match sync_nfc.value().get() {
-                Some(Ok(ack)) if ack.ok => {
-                    let msg = ack
-                        .message
-                        .unwrap_or_else(|| "NFC claim tag synced.".to_string());
-                    view! { <div class="alert-success">{msg}</div> }.into_any()
-                }
-                Some(Ok(ack)) => {
-                    let msg = ack.message.unwrap_or_else(|| "NFC sync rejected".to_string());
-                    view! { <div class="alert-error">{msg}</div> }.into_any()
-                }
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("NFC sync failed: {e}")}</div> }.into_any()
-                }
-                None => ().into_any(),
-            }}
-
+            {ack_note(ping.value(), |ack| match ack.rtt_ms {
+                Some(ms) => format!("Ping OK ({ms} ms)"),
+                None => "Ping OK".into(),
+            })}
+            {ack_note(beep.value(), |_| "Beep sent.".into())}
+            {ack_note(sync_nfc.value(), |_| "NFC claim tag synced.".into())}
             {move || match prefetch_audio.value().get() {
-                Some(Ok(n)) => view! {
-                    <div class="alert-success">{format!("Queued prefetch of {n} audio clip(s).")}</div>
-                }
-                .into_any(),
-                Some(Err(e)) => view! {
-                    <div class="alert-error">{format!("Audio prefetch failed: {e}")}</div>
-                }
-                .into_any(),
+                Some(Ok(n)) => done(format!("Queued prefetch of {n} audio clip(s).")),
+                Some(Err(e)) => error_note(&e),
                 None => ().into_any(),
             }}
-
-            {move || match ota.value().get() {
-                Some(Ok(ack)) if ack.ok => {
-                    let msg = ack
-                        .message
-                        .unwrap_or_else(|| "WASM OTA applied.".to_string());
-                    view! { <div class="alert-success">{msg}</div> }.into_any()
-                }
-                Some(Ok(ack)) => {
-                    let msg = ack.message.unwrap_or_else(|| "WASM OTA rejected".to_string());
-                    view! { <div class="alert-error">{msg}</div> }.into_any()
-                }
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("WASM OTA failed: {e}")}</div> }.into_any()
-                }
-                None => ().into_any(),
-            }}
+            {ack_note(ota.value(), |_| "WASM OTA applied.".into())}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading boxes..."</p> }>
                 {move || {
@@ -368,10 +323,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                         }
                             .into_any()
                         },
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load boxes: {e}")}</div>
-                        }
-                            .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>
@@ -403,12 +355,8 @@ fn RegisteredBoxes() -> impl IntoView {
                 </p>
             </div>
 
-            {move || register.value().get().and_then(Result::err).map(|e| view! {
-                <div class="alert-error">{e.to_string()}</div>
-            })}
-            {move || remove.value().get().and_then(Result::err).map(|e| view! {
-                <div class="alert-error">{e.to_string()}</div>
-            })}
+            {failure(register.value())}
+            {failure(remove.value())}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading registered boxes..."</p> }>
                 {move || keys.get().map(|res| match res {
@@ -447,10 +395,7 @@ fn RegisteredBoxes() -> impl IntoView {
                         </ul>
                     }
                         .into_any(),
-                    Err(e) => view! {
-                        <div class="alert-error">{format!("Could not load registered boxes: {e}")}</div>
-                    }
-                        .into_any(),
+                    Err(e) => error_note(&e),
                 })}
             </Transition>
 

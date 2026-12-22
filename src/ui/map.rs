@@ -14,7 +14,7 @@ use crate::{
         admin_restack_sector, SectorWrite,
     },
     models::{Sector, MAX_SECTOR_NAME},
-    ui::error_text,
+    ui::{alert, error_text},
 };
 
 #[cfg(feature = "hydrate")]
@@ -363,7 +363,7 @@ pub fn SectorEditor(
                     "Their map shows the sectors, never The Box. Echo needs at least two."
                 </p>
             </div>
-            {move || load_error.get().map(|e| view! { <p class="alert-error">{e}</p> })}
+            {move || load_error.get().map(alert)}
             <Show
                 when=move || !locked.get()
                 fallback=move || view! { <Show when=move || open.get()><SectorMap sectors=sectors /></Show> }
@@ -377,7 +377,7 @@ pub fn SectorEditor(
                 </div>
             </Show>
             {controls}
-            {move || tools.error.get().map(|e| view! { <p class="alert-error">{e}</p> })}
+            {move || tools.error.get().map(alert)}
             <ul class="sector-list" aria-label="Sectors">
                 {move || sectors.get().into_iter().map(|s| {
                     let id = s.id;

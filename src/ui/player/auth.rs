@@ -6,7 +6,7 @@ use crate::{
         ResendConfirmationCode,
     },
     models::{GameSession, GameStatus, Player},
-    ui::{GameStatusBadge, PlayerHeader},
+    ui::{alert, error_note, failure, GameStatusBadge, PlayerHeader},
 };
 
 #[component]
@@ -126,13 +126,7 @@ pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> imp
                 </span>
             </label>
 
-            {move || match signup.value().get() {
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("Could not create player: {e}")}</div> }
-                        .into_any()
-                }
-                _ => ().into_any(),
-            }}
+            {failure(signup.value())}
 
             <button type="submit" disabled=pending class="btn-primary">
                 {move || if pending.get() { "Joining..." } else { "Join Game" }}
@@ -174,16 +168,10 @@ pub fn LoginUI(login: ServerAction<PlayerLogin>) -> impl IntoView {
             </label>
 
             <Show when=invalid>
-                <div class="alert-error">"Incorrect name, phone number, or PIN."</div>
+                {alert("Incorrect name, phone number, or PIN.")}
             </Show>
 
-            {move || match login.value().get() {
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("Login failed: {e}")}</div> }
-                        .into_any()
-                }
-                _ => ().into_any(),
-            }}
+            {failure(login.value())}
 
             <button type="submit" disabled=pending class="btn-primary">
                 {move || if pending.get() { "Signing in..." } else { "Sign In" }}
@@ -241,16 +229,10 @@ pub fn PhoneConfirmUI(
                     </label>
 
                     <Show when=wrong_code>
-                        <div class="alert-error">"Incorrect code. Please check and try again."</div>
+                        {alert("Incorrect code. Please check and try again.")}
                     </Show>
 
-                    {move || match confirm_phone.value().get() {
-                        Some(Err(e)) => {
-                            view! { <div class="alert-error">{format!("Verification failed: {e}")}</div> }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    }}
+                    {failure(confirm_phone.value())}
 
                     <button type="submit" disabled=confirm_pending class="btn-primary">
                         {move || if confirm_pending.get() { "Verifying..." } else { "Verify Phone" }}
@@ -276,10 +258,7 @@ pub fn PhoneConfirmUI(
                         <div class="alert-success">"Verification SMS re-queued."</div>
                     }
                     .into_any(),
-                    Some(Err(e)) => view! {
-                        <div class="alert-error">{format!("{e}")}</div>
-                    }
-                    .into_any(),
+                    Some(Err(e)) => error_note(&e),
                     None => ().into_any(),
                 }}
 
@@ -311,14 +290,7 @@ pub fn PhoneConfirmUI(
                                             }
                                                 .into_any()
                                         }
-                                        Some(Err(e)) => {
-                                            view! {
-                                                <div class="alert-error">
-                                                    {format!("Could not update number: {e}")}
-                                                </div>
-                                            }
-                                                .into_any()
-                                        }
+                                        Some(Err(e)) => error_note(&e),
                                         None => ().into_any(),
                                     }}
 

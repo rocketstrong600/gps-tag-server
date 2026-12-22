@@ -4,6 +4,7 @@ use leptos::prelude::*;
 use crate::{
     api::StudioDeletePackAsset,
     card_view::resolve_asset_url,
+    errors::{alert, failure},
     schema::{LoadedPack, PackFontDef},
 };
 
@@ -112,12 +113,9 @@ pub fn PackAssetsAndFontsEditor(
         <fieldset class="min-w-0 space-y-5" disabled=save_pending>
             <EditorToolbar label="Save fonts" dirty=dirty pending=save_pending
                 result=draft.action.value() save=draft.save />
-            {move || upload_err.get().map(|e| view! { <div class="alert-error">{e}</div> })}
+            {move || upload_err.get().map(alert)}
             {move || upload_ok.get().map(|m| view! { <div class="alert-success">{m}</div> })}
-            {move || match delete_asset.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
+            {failure(delete_asset.value())}
 
             // 1. Upload Card Artwork & Fonts
             <section class="card space-y-4">

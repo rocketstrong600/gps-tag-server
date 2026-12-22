@@ -18,7 +18,7 @@ use crate::{
     },
     models::Sector,
     ui::{
-        error_text,
+        error_note,
         events::{use_live_events, Feed},
         game_log::format_relative_age,
         hand::LiveTable,
@@ -533,7 +533,7 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
     let mapped = RwSignal::new(None::<i64>);
     move || {
         reports.get().map(|result| match result {
-            Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+            Err(e) => error_note(&e),
             Ok(list) if list.is_empty() => ().into_any(),
             Ok(list) => {
                 type Place = (i64, Vec<Sector>, Vec<Sector>, Vec<Position>);

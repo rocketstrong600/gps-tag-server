@@ -17,6 +17,7 @@ use crate::{
     },
     models::{AdminGameState, GameStatus},
     ui::{
+        alert, error_note, failure,
         admin::{
             dev::AdminDevDiagnosticsPanel, game_packs::AdminGamePacksPanel,
             game_settings::AdminGameSettingsPanel,
@@ -225,7 +226,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                         <A href="/admin" attr:class="btn-ghost">
                                             "← Back to Games"
                                         </A>
-                                        <div class="alert-error">"Game not found."</div>
+                                        {alert("Game not found.")}
                                     </div>
                                 }
                                     .into_any()
@@ -357,14 +358,9 @@ pub fn AdminGamePage() -> impl IntoView {
                                         </div>
                                     </div>
 
-                                    {move || {
-                                        [start_game.value().get(), pause_game.value().get(), resume_game.value().get(), complete_game.value().get()]
-                                            .into_iter()
-                                            .flatten()
-                                            .filter_map(Result::err)
-                                            .map(|e| view! { <div class="alert-error">{format!("{e}")}</div> })
-                                            .collect_view()
-                                    }}
+                                    {[start_game.value(), pause_game.value(), resume_game.value(), complete_game.value()].map(failure)}
+                                    {[set_active.value(), delete_game.value()].map(failure)}
+                                    {[rotate_spectator.value(), rotate_claim.value()].map(failure)}
 
                                     <section class="card space-y-3" hidden=move || current.get() != Some(GmTab::Setup)>
                                         <div class="space-y-1">
@@ -515,10 +511,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                 }
                                     .into_any()
                             }
-                            Err(e) => {
-                                view! { <div class="alert-error">{format!("Error: {e}")}</div> }
-                                    .into_any()
-                            }
+                            Err(e) => error_note(&e),
                         })
                 }}
                 <AdminGamePanels state=state tab=current review_count=review_count />

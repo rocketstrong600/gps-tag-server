@@ -7,6 +7,7 @@ use crate::{
     },
     models::{GameSession, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
     ui::{
+        error_note, failure,
         events::{use_live_events, Feed},
         teams::{team_count_label, TeamMembers, TeamNameField},
         PlayerHeader,
@@ -104,14 +105,7 @@ pub fn GameSetupUI(
                                 }
                                     .into_any()
                             }
-                            Err(e) => {
-                                view! {
-                                    <div class="alert-error">
-                                        {format!("Could not load lobby: {e}")}
-                                    </div>
-                                }
-                                    .into_any()
-                            }
+                            Err(e) => error_note(&e),
                         })
                     }}
                     {(alloc_rule == TeamAllocRule::User).then(|| {
@@ -150,12 +144,7 @@ fn TeamCreationUI(create_team: ServerAction<CreateTeam>, at_limit: Signal<bool>)
         <ActionForm action=create_team attr:class="space-y-3">
             <TeamNameField name=team_name pending=pending at_limit=at_limit />
 
-            {move || match create_team.value().get() {
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("{e}")}</div> }.into_any()
-                }
-                _ => ().into_any(),
-            }}
+            {failure(create_team.value())}
         </ActionForm>
     }
 }
@@ -188,12 +177,7 @@ pub fn TeamSelectionUI(
                 </span>
             </div>
 
-            {move || match select_team.value().get() {
-                Some(Err(e)) => {
-                    view! { <div class="alert-error">{format!("{e}")}</div> }.into_any()
-                }
-                _ => ().into_any(),
-            }}
+            {failure(select_team.value())}
 
             {if teams.is_empty() {
                 view! {

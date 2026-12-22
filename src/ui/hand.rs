@@ -22,8 +22,8 @@ use crate::{
     },
     models::ServerEvent,
     ui::{
+        error_note, error_text,
         camera::{locate, EvidenceRequest, EvidenceSheet},
-        error_text,
         events::{use_live_events, Feed, LiveEvents},
         play::{asks_choices, InPlayButtons, PlayTray, Rival},
         ClientOnly,
@@ -76,7 +76,7 @@ pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
                         stored.set_value(catalog);
                         view! { <CatalogFonts /> {children()} }.into_any()
                     }
-                    Some(Err(e)) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+                    Some(Err(e)) => error_note(&e),
                 }
             }
         </ClientOnly>

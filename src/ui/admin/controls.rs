@@ -14,7 +14,7 @@ use crate::{
     },
     models::{CommsStatus, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
     ui::{
-        error_text,
+        alert, error_note,
         events::{use_live_events, Feed},
     },
 };
@@ -107,7 +107,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
             </label>
             {move || send.value().get().map(|result| match result {
                 Ok(n) => view! { <p class="alert-success" role="status">{plural(n as usize, "text", "texts") + " queued."}</p> }.into_any(),
-                Err(e) => view! { <p class="alert-error" role="alert">{error_text(&e)}</p> }.into_any(),
+                Err(e) => error_note(&e),
             })}
             <div class="form-actions">
                 <button type="submit" class="btn-primary"
@@ -157,7 +157,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
                             }).collect_view()}
                         </ul>
                     }.into_any(),
-                    Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+                    Err(e) => error_note(&e),
                 })}
             </Transition>
         </div>
@@ -236,10 +236,10 @@ pub fn AdjustForm(game_id: i64, team_id: i64) -> impl IntoView {
                         prop:value=reason on:input=move |ev| { clear(); reason.set(event_target_value(&ev)); } />
                 </label>
             </div>
-            {move || error.get().map(|e| view! { <p class="alert-error" role="alert">{e}</p> })}
+            {move || error.get().map(alert)}
             {move || action.value().get().map(|result| match result {
                 Ok(adj) => view! { <p class="alert-success" role="status">{adjustment_message(adj)}</p> }.into_any(),
-                Err(e) => view! { <p class="alert-error" role="alert">{error_text(&e)}</p> }.into_any(),
+                Err(e) => error_note(&e),
             })}
             <div class="grid grid-cols-2 gap-2">
                 <button type="button" class="btn-primary" disabled=move || !ready() on:click=move |_| apply(1)>"Add"</button>
@@ -341,7 +341,7 @@ pub fn TimerForm(
             <p class="field-hint">"Apply any penalty by hand, from Cash & time. Only the game's tag immunity blocks claims."</p>
             {move || action.value().get().map(|result| match result {
                 Ok(_) => view! { <p class="alert-success" role="status">"Timer started. It's in the Log."</p> }.into_any(),
-                Err(e) => view! { <p class="alert-error" role="alert">{error_text(&e)}</p> }.into_any(),
+                Err(e) => error_note(&e),
             })}
             <div class="form-actions">
                 <button type="submit" class="btn-primary"

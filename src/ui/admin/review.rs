@@ -12,7 +12,7 @@ use crate::{
     },
     models::{GameStatus, ServerEvent},
     ui::{
-        error_text,
+        error_note, error_text,
         events::{use_live_events, Feed},
         hand::CatalogScope,
         live_game::LiveGame,
@@ -64,7 +64,7 @@ pub fn AdminReviewPanel(
                         <p class="text-sm text-slate-400">"Nothing waiting for you."</p>
                     }.into_any(),
                     Ok(_) => ().into_any(),
-                    Err(e) => view! { <p class="alert-error">{error_text(&e)}</p> }.into_any(),
+                    Err(e) => error_note(&e),
                 })}
                 // Mounted once and keyed, so a refresh keeps each entry's draft.
                 <ul class="space-y-4" aria-label="Attempts to review" hidden=move || count() == 0>

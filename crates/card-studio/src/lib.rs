@@ -7,6 +7,7 @@ pub mod card_motion;
 pub mod card_table;
 pub mod card_view;
 pub mod decision;
+pub mod errors;
 pub mod gps;
 pub mod registry;
 pub mod rules;

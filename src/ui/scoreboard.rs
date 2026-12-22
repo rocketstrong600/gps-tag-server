@@ -4,7 +4,7 @@ use leptos::prelude::*;
 
 use crate::{
     models::{GameStatus, TeamScore},
-    ui::live_game::LiveGame,
+    ui::{error_note, live_game::LiveGame},
 };
 
 pub fn format_duration(total_secs: i64) -> String {
@@ -235,14 +235,7 @@ pub fn ScoreboardUI(
                             }
                                 .into_any()
                         }
-                        Err(e) => {
-                            view! {
-                                <div class="alert-error">
-                                    {format!("Could not load scoreboard: {e}")}
-                                </div>
-                            }
-                                .into_any()
-                        }
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

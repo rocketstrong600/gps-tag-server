@@ -8,6 +8,7 @@ use crate::{
     api::ledger::{get_claim_page_state, ClaimBoxWithCode},
     models::ClaimPageState,
     ui::{
+        alert, error_note, failure,
         events::{use_live_events, Feed},
         hand::hand_link,
         live_game::server_clock,
@@ -59,13 +60,7 @@ pub fn ClaimPage() -> impl IntoView {
                                     </p>
                                 </div>
 
-                                {move || match claim.value().get() {
-                                    Some(Err(e)) => view! {
-                                        <div class="alert-error">{format!("{e}")}</div>
-                                    }
-                                    .into_any(),
-                                    _ => ().into_any(),
-                                }}
+                                {failure(claim.value())}
 
                                 <p class="section-subtitle">"Keep The Box still. Once confirmed, take it from the previous team and put the pin back in."</p>
                                 <ActionForm action=claim attr:class="space-y-3">
@@ -168,17 +163,12 @@ pub fn ClaimPage() -> impl IntoView {
                         .into_any(),
                         Ok(ClaimPageState::InvalidOrExpired) => view! {
                             <section class="card space-y-4">
-                                <div class="alert-error">
-                                    "This NFC claim link has expired or already been used. Tap the NFC tag on The Box again for a new link."
-                                </div>
+                                {alert("This link has expired or been used. Tap the tag on The Box again for a new one.")}
                                 <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
                             </section>
                         }
                         .into_any(),
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Error checking claim link: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

@@ -12,6 +12,7 @@ use crate::{
     },
     models::{GameStatus, SpectatorState},
     ui::{
+        alert, error_note, failure,
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{same_game_page, LiveGame, LiveGames, Viewer},
@@ -204,10 +205,7 @@ pub fn SpectatorPage() -> impl IntoView {
                                 }
                                 .into_any()
                             }
-                            Err(e) => view! {
-                                <div class="alert-error">{format!("Could not load spectator view: {e}")}</div>
-                            }
-                            .into_any(),
+                            Err(e) => error_note(&e),
                         })
                     }
                 }
@@ -230,15 +228,10 @@ fn SpectatorCodeCard(join: ServerAction<SpectatorJoin>, invalid: bool) -> impl I
 
             <section class="card space-y-4">
                 {invalid.then(|| view! {
-                    <div class="alert-error">
-                        "That spectator code is invalid or was rotated by the Gamemaster."
-                    </div>
+                    {alert("That spectator code is wrong, or the Gamemaster has changed it.")}
                 })}
 
-                {move || match join.value().get() {
-                    Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                    _ => ().into_any(),
-                }}
+                {failure(join.value())}
 
                 <ActionForm action=join attr:class="space-y-4">
                     <div>
@@ -400,10 +393,7 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
                             </div>
                         }
                         .into_any(),
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load box telemetry: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>
@@ -502,10 +492,7 @@ fn SpectatorRosterCard(
                             }
                             .into_any()
                         }
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load teams: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

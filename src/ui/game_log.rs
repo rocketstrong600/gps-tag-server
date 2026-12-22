@@ -6,6 +6,7 @@ use crate::{
         GameLogCategory, GameLogEntry, ServerEvent, TimedEffectKind, TimedEffectStatus,
     },
     ui::{
+        error_note, failure,
         events::use_live_events, live_game::LiveGame, scoreboard::format_duration,
     },
 };
@@ -134,10 +135,7 @@ pub fn GameLogUI(
                 </div>
             </div>
 
-            {move || match end_effect.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
+            {failure(end_effect.value())}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading game log..."</p> }>
                 {move || {
@@ -259,14 +257,7 @@ pub fn GameLogUI(
                             }
                                 .into_any()
                         }
-                        Err(e) => {
-                            view! {
-                                <div class="alert-error">
-                                    {format!("Could not load game log: {e}")}
-                                </div>
-                            }
-                                .into_any()
-                        }
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

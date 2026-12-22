@@ -22,6 +22,7 @@ use crate::{
     },
     models::{AdminHomeState, GameSession, TeamAllocRule},
     ui::{
+        alert, error_note, failure,
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
         events::{use_live_events, Feed},
         teams::{allocation_label, team_limit_label},
@@ -82,9 +83,8 @@ pub fn AdminLoginCard(login: ServerAction<AdminLogin>) -> impl IntoView {
                         />
                     </label>
 
-                    <Show when=wrong_password>
-                        <div class="alert-error">"Incorrect password"</div>
-                    </Show>
+                    {move || wrong_password().then(|| alert("Incorrect password"))}
+                    {failure(login.value())}
 
                     <button type="submit" disabled=login_pending class="btn-primary">
                         {move || if login_pending.get() { "Signing in..." } else { "Sign In" }}
@@ -228,7 +228,7 @@ pub fn AdminHome() -> impl IntoView {
                 <Show when=authorized fallback=move || {
                     state.get().map(|result| match result {
                         Ok(AdminHomeState::Unauthorized) => view! { <AdminLoginCard login=login /> }.into_any(),
-                        Err(e) => view! { <div class="alert-error" role="alert">{e.to_string()}</div> }.into_any(),
+                        Err(e) => error_note(&e),
                         _ => ().into_any(),
                     })
                 }>
@@ -347,12 +347,7 @@ pub fn AdminHome() -> impl IntoView {
                                             }
                                                 .into_any()
                                         }
-                                        Some(Err(e)) => {
-                                            view! {
-                                                <div class="alert-error">{format!("Failed: {e}")}</div>
-                                            }
-                                                .into_any()
-                                        }
+                                        Some(Err(e)) => error_note(&e),
                                     }}
                                 </ActionForm>
                             </section>

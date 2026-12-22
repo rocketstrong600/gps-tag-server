@@ -10,6 +10,7 @@ use crate::{
     },
     models::TeamAllocRule,
     ui::{
+        error_note, failure,
         events::{use_live_events, Feed},
         teams::{allocation_label, team_count_label, TeamMembers, TeamNameField},
     },
@@ -90,14 +91,10 @@ pub fn AdminTeamAllocationUI(
                 <p class="loading-text">"Loading teams & players…"</p>
             </section>
         }>
-            <Show when=move || roster.with(|r| matches!(r, Some(Ok(_)))) fallback=move || {
-                roster.with(|r| match r {
-                    Some(Err(e)) => Some(view! {
-                        <div class="alert-error">{format!("Could not load roster: {e}")}</div>
-                    }),
-                    _ => None,
-                })
-            }>
+            <Show
+                when=move || roster.with(|r| matches!(r, Some(Ok(_))))
+                fallback=move || roster.with(|r| r.as_ref()?.as_ref().err().map(error_note))
+            >
                 <section class="card space-y-5">
                     <div class="flex flex-wrap items-start justify-between gap-3">
                         <div>
@@ -120,27 +117,11 @@ pub fn AdminTeamAllocationUI(
                         <TeamNameField name=new_team_name pending=create_pending at_limit=at_limit />
                     </ActionForm>
 
-                    {move || match create_team.value().get() {
-                        Some(Err(e)) => {
-                            view! { <div class="alert-error">{format!("{e}")}</div> }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    }}
-                    {move || match delete_team.value().get() {
-                        Some(Err(e)) => {
-                            view! { <div class="alert-error">{format!("{e}")}</div> }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    }}
-                    {move || match auto_assign.value().get() {
-                        Some(Err(e)) => {
-                            view! { <div class="alert-error">{format!("{e}")}</div> }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    }}
+                    {failure(create_team.value())}
+                    {failure(delete_team.value())}
+                    {failure(auto_assign.value())}
+                    {failure(verify_player.value())}
+                    {failure(kick_player.value())}
 
                     {move || {
                         let teams = team_options();
@@ -234,13 +215,7 @@ pub fn AdminTeamAllocationUI(
                             })}
                         </p>
                     </div>
-                    {move || match assign_player.value().get() {
-                        Some(Err(e)) => {
-                            view! { <div class="alert-error">{format!("{e}")}</div> }
-                                .into_any()
-                        }
-                        _ => ().into_any(),
-                    }}
+                    {failure(assign_player.value())}
                     <div class="space-y-2">
                         <Show when=move || roster.with(|r| matches!(r, Some(Ok(data)) if data.players.is_empty()))>
                             <p class="empty-state">"No players have joined this game yet."</p>

@@ -5,7 +5,7 @@ use crate::{
         admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms,
     },
     models::{CommsChannel, CommsStatus},
-    ui::events::{use_live_events, Feed},
+    ui::{error_note, events::{use_live_events, Feed}},
 };
 
 #[component]
@@ -81,10 +81,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                     <div class="alert-success">{format!("Queued SMS #{id}.")}</div>
                                 }
                                 .into_any(),
-                                Some(Err(e)) => view! {
-                                    <div class="alert-error">{format!("{e}")}</div>
-                                }
-                                .into_any(),
+                                Some(Err(e)) => error_note(&e),
                                 None => ().into_any(),
                             }}
                             <div class="form-actions">
@@ -154,10 +151,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                                 <div class="alert-success">{format!("Queued Voice Call #{id}.")}</div>
                                             }
                                             .into_any(),
-                                            Some(Err(e)) => view! {
-                                                <div class="alert-error">{format!("{e}")}</div>
-                                            }
-                                            .into_any(),
+                                            Some(Err(e)) => error_note(&e),
                                             None => ().into_any(),
                                         }}
                                         <div class="form-actions">
@@ -240,10 +234,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                 </div>
                             }
                             .into_any(),
-                            Err(e) => view! {
-                                <div class="alert-error">{format!("Could not load queue: {e}")}</div>
-                            }
-                            .into_any(),
+                            Err(e) => error_note(&e),
                         })
                     }}
                 </Transition>

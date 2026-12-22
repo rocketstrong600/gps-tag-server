@@ -11,8 +11,8 @@ use crate::{
     },
     card_packs::ChannelScope,
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
-    ui::error_text,
     ui::{
+        alert, error_note, error_text, failure,
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
     },
@@ -190,22 +190,10 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                 </A>
             </div>
 
-            {move || match toggle_pack.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
-            {move || match save_channel.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
-            {move || match reset_channel.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{format!("{e}")}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
-            {move || match set_card.value().get() {
-                Some(Err(e)) => view! { <div class="alert-error">{error_text(&e)}</div> }.into_any(),
-                _ => ().into_any(),
-            }}
+            {failure(toggle_pack.value())}
+            {failure(save_channel.value())}
+            {failure(reset_channel.value())}
+            {failure(set_card.value())}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading pack configuration..."</p> }>
                 {move || {
@@ -247,7 +235,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                     .map(|missing_id| {
                                                         let mid_remove = missing_id.clone();
                                                         view! {
-                                                            <div class="alert-error flex flex-wrap items-center justify-between gap-2">
+                                                            <div class="alert-error flex flex-wrap items-center justify-between gap-2" role="alert">
                                                                 <div class="min-w-0">
                                                                     <p class="font-semibold">
                                                                         {format!("Missing or unreadable pack: {missing_id}")}
@@ -393,10 +381,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                             }
                                 .into_any()
                         }
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load pack setup: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>
@@ -623,7 +608,7 @@ fn ChannelOverrideRow(
                 </div>
             </Show>
 
-            {move || parse_err.get().map(|e| view! { <div class="alert-error text-xs">{e}</div> })}
+            {move || parse_err.get().map(alert)}
 
             <div class="form-actions pt-1">
                 {is_overridden.then(|| view! {
@@ -787,10 +772,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                             }
                                 .into_any()
                         }
-                        Err(e) => view! {
-                            <div class="alert-error">{format!("Could not load snapshot: {e}")}</div>
-                        }
-                        .into_any(),
+                        Err(e) => error_note(&e),
                     })
                 }}
             </Transition>

@@ -16,6 +16,7 @@ pub mod scoreboard;
 pub mod spectator;
 pub mod teams;
 
+pub use card_studio::errors::{alert, error_note, error_text, failure};
 use leptos::prelude::*;
 
 use crate::{
@@ -23,16 +24,6 @@ use crate::{
     models::{GameSession, GameStatus, Player},
     ui::events::{use_live_events, ConnectionState},
 };
-
-/// A server function's refusal as the server worded it, or plain words for a
-/// request that never reached it.
-pub fn error_text(error: &ServerFnError) -> String {
-    match error {
-        ServerFnError::ServerError(message) => message.clone(),
-        ServerFnError::Request(_) => "Couldn't reach the server. Check your connection.".into(),
-        other => other.to_string(),
-    }
-}
 
 /// `false` on the server and while the page hydrates, then `true`. Anything
 /// that depends on data the server may have rendered differently (an
