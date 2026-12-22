@@ -403,7 +403,9 @@ async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
                 .await
         }
         CommsChannel::Call => {
-            match audio::resolve_clip(&cfg.audio_dir, cfg.effective_box_base_url(), &item.body) {
+            let clip =
+                audio::resolve_clip(&cfg.audio_dir, cfg.effective_box_base_url(), &item.body).await;
+            match clip {
                 Ok((clip_url, clip_sha256)) => {
                     boxes
                         .send_command(

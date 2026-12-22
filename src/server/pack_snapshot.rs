@@ -357,7 +357,8 @@ async fn snapshot_pack_style(
         let content_type = packs::asset_content_type(&clean_rel)
             .ok_or_else(|| format!("Unsupported asset type '{clean_rel}'"))?;
         let disk_path = packs::resolve_asset_disk_path(packs_dir, pack_id, &clean_rel)?;
-        let bytes = std::fs::read(&disk_path)
+        let bytes = tokio::fs::read(&disk_path)
+            .await
             .map_err(|e| format!("Read snapshot asset '{pack_id}/{clean_rel}': {e}"))?;
         let sha256 = hex_sha256(&bytes);
 

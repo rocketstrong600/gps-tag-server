@@ -193,8 +193,8 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
     // 6. Hardware Box, WASM OTA & Audio Packs
     let box_snaps = state.boxes.list_boxes();
     let online_boxes = box_snaps.iter().filter(|b| b.online).count();
-    let wasm_ok = box_ota::load_box_wasm(&cfg.box_wasm_path).is_ok();
-    let clip_count = audio::list_clips(&cfg.audio_dir).len();
+    let wasm_ok = box_ota::load_box_wasm(&cfg.box_wasm_path).await.is_ok();
+    let clip_count = audio::list_clips(&cfg.audio_dir).await.len();
     checks.push(DevInvariantCheck {
         name: "Hardware Boxes, WASM & Audio".to_string(),
         status: if wasm_ok && clip_count > 0 {

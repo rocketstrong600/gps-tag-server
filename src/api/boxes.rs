@@ -68,7 +68,7 @@ pub async fn admin_list_boxes() -> Result<Vec<BoxSnapshot>, ServerFnError> {
 pub async fn admin_box_wasm_info() -> Result<Option<BoxWasmInfo>, ServerFnError> {
     require_admin().await?;
     let cfg = srv_cfg()?;
-    match crate::server::box_ota::load_box_wasm(&cfg.box_wasm_path) {
+    match crate::server::box_ota::load_box_wasm(&cfg.box_wasm_path).await {
         Ok(artifact) => Ok(Some(BoxWasmInfo {
             sha256: artifact.sha256,
             size_bytes: artifact.bytes.len() as u64,
@@ -130,6 +130,7 @@ pub async fn admin_update_box_wasm(box_id: String) -> Result<CommandAck, ServerF
     require_admin().await?;
     let cfg = srv_cfg()?;
     let artifact = crate::server::box_ota::load_box_wasm(&cfg.box_wasm_path)
+        .await
         .map_err(ServerFnError::new)?;
     let url = format!(
         "{}/api/box/logic.wasm",

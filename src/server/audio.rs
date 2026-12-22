@@ -12,6 +12,7 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use tokio::fs;
 
 use crate::{
     models::AudioClipInfo,
@@ -56,12 +57,14 @@ pub fn sanitize_clip_name(name: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-pub fn clip_path(audio_dir: &str, name: &str) -> Result<PathBuf, String> {
+async fn clip_path(audio_dir: &str, name: &str) -> Result<PathBuf, String> {
     let clean = sanitize_clip_name(name)?;
-    let dir_canon = std::fs::canonicalize(audio_dir)
+    let dir_canon = fs::canonicalize(audio_dir)
+        .await
         .map_err(|e| format!("Audio directory '{audio_dir}' unavailable: {e}"))?;
     let candidate = dir_canon.join(&clean);
-    let file_canon = std::fs::canonicalize(&candidate)
+    let file_canon = fs::canonicalize(&candidate)
+        .await
         .map_err(|e| format!("Audio clip '{}' not found: {e}", candidate.display()))?;
     if !file_canon.starts_with(&dir_canon) {
         return Err("Audio clip path escapes audio_dir".to_string());
@@ -70,9 +73,10 @@ pub fn clip_path(audio_dir: &str, name: &str) -> Result<PathBuf, String> {
 }
 
 /// Load a WAV clip and return `(bytes, sha256)`, enforcing the box's 4 MiB cap.
-pub fn load_clip(audio_dir: &str, name: &str) -> Result<(Vec<u8>, String), String> {
-    let path = clip_path(audio_dir, name)?;
-    let meta = std::fs::metadata(&path)
+async fn load_clip(audio_dir: &str, name: &str) -> Result<(Vec<u8>, String), String> {
+    let path = clip_path(audio_dir, name).await?;
+    let meta = fs::metadata(&path)
+        .await
         .map_err(|e| format!("Could not stat '{}': {e}", path.display()))?;
     if meta.len() > MAX_AUDIO_CLIP_BYTES {
         return Err(format!(
@@ -81,31 +85,32 @@ pub fn load_clip(audio_dir: &str, name: &str) -> Result<(Vec<u8>, String), Strin
             meta.len()
         ));
     }
-    let bytes = std::fs::read(&path)
+    let bytes = fs::read(&path)
+        .await
         .map_err(|e| format!("Audio clip '{}' not found: {e}", path.display()))?;
     let sha256 = hex_sha256(&bytes);
     Ok((bytes, sha256))
 }
 
 /// Build `(clip_url, sha256)` for dispatching `BoxCommand::PlaceCall` or `PrefetchAudio`.
-pub fn resolve_clip(
+pub async fn resolve_clip(
     audio_dir: &str,
     public_base_url: &str,
     name: &str,
 ) -> Result<(String, String), String> {
     let clean = sanitize_clip_name(name)?;
-    let (_, sha256) = load_clip(audio_dir, &clean)?;
+    let (_, sha256) = load_clip(audio_dir, &clean).await?;
     let url = format!("{}/api/box/audio/{clean}", public_base_url.trim_end_matches('/'));
     Ok((url, sha256))
 }
 
 /// List all `.wav` clips in `audio_dir` sorted alphabetically.
-pub fn list_clips(audio_dir: &str) -> Vec<AudioClipInfo> {
-    let Ok(entries) = std::fs::read_dir(audio_dir) else {
+pub async fn list_clips(audio_dir: &str) -> Vec<AudioClipInfo> {
+    let Ok(mut entries) = fs::read_dir(audio_dir).await else {
         return Vec::new();
     };
     let mut clips = Vec::new();
-    for entry in entries.flatten() {
+    while let Ok(Some(entry)) = entries.next_entry().await {
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("wav") {
             continue;
@@ -116,7 +121,7 @@ pub fn list_clips(audio_dir: &str) -> Vec<AudioClipInfo> {
         if sanitize_clip_name(name).is_err() {
             continue;
         }
-        if let Ok((bytes, sha256)) = load_clip(audio_dir, name) {
+        if let Ok((bytes, sha256)) = load_clip(audio_dir, name).await {
             clips.push(AudioClipInfo {
                 name: name.to_string(),
                 sha256,
@@ -130,7 +135,7 @@ pub fn list_clips(audio_dir: &str) -> Vec<AudioClipInfo> {
 
 /// `GET /api/box/audio` — JSON manifest of available voice-call WAV clips.
 pub async fn manifest_handler(State(state): State<AppState>) -> Json<Vec<AudioClipInfo>> {
-    Json(list_clips(&state.server_config.audio_dir))
+    Json(list_clips(&state.server_config.audio_dir).await)
 }
 
 /// `GET /api/box/audio/{name}` — streams a WAV clip with `X-Audio-Sha256`.
@@ -138,7 +143,7 @@ pub async fn clip_handler(
     State(state): State<AppState>,
     AxumPath(name): AxumPath<String>,
 ) -> Response {
-    match load_clip(&state.server_config.audio_dir, &name) {
+    match load_clip(&state.server_config.audio_dir, &name).await {
         Ok((bytes, sha256)) => {
             let mut resp = (StatusCode::OK, bytes).into_response();
             let headers = resp.headers_mut();
@@ -168,7 +173,7 @@ fn synthesize_alert_wav() -> Vec<u8> {
         // Three 0.55 s low-mid warning pulses with 0.25 s silence gaps
         let cycle = t % 0.80;
         let sample = if cycle < 0.55 {
-            let freq = if (t as u32) % 2 == 0 { 440.0 } else { 370.0 };
+            let freq = if (t as u32).is_multiple_of(2) { 440.0 } else { 370.0 };
             let env = (cycle / 0.02).min(1.0).min((0.55 - cycle) / 0.04).max(0.0);
             let wave = (2.0 * std::f32::consts::PI * freq * t).sin() * 0.7
                 + (2.0 * std::f32::consts::PI * (freq * 1.5) * t).sin() * 0.3;

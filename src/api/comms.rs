@@ -21,7 +21,7 @@ pub async fn admin_list_comms() -> Result<CommsList, ServerFnError> {
 pub async fn admin_list_audio_clips() -> Result<Vec<AudioClipInfo>, ServerFnError> {
     require_admin().await?;
     let cfg = srv_cfg()?;
-    Ok(crate::server::audio::list_clips(&cfg.audio_dir))
+    Ok(crate::server::audio::list_clips(&cfg.audio_dir).await)
 }
 
 #[server]
@@ -95,6 +95,7 @@ pub async fn admin_place_call(
     let cfg = srv_cfg()?;
     // Verify the requested WAV clip exists before queueing.
     crate::server::audio::resolve_clip(&cfg.audio_dir, cfg.effective_box_base_url(), clip)
+        .await
         .map_err(ServerFnError::new)?;
 
     let game_id = get_active_game().await?.map(|g| g.id);
@@ -115,7 +116,7 @@ pub async fn admin_retry_comms(id: i64) -> Result<bool, ServerFnError> {
 pub async fn admin_prefetch_box_audio(box_id: String) -> Result<usize, ServerFnError> {
     require_admin().await?;
     let cfg = srv_cfg()?;
-    let clips = crate::server::audio::list_clips(&cfg.audio_dir);
+    let clips = crate::server::audio::list_clips(&cfg.audio_dir).await;
     let box_mgr = boxes()?;
     let mut queued = 0usize;
     for clip in clips {
