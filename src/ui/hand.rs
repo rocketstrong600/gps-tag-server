@@ -565,7 +565,7 @@ fn PlayerTable(
     };
     let inspector_extra = move || {
         view! {
-            <p class="inspect-hint">{hint}</p>
+            {hint}
             <p class="inspect-note" role="status">{move || note.get()}</p>
             <p class="inspect-error" role="alert">{move || table.error.get()}</p>
             {tray}
@@ -767,39 +767,42 @@ fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<Evidenc
     })
 }
 
-/// How a card gets done, or what it's doing now.
-fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
+/// Leave the work to the card, its clock and its controls. Keep their
+/// explanation for screen readers, and show anything the face can't say.
+fn card_hint(state: &TableState, card: &TableCard) -> impl IntoView {
     let def = card.face.card();
     let seal = card.status.seal.as_ref();
     let active = seal.is_some() || card.status.in_play.is_some();
-    // A standing card's proof is how it's played, not something it asks.
     let asks_proof = (def.proof.is_some() || !def.checkpoints.is_empty()) && !def.standing;
-    if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) {
-        return "Your proof is being checked. The clock waits for the verdict.";
-    }
-    match (def.kind, &card.status.in_play) {
-        (_, Some(InPlay::Blocker { .. })) => "This curse fills a challenge slot until you pay to clear it.",
-        (_, Some(InPlay::Returned { .. })) => "It stays in your Log after you trash it.",
-        // The card says so itself, beside its readings.
-        (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => "",
+    let visible = "inspect-hint";
+    let spoken = "sr-only";
+    let (class, text) = match (def.kind, &card.status.in_play) {
+        _ if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) => {
+            (spoken, "Your proof is being checked. The clock waits for the verdict.")
+        }
+        (_, Some(InPlay::Blocker { .. })) => (visible, "This curse fills a challenge slot until you pay to clear it."),
+        (_, Some(InPlay::Returned { .. })) => (visible, "A copy stays in your Log."),
+        (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => return None,
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {
-            "Send your proof before the clock runs out."
+            (spoken, "Send your proof before the clock runs out.")
         }
         (CardKind::Challenge, _) if state.pick_pending() => {
-            "Choose the challenge you'll finish before you can claim The Box."
+            (visible, "Your next claim depends on the challenge you choose.")
         }
-        (CardKind::Challenge, _) if !def.checkpoints.is_empty() => "Send each checkpoint's proof as you finish it.",
-        (CardKind::Challenge, _) if def.proof.is_some() => "Send your proof when it's done to collect the reward.",
-        (CardKind::Challenge, _) => "Show the Gamemaster when it's done to collect the reward.",
-        (CardKind::Curse, _) if active => "This curse is on your team. Stick to it until it ends.",
+        (CardKind::Challenge, _) if !def.checkpoints.is_empty() => (spoken, "Send each checkpoint's proof as you finish it."),
+        (CardKind::Challenge, _) if def.proof.is_some() => (spoken, "Send your proof when it's done to collect the reward."),
+        (CardKind::Challenge, _) => (visible, "Show the Gamemaster when it's done to collect the reward."),
+        (CardKind::Curse, _) if active => (spoken, "This curse is on your team. Stick to it until it ends."),
         (CardKind::Curse, _) if def.standing => {
-            "It plays on the team with The Box once its proof is approved, and stays in your hand."
+            (visible, "Once approved, it hits the Hunted and stays in your hand.")
         }
-        (CardKind::Powerup, _) if active => "This power-up is working for your team.",
-        (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => "It plays on the team with The Box.",
-        // The cue on the card already says to swipe it.
-        (CardKind::Curse | CardKind::Powerup, _) => "",
-    }
+        (CardKind::Powerup, _) if active => (spoken, "This power-up is working for your team."),
+        (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => {
+            (if def.category == "Hunted" { spoken } else { visible }, "It plays on the team with The Box.")
+        }
+        (CardKind::Curse | CardKind::Powerup, _) => return None,
+    };
+    Some(view! { <p class=class>{text}</p> })
 }
 
 /// The team's cards that are running now, each a button that opens it: a
@@ -832,7 +835,7 @@ pub fn ActiveCards(
                 let countdown = seal.countdown;
                 let label = format!("Show {title}, {}", seal.kind.spoken());
                 view! {
-                    <button type="button" class="hud-card" aria-label=label
+                    <button type="button" class="hud-card" aria-label=move || format!("{label}, {}", countdown.text(now.get()))
                         class:curse=seal.kind.is_curse() class:benefit=seal.kind == SealKind::Benefit
                         on:click=move |_| reveal.set(Some(id))>
                         <span class="hud-card-title">{seal.kind.is_curse().then_some("ϟ ")}{title}</span>

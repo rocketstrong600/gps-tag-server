@@ -431,26 +431,34 @@ fn CaptureIcon(capture: CaptureMode) -> impl IntoView {
 
 /// The seal and checkpoint ticks laid over a card.
 #[component]
-fn Markers(table: Table, id: InstanceId) -> impl IntoView {
+fn Markers(table: Table, id: InstanceId, #[prop(into)] front: Signal<bool>) -> impl IntoView {
     let status = table.status(id);
     let locked = table.claim_lock(id);
     let steps = checkpoint_ids(table, id);
     let multi = !steps.is_empty();
     let seal = Memo::new(move |_| status.with(|s| s.seal.clone()));
     view! {
-        {table.returned(id).then(|| view! { <span class="active-seal benefit">"Answered"</span> })}
+        {table.returned(id).then(|| view! {
+            <Show when=move || front.get()><span class="active-seal benefit">"Answered"</span></Show>
+        })}
         {move || seal.get().map(|seal| {
             let countdown = seal.countdown;
             view! {
                 <span class="active-seal" class:benefit=seal.kind == SealKind::Benefit
                     class:deadline=seal.kind == SealKind::Deadline>
                     {matches!(seal.kind, SealKind::Assigned { .. }).then(|| view! { <LockIcon /> })}
-                    {seal.kind.label()}" "
-                    <span role="timer">{move || countdown.text(table.now.get())}</span>
+                    {if countdown == Countdown::AwaitingVerdict {
+                        view! { <span>"Clock paused for review"</span> }.into_any()
+                    } else {
+                        view! {
+                            {seal.kind.label()}" "
+                            <span role="timer">{move || countdown.text(table.now.get())}</span>
+                        }.into_any()
+                    }}
                 </span>
             }
         })}
-        <span class="card-lock" hidden=move || seal.with(Option::is_some) || (!multi && !locked.get())
+        <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some) || (!multi && !locked.get())
             aria-hidden="true">
             <Show when=move || locked.get()>
                 <LockIcon />
@@ -571,7 +579,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
             if let Some(seal) = &s.seal {
                 let left = match seal.countdown.remaining(table.now.get()) {
                     Some(secs) => format!("{} remaining", format_duration(secs)),
-                    None => "Until cleared".into(),
+                    None => seal.countdown.text(table.now.get()),
                 };
                 text.push_str(&format!(". {}. {left}", seal.kind.spoken()));
             }
@@ -596,7 +604,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
         <CardSlot anchor=anchor arrival=arrival>
             <div aria-hidden="true" inert=drawn class:active-curse=is_curse(status)>
                 <CardFaceView face=face drawing=photo />
-                <Markers table=table id=id />
+                <Markers table=table id=id front=Signal::stored(!drawn) />
             </div>
             <button class="hand-pick" aria-label=spoken
                 on:click=move |_| table.open(TableSelection::Card(id, anchor))></button>
@@ -963,7 +971,7 @@ fn CardInspector(
                         on:click=move |_| toggle(Side::Reading)></button>
                 </Show>
             })}
-            <Show when=move || !back.get() && !details.get()><Markers table=table id=id /></Show>
+            <Markers table=table id=id front=Signal::derive(move || !back.get() && side.get() == Side::Front) />
         }
     };
     // A held curse or power-up is played by swiping it up, face up. A
@@ -1002,8 +1010,12 @@ fn CardInspector(
             <div class="inspection-face" class:show-details=move || details.get()
                 class:active-curse=is_curse(status)
                 on:click=move |ev| {
-                    if side.get_untracked() != Side::Front && !on_control(&ev) {
-                        side.set(Side::Front);
+                    if !on_control(&ev) {
+                        if back.get_untracked() {
+                            back.set(false);
+                        } else if side.get_untracked() != Side::Front {
+                            side.set(Side::Front);
+                        }
                     }
                 }>
                 {inspected}
@@ -1022,10 +1034,23 @@ fn CardInspector(
                 <Show when=move || !back.get()>
                     {move || card_actions.map(|actions| actions.run(id))}
                 </Show>
-                <button aria-pressed=move || back.get().to_string() on:click=move |_| {
-                    side.set(Side::Front);
-                    back.update(|v| *v = !*v);
-                }>"Flip"</button>
+                <button class:card-turn=!table.gm aria-label="Flip" title="Flip"
+                    aria-pressed=move || back.get().to_string() on:click=move |_| {
+                        side.set(Side::Front);
+                        back.update(|v| *v = !*v);
+                    }>
+                    {if table.gm {
+                        "Flip".into_any()
+                    } else {
+                        view! {
+                            <svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none"
+                                stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                                <rect x="6" y="2" width="12" height="20" rx="2" />
+                                <path d="M3 9C-1 12 3 15 12 15s13-3 9-6M9 12l3 3-3 3" />
+                            </svg>
+                        }.into_any()
+                    }}
+                </button>
             </div>
             {extra.run()}
         </CardInspection>

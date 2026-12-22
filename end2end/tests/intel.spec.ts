@@ -144,6 +144,12 @@ test("a card that asks another team for something comes back with it", async ({ 
     await held(page, "Scrying").first().press("Enter");
     await page.locator(".card-inspection[open] .swipe-commit").press("Enter");
     await expect(held(page, "Scrying")).toHaveCount(0);
+    // The deadline stays on the card while the other team opens its proof.
+    const blue = await open("blue");
+    await held(blue, "Scrying").first().press("Enter");
+    const request = blue.getByRole("dialog", { name: "Scrying" });
+    await request.locator(".inspect-actions").getByText("Proof").click();
+    await expect(request.getByRole("timer")).toBeVisible();
     await answer("Blue", "Scrying");
     // The photo is on the card in the fan.
     await expect(held(page, "Scrying")).toHaveAttribute("aria-label", /Back with an answer/);
@@ -151,7 +157,7 @@ test("a card that asks another team for something comes back with it", async ({ 
     const slot = page.locator(".card-slot").filter({ has: held(page, "Scrying") });
     await expect(slot).toHaveAttribute("data-arrival", "returned");
     await expect(slot.locator(".reading-media img")).toBeVisible();
-    await expect(slot.getByText("Answered")).toBeVisible();
+    await expect(slot.getByText("Answered")).toHaveCount(0);
 
     // Held up, it turns to its front and back, and there's nothing to play.
     await held(page, "Scrying").press("Enter");
@@ -160,7 +166,16 @@ test("a card that asks another team for something comes back with it", async ({ 
     await expect(photo).toBeVisible();
     await expect.poll(() => photo.evaluate(i => (i as HTMLImageElement).naturalWidth)).toBe(240);
     await expect(card.getByText("Swipe up to trash")).toBeVisible();
-    await expect(card.getByText("It stays in your Log after you trash it.")).toBeVisible();
+    await expect(card.getByText("A copy stays in your Log.")).toBeVisible();
+    await expect(card.getByText("Answered")).toHaveCount(0);
+    await card.getByRole("button", { name: "Front" }).click();
+    await expect(card.getByText("Answered")).toBeVisible();
+    const flip = card.getByRole("button", { name: "Flip" });
+    await flip.click();
+    await expect(card.locator(".swipe-commit")).toBeHidden();
+    await card.locator(".game-card-back").click();
+    await expect(flip).toHaveAttribute("aria-pressed", "false");
+    await card.getByRole("button", { name: "Photo", exact: true }).last().click();
 
     // The photo fills the screen, and a button or a tap anywhere leaves it.
     const full = page.locator(".photo-view");
@@ -191,12 +206,12 @@ test("a card that asks another team for something comes back with it", async ({ 
     await expect(page.locator(".intel-row", { hasText: "Scrying" })).toHaveCount(2);
 
     // Played on every Hunter, it comes back once, with each team as it answers.
-    const blue = await open("blue");
     await held(blue, "Radar").first().press("Enter");
     await blue.locator(".card-inspection[open] .swipe-commit").press("Enter");
     await expect(held(blue, "Radar")).toHaveCount(0);
     await answer("Red", "Radar");
     await expect(held(blue, "Radar")).toHaveCount(1);
+    await expect(blue.locator(".card-slot").getByText("Answered")).toBeVisible();
     await held(blue, "Radar").press("Enter");
     const radar = blue.getByRole("dialog", { name: "Radar" });
     await expect(radar.locator(".reading-text")).toHaveText("From Red. Located to within 9 m.");

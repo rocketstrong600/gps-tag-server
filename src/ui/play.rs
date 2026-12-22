@@ -155,7 +155,7 @@ const COMPASS: [(&str, u16); 8] = [
 ];
 
 /// What a swiped card is played on, asked under the raised card. With only
-/// a team to choose, tapping a team plays it; otherwise Play sends the lot.
+/// a team to choose, tapping a team plays it; otherwise Confirm sends the lot.
 #[component]
 pub fn PlayTray(
     game_id: i64,
@@ -270,8 +270,8 @@ pub fn PlayTray(
     };
 
     view! {
-        <div class="play-tray" role="group" aria-label=heading.clone()>
-            <p class="play-heading">{heading.clone()}</p>
+        <div class="play-tray" role="group" aria-label=heading>
+            {picks_team.then(|| view! { <p class="play-heading">"Play on…"</p> })}
             {picks_team.then(|| {
                 let request = request.clone();
                 // Tapping a team plays the card when it asks nothing else, so
@@ -317,8 +317,8 @@ pub fn PlayTray(
                     <button type="button" class="play-go" disabled=move || busy.get() || !complete()
                         on:click=move |_| play()>
                         {move || match team_name() {
-                            Some(name) => format!("Play on {name}"),
-                            None => "Play".into(),
+                            Some(name) => format!("Confirm · {name}"),
+                            None => "Confirm".into(),
                         }}
                     </button>
                 })}

@@ -1754,7 +1754,7 @@
   .swipe-commit[hidden] {
     display: none;
   }
-  .card-inspection:has(.swipe-up.raised) form[method="dialog"], .card-inspection:has(.swipe-up.raised) .inspect-actions, .card-inspection:has(.swipe-up.thrown) .inspect-actions {
+  .card-inspection:has(.inspection-face > .swipe-up.dragging) .inspect-actions, .card-inspection:has(.swipe-up.raised) form[method="dialog"], .card-inspection:has(.swipe-up.raised) .inspect-actions, .card-inspection:has(.swipe-up.thrown) .inspect-actions {
     visibility: hidden;
   }
   .power-error:empty {
@@ -1796,6 +1796,13 @@
   .card-inspection form[method="dialog"] button {
     width: 44px;
     font: 1.8rem/1 system-ui;
+  }
+  .card-turn {
+    position: absolute;
+    top: 0;
+    left: calc((100vw - var(--card-width)) / 2);
+    display: grid;
+    place-items: center;
   }
   .inspection-face {
     position: relative;
@@ -2189,6 +2196,10 @@
     }
     .card-inspection:has(.inspect-actions) form[method="dialog"] {
       right: 0;
+    }
+    .card-turn {
+      left: auto;
+      right: 3rem;
     }
     .card-inspection:has(.inspect-actions) .inspection-face {
       grid-row: 1 / span 5;
