@@ -160,13 +160,17 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
         move |_| admin_get_game_packs_setup(game_id),
     );
 
+    let channels = Memo::new(move |_| {
+        setup.with(|s| s.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.channels.clone()).unwrap_or_default())
+    });
+
     view! {
-        <section class="card space-y-5">
+        <section id="packs" class="card space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <h2 class="section-title">"Card packs & channels"</h2>
+                    <h2 class="section-title">"Card packs"</h2>
                     <p class="section-subtitle">
-                        "Choose packs and set curse limits. These settings lock when the game starts."
+                        "These lock when the game starts."
                     </p>
                 </div>
                 <A href="/admin/packs" attr:class="btn-ghost">
@@ -175,8 +179,6 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
             </div>
 
             {failure(toggle_pack.value())}
-            {failure(save_channel.value())}
-            {failure(reset_channel.value())}
             {failure(set_card.value())}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading pack configuration…"</p> }>
@@ -190,7 +192,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                 .iter()
                                 .map(|p| p.id.clone())
                                 .collect();
-                            // B8: Show missing/broken enabled packs so GM can remove them and unblock Start.
+                            // A pack that can't be read blocks the start, so offer to remove it.
                             let missing_enabled_ids: Vec<String> = state
                                 .enabled_pack_ids
                                 .into_iter()
@@ -314,37 +316,6 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                     {(!state.standing_cards.is_empty()).then(|| view! {
                                         <StandingCards game_id=game_id cards=state.standing_cards.clone() set_card=set_card />
                                     })}
-
-                                    // 3. Per-game Curse Channel overrides
-                                    <div class="divider pt-4 space-y-3">
-                                        <div>
-                                            <p class="field-label">"Curse channel rules"</p>
-                                            <p class="field-hint">
-                                                "Adjust for small or large games — e.g. disable Hunted limits or shorten cooldowns for a 2–3 team game."
-                                            </p>
-                                        </div>
-
-                                        <div class="space-y-2.5">
-                                            {
-                                                let all_channels_snapshot = state.channels.clone();
-                                                state
-                                                    .channels
-                                                    .into_iter()
-                                                    .map(|ch| {
-                                                        view! {
-                                                            <ChannelOverrideRow
-                                                                game_id=game_id
-                                                                channel=ch
-                                                                all_channels=all_channels_snapshot.clone()
-                                                                save_channel=save_channel
-                                                                reset_channel=reset_channel
-                                                            />
-                                                        }
-                                                    })
-                                                    .collect_view()
-                                            }
-                                        </div>
-                                    </div>
                                 </div>
                             }
                                 .into_any()
@@ -352,12 +323,40 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                         Err(e) => error_note(&e),
                     })
                 }}
+                <Show when=move || channels.with(|c| !c.is_empty())>
+                    <div class="divider pt-4 space-y-3">
+                        <div>
+                            <p class="field-label">"Curse limits"</p>
+                            <p class="field-hint">
+                                "How many curses of a kind can run on a team at once. Loosen these for a game of two or three teams."
+                            </p>
+                        </div>
+                        {failure(save_channel.value())}
+                        {failure(reset_channel.value())}
+                        <div class="space-y-2.5">
+                            // Keyed by its settings, so saving one leaves another
+                            // that's half edited as it was.
+                            <For each=move || channels.get() key=channel_key let:channel>
+                                <ChannelOverrideRow game_id=game_id channel=channel all_channels=channels
+                                    save_channel=save_channel reset_channel=reset_channel />
+                            </For>
+                        </div>
+                    </div>
+                </Show>
             </Transition>
         </section>
     }
 }
 
-/// Resolve a channel's full merge chain and effective terminal rule summary (U9).
+/// A row for each version of a channel: a saved change replaces the row.
+fn channel_key(c: &GameChannelConfig) -> String {
+    format!(
+        "{} {} {:?} {:?} {} {} {:?} {}",
+        c.channel_key, c.name, c.source_packs, c.applies_to, c.max_active, c.cooldown_secs, c.merge_into, c.is_overridden
+    )
+}
+
+/// A channel's rule in force, along the chain of channels it's merged into.
 fn describe_effective_channel(
     channel: &GameChannelConfig,
     all_channels: &[GameChannelConfig],
@@ -399,7 +398,7 @@ fn describe_effective_channel(
 fn ChannelOverrideRow(
     game_id: i64,
     channel: GameChannelConfig,
-    all_channels: Vec<GameChannelConfig>,
+    all_channels: Memo<Vec<GameChannelConfig>>,
     save_channel: ServerAction<AdminSaveGameChannelOverride>,
     reset_channel: ServerAction<AdminResetGameChannelOverride>,
 ) -> impl IntoView {
@@ -407,7 +406,10 @@ fn ChannelOverrideRow(
     let key_reset = channel.channel_key.clone();
     let is_overridden = channel.is_overridden;
     let source_packs = channel.source_packs.clone();
-    let effective_summary = describe_effective_channel(&channel, &all_channels);
+    let rule = {
+        let channel = channel.clone();
+        move || all_channels.with(|all| describe_effective_channel(&channel, all))
+    };
     let safe_dot_color = safe_css_color(&channel.color, "#ef4444");
 
     let scope_sig = RwSignal::new(scope_to_value(channel.applies_to).to_string());
@@ -416,16 +418,29 @@ fn ChannelOverrideRow(
     let merge_sig = RwSignal::new(channel.merge_into.clone().unwrap_or_default());
     let parse_err = RwSignal::new(Option::<String>::None);
 
-    let other_channels: Vec<(String, String)> = all_channels
-        .into_iter()
-        .filter(|c| c.channel_key != channel.channel_key)
-        .map(|c| (c.channel_key, c.name))
-        .collect();
-    let target_name_lookup = other_channels.clone();
+    let own_key = channel.channel_key.clone();
+    let others = Memo::new(move |_| {
+        all_channels.with(|all| {
+            all.iter()
+                .filter(|c| c.channel_key != own_key)
+                .map(|c| (c.channel_key.clone(), c.name.clone()))
+                .collect::<Vec<_>>()
+        })
+    });
+    let merged = channel.merge_into.is_some();
 
     view! {
+        <details class="card-subtle">
+            <summary class="disclosure">
+                <span class="inline-block h-2.5 w-2.5 rounded-full" style=format!("background-color: {safe_dot_color};")></span>
+                " "{channel.name}" "
+                {is_overridden.then(|| view! {
+                    <span class="badge-cyan">{if merged { "Merged" } else { "Changed" }}</span>
+                })}
+                <span class="mt-0.5 block meta-text">{rule}</span>
+            </summary>
         <form
-            class="card-subtle space-y-3"
+            class="mt-3 space-y-3"
             on:submit=move |ev| {
                 ev.prevent_default();
                 parse_err.set(None);
@@ -459,78 +474,34 @@ fn ChannelOverrideRow(
                 });
             }
         >
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-2">
-                    <span
-                        class="h-2.5 w-2.5 rounded-full shrink-0"
-                        style=format!("background-color: {};", safe_dot_color)
-                    ></span>
-                    <span class="font-semibold text-slate-100">{channel.name}</span>
-                    <code class="meta-text">{channel.channel_key}</code>
-                    {(!source_packs.is_empty()).then(|| {
-                        let label = if source_packs.len() == 1 {
-                            source_packs[0].clone()
-                        } else {
-                            format!("{} packs", source_packs.len())
-                        };
-                        let title = format!("Used by: {}", source_packs.join(", "));
-                        view! {
-                            <span class="badge-muted" title=title>{label}</span>
-                        }
-                    })}
-                    {is_overridden.then(|| {
-                        if let Some(target_key) = &channel.merge_into {
-                            let target_friendly = target_name_lookup
-                                .iter()
-                                .find(|(k, _)| k == target_key)
-                                .map(|(_, n)| n.clone())
-                                .unwrap_or_else(|| target_key.clone());
-                            view! {
-                                <span class="badge-amber">
-                                    {format!("Merged → {target_friendly}")}
-                                </span>
-                            }
-                            .into_any()
-                        } else {
-                            view! { <span class="badge-cyan">"Overridden"</span> }.into_any()
-                        }
-                    })}
-                </div>
-                <span class="meta-text">{effective_summary}</span>
-            </div>
-
             {(!channel.description.is_empty()).then(|| view! {
                 <p class="text-xs text-slate-400">{channel.description}</p>
             })}
+            {(!source_packs.is_empty()).then(|| view! {
+                <p class="meta-text">{format!("Used by {}", source_packs.join(", "))}</p>
+            })}
 
-            {(!other_channels.is_empty()).then(|| view! {
+            <Show when=move || others.with(|o| !o.is_empty())>
                 <label class="field-label">
-                    "Merge into another channel (optional)"
+                    "Share another channel's limit"
                     <select
                         class="input"
                         prop:value=move || merge_sig.get()
                         on:change=move |ev| merge_sig.set(event_target_value(&ev))
                     >
-                        <option value="">"Keep separate (own channel)"</option>
-                        {other_channels
-                            .into_iter()
-                            .map(|(ck, cname)| {
-                                view! {
-                                    <option value=ck.clone()>
-                                        {format!("Merge into {cname} ({ck})")}
-                                    </option>
-                                }
-                            })
-                            .collect_view()}
+                        <option value="">"No, keep its own"</option>
+                        <For each=move || others.get() key=|c| c.clone() let:c>
+                            <option value=c.0.clone() selected=merge_sig.get_untracked() == c.0>{c.1}</option>
+                        </For>
                     </select>
                 </label>
-            })}
+            </Show>
 
             <Show
                 when=move || merge_sig.get().is_empty()
                 fallback=|| view! {
                     <p class="alert-info text-xs">
-                        "All cards on this channel will be rewritten onto the target channel when the game starts, sharing its limit, cooldown, and friendly name."
+                        "From the start of the game, these cards count towards that channel's limit and cooldown."
                     </p>
                 }
             >
@@ -599,10 +570,11 @@ fn ChannelOverrideRow(
                     disabled=save_channel.pending()
                     class="btn-secondary py-1.5 text-xs"
                 >
-                    "Save override"
+                    "Save"
                 </button>
             </div>
         </form>
+        </details>
     }
 }
 
@@ -616,10 +588,10 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
     );
 
     view! {
-        <section class="card space-y-4">
+        <section id="packs" class="card space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <h2 class="section-title">"Card packs & channels"</h2>
+                    <h2 class="section-title">"Card packs"</h2>
                     <p class="section-subtitle">
                         {move || if refreshable.get() {
                             "Frozen when the game started. Refresh to bring in edits made in Card Studio since."
