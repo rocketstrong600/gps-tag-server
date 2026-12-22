@@ -884,12 +884,16 @@ fn ClaimLockNotice(
         lock.get().map(|(text, picked, card)| {
             view! {
                 <div class="claim-lock-notice" role="status">
-                    <p>{text}</p>
-                    {card.map(|card| view! {
-                        <button class="btn-secondary" on:click=move |_| on_show.run(card)>
-                            {if picked { "Show card" } else { "Choose" }}
-                        </button>
-                    })}
+                    {match card {
+                        Some(id) => view! {
+                            <button type="button" on:click=move |_| on_show.run(id)>
+                                <span class="sr-only">{if picked { "Show card. " } else { "Choose. " }}</span>
+                                {text}
+                                <span aria-hidden="true">"›"</span>
+                            </button>
+                        }.into_any(),
+                        None => view! { <p>{text}</p> }.into_any(),
+                    }}
                 </div>
             }
         })

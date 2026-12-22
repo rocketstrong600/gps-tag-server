@@ -87,7 +87,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(red.locator(".claim-lock-notice")).toBeVisible();
     await changeHolder(holder);
     await expect(red.locator(".hud-claim")).toHaveText("Not immune");
-    await green.getByRole("button", {name: "Choose", exact: true}).tap();
+    await green.getByRole("button", {name: /^Choose\. /}).tap();
     await expect(green.getByRole("dialog", {name: "Good Boy"})).toBeVisible();
     await green.getByText("Make mandatory").tap();
     await expect(green.locator(".claim-lock-notice")).toContainText("Good Boy");
@@ -124,14 +124,14 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(red.locator(".fan-nav")).toBeInViewport({ ratio: 0.95 });
     await expect.poll(() => red.locator(".card-leaf").first().evaluate(el => el.clientWidth)).toBeGreaterThan(145);
     await red.setViewportSize({width: 375, height: 667});
-    await red.getByRole("button", {name: "Choose", exact: true}).tap();
+    await red.getByRole("button", {name: /^Choose\. /}).tap();
     await red.getByText("Make mandatory").tap();
     await red.locator(".inspect-actions").getByText("Checkpoints").tap();
     const rows = red.locator(".checkpoint-list button");
     await expect(rows).toHaveCount(6);
     await expect(rows.nth(1)).toBeDisabled();
     expect(await rows.first().evaluate(el => el.clientHeight)).toBeGreaterThanOrEqual(44);
-    await mate.locator(".claim-lock-notice").getByRole("button", {name: "Show card"}).tap();
+    await mate.locator(".claim-lock-notice").getByRole("button", {name: /^Show card\. .*Rainbows/}).tap();
     await mate.locator(".inspect-actions").getByText("Checkpoints").tap();
     const mateRows = mate.locator(".checkpoint-list button");
     await expect(mateRows).toHaveCount(6);
