@@ -17,8 +17,9 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GmSectors {
     pub sectors: Vec<Sector>,
-    /// Where The Box last reported, to centre a map with no sectors yet.
-    pub box_at: Option<LonLat>,
+    /// Where a map with no sectors yet opens: where The Box last reported,
+    /// or else over the last game's sectors.
+    pub near: Vec<LonLat>,
 }
 
 /// The sectors of the player's game.
@@ -35,8 +36,11 @@ pub async fn admin_get_sectors(game_id: i64) -> Result<GmSectors, ServerFnError>
     require_admin().await?;
     let mut conn = db()?.acquire().await?;
     let sectors = sectors::list(&mut conn, game_id).await?;
-    let box_at = latest_box_fix(&app_state()?).map(|(fix, _)| [fix.lon, fix.lat]);
-    Ok(GmSectors { sectors, box_at })
+    let near = match latest_box_fix(&app_state()?) {
+        Some((fix, _)) => vec![[fix.lon, fix.lat]],
+        None => sectors::last_mapped(&mut conn).await?.into_iter().flat_map(|s| s.outline).collect(),
+    };
+    Ok(GmSectors { sectors, near })
 }
 
 /// What became of a change to a sector.

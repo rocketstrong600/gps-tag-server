@@ -229,14 +229,13 @@ fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsVa
     js(json!({ "type": "FeatureCollection", "features": features }))
 }
 
-/// Where a map opens: around `outlines`, else at `fallback`, else the world.
-fn place(map: &Map, outlines: &[&[LonLat]], fallback: Option<LonLat>) {
-    match (outline_bounds(outlines.iter().copied()), fallback) {
-        (Some(bounds), _) => {
-            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": 32, "animate": false, "maxZoom": 16 })))
+/// Move a map to frame `outlines`, or the world if there are none.
+fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>) {
+    match outline_bounds(outlines) {
+        Some(bounds) => {
+            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": 32, "animate": false, "maxZoom": 15 })))
         }
-        (None, Some(at)) => map.jump_to(&js(json!({ "center": at, "zoom": 15 }))),
-        (None, None) => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
+        None => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
     }
 }
 
@@ -401,7 +400,7 @@ impl SectorView {
         let before = self.framed.replace(frame);
         let frame = self.framed.borrow();
         if before.is_empty() || (self.in_sight(&before) && !self.in_sight(&frame)) {
-            place(&self.map, &frame.iter().map(Vec::as_slice).collect::<Vec<_>>(), None);
+            place(&self.map, frame.iter().map(Vec::as_slice));
         }
     }
 }
@@ -438,7 +437,7 @@ impl SectorDraw {
     pub async fn open(
         container: &web_sys::HtmlElement,
         sectors: &[Sector],
-        fallback: Option<LonLat>,
+        near: &[LonLat],
         on_event: impl Fn(DrawEvent) + 'static,
     ) -> Result<Self, String> {
         let modules = import(&[MAPLIBRE, TERRA_DRAW, ADAPTER]).await.map_err(describe)?;
@@ -489,8 +488,11 @@ impl SectorDraw {
             editor.add(sector);
         }
         editor.label(sectors);
-        let outlines: Vec<&[LonLat]> = sectors.iter().map(|s| s.outline.as_slice()).collect();
-        place(&editor.map, &outlines, fallback);
+        if sectors.is_empty() {
+            place(&editor.map, [near]);
+        } else {
+            place(&editor.map, sectors.iter().map(|s| s.outline.as_slice()));
+        }
         Ok(editor)
     }
 

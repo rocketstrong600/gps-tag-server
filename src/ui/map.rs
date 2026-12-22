@@ -122,12 +122,12 @@ pub fn SectorEditor(
     let sectors = RwSignal::new(Vec::<Sector>::new());
     let ready = RwSignal::new(false);
     #[cfg_attr(not(feature = "hydrate"), allow(unused_variables))]
-    let box_at = RwSignal::new(None::<LonLat>);
+    let near = RwSignal::new(Vec::<LonLat>::new());
     let load_error = RwSignal::new(None::<String>);
     Effect::new(move |_| match loaded.get() {
         Some(Ok(data)) => {
             sectors.set(data.sectors);
-            box_at.set(data.box_at);
+            near.set(data.near);
             ready.set(true);
         }
         Some(Err(e)) => load_error.set(Some(error_text(&e))),
@@ -161,10 +161,10 @@ pub fn SectorEditor(
             }
             problem.set(None);
             let list = sectors.get_untracked();
-            let at = box_at.get_untracked();
+            let near = near.get_untracked();
             let on_event = move |event| tools.on_event(event);
             opening.set_value(Some(Task::spawn(async move {
-                match ffi::SectorDraw::open(&el, &list, at, on_event).await {
+                match ffi::SectorDraw::open(&el, &list, &near, on_event).await {
                     Ok(draw) => {
                         tools.editor.try_update_value(|slot| *slot = Some(draw));
                         map_ready.try_set(true);
@@ -347,7 +347,15 @@ pub fn SectorEditor(
         view! {
             <div class="sector-tools">
                 <button type="button" class="btn-secondary" on:click=start_drawing>"Draw a sector"</button>
-                <p class="text-sm text-slate-400">"Tap a sector to rename, reshape or delete it."</p>
+                <p class="text-sm text-slate-400">
+                    {move || if sectors.with(|l| !l.is_empty()) {
+                        "Tap a sector to rename, reshape or delete it."
+                    } else if near.with(Vec::is_empty) {
+                        "First find the town: zoom in, or press the target on the map to go to where you are."
+                    } else {
+                        ""
+                    }}
+                </p>
             </div>
         }
         .into_any()

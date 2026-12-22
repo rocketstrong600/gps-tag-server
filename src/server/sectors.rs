@@ -19,6 +19,15 @@ pub async fn list(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<Vec<Se
     rows.into_iter().map(sector).collect()
 }
 
+/// The sectors of the newest game that has any, which is likely the same town.
+pub async fn last_mapped(conn: &mut sqlx::SqliteConnection) -> Result<Vec<Sector>, ServerFnError> {
+    let game: Option<i64> = sqlx::query_scalar("SELECT max(game_id) FROM game_sectors").fetch_one(&mut *conn).await?;
+    match game {
+        Some(game) => list(conn, game).await,
+        None => Ok(Vec::new()),
+    }
+}
+
 /// One of the game's sectors, if it's still there.
 pub async fn get(conn: &mut sqlx::SqliteConnection, game: i64, id: i64) -> Result<Option<Sector>, ServerFnError> {
     let row: Option<Row> =
