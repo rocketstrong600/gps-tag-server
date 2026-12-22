@@ -1,7 +1,7 @@
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
 use leptos_router::{
-    components::{Route, Router, Routes},
+    components::{Route, Router, Routes, A},
     path, SsrMode, StaticSegment,
 };
 
@@ -22,6 +22,10 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
+                <meta name="theme-color" content="#020617" />
+                <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+                <link rel="icon" href="/favicon.ico" sizes="48x48" />
+                <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
                 <AutoReload options=options.clone() />
                 <HashedStylesheet id="leptos" options=options.clone() />
                 <HydrationScripts options />
@@ -31,6 +35,23 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <App />
             </body>
         </html>
+    }
+}
+
+#[component]
+fn NotFound() -> impl IntoView {
+    #[cfg(feature = "ssr")]
+    if let Some(response) = use_context::<leptos_axum::ResponseOptions>() {
+        response.set_status(axum::http::StatusCode::NOT_FOUND);
+    }
+    view! {
+        <div class="page-narrow pt-12">
+            <section class="card space-y-4">
+                <h1 class="page-title">"Page not found"</h1>
+                <p class="section-subtitle">"The link may be old or mistyped."</p>
+                <A href="/" attr:class="btn-primary text-center">"Go to the game"</A>
+            </section>
+        </div>
     }
 }
 
@@ -45,7 +66,7 @@ pub fn App() -> impl IntoView {
         <Router>
             <main>
                 <ConnectionWarning />
-                <Routes fallback=|| "Page not found.".into_view()>
+                <Routes fallback=NotFound>
                     <Route path=StaticSegment("") view=HomePage ssr=SsrMode::Async />
                     <Route path=path!("/claim/:code") view=ClaimPage ssr=SsrMode::Async />
                     <Route path=path!("/spectate") view=SpectatorPage ssr=SsrMode::Async />
