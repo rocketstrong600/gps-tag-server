@@ -1109,6 +1109,23 @@ mod prompts {
         assert_eq!(game.intel(RED).await, [""; 0]);
     }
 
+    /// Red is told, but there's nothing to bring the card back with.
+    #[tokio::test]
+    async fn a_card_marked_complete_without_proof_stays_gone() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let done = Action::Approve {
+            instance_id: game.incoming(BLUE).await,
+            checkpoint: None,
+            checkpoint_option: None,
+            completion_option: None,
+        };
+        game.act("gm", BLUE, done).await.unwrap();
+        assert_eq!(game.intel(RED).await, ["Blue did scrying in time."]);
+        assert_eq!(game.table_of(RED).await.cards, []);
+    }
+
     #[tokio::test]
     async fn late_or_rejected_proof_lets_the_deadline_run_out() {
         let game = start(

@@ -94,7 +94,8 @@ impl Turn<'_, '_> {
     }
 
     /// Take a card that came back with an answer out of the hand. The answer
-    /// stays in the team's log.
+    /// stays in the team's log. A team that answers later brings the card back
+    /// with just that, since nobody has seen it.
     pub(super) async fn put_away(&mut self, instance: i64) -> Result<()> {
         let rows = sqlx::query(
             "UPDATE team_intel_reports SET hand_instance_id = NULL

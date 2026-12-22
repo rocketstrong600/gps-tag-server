@@ -109,7 +109,10 @@ impl Turn<'_, '_> {
             .fetch_one(&mut **self.tx)
             .await?;
         for (verify, submission, step) in proofs {
-            let mut shown: BTreeSet<i64> = match verify.map(|v| v.share_evidence_with).unwrap_or_default() {
+            let share = verify.map(|v| v.share_evidence_with).unwrap_or_default();
+            // Only proof meant for its caster brings the card back.
+            let returns = share == EvidenceShareMode::Caster && submission.is_some();
+            let mut shown: BTreeSet<i64> = match share {
                 EvidenceShareMode::None => BTreeSet::new(),
                 EvidenceShareMode::Caster => casters.keys().copied().collect(),
                 EvidenceShareMode::AllHunters => sqlx::query_scalar(
@@ -128,7 +131,7 @@ impl Turn<'_, '_> {
                 None => format!("{name} did {} in time.", held.card.title),
             };
             for team in shown {
-                let played = casters.get(&team).copied().flatten();
+                let played = casters.get(&team).copied().flatten().filter(|_| returns);
                 sqlx::query(
                     "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary,
                         created_at, hand_instance_id)
