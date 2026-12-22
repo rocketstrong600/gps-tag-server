@@ -179,7 +179,7 @@ fn ReviewEntry(
             <h3>
                 <button type="button" class="review-head" aria-expanded=move || open.get().to_string()
                     on:click=move |_| on_toggle.run(())>
-                    <span class="min-w-0">
+                    <span class="min-w-0 flex-1">
                         <span class="review-title">{title}</span>
                         {step.map(|step| view! { <span class="review-step">{step}</span> })}
                     </span>

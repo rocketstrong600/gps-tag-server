@@ -84,7 +84,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
                         text.set(event_target_value(&ev));
                     } />
                 <span class="field-hint">{move || format!(
-                    "Sent by SMS from the Box's SIM, starting “{}”. {}/{TEAM_MESSAGE_MAX}",
+                    "Sent from The Box's SIM, starting “{}”. {}/{TEAM_MESSAGE_MAX}",
                     TEAM_MESSAGE_PREFIX.trim_end(), length()
                 )}</span>
             </label>

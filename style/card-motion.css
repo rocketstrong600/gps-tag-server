@@ -112,7 +112,12 @@
     }
     .fan-nav button:disabled { opacity: .25; }
     .fan-nav { gap: .35rem; }
-    .fan-dots { gap: .45rem; max-width: 60%; flex-wrap: wrap; }
+    .fan-dots { gap: .3rem; max-width: 60%; flex-wrap: wrap; }
+    /* Between the drawers' handles, with no room for dots on the smallest phones. */
+    .hand-pane .fan-nav { padding-inline: 1.75rem; }
+    @media (max-width: 22rem) {
+        .hand-pane .fan-dots { display: none; }
+    }
     /* Sorts by type while it's lit; the hand is in dealt order otherwise. */
     .fan-nav .hand-sort {
         display: flex;

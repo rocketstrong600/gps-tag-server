@@ -26,7 +26,7 @@ fn tone_badge_class(tone: &str) -> &'static str {
 fn kind_badge_label(kind: TimedEffectKind) -> &'static str {
     match kind {
         TimedEffectKind::Curse => "Curse",
-        TimedEffectKind::Powerup => "Power-Up",
+        TimedEffectKind::Powerup => "Power-up",
         TimedEffectKind::ChannelCooldown => "Cooldown",
         TimedEffectKind::Immunity => "Reminder",
         TimedEffectKind::Other => "Effect",

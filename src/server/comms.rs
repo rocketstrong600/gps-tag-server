@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::{
-    models::{CommsChannel, CommsEntry, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient},
+    models::{CommsChannel, CommsEntry, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient, CODE_NOT_NEEDED},
     server::{
         audio,
         cards::{self, Notice},
@@ -280,9 +280,10 @@ pub(crate) async fn cancel_verification_tx(
     // An in-flight command cannot be recalled, but its late failure must never requeue it.
     sqlx::query(
         "UPDATE comms_queue
-         SET status = 'failed', last_error = 'Verification no longer needed'
+         SET status = 'failed', last_error = ?
          WHERE player_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
     )
+    .bind(CODE_NOT_NEEDED)
     .bind(player_id)
     .execute(&mut **tx)
     .await?;

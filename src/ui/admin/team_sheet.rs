@@ -156,13 +156,13 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                                             on:click=move |_| {
                                                 confirming.set(false);
                                                 give_box.dispatch(AdminSetHunted { game_id, team_id });
-                                            }>"Confirm: give them the Box"</button>
+                                            }>"Yes, give them The Box"</button>
                                         <button type="button" class="btn-ghost" on:click=move |_| confirming.set(false)>"Cancel"</button>
                                     }.into_any()
                                 } else {
                                     view! {
                                         <button type="button" class="btn-secondary" disabled=give_box.pending()
-                                            on:click=move |_| confirming.set(true)>"Give Box"</button>
+                                            on:click=move |_| confirming.set(true)>"Give them The Box"</button>
                                     }.into_any()
                                 }}
                             })}

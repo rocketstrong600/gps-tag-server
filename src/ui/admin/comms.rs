@@ -5,7 +5,7 @@ use crate::{
         admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms,
     },
     duration::ago,
-    models::{CommsChannel, CommsEntry, CommsStatus},
+    models::{CommsChannel, CommsEntry, CommsStatus, CODE_NOT_NEEDED},
     ui::{error_note, failure, events::{use_live_events, Feed}, live_game::server_clock},
 };
 
@@ -207,7 +207,9 @@ fn Entry(
 ) -> impl IntoView {
     let CommsEntry { item, player_name, team_name } = entry;
     let (id, created_at) = (item.id, item.created_at);
+    let dropped = item.last_error.as_deref() == Some(CODE_NOT_NEEDED);
     let (tone, status) = match item.status {
+        CommsStatus::Failed if dropped => ("badge-muted", "Not needed"),
         CommsStatus::Pending => ("badge-muted", "Waiting"),
         CommsStatus::Sending => ("badge-amber", "Sending"),
         CommsStatus::Sent => ("badge-emerald", "Sent"),
@@ -236,7 +238,7 @@ fn Entry(
                 {item.fallback_sms.map(|text| view! {
                     <p class="meta-text">"If nobody answers: "{text}</p>
                 })}
-                {item.last_error.map(|err| view! { <p class="text-xs text-rose-300">{err}</p> })}
+                {item.last_error.filter(|_| !dropped).map(|err| view! { <p class="text-xs text-rose-300">{err}</p> })}
             </div>
             {can_retry.then(|| view! {
                 <button type="button" disabled=retry.pending() class="btn-ghost shrink-0"

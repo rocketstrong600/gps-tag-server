@@ -31,7 +31,7 @@ fn hold_start_verb(reason: HoldStartReason) -> &'static str {
         HoldStartReason::GameStart => "started holding The Box",
         HoldStartReason::Claim => "claimed The Box",
         HoldStartReason::Resume => "resumed holding The Box",
-        HoldStartReason::AdminOverride => "was assigned The Box by GM",
+        HoldStartReason::AdminOverride => "was given The Box by the Gamemaster",
     }
 }
 
@@ -41,7 +41,7 @@ fn hold_end_verb(reason: HoldEndReason) -> &'static str {
         HoldEndReason::Claimed => "tagged",
         HoldEndReason::Paused => "paused",
         HoldEndReason::Completed => "game ended",
-        HoldEndReason::AdminOverride => "GM swap",
+        HoldEndReason::AdminOverride => "moved by the Gamemaster",
     }
 }
 
@@ -51,11 +51,11 @@ fn source_type_badge(src: LedgerSourceType) -> &'static str {
         LedgerSourceType::StartingCash => "Start",
         LedgerSourceType::Challenge => "Challenge",
         LedgerSourceType::Curse => "Curse",
-        LedgerSourceType::Powerup => "Power-Up",
+        LedgerSourceType::Powerup => "Power-up",
         LedgerSourceType::Radar => "Radar",
         LedgerSourceType::Shop => "Shop",
         LedgerSourceType::Discard => "Discard",
-        LedgerSourceType::Admin => "GM",
+        LedgerSourceType::Admin => "Gamemaster",
     }
 }
 
@@ -63,7 +63,7 @@ fn source_type_badge(src: LedgerSourceType) -> &'static str {
 fn kind_label(kind: TimedEffectKind) -> &'static str {
     match kind {
         TimedEffectKind::Curse => "Curse",
-        TimedEffectKind::Powerup => "Power-Up",
+        TimedEffectKind::Powerup => "Power-up",
         TimedEffectKind::ChannelCooldown => "Cooldown",
         TimedEffectKind::Immunity => "Reminder",
         TimedEffectKind::Other => "Effect",

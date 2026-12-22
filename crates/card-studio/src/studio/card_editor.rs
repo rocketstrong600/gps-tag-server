@@ -1707,7 +1707,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         (
             ActionHook::OnViolation,
             "On each violation",
-            "Runs every time the target breaks the Box curse.",
+            "Runs every time the target breaks a curse on The Box.",
             has_box_curse || !card.on_violation.is_empty(),
         ),
         (
@@ -1877,7 +1877,7 @@ fn VerifyEditor(
                         <option value="audio">"Live audio"</option>
                         <option value="gps">"Browser GPS"</option>
                         <option value="text">"Text"</option>
-                        <option value="none">"None (Honor/GM)"</option>
+                        <option value="none">"Nothing (trust, or the Gamemaster)"</option>
                     </select>
                 </label>
 
@@ -1900,10 +1900,10 @@ fn VerifyEditor(
                             }));
                         }
                     >
-                        <option value="ai_with_gm_fallback">"AI Decision + GM Fallback"</option>
-                        <option value="gm_only">"GM Only (Skip AI)"</option>
-                        <option value="auto_gps">"Auto GPS"</option>
-                        <option value="honor">"Honor (Auto-Approve)"</option>
+                        <option value="ai_with_gm_fallback">"AI, then the Gamemaster if unsure"</option>
+                        <option value="gm_only">"Gamemaster only"</option>
+                        <option value="auto_gps">"GPS check"</option>
+                        <option value="honor">"Nobody (trust the team)"</option>
                     </select>
                 </label>
 
@@ -1925,7 +1925,7 @@ fn VerifyEditor(
                             update_selected.run(Box::new(move |v| v.share_evidence_with = s));
                         }
                     >
-                        <option value="none">"Team & GM only"</option>
+                        <option value="none">"Team and Gamemaster only"</option>
                         <option value="caster">"Forward to caster (scrying)"</option>
                         <option value="all_hunters">"All Hunters"</option>
                     </select>
@@ -1942,7 +1942,7 @@ fn VerifyEditor(
                             update_selected.run(Box::new(move |v| v.allow_appeal = b));
                         }
                     />
-                    "Allow appeal to GM"
+                    "Allow an appeal to the Gamemaster"
                 </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
                     <input form="studio-save"
@@ -2168,10 +2168,10 @@ fn VerifyEditor(
             })}
 
             <label class="field-label">
-                "Private GM notes (optional)"
+                "Notes for the Gamemaster (optional)"
                 <input form="studio-save"
                     type="text"
-                    placeholder="Guidance for Gamemasters reviewing escalations or gm_only submissions"
+                    placeholder="What to look for when reviewing this"
                     class="input"
                     prop:value=verify.gm_notes.unwrap_or_default()
                     on:input=move |ev| {

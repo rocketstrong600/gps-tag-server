@@ -524,6 +524,10 @@ pub struct CommsItem {
     pub last_error: Option<String>,
 }
 
+/// Why a sign-up code still waiting to be sent was dropped: the number has
+/// been confirmed, or the player asked for another.
+pub const CODE_NOT_NEEDED: &str = "Verification no longer needed";
+
 /// The newest texts and calls, with the server's time to work out their age.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CommsList {

@@ -211,7 +211,7 @@ fn BoxCard(
                     "Beep"
                 </button>
                 <button type="button" class="btn-secondary" disabled=sync_nfc.pending()
-                    title="Writes the active game's claim link to the Box's NFC tag."
+                    title="Writes the active game's claim link to The Box's NFC tag."
                     on:click=move |_| { sync_nfc.dispatch(AdminSyncBoxNfc { box_id: id.get_value() }); }>
                     "Write claim tag"
                 </button>

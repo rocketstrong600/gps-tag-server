@@ -246,10 +246,10 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await sheet.getByLabel("Reason").fill("Bonus time");
     await sheet.getByRole("button", {name: "Add"}).click();
     await expect(sheet.getByText("Added 1:30.")).toBeVisible();
-    await sheet.getByRole("button", {name: "Give Box"}).click();
-    await sheet.getByRole("button", {name: "Confirm: give them the Box"}).click();
+    await sheet.getByRole("button", {name: "Give them The Box", exact: true}).click();
+    await sheet.getByRole("button", {name: "Yes, give them The Box"}).click();
     await expect(sheet.getByText("Hunted", {exact: true})).toBeVisible();
-    await expect(sheet.getByRole("button", {name: "Give Box"})).toHaveCount(0);
+    await expect(sheet.getByRole("button", {name: "Give them The Box", exact: true})).toHaveCount(0);
     await sheet.getByRole("button", {name: /Hand & grant/}).click();
     await expect(sheet).toBeHidden();
     await expect(gm).toHaveURL(new RegExp(`tab=cards&team=${other.team}$`));

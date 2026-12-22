@@ -488,6 +488,9 @@
         .chip, .tab, .tab-active { min-width: 44px; }
         .disclosure { padding-block: .75rem; }
     }
+    @media (max-width: 22rem) {
+        .tab, .tab-active { padding-inline: .5rem; }
+    }
 
     @media (prefers-reduced-motion: reduce) {
         .game-card-flip {

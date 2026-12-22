@@ -14,6 +14,7 @@ use crate::{
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
+        admin::controls::plural,
         buttons::{Confirm, Switch},
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
@@ -285,11 +286,11 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                                         </div>
                                                                         <p class="meta-text">
                                                                             {format!(
-                                                                                "{} cards · {} challenges · {} curses · {} power-ups",
-                                                                                pack.card_count,
-                                                                                pack.challenge_count,
-                                                                                pack.curse_count,
-                                                                                pack.powerup_count
+                                                                                "{} · {} · {} · {}",
+                                                                                plural(pack.card_count, "card", "cards"),
+                                                                                plural(pack.challenge_count, "challenge", "challenges"),
+                                                                                plural(pack.curse_count, "curse", "curses"),
+                                                                                plural(pack.powerup_count, "power-up", "power-ups")
                                                                             )}
                                                                         </p>
                                                                     </div>
@@ -606,7 +607,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                 <RefreshPacks game_id=game_id />
             </Show>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading frozen pack snapshot…"</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading the cards…"</p> }>
                 {move || {
                     snapshot.get().map(|res| match res {
                         Ok(snap) => {
@@ -622,8 +623,11 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                                 <div class="space-y-4">
                                     <p class="meta-text">
                                         {format!(
-                                            "{pack_list} · {total_cards} cards · {} challenges · {} curses · {} power-ups",
-                                            snap.challenge_count, snap.curse_count, snap.powerup_count
+                                            "{pack_list} · {} · {} · {} · {}",
+                                            plural(total_cards, "card", "cards"),
+                                            plural(snap.challenge_count as usize, "challenge", "challenges"),
+                                            plural(snap.curse_count as usize, "curse", "curses"),
+                                            plural(snap.powerup_count as usize, "power-up", "power-ups")
                                         )}
                                     </p>
 
@@ -667,9 +671,9 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                                             >
                                                 {move || {
                                                     if show_cards.get() {
-                                                        "Hide snapshotted cards"
+                                                        "Hide the cards"
                                                     } else {
-                                                        "Preview snapshotted cards"
+                                                        "Show the cards"
                                                     }
                                                 }}
                                             </button>
