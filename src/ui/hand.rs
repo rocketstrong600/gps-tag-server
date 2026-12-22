@@ -770,12 +770,12 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
         (CardKind::Challenge, _) => "Show the Gamemaster when it's done to collect the reward.",
         (CardKind::Curse, _) if active => "This curse is on your team. Stick to it until it ends.",
         (CardKind::Curse, _) if def.standing => {
-            "Swipe it up to send its proof. It plays on the team with The Box once it's approved, and stays in your hand."
+            "It plays on the team with The Box once its proof is approved, and stays in your hand."
         }
         (CardKind::Powerup, _) if active => "This power-up is working for your team.",
-        (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => "Swipe it up to play it on the team with The Box.",
-        (CardKind::Curse, _) => "Swipe it up to play it on another team.",
-        (CardKind::Powerup, _) => "Swipe it up to use it.",
+        (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => "It plays on the team with The Box.",
+        // The cue on the card already says to swipe it.
+        (CardKind::Curse | CardKind::Powerup, _) => "",
     }
 }
 

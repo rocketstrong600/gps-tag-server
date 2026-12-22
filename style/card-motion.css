@@ -452,7 +452,9 @@
         border-radius: 2rem;
     }
     .swipe-commit[hidden] { display: none; }
-    /* While the card is held up, its play is chosen in the tray below. */
+    /* While the card is held up, its play is chosen in the tray below, which
+       has its own Cancel. */
+    .card-inspection:has(.swipe-up.raised) form[method="dialog"],
     .card-inspection:has(.swipe-up.raised) .inspect-actions,
     .card-inspection:has(.swipe-up.thrown) .inspect-actions { visibility: hidden; }
     .power-error:empty { display: none; }
