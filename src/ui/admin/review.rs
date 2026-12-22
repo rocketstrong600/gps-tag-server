@@ -325,7 +325,7 @@ fn Fix(fix: ReviewFix, open: Memo<bool>) -> impl IntoView {
     view! {
         // Phones allow few maps at once, so a closed attempt gives its up.
         <Show when=move || open.get()>
-            <SectorMap sectors=Vec::new() answer=area.clone() spots=vec![at] />
+            <SectorMap sectors=Vec::new() answer=area.clone() spots=vec![at.into()] />
         </Show>
         <p class="text-sm text-slate-300">
             {says} " "

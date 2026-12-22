@@ -1,16 +1,17 @@
 //! What a team has learned from its cards, as the team reads it back: each
-//! report with the card it came from and what there is to draw on it.
+//! report with the card it came from and what there is to draw on it. Proof
+//! sent back to the team that asked for it is also on that card in its hand.
 use std::collections::BTreeMap;
 
 use card_studio::{
-    card_table::CardFace,
+    card_table::{AcquiredVia, CardFace, CardStatus, InPlay, ReturnedProof, SharedProof, TableCard},
     gps::Position,
     schema::{CardDef, CaptureMode},
 };
 use sqlx::SqliteConnection;
 
 use super::Result;
-use crate::models::{Finding, IntelReport, SharedProof};
+use crate::models::{Finding, IntelReport};
 
 #[derive(sqlx::FromRow)]
 struct Row {
@@ -33,6 +34,10 @@ struct Row {
     /// The proof's team held The Box when it was sent, so its phone was where
     /// The Box was.
     held_box: bool,
+    /// The team that did what the card asked, if it was played on one.
+    by_team: Option<String>,
+    /// The card it's on in the team's hand.
+    hand_instance_id: Option<i64>,
 }
 
 impl Row {
@@ -69,30 +74,40 @@ fn capture(raw: &str) -> Option<CaptureMode> {
     serde_json::from_value(raw.into()).ok()
 }
 
-/// The team's reports, newest first, or just the one `only` names.
-pub async fn reports(conn: &mut SqliteConnection, game: i64, team: i64, only: Option<i64>) -> Result<Vec<IntelReport>> {
-    let rows: Vec<Row> = sqlx::query_as(
+/// The team's reports, newest first: just the one `only` names, or just those
+/// on cards `in_hand`.
+async fn rows(conn: &mut SqliteConnection, game: i64, team: i64, only: Option<i64>, in_hand: bool) -> Result<Vec<Row>> {
+    Ok(sqlx::query_as(
         "SELECT r.id, r.kind, r.title, r.summary, r.created_at, r.payload_json,
                 d.pack_id, d.definition_json, i.vars_json, p.id AS submission_id,
                 CASE WHEN p.media_path IS NOT NULL THEN p.capture END AS recorded,
                 p.text_answer AS answer, p.lat, p.lon, p.accuracy_m,
                 EXISTS(SELECT 1 FROM box_holds h WHERE h.game_id = p.game_id AND h.team_id = p.team_id
                     AND h.started_at <= coalesce(p.located_at, p.created_at)
-                    AND coalesce(h.ended_at, 9e18) > coalesce(p.located_at, p.created_at)) AS held_box
+                    AND coalesce(h.ended_at, 9e18) > coalesce(p.located_at, p.created_at)) AS held_box,
+                t.team_name AS by_team, r.hand_instance_id
          FROM team_intel_reports r
          LEFT JOIN game_card_instances i ON i.id = r.card_instance_id
+         LEFT JOIN teams t ON t.id = i.team_id
          LEFT JOIN game_card_copies c ON c.id = i.copy_id
          LEFT JOIN game_cards d ON d.id = c.game_card_id
          -- Approved proof shown to this team, as media_for allows its recording.
          LEFT JOIN submissions p ON p.id = r.submission_id AND r.kind = 'shared_evidence' AND p.status = 'approved'
-         WHERE r.game_id = ?1 AND r.team_id = ?2 AND (?3 IS NULL OR r.id = ?3) ORDER BY r.id DESC",
+         WHERE r.game_id = ?1 AND r.team_id = ?2 AND (?3 IS NULL OR r.id = ?3)
+         AND (NOT ?4 OR r.hand_instance_id IS NOT NULL) ORDER BY r.id DESC",
     )
     .bind(game)
     .bind(team)
     .bind(only)
+    .bind(in_hand)
     .fetch_all(conn)
-    .await?;
-    Ok(rows
+    .await?)
+}
+
+/// The team's reports, newest first, or just the one `only` names.
+pub async fn reports(conn: &mut SqliteConnection, game: i64, team: i64, only: Option<i64>) -> Result<Vec<IntelReport>> {
+    Ok(rows(conn, game, team, only, false)
+        .await?
         .into_iter()
         .map(|row| IntelReport {
             finding: row.finding(),
@@ -101,6 +116,34 @@ pub async fn reports(conn: &mut SqliteConnection, game: i64, team: i64, only: Op
             title: row.title,
             summary: row.summary,
             created_at: row.created_at,
+        })
+        .collect())
+}
+
+/// The cards back in the team's hand with the proof they asked for. One played
+/// on several teams is one card with what each has sent so far.
+pub(super) async fn returned(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<Vec<TableCard>> {
+    let mut cards = BTreeMap::<i64, (CardFace, Vec<ReturnedProof>)>::new();
+    for row in rows(conn, game, team, None, true).await?.into_iter().rev() {
+        let (Some(id), Finding::SharedEvidence(proof), Some(face)) = (row.hand_instance_id, row.finding(), row.face()) else {
+            continue;
+        };
+        let (_, proofs) = cards.entry(id).or_insert((face, Vec::new()));
+        proofs.push(ReturnedProof {
+            team: row.by_team.unwrap_or_default(),
+            proof,
+        });
+    }
+    Ok(cards
+        .into_iter()
+        .map(|(instance_id, (face, proofs))| TableCard {
+            instance_id,
+            face,
+            acquired_via: AcquiredVia::Returned,
+            status: CardStatus {
+                in_play: Some(InPlay::Returned { proofs }),
+                ..CardStatus::default()
+            },
         })
         .collect())
 }
@@ -128,6 +171,8 @@ mod tests {
             lon: None,
             accuracy_m: None,
             held_box: false,
+            by_team: None,
+            hand_instance_id: None,
         }
     }
 

@@ -588,7 +588,7 @@ rarity_max    = 80
 
 ### Example: Timed Verification Curse & Evidence Sharing (`Scrying` / `Paparazzi` / `Floor is Lava`)
 
-Curses and power-ups that make a target team prove something combine `targeting.deadline_secs`, `[cards.verify]` and `[[cards.on_expire]]`. Setting `share_evidence_with = "caster"` forwards the verified photo/video directly to the casting team (powering *Scrying*):
+Curses and power-ups that make a target team prove something combine `targeting.deadline_secs`, `[cards.verify]` and `[[cards.on_expire]]`. Setting `share_evidence_with = "caster"` sends the card back to the casting team's hand with the verified photo or video on it (powering *Scrying*):
 
 ```toml
 [[cards]]
@@ -708,7 +708,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 
 ### Example: Every Hunter at Once (`Radar`)
 
-*Radar* needs no special effect. It targets every Hunter, gives each a deadline to send a GPS fix, forwards the fixes to the player and fines each team that misses:
+*Radar* needs no special effect. It targets every Hunter, gives each a deadline to send a GPS fix, brings the card back to the player with the fixes on one map and fines each team that misses:
 
 ```toml
 [[cards]]
@@ -862,7 +862,7 @@ A `choice` question is answered alongside the checks but only applied once they 
 | `checks` | `Vec<{ id, question, yes_means?, no_means?, required?, pass_confidence?, fail_confidence? }>` | Yes/no questions the Decision Model answers about the evidence. `yes_means` and `no_means` are set together; the confidence fields override the card's. |
 | `choice` | `Option<{ prompt, options, min_confidence? }>` | Optional multi-option question (e.g. Tram `$40` / Train `$60` / Ferry `$100` / Reject). Each option defines `{ id, label, criteria, reject?, on_choose? }`. Applied after the checks approve; on `gm_only` cards the Gamemaster picks the option. |
 | `allow_appeal` | `bool` (default `true`) | Allows a player whose submission was auto-rejected by AI to escalate it to the Gamemaster review queue. |
-| `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Once a card played on a team is done in time, shows each step's approved proof to these teams in their Intel, as that step sets it: the recording through `GET /api/media/:id`, a typed answer, or where it was sent from (used by *Scrying* and *Radar*). A fix from the team holding The Box is never shown, since its phone is where The Box is. |
+| `share_evidence_with` | `"none"` \| `"caster"` \| `"all_hunters"` (default `"none"`) | Once a card played on a team is done in time, shows each step's approved proof to these teams in their Intel, as that step sets it: the recording through `GET /api/media/:id`, a typed answer, or where it was sent from (used by *Scrying* and *Radar*). With `"caster"` the card itself also comes back to the hand it was played from, with every team's proof on it, until that team swipes it away. It can't be played again and takes no place in the hand limit. A fix from the team holding The Box is never shown, since its phone is where The Box is. |
 | `gm_notes` | `string?` | Private reviewer guidance displayed **only** to Gamemasters in the review queue (stripped from player DTOs). |
 | `lands_within_secs` | `u32?` | A [standing card](#example-standing-card-photo-tag)'s proof only: the play lands only if the proof is approved within this much game time of being sent. |
 

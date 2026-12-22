@@ -15,7 +15,7 @@ use crate::{
     api::{
         hand::{
             buy_curse, buy_power_up, discard_challenge, draw_challenge, get_card_catalog,
-            get_team_table, pick_mandatory_challenge, preview_curse_odds, GmTable,
+            get_team_table, pick_mandatory_challenge, preview_curse_odds, put_away_card, GmTable,
         },
         play::play_card,
         submissions::appeal_submission,
@@ -358,6 +358,15 @@ fn PlayerTable(
             note.set(String::new());
         }
     });
+    // Once a card is back with an answer, "sent" is old news.
+    let answers = Memo::new(move |_| state.with(|s| s.cards.iter().filter(|c| c.returned()).count()));
+    Effect::new(move |before: Option<usize>| {
+        let now = answers.get();
+        if before.is_some_and(|before| now > before) {
+            note.set(String::new());
+        }
+        now
+    });
     let send = Callback::new({
         let events = vec![hand.clone(), scores.clone(), ServerEvent::EffectsChanged { game_id }];
         move |mut req: PlayRequest| {
@@ -387,7 +396,13 @@ fn PlayerTable(
             );
         }
     });
+    let hand_events = vec![hand.clone()];
     let play = Callback::new(move |id: InstanceId| {
+        // Back with an answer, there's nothing left to do but put it away.
+        if state.with_untracked(|s| s.card(id).is_some_and(TableCard::returned)) {
+            throw.set(Some(Throw::Flying(id)));
+            return table.run(put_away_card(id), |t| t, hand_events.clone());
+        }
         let Some(choices) = state.with_untracked(|s| s.card(id).map(|c| asks_choices(c.face.card()))) else {
             return;
         };
@@ -530,7 +545,7 @@ fn PlayerTable(
         }
         .into_any()
     });
-    let reading = Callback::new(move |id: InstanceId| view! { <InPlayReading state=state id=id paused=paused /> }.into_any());
+    let reading = Callback::new(move |id: InstanceId| view! { <InPlayReading game_id=game_id state=state id=id paused=paused /> }.into_any());
     let hint = move || {
         let Some(TableSelection::Card(id, _)) = selection.get() else {
             return None;
@@ -764,6 +779,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> &'static str {
     }
     match (def.kind, &card.status.in_play) {
         (_, Some(InPlay::Blocker { .. })) => "This curse fills a challenge slot until you pay to clear it.",
+        (_, Some(InPlay::Returned { .. })) => "It stays in your Log after you put it away.",
         // The card says so itself, beside its readings.
         (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => "",
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {

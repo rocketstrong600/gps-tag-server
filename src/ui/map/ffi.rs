@@ -15,9 +15,10 @@ use wasm_bindgen_futures::JsFuture;
 
 use card_studio::{
     card_drawing::Tone,
-    gps::{outline_bounds, LonLat, Position},
+    gps::{outline_bounds, LonLat},
 };
 
+use super::Spot;
 use crate::models::Sector;
 
 const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
@@ -271,7 +272,9 @@ fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsVa
 fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>) {
     match outline_bounds(outlines) {
         Some(bounds) => {
-            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": 32, "animate": false, "maxZoom": 15 })))
+            // Wider on the right, where the zoom buttons are.
+            let padding = json!({ "top": 32, "bottom": 32, "left": 32, "right": 56 });
+            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": padding, "animate": false, "maxZoom": 15 })))
         }
         None => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
     }
@@ -362,11 +365,13 @@ fn sectors_source(map: &Map) -> GeoJsonSource {
     map.get_source("sectors").unchecked_into()
 }
 
-/// Points on a [`SectorView`], each a dot.
-fn spot_collection(spots: &[Position]) -> JsValue {
+/// Points on a [`SectorView`], each a dot with its name.
+fn spot_collection(spots: &[Spot]) -> JsValue {
     let features: Vec<Value> = spots
         .iter()
-        .map(|p| json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [p.lon, p.lat] }, "properties": {} }))
+        .map(|Spot { at, name }| {
+            json!({ "type": "Feature", "geometry": { "type": "Point", "coordinates": [at.lon, at.lat] }, "properties": { "name": name } })
+        })
         .collect();
     js(json!({ "type": "FeatureCollection", "features": features }))
 }
@@ -424,6 +429,25 @@ impl SectorView {
                 "circle-stroke-color": palette.paper,
                 "circle-stroke-width": 2,
             },
+        })))?;
+        map.add_layer(&js(json!({
+            "id": "spot-names",
+            "type": "symbol",
+            "source": "spots",
+            "layout": {
+                "text-field": ["get", "name"],
+                "text-font": [FONT],
+                "text-size": 14,
+                // Whichever side of its dot has room.
+                "text-variable-anchor": ["top", "bottom", "left", "right"],
+                "text-radial-offset": 0.8,
+                "text-justify": "auto",
+            },
+            "paint": {
+                "text-color": palette.ink,
+                "text-halo-color": palette.paper,
+                "text-halo-width": 2,
+            },
         })))
     }
 
@@ -437,13 +461,13 @@ impl SectorView {
     /// framed on the spots and the answer, else every sector. After that the
     /// view only moves to follow what it was showing: someone who has moved
     /// the map to look elsewhere isn't pulled back.
-    pub fn show(&self, sectors: &[Sector], answer: &[Sector], spots: &[Position]) {
+    pub fn show(&self, sectors: &[Sector], answer: &[Sector], spots: &[Spot]) {
         let others = sectors.iter().filter(|s| !answer.iter().any(|a| a.id == s.id));
         let all = others.map(|s| (s, false)).chain(answer.iter().map(|s| (s, true)));
         sectors_source(&self.map).set_data(&collection(all));
         let spot_source: GeoJsonSource = self.map.get_source("spots").unchecked_into();
         spot_source.set_data(&spot_collection(spots));
-        let mut frame: Vec<Vec<LonLat>> = spots.iter().map(|p| vec![[p.lon, p.lat]]).collect();
+        let mut frame: Vec<Vec<LonLat>> = spots.iter().map(|s| vec![[s.at.lon, s.at.lat]]).collect();
         frame.extend(answer.iter().map(|s| s.outline.clone()));
         if frame.is_empty() {
             frame = sectors.iter().map(|s| s.outline.clone()).collect();

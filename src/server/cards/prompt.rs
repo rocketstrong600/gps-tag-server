@@ -2,7 +2,8 @@
 //! played on the team (*Scrying*), and a challenge *Not It* forced on it.
 //! The proof goes through the same submissions as a challenge's. Its clock
 //! waits until the team has been told, and doing it in time ends the
-//! deadline instead of letting it run out.
+//! deadline instead of letting it run out. A card that shares its proof with
+//! whoever played it then goes back to their hand with the proof on it.
 use super::*;
 use card_studio::schema::{EvidenceShareMode, VerifySpec};
 
@@ -59,8 +60,8 @@ impl Turn<'_, '_> {
         verify: Option<&VerifySpec>,
         submission: Option<i64>,
     ) -> Result<()> {
-        let deadlines: Vec<(i64, Option<i64>)> = sqlx::query_as(
-            "SELECT id, source_team_id FROM timed_effects
+        let deadlines: Vec<(i64, Option<i64>, String)> = sqlx::query_as(
+            "SELECT id, source_team_id, params_json FROM timed_effects
              WHERE game_id = ? AND card_instance_id = ? AND status = 'active' AND effect_type IN (?, ?)",
         )
         .bind(self.game)
@@ -72,10 +73,16 @@ impl Turn<'_, '_> {
         if deadlines.is_empty() {
             return Ok(());
         }
-        let ids: Vec<i64> = deadlines.iter().map(|&(id, _)| id).collect();
+        let ids: Vec<i64> = deadlines.iter().map(|(id, ..)| *id).collect();
         self.end(&ids, Ending::Fulfilled).await?;
 
-        let casters: BTreeSet<i64> = deadlines.iter().filter_map(|&(_, caster)| caster).collect();
+        // Who played it, and the card in their hand that it was.
+        let mut casters = BTreeMap::new();
+        for (_, caster, json) in &deadlines {
+            if let Some(caster) = caster {
+                casters.insert(*caster, effect::params::<effect::Deadline>(json)?.played);
+            }
+        }
         let approved: Vec<(String, Option<i64>)> = sqlx::query_as(
             "SELECT checkpoint_id, submission_id FROM checkpoint_approvals WHERE instance_id = ?
              ORDER BY approved_at, rowid",
@@ -104,7 +111,7 @@ impl Turn<'_, '_> {
         for (verify, submission, step) in proofs {
             let mut shown: BTreeSet<i64> = match verify.map(|v| v.share_evidence_with).unwrap_or_default() {
                 EvidenceShareMode::None => BTreeSet::new(),
-                EvidenceShareMode::Caster => casters.clone(),
+                EvidenceShareMode::Caster => casters.keys().copied().collect(),
                 EvidenceShareMode::AllHunters => sqlx::query_scalar(
                     "SELECT t.id FROM teams t JOIN game_sessions g ON g.id = t.game_id
                      WHERE t.game_id = ? AND t.id IS NOT g.hunted_team_id",
@@ -121,9 +128,11 @@ impl Turn<'_, '_> {
                 None => format!("{name} did {} in time.", held.card.title),
             };
             for team in shown {
+                let played = casters.get(&team).copied().flatten();
                 sqlx::query(
-                    "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary, created_at)
-                     VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?, ?)",
+                    "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary,
+                        created_at, hand_instance_id)
+                     VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?, ?, ?)",
                 )
                 .bind(self.game)
                 .bind(team)
@@ -132,9 +141,13 @@ impl Turn<'_, '_> {
                 .bind(&held.card.title)
                 .bind(&summary)
                 .bind(self.now)
+                .bind(played)
                 .execute(&mut **self.tx)
                 .await?;
                 self.changes.intel.insert(team);
+                if played.is_some() {
+                    self.changes.teams.insert(team);
+                }
             }
         }
         Ok(())

@@ -7,13 +7,12 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    gps::Heat,
     card_motion::Arrival,
-    gps::Position,
     card_view::resolve_asset_url,
+    gps::{Heat, Position},
     rules::{CurseOdds, ShopSettings},
     schema::{
-        CardDef, CardKind, CardTemplateDef, CheckpointMode, CurseChannelDef, LoadedPack,
+        CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, CurseChannelDef, LoadedPack,
         PackFontDef,
     },
 };
@@ -193,7 +192,7 @@ impl TableState {
     pub fn power_count(&self) -> u32 {
         self.cards
             .iter()
-            .filter(|c| c.face.card.kind == CardKind::Powerup && c.status.seal.is_none())
+            .filter(|c| c.face.card.kind == CardKind::Powerup && c.status.seal.is_none() && !c.returned())
             .count() as u32
     }
 
@@ -261,9 +260,13 @@ impl TableState {
 
     /// Whether the held card `id` can be played from the hand at `now`:
     /// `None` for a card that isn't played (a challenge, or a card already in
-    /// play), else why it can't go now.
+    /// play), else why it can't go now. A card that came back with an answer
+    /// goes the same way, to be put away.
     pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), String>> {
         let card = self.card(id)?;
+        if card.returned() {
+            return Some(Ok(()));
+        }
         let kind = card.face.card.kind;
         let loose = card.status.seal.is_none() && card.status.in_play.is_none();
         if kind == CardKind::Challenge || !loose {
@@ -313,12 +316,18 @@ pub struct TableCard {
 }
 
 impl TableCard {
+    /// The team has played it, and it came back with an answer.
+    pub fn returned(&self) -> bool {
+        matches!(self.status.in_play, Some(InPlay::Returned { .. }))
+    }
+
     /// How the card enters the hand the first time the table sees it.
     pub fn arrival(&self) -> Arrival {
         use AcquiredVia::*;
         match (self.acquired_via, self.face.card.kind) {
             (Backfire, _) => Arrival::Lottery { backfire: true },
             (Incoming, _) => Arrival::Incoming,
+            (Returned, _) => Arrival::Returned,
             (Shop, CardKind::Curse) => Arrival::Lottery { backfire: false },
             (_, CardKind::Challenge) => Arrival::Deal("challenge-stack"),
             (_, CardKind::Curse) => Arrival::Reveal("curse-stack"),
@@ -342,6 +351,8 @@ pub enum AcquiredVia {
     Gm,
     /// Played on the team by another team.
     Incoming,
+    /// Played by this team, and back with the proof it asked for.
+    Returned,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -418,6 +429,36 @@ pub enum InPlay {
     },
     /// A curse filling a hand slot until the team pays `cost` to clear it.
     Blocker { cost: i64 },
+    /// Played, and back with the proof it asked other teams for, until the
+    /// team puts it away. It takes no place in the hand.
+    Returned { proofs: Vec<ReturnedProof> },
+}
+
+/// Approved proof another team sent for a card this team played.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SharedProof {
+    /// The recording to play back, by submission, and what it is.
+    pub media: Option<(i64, CaptureMode)>,
+    /// What they typed.
+    pub answer: Option<String>,
+    /// Where it was sent from. Never from a team that held The Box then,
+    /// whose phone was where The Box was.
+    pub fix: Option<Position>,
+}
+
+/// One team's proof on a card that came back.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReturnedProof {
+    /// The name of the team that sent it.
+    pub team: String,
+    pub proof: SharedProof,
+}
+
+impl ReturnedProof {
+    /// A photo and nothing to put on a map.
+    fn is_photo(&self) -> bool {
+        matches!(self.proof.media, Some((_, CaptureMode::Photo))) && self.proof.fix.is_none()
+    }
 }
 
 impl InPlay {
@@ -427,8 +468,16 @@ impl InPlay {
         match self {
             Self::Charges { .. } => Some("Readings"),
             Self::Bearing => Some("Compass"),
+            Self::Returned { .. } if self.shows_in_hand() => Some("Photo"),
+            Self::Returned { .. } => Some("Answer"),
             Self::Blocker { .. } => None,
         }
+    }
+
+    /// Whether what it has to show is drawn on it in the fan too, before
+    /// it's held up. Photos are; a map is too much for every card in a hand.
+    pub fn shows_in_hand(&self) -> bool {
+        matches!(self, Self::Returned { proofs } if !proofs.is_empty() && proofs.iter().all(ReturnedProof::is_photo))
     }
 
     /// How many readings it has given, so the card turns to a new one.
@@ -436,6 +485,7 @@ impl InPlay {
         match self {
             Self::Charges { used, .. } => usize::from(*used),
             Self::Bearing => 1,
+            Self::Returned { proofs } => proofs.len(),
             Self::Blocker { .. } => 0,
         }
     }
@@ -1066,6 +1116,42 @@ mod tests {
     }
 
     #[test]
+    fn a_card_back_with_an_answer_is_only_there_to_put_away() {
+        let proof = |capture, fix| ReturnedProof {
+            team: "Blue".into(),
+            proof: SharedProof { media: Some((4, capture)), answer: None, fix },
+        };
+        let table = |proofs| TableState {
+            cards: vec![TableCard {
+                instance_id: 1,
+                face: CardFace {
+                    pack_id: "p".into(),
+                    card: test_card(json!({ "kind": "powerup" })).into(),
+                },
+                acquired_via: AcquiredVia::Returned,
+                status: CardStatus { in_play: Some(InPlay::Returned { proofs }), ..CardStatus::default() },
+            }],
+            power_limit: Some(1),
+            powerups_blocked: true,
+            ..TableState::default()
+        };
+        let photo = table(vec![proof(CaptureMode::Photo, None)]);
+        // It leaves room for a power-up, and Lethargy doesn't hold it.
+        assert!(!photo.power_full());
+        assert_eq!(photo.play_check(1, 0), Some(Ok(())));
+        let shown = |t: &TableState| {
+            let in_play = t.cards[0].status.in_play.clone().unwrap();
+            (in_play.reading(), in_play.shows_in_hand(), in_play.readings())
+        };
+        assert_eq!(shown(&photo), (Some("Photo"), true, 1));
+        // A map or a clip waits until the card is held up.
+        let place = Position { lat: -16.9, lon: 145.7, accuracy_m: 5.0 };
+        let both = table(vec![proof(CaptureMode::Photo, None), proof(CaptureMode::Photo, Some(place))]);
+        assert_eq!(shown(&both), (Some("Answer"), false, 2));
+        assert_eq!(shown(&table(vec![proof(CaptureMode::Video, None)])), (Some("Answer"), false, 1));
+    }
+
+    #[test]
     fn arrivals_follow_how_a_card_was_acquired() {
         let held = |kind: &str, via| TableCard {
             instance_id: 1,
@@ -1086,6 +1172,7 @@ mod tests {
             ("curse", Reward, "reveal"),
             ("curse", Incoming, "incoming"),
             ("powerup", Shop, "face-up"),
+            ("powerup", Returned, "returned"),
         ];
         for (kind, via, motion) in cases {
             assert_eq!(held(kind, via).arrival_name(), motion, "{kind} via {via:?}");

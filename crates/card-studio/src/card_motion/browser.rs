@@ -426,16 +426,17 @@ fn close_gap(
 /// to bring the newest card to the centre.
 fn fly(slot: &HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) -> Option<Settle> {
     let kind = slot.dataset().get("arrival").unwrap_or_default();
-    let incoming = kind == "incoming";
+    // From off the screen rather than from a pile.
+    let sent = kind == "incoming" || kind == "returned";
     let lottery = kind == "lottery" || kind == "backfire";
-    let reveal = lottery || incoming || kind == "reveal";
+    let reveal = lottery || sent || kind == "reveal";
     let document = window().document()?;
     let source = slot
         .dataset()
         .get("source")
         .filter(|id| !id.is_empty())
         .and_then(|id| document.get_element_by_id(&id));
-    if source.is_none() && !incoming {
+    if source.is_none() && !sent {
         return None;
     }
     let leaf: HtmlElement = slot.first_element_child()?.dyn_into().ok()?;
@@ -495,7 +496,7 @@ fn fly(slot: &HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) ->
     );
     let from = match &source {
         _ if lottery => format!("{centre} translateX(90%) rotate(12deg) scale(.8)"),
-        _ if incoming => offset(
+        _ if sent => offset(
             Rect {
                 left: vw,
                 top: -h / 2.,
@@ -526,7 +527,8 @@ fn fly(slot: &HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) ->
     if kind != "face-up" {
         let _ = classes.add_1("turn");
     }
-    if incoming || kind == "backfire" {
+    // The red of a curse.
+    if kind == "incoming" || kind == "backfire" {
         let _ = classes.add_1("incoming");
     }
     let backs = match (&source, lottery) {
@@ -1047,7 +1049,7 @@ impl Swipe {
                 let on_control = ev
                     .target()
                     .and_then(|t| t.dyn_into::<Element>().ok())
-                    .and_then(|t| t.closest("a, input, select, textarea, .swipe-commit").ok().flatten())
+                    .and_then(|t| t.closest("a:not(.reading-media), input, select, textarea, [data-control], .swipe-commit").ok().flatten())
                     .is_some();
                 if !can() || on_control || !ev.is_primary() || ev.button() != 0 {
                     return;

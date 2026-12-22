@@ -47,6 +47,19 @@ impl Drop for Task {
     }
 }
 
+/// A place marked on a [`SectorMap`], with a name beside it if it has one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub at: Position,
+    pub name: String,
+}
+
+impl From<Position> for Spot {
+    fn from(at: Position) -> Self {
+        Self { at, name: String::new() }
+    }
+}
+
 /// A map of the game's sectors, with *Echo*'s answer picked out. Drawn on a
 /// card it fills the space it's given, in light or dark to suit the card.
 #[component]
@@ -59,7 +72,7 @@ pub fn SectorMap(
     answer: Signal<Vec<Sector>>,
     /// Places to mark, which the map frames.
     #[prop(optional, into)]
-    spots: Signal<Vec<Position>>,
+    spots: Signal<Vec<Spot>>,
 ) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let problem = RwSignal::new(None::<String>);

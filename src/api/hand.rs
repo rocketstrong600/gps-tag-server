@@ -122,7 +122,12 @@ async fn read_gm_table(game: i64, team: i64) -> Result<Option<GmTable>, ServerFn
     let mut tx = db()?.begin().await?;
     match game_on(&mut *tx, game).await? {
         Some(session) if session.status != GameStatus::Setup => Ok(Some(GmTable {
-            table: cards::table(&mut tx, &session, team).await?,
+            table: {
+                // An answer that came back is the team's own to look at.
+                let mut table = cards::table(&mut tx, &session, team).await?;
+                table.cards.retain(|card| !card.returned());
+                table
+            },
             definitions: cards::definitions(&mut tx, game, team).await?,
         })),
         _ => Ok(None),
@@ -208,6 +213,13 @@ pub async fn buy_power_up(card_id: String) -> Result<TableState, ServerFnError> 
 #[server]
 pub async fn discard_challenge(instance_id: InstanceId) -> Result<TableState, ServerFnError> {
     act(Action::Discard { instance_id }).await
+}
+
+/// Put away a card that came back with an answer. The answer stays in the
+/// team's log.
+#[server]
+pub async fn put_away_card(instance_id: InstanceId) -> Result<TableState, ServerFnError> {
+    act(Action::PutAway { instance_id }).await
 }
 
 /// Choose the challenge that unlocks claiming The Box.

@@ -189,6 +189,8 @@
         text-align: center;
         font-size: .85rem;
     }
+    /* Clear of the drawer handles at the screen's edges. */
+    .table-note, .table-error { padding-inline: 2rem; }
     .inspect-hint { color: var(--color-slate-400); }
     .inspect-note, .table-note { color: var(--color-cyan-200); font-weight: 600; }
     .inspect-error, .table-error { color: var(--color-rose-300); }

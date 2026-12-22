@@ -105,9 +105,15 @@ class Session:
         with self.client.open(self.base + path, timeout=12) as response:
             return response.read().decode()
 
-    def call(self, action, *, reject=None, **fields):
-        data = parse.urlencode(fields).encode()
-        req = request.Request(self.base + self.routes[action], data, {"Accept": "application/json"})
+    def call(self, action, *, reject=None, as_json=False, **fields):
+        """`as_json` is for the functions that take their input as JSON."""
+        headers = {"Accept": "application/json"}
+        if as_json:
+            data = json.dumps(fields).encode()
+            headers["Content-Type"] = "application/json"
+        else:
+            data = parse.urlencode(fields).encode()
+        req = request.Request(self.base + self.routes[action], data, headers)
         try:
             with self.client.open(req, timeout=12) as response:
                 body = response.read()

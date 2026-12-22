@@ -220,6 +220,7 @@ pub async fn table(
             status,
         });
     }
+    cards.extend(super::intel::returned(conn, game.id, team).await?);
 
     let stock: Vec<(String, i64)> = sqlx::query_as(
         "SELECT kind, count(*) FROM game_card_copies

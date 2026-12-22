@@ -540,6 +540,18 @@ impl CardDef {
                     .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
     }
 
+    /// Whether the team that plays this card gets it back with the proof it
+    /// asks for.
+    pub fn returns_with_proof(&self) -> bool {
+        self.asks_target_for_proof()
+            && self
+                .checkpoints
+                .iter()
+                .map(|step| &step.verify)
+                .chain(self.verify.as_ref())
+                .any(|v| v.share_evidence_with == EvidenceShareMode::Caster)
+    }
+
     /// Whether the player sends this card's `[cards.verify]` proof to play
     /// it, and the play lands only once the proof is approved: a standing card.
     pub fn proof_to_play(&self) -> bool {

@@ -3001,6 +3001,9 @@
     text-align: center;
     font-size: .85rem;
   }
+  .table-note, .table-error {
+    padding-inline: 2rem;
+  }
   .inspect-hint {
     color: var(--color-slate-400);
   }

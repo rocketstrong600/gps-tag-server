@@ -446,8 +446,8 @@ pub fn InPlayButtons(
     let state = table.state();
     let lethargic = move || state.with(|s| s.powerups_blocked);
     match in_play {
-        // The compass on the card reads itself.
-        InPlay::Bearing => ().into_any(),
+        // The compass on the card reads itself, and an answer is swiped away.
+        InPlay::Bearing | InPlay::Returned { .. } => ().into_any(),
         InPlay::Charges { used, total, next, .. } => {
             let waiting = move || next.and_then(|c| c.remaining(now.get())).filter(|&s| s > 0);
             let spent = used >= total;

@@ -401,12 +401,17 @@ impl Turn<'_, '_> {
                 let mut deadline = play.effect(self.card_kind(card), effect::DEADLINE, Clock::OnNotice(secs));
                 deadline.target = Some(team);
                 deadline.instance = Some(instance);
+                deadline.params = serde_json::to_value(effect::Deadline { played: Some(play.held.id) })?;
                 let id = self.start(deadline).await?;
                 play.notices.insert(team, id);
             }
+            let back = match card.returns_with_proof() {
+                true => " The card comes back to you with what they send.",
+                false => "",
+            };
             play.messages.push(match targets.len() {
-                1 => format!("{} sent. Their clock starts once they've seen it.", card.title),
-                n => format!("{} sent to {n} teams. Each clock starts once that team has seen it.", card.title),
+                1 => format!("{} sent. Their clock starts once they've seen it.{back}", card.title),
+                n => format!("{} sent to {n} teams. Each clock starts once that team has seen it.{back}", card.title),
             });
         }
         self.announce(play, targets).await?;

@@ -19,7 +19,7 @@ use crate::{
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{same_game_page, LiveGame, LiveGames, Viewer},
-        map::SectorMap,
+        map::{SectorMap, Spot},
         scoreboard::ScoreboardUI,
         teams::TeamMembers,
         GameStatusBadge,
@@ -243,10 +243,12 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
                 .flatten()
                 .flatten()
                 .filter_map(|b| b.fix.as_ref())
-                .map(|f| Position {
-                    lat: f.latitude,
-                    lon: f.longitude,
-                    accuracy_m: f.accuracy_m.unwrap_or(0.0).into(),
+                .map(|f| {
+                    Spot::from(Position {
+                        lat: f.latitude,
+                        lon: f.longitude,
+                        accuracy_m: f.accuracy_m.unwrap_or(0.0).into(),
+                    })
                 })
                 .collect::<Vec<_>>()
         })

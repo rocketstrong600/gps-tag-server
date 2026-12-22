@@ -1,14 +1,15 @@
 //! What the team learns from its cards, drawn on the card that found it: a
-//! card in play shows its readings while it's held up ([`InPlayReading`]), one
-//! that answers at once comes back with its answer ([`RevealedCard`]), and the
+//! card in play, or back in the hand with other teams' proof, shows it while
+//! it's held up ([`InPlayReading`]), one that answers at once comes back with
+//! its answer ([`RevealedCard`]), and the
 //! Log drawer's Intel lists them all, each opening its card again
 //! ([`TeamIntel`]).
 use card_studio::{
     card_drawing::{CardDrawing, CompassDial, HeatGauge, PlaceSign, RangeRing, Reading},
     card_motion::CardInspection,
-    card_table::{CardCatalog, CardFaceView, InPlay, InstanceId, TableState},
+    card_table::{CardCatalog, CardFaceView, InPlay, InstanceId, ReturnedProof, SharedProof, TableState},
     card_view::BlankCard,
-    gps::{Heat, Position},
+    gps::Heat,
     schema::CaptureMode,
 };
 use leptos::prelude::*;
@@ -19,12 +20,12 @@ use crate::{
         play::{get_team_intel, PlayOutcome},
     },
     duration::ago,
-    models::{range_label, Finding, IntelReport, Sector, SharedProof},
+    models::{range_label, Finding, IntelReport, Sector},
     ui::{
         compass::DowsingCompass,
         error_note,
         events::{use_live_events, Feed},
-        map::SectorMap,
+        map::{SectorMap, Spot},
     },
 };
 
@@ -57,6 +58,7 @@ pub fn show_outcome(
 /// What a card in play tells the team, for its reading side.
 #[component]
 pub fn InPlayReading(
+    game_id: i64,
     #[prop(into)] state: Signal<TableState>,
     id: InstanceId,
     #[prop(into)] paused: Signal<bool>,
@@ -65,6 +67,7 @@ pub fn InPlayReading(
     enum Kind {
         Compass,
         Heat,
+        Proof,
     }
     let in_play = Memo::new(move |_| state.with(|s| s.card(id)?.status.in_play.clone()));
     // Built once for the kind of reading; the numbers change under it.
@@ -72,12 +75,18 @@ pub fn InPlayReading(
         in_play.with(|p| match p {
             Some(InPlay::Bearing) => Some(Kind::Compass),
             Some(InPlay::Charges { .. }) => Some(Kind::Heat),
+            Some(InPlay::Returned { .. }) => Some(Kind::Proof),
             Some(InPlay::Blocker { .. }) | None => None,
         })
     });
     move || match kind.get() {
         None => ().into_any(),
         Some(Kind::Compass) => view! { <DowsingCompass id=id paused=paused /> }.into_any(),
+        Some(Kind::Proof) => (move || match in_play.get() {
+            Some(InPlay::Returned { proofs }) => Some(view! { <Proofs game_id=game_id proofs=proofs /> }),
+            _ => None,
+        })
+        .into_any(),
         Some(Kind::Heat) => {
             let heats = Memo::new(move |_| match in_play.get() {
                 Some(InPlay::Charges { heats, .. }) => heats,
@@ -161,53 +170,92 @@ fn finding(game_id: i64, report: &IntelReport) -> AnyView {
             } />
         }
         .into_any(),
-        Finding::SharedEvidence(proof) => view! { <Proof game_id=game_id proof=proof summary=summary /> }.into_any(),
+        Finding::SharedEvidence(proof) => {
+            let proofs = vec![ReturnedProof { team: String::new(), proof }];
+            view! { <Proofs game_id=game_id proofs=proofs summary=summary /> }.into_any()
+        }
         Finding::Words => view! { <Reading text=summary /> }.into_any(),
     }
 }
 
-/// Proof another team sent: what they recorded, where they were, and what
-/// they typed.
-#[component]
-fn Proof(game_id: i64, proof: SharedProof, summary: String) -> impl IntoView {
-    let SharedProof { media, answer, fix } = proof;
-    let text = match fix {
-        Some(fix) => format!("{summary} Located to within {:.0} m.", fix.accuracy_m),
-        None => summary,
-    };
-    let art = move || {
-        let recorded = media.map(|(id, capture)| {
-            let src = format!("/api/media/{id}");
-            match capture {
-                CaptureMode::Photo => view! {
-                    <a class="reading-media" href=src.clone() target="_blank" rel="noopener" aria-label="See their photo full size">
-                        <img src=src.clone() alt="Their photo" />
-                    </a>
-                }
-                .into_any(),
-                CaptureMode::Video => view! {
-                    <video class="reading-media" src=src controls playsinline preload="metadata"></video>
-                }
-                .into_any(),
-                _ => view! { <audio class="reading-media" src=src controls preload="metadata"></audio> }.into_any(),
-            }
-        });
-        let map = fix.map(|fix| view! {
-            <IntelMap game_id=game_id drawn=Vec::new() answer=Vec::new() spots=vec![fix] />
-        });
-        view! {
-            {recorded}
-            {map}
-            {answer.clone().map(|answer| view! { <p class="reading-quote">"They answered: " <q>{answer}</q></p> })}
+/// "Red", "Red and Green" or "Red, Green and Gold", each team once.
+fn names(proofs: &[ReturnedProof]) -> String {
+    let mut teams: Vec<&str> = Vec::new();
+    for proof in proofs {
+        if !teams.contains(&proof.team.as_str()) {
+            teams.push(&proof.team);
         }
+    }
+    match teams.as_slice() {
+        [all @ .., last] if !all.is_empty() => format!("{} and {last}", all.join(", ")),
+        _ => teams.concat(),
+    }
+}
+
+/// Proof other teams sent for a card: what they recorded, where they were,
+/// and what they typed. Everyone's place is on one map, by name when there's
+/// more than one of them. `summary` says what it is when it isn't enough to
+/// name the teams.
+#[component]
+fn Proofs(game_id: i64, proofs: Vec<ReturnedProof>, #[prop(optional, into)] summary: Option<String>) -> impl IntoView {
+    let several = proofs.len() > 1;
+    let mut text = summary.unwrap_or_else(|| format!("From {}.", names(&proofs)));
+    if let [ReturnedProof { proof: SharedProof { fix: Some(fix), .. }, .. }] = proofs.as_slice() {
+        text.push_str(&format!(" Located to within {:.0} m.", fix.accuracy_m));
+    }
+    let spots: Vec<Spot> = proofs
+        .iter()
+        .filter_map(|p| {
+            let name = if several { p.team.clone() } else { String::new() };
+            Some(Spot { at: p.proof.fix?, name })
+        })
+        .collect();
+    let art = move || {
+        let recorded = proofs
+            .iter()
+            .filter_map(|p| p.proof.media.map(|media| recording(media, if several { &p.team } else { "" })))
+            .collect_view();
+        let map = (!spots.is_empty()).then(|| view! {
+            <IntelMap game_id=game_id drawn=Vec::new() answer=Vec::new() spots=spots.clone() />
+        });
+        let answers = proofs
+            .iter()
+            .filter_map(|p| {
+                let who = if several { p.team.clone() } else { "They".to_string() };
+                let answer = p.proof.answer.clone()?;
+                Some(view! { <p class="reading-quote">{who}" answered: " <q>{answer}</q></p> })
+            })
+            .collect_view();
+        view! { {recorded}{map}{answers} }
     };
     view! { <Reading text=text art=art /> }
+}
+
+/// What `team` recorded for a card, to look at or play back.
+fn recording((id, capture): (i64, CaptureMode), team: &str) -> AnyView {
+    let src = format!("/api/media/{id}");
+    let whose = if team.is_empty() { "Their".to_string() } else { format!("{team}'s") };
+    match capture {
+        // Not draggable, so a mouse can swipe the card by its photo.
+        CaptureMode::Photo => view! {
+            <a class="reading-media" href=src.clone() target="_blank" rel="noopener" draggable="false"
+                aria-label=format!("See {} photo full size", if team.is_empty() { "their" } else { &whose })>
+                <img src=src.clone() alt=format!("{whose} photo") draggable="false" />
+            </a>
+        }
+        .into_any(),
+        CaptureMode::Video => view! {
+            <video class="reading-media" src=src controls playsinline preload="metadata"></video>
+        }
+        .into_any(),
+        _ => view! { <audio class="reading-media" src=src controls preload="metadata"></audio> }.into_any(),
+    }
 }
 
 /// The sectors *Echo* looked at (`drawn`) with its answer picked out, or
 /// the game's sectors now behind where a team sent its proof from.
 #[component]
-fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Position>) -> impl IntoView {
+fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Spot>) -> impl IntoView {
     if !drawn.is_empty() {
         return view! { <SectorMap sectors=drawn answer=answer spots=spots /> }.into_any();
     }
@@ -316,7 +364,19 @@ pub fn TeamIntel(
 
 #[cfg(test)]
 mod tests {
-    use super::after;
+    use super::{after, names, ReturnedProof};
+
+    #[test]
+    fn everyone_who_answered_is_named_once() {
+        let from = |teams: &[&str]| {
+            let proofs: Vec<_> = teams.iter().map(|t| ReturnedProof { team: t.to_string(), ..Default::default() }).collect();
+            names(&proofs)
+        };
+        assert_eq!(from(&["Red"]), "Red");
+        assert_eq!(from(&["Red", "Red"]), "Red");
+        assert_eq!(from(&["Red", "Green"]), "Red and Green");
+        assert_eq!(from(&["Red", "Green", "Gold"]), "Red, Green and Gold");
+    }
 
     #[test]
     fn the_answer_isnt_said_twice() {

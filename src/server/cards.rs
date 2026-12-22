@@ -109,6 +109,10 @@ pub enum Action {
     ClearBlocker {
         instance_id: i64,
     },
+    /// Put away a card that came back with an answer.
+    PutAway {
+        instance_id: i64,
+    },
 }
 
 /// What to tell The Box once the change commits. The Box curse worker
@@ -406,6 +410,7 @@ async fn execute_with_rng(
             field,
         } => turn.press(instance_id, fix, &field).await?,
         ClearBlocker { instance_id } => turn.clear_blocker(instance_id).await?,
+        PutAway { instance_id } => turn.put_away(instance_id).await?,
         Approve {
             instance_id,
             checkpoint,

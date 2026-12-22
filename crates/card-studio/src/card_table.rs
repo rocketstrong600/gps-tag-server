@@ -51,7 +51,8 @@ pub struct TableActions {
     pub appeal: Option<Callback<i64>>,
     /// A held curse or power-up swiped up to play. The host plays it, or
     /// first asks what to play it on, and reports where the card is through
-    /// the table's `throw`.
+    /// the table's `throw`. A card that came back with an answer
+    /// ([`TableCard::returned`]) is swiped up to be put away.
     pub play: Option<Callback<InstanceId>>,
 }
 
@@ -177,6 +178,12 @@ impl Table {
         self.reading?;
         self.state
             .with_untracked(|s| s.card(id)?.status.in_play.as_ref()?.reading())
+    }
+
+    /// Whether the card is back with an answer. One never turns into the
+    /// other while it's in the hand: a card leaves it to be played.
+    fn returned(self, id: InstanceId) -> bool {
+        self.state.with_untracked(|s| s.card(id).is_some_and(TableCard::returned))
     }
 
     fn close(self) {
@@ -313,6 +320,11 @@ pub fn HandTable(
         }
         state.with_untracked(|s| s.card(id).map_or(Arrival::Resting, TableCard::arrival))
     };
+    // A card that left the hand arrives again if it comes back.
+    Effect::new(move |_| {
+        let ids = state.with(TableState::ids);
+        seen.update_value(|seen| seen.retain(|id| ids.contains(id)));
+    });
     // A card that leaves the hand takes its inspector with it.
     Effect::new(move |_| {
         if let Some(TableSelection::Card(id, _)) = selection.get() {
@@ -426,6 +438,7 @@ fn Markers(table: Table, id: InstanceId) -> impl IntoView {
     let multi = !steps.is_empty();
     let seal = Memo::new(move |_| status.with(|s| s.seal.clone()));
     view! {
+        {table.returned(id).then(|| view! { <span class="active-seal benefit">"Answered"</span> })}
         {move || seal.get().map(|seal| {
             let countdown = seal.countdown;
             view! {
@@ -508,6 +521,16 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     let face = table.face(id);
     let status = table.status(id);
     let locked = table.claim_lock(id);
+    // A photo that came back is on the card in the fan as well.
+    let photo = table
+        .reading
+        .filter(|_| status.with_untracked(|s| s.in_play.as_ref().is_some_and(InPlay::shows_in_hand)))
+        .map(|read| CardDrawing {
+            shown: Signal::stored(true),
+            content: ViewFn::from(move || read.run(id)),
+        });
+    let drawn = photo.is_some();
+    let returned = table.returned(id);
     let total = checkpoint_ids(table, id).len();
     // A player whose step is refused is shown the card at its checkpoints,
     // where the note says why. Refusals already there on arrival aren't news.
@@ -552,6 +575,9 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
                 };
                 text.push_str(&format!(". {}. {left}", seal.kind.spoken()));
             }
+            if returned {
+                text.push_str(". Back with an answer");
+            }
             if locked.get() {
                 text.push_str(". Mandatory");
             }
@@ -568,8 +594,8 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     };
     view! {
         <CardSlot anchor=anchor arrival=arrival>
-            <div aria-hidden="true" class:active-curse=is_curse(status)>
-                <CardFaceView face=face />
+            <div aria-hidden="true" inert=drawn class:active-curse=is_curse(status)>
+                <CardFaceView face=face drawing=photo />
                 <Markers table=table id=id />
             </div>
             <button class="hand-pick" aria-label=spoken
@@ -884,7 +910,10 @@ fn CardInspector(
         true => !sealed,
         false => card.kind == CardKind::Challenge || sealed,
     };
-    let verb = card.play.as_ref().map_or_else(|| "Play".to_string(), |p| p.verb.clone());
+    let verb = match table.returned(id) {
+        true => "Put away".to_string(),
+        false => card.play.as_ref().map_or_else(|| "Play".to_string(), |p| p.verb.clone()),
+    };
     // A card's single proof is the player's to send; the Gamemaster completes
     // it from the card's own actions.
     let steps = if !provable {

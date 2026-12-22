@@ -117,6 +117,15 @@ impl Charges {
     }
 }
 
+/// Proof asked of another team.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Deadline {
+    /// The card as it was in the hand it was played from, where it goes back
+    /// with the proof.
+    #[serde(default)]
+    pub played: Option<i64>,
+}
+
 /// A curse that fills a hand slot until it's paid off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Blocker {

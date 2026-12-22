@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use card_studio::{
-    card_table::CardFace, decision::CheckOutcome, gps::{Heat, Position}, schema::CaptureMode,
+    card_table::{CardFace, SharedProof},
+    decision::CheckOutcome,
+    gps::Heat,
 };
 use serde::{Deserialize, Serialize};
 
@@ -743,18 +745,6 @@ pub enum Finding {
     /// Only words.
     #[serde(other)]
     Words,
-}
-
-/// Approved proof another team sent for a card this team played.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct SharedProof {
-    /// The recording to play back, by submission, and what it is.
-    pub media: Option<(i64, CaptureMode)>,
-    /// What they typed.
-    pub answer: Option<String>,
-    /// Where it was sent from. Never from a team that held The Box then,
-    /// whose phone was where The Box was.
-    pub fix: Option<Position>,
 }
 
 /// How a radius check came out, as its summary starts.

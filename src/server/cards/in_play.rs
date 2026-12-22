@@ -1,5 +1,6 @@
 //! What a team can still do with a card that's in play: press a power-up
-//! with charges again, pay off a blocker, read a *Dowsing* bearing.
+//! with charges again, pay off a blocker, put away an answer, read a
+//! *Dowsing* bearing.
 use super::*;
 use card_studio::gps::Position;
 use sqlx::SqliteConnection;
@@ -89,6 +90,26 @@ impl Turn<'_, '_> {
             .await?;
         self.end(&[id], Ending::Cleared).await?;
         self.changes.played = Some(format!("{label} cleared."));
+        Ok(())
+    }
+
+    /// Take a card that came back with an answer out of the hand. The answer
+    /// stays in the team's log.
+    pub(super) async fn put_away(&mut self, instance: i64) -> Result<()> {
+        let rows = sqlx::query(
+            "UPDATE team_intel_reports SET hand_instance_id = NULL
+             WHERE game_id = ? AND team_id = ? AND hand_instance_id = ?",
+        )
+        .bind(self.game)
+        .bind(self.team)
+        .bind(instance)
+        .execute(&mut **self.tx)
+        .await?
+        .rows_affected();
+        if rows == 0 {
+            return Err(ServerFnError::new("Card already left the hand"));
+        }
+        self.changes.changed = true;
         Ok(())
     }
 }

@@ -114,7 +114,7 @@ Once you’ve sent evidence, wait for the decision before sending more for the s
 
 The reward can also depend on what’s in the photo. A transport challenge could pay $40 for a tram, $60 for a train or $100 for a ferry.
 
-Only your team and the Gamemaster normally see your evidence. A card such as *Scrying* can send approved evidence to the team that played it or, if the card says so, to all Hunters.
+Only your team and the Gamemaster normally see your evidence. A card such as *Scrying* can send approved evidence to the team that played it or, if the card says so, to all Hunters. When it’s for the team that played it, the card itself comes back to their hand with the evidence on it. It’s only there to look at: you can’t play it again, and it doesn’t count towards your hand limit. Swipe it up when you’re done with it. It stays in your team’s Log. If nobody answers in time, the card doesn’t come back.
 
 ## Challenges with several parts
 
@@ -316,7 +316,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Scrying
 
-**Effect** — The Hunted have to take a live photo of a man-made object near them, and it’s sent to your team once approved. See if you can work out where it was taken. The Hunted choose what to photograph, so expect them to pick something that gives as little away as they can. It’s a cheaper, vaguer clue than *Take-Out*. The object has to be clear enough to tell what it is: a dark, blurred or covered photo doesn’t count.
+**Effect** — The Hunted have to take a live photo of a man-made object near them, and it’s sent to your team once approved. The card leaves your hand while they’re at it and comes back with the photo on it. See if you can work out where it was taken. The Hunted choose what to photograph, so expect them to pick something that gives as little away as they can. It’s a cheaper, vaguer clue than *Take-Out*. The object has to be clear enough to tell what it is: a dark, blurred or covered photo doesn’t count.
 
 **Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to get a photo approved or lose 5 minutes of time.
 
@@ -352,7 +352,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Radar
 
-**Effect** — All Hunters get a message on the website and an SMS telling them to open the website and share their phone’s GPS location. They have X time to respond. You get a snapshot of where the Hunters are. Anyone who fails to report in time gets the penalty on the card.
+**Effect** — All Hunters get a message on the website and an SMS telling them to open the website and share their phone’s GPS location. They have X time to respond. You get a snapshot of where the Hunters are: the card comes back to your hand with a map of everyone who answered. Anyone who fails to report in time gets the penalty on the card.
 
 ## Mixed
 

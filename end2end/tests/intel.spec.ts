@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -9,41 +9,59 @@ import path from "node:path";
 const BOX = process.env.TEST_BOX ?? path.join(__dirname, "../../../gps-tag-box/target/debug/examples/test_box");
 type Place = { latitude: number, longitude: number };
 
+/** What the fixture can do besides Red's phone. */
+type Rest = {
+  /** `team` sends the proof `card` asks it for, and it's approved. */
+  answer: (team: string, card: string) => Promise<void>,
+  /** Another team's phone. */
+  open: (team: "blue" | "green") => Promise<Page>,
+};
+
 /** Run `body` with Red's phone, 600 m south-west of The Box. */
 async function hunting(newContext: (at: Place) => Promise<BrowserContext>,
-  body: (page: Page, context: BrowserContext) => Promise<void>, before?: () => void) {
+  body: (page: Page, context: BrowserContext, rest: Rest) => Promise<void>, before?: () => void) {
   const server = spawn("python3", [path.join(__dirname, "../intel_game.py")],
     { stdio: ["pipe", "pipe", "inherit"], env: { ...process.env, TEST_BOX: BOX } });
-  let context: BrowserContext | undefined;
+  const contexts: BrowserContext[] = [];
   try {
     const lines = createInterface({ input: server.stdout });
-    const { url, red } = await new Promise<any>((resolve, reject) => {
+    const fixture = await new Promise<any>((resolve, reject) => {
       lines.on("line", line => {
         if (line.startsWith("FIXTURE ")) resolve(JSON.parse(line.slice(8)));
       });
       server.on("exit", code => reject(new Error("Test server exited " + code)));
       server.on("error", reject);
     });
-    context = await newContext({ latitude: -16.9226, longitude: 145.7741 });
-    await context.addCookies(red.cookies);
-    // The map's tiles come from the internet. A blank style keeps the test offline.
-    await context.route("https://tiles.openfreemap.org/**", r => r.request().url().includes("/styles/")
-      ? r.fulfill({ json: {
-          version: 8,
-          glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
-          sources: {},
-          layers: [{ id: "background", type: "background", paint: { "background-color": "#808080" } }],
-        } })
-      : r.fulfill({ status: 200, contentType: "application/x-protobuf", body: "" }));
-    if (before) await context.addInitScript(before);
-    const page = await context.newPage();
-    page.on("pageerror", error => console.error(error.message));
-    page.setDefaultTimeout(15000);
-    await page.goto(url + "/", { timeout: 30000 });
-    await page.locator(".card-slot").first().waitFor();
-    await body(page, context);
+    const open = async (team: "red" | "blue" | "green") => {
+      const context = await newContext({ latitude: -16.9226, longitude: 145.7741 });
+      contexts.push(context);
+      await context.addCookies(fixture[team].cookies);
+      // The map's tiles come from the internet. A blank style keeps the test offline.
+      await context.route("https://tiles.openfreemap.org/**", r => r.request().url().includes("/styles/")
+        ? r.fulfill({ json: {
+            version: 8,
+            glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+            sources: {},
+            layers: [{ id: "background", type: "background", paint: { "background-color": "#808080" } }],
+          } })
+        : r.fulfill({ status: 200, contentType: "application/x-protobuf", body: "" }));
+      if (before) await context.addInitScript(before);
+      const page = await context.newPage();
+      page.on("pageerror", error => console.error(error.message));
+      page.setDefaultTimeout(15000);
+      await page.goto(fixture.url + "/", { timeout: 30000 });
+      await page.locator(".card-slot").first().waitFor();
+      return page;
+    };
+    const answer = (team: string, card: string) => new Promise<void>((resolve, reject) => {
+      lines.once("line", line => line === "ANSWERED" ? resolve() : reject(new Error(line)));
+      server.once("exit", code => reject(new Error("Test server exited " + code)));
+      server.stdin.write(`answer ${team} ${card}\n`);
+    });
+    const page = await open("red");
+    await body(page, contexts[0], { answer, open });
   } finally {
-    await context?.close();
+    for (const context of contexts) await context.close();
     server.stdin?.end();
   }
 }
@@ -97,7 +115,7 @@ test("a power-up's answer is drawn on its card, in ink that suits it", async ({ 
     card = page.getByRole("dialog", { name: "Take-Out" });
     await expect(card.locator(".reading-name")).toHaveText("Coral Diner");
     await card.getByRole("button", { name: "Close" }).click();
-    await page.getByRole("button", { name: /^Scrying/ }).click();
+    await page.locator(".intel-row", { hasText: "Scrying" }).click();
     card = page.getByRole("dialog", { name: "Scrying" });
     await expect(card.getByRole("img", { name: "Their photo" })).toBeVisible();
     // The starter pack's card is dark and has no face for readings.
@@ -105,6 +123,71 @@ test("a power-up's answer is drawn on its card, in ink that suits it", async ({ 
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Farsighted/ }).click();
     await expect(page.getByRole("dialog", { name: "Farsighted" }).locator(".range")).toBeVisible();
+  });
+});
+
+/** Swipe up across `on` with a mouse, as a finger would. */
+async function swipeUp(page: Page, on: Locator) {
+  const box = (await on.boundingBox())!;
+  const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let i = 1; i <= 12; i++) await page.mouse.move(x, y - i * 25);
+  await page.mouse.up();
+}
+
+test("a card that asks another team for something comes back with it", async ({ browser, browserName }) => {
+  await hunting(phone(browser, browserName), async (page, _, { answer, open }) => {
+    const held = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title}\\.`) });
+    // Cards overlap in the fan, so each is picked with the keyboard.
+    // It leaves the hand when it's played, and isn't back until there's an answer.
+    await held(page, "Scrying").first().press("Enter");
+    await page.locator(".card-inspection[open] .swipe-commit").press("Enter");
+    await expect(held(page, "Scrying")).toHaveCount(0);
+    await answer("Blue", "Scrying");
+    // The photo is on the card in the fan.
+    await expect(held(page, "Scrying")).toHaveAttribute("aria-label", /Back with an answer/);
+    // It arrives like any new card, so the fan turns to it.
+    const slot = page.locator(".card-slot").filter({ has: held(page, "Scrying") });
+    await expect(slot).toHaveAttribute("data-arrival", "returned");
+    await expect(slot.locator(".reading-media img")).toBeVisible();
+    await expect(slot.getByText("Answered")).toBeVisible();
+
+    // Held up, it turns to its front and back, and there's nothing to play.
+    await held(page, "Scrying").press("Enter");
+    const card = page.getByRole("dialog", { name: "Scrying" });
+    const photo = card.getByRole("img", { name: "Their photo" });
+    await expect(photo).toBeVisible();
+    await expect.poll(() => photo.evaluate(i => (i as HTMLImageElement).naturalWidth)).toBe(240);
+    await expect(card.getByText("Swipe up to put away")).toBeVisible();
+    await expect(card.getByText("It stays in your Log after you put it away.")).toBeVisible();
+
+    // Swiping up puts it away, from the photo too, without opening the photo.
+    await swipeUp(page, photo);
+    await expect(held(page, "Scrying")).toHaveCount(0);
+    await expect(page.locator(".card-inspection[open]")).toHaveCount(0);
+    expect(page.context().pages()).toHaveLength(1);
+    await page.reload();
+    await page.locator(".card-slot").first().waitFor();
+    await expect(held(page, "Scrying")).toHaveCount(0);
+    await page.locator(".drawer-handle.right").click();
+    // The other one is from the start of the game.
+    await expect(page.locator(".intel-row", { hasText: "Scrying" })).toHaveCount(2);
+
+    // Played on every Hunter, it comes back once, with each team as it answers.
+    const blue = await open("blue");
+    await held(blue, "Radar").first().press("Enter");
+    await blue.locator(".card-inspection[open] .swipe-commit").press("Enter");
+    await expect(held(blue, "Radar")).toHaveCount(0);
+    await answer("Red", "Radar");
+    await expect(held(blue, "Radar")).toHaveCount(1);
+    await held(blue, "Radar").press("Enter");
+    const radar = blue.getByRole("dialog", { name: "Radar" });
+    await expect(radar.locator(".reading-text")).toHaveText("From Red. Located to within 9 m.");
+    await answer("Green", "Radar");
+    await expect(radar.locator(".reading-text")).toHaveText("From Red and Green.");
+    await radar.locator(".swipe-commit").press("Enter");
+    await expect(held(blue, "Radar")).toHaveCount(0);
   });
 });
 

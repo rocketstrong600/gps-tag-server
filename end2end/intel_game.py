@@ -1,5 +1,7 @@
-"""Start a disposable game where Red hunts with power-ups that tell it things
-and Blue holds The Box. EOF tears down the server.
+"""Start a disposable game where Red and Green hunt with power-ups that tell
+them things and Blue holds The Box. A line `answer <team> <card>` on stdin has
+that team send the proof the card asks it for, and the Gamemaster approve it;
+the reply is `ANSWERED`. EOF tears down the server.
 
 A test Box reports where The Box is, over the real MQTT transport: see
 live_box.py for building it.
@@ -8,30 +10,45 @@ live_box.py for building it.
 import json
 import shutil
 import sqlite3
-import struct
 import sys
 import tempfile
 import time
-import zlib
 
 from live_box import TestBox, eventually, public_key
-from live_game import ROOT, Session, client_routes, server
+from live_game import ROOT, Session, server
+from media_upload import routes as media_routes, upload
 
 # The Box waits on the Cairns Esplanade.
 BOX_AT = dict(latitude=-16.9186, longitude=145.7781)
+# A street lamp, 240 by 320.
+PHOTO = (ROOT / "end2end/photo.jpg").read_bytes()
+# Where each team says it is.
+PLACES = dict(Red=(-16.9200, 145.7770), Blue=(-16.9186, 145.7781), Green=(-16.9226, 145.7741))
 
 
 def cookies(session):
     return [{"name": c.name, "value": c.value, "url": session.base} for c in session.cookies]
 
 
-def png(width=240, height=320):
-    """A sky over a lawn, to stand in for a photo."""
-    rows = b"".join(b"\0" + (b"\x7f\xb8\xe6" if y < height * .6 else b"\x5a\x9a\x3c") * width for y in range(height))
-    chunk = lambda kind, data: (struct.pack(">I", len(data)) + kind + data
-                                + struct.pack(">I", zlib.crc32(kind + data)))
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+def answer(gm, game, team, title):
+    """`team` sees what `title` asks of it, and sends it."""
+    player = team["session"]
+    # The newest, since the team may hold one to play as well.
+    instance = max(c["instance_id"] for c in player.call("get_team_table")["cards"]
+                   if c["face"]["card"]["title"] == title)
+    player.call("acknowledge_card", instance_id=instance)
+    if title == "Radar":
+        fix = dict(lat=team["at"][0], lon=team["at"][1], accuracy_m=9, age_ms=0)
+        player.call("submit_answer", as_json=True, instance_id=instance, checkpoint_id="default", text=None, gps=fix)
+    else:
+        token = player.call("open_capture", instance_id=instance, checkpoint_id="default")["token"]
+        status, _, body = upload(player, token, ("image/jpeg", PHOTO), json.dumps(dict(width=240, height=320)))
+        assert status == 200, (status, body)
+        sent = json.loads(body)["submission_id"]
+        # The server has no Decision Model key, so the photo waits for the Gamemaster.
+        eventually(lambda: any(item["id"] == sent for item in gm.call("admin_review_queue", game_id=game)))
+        gm.call("admin_review_submission", as_json=True, game_id=game, submission_id=sent,
+                ruling=dict(Approve=dict(option=None)))
 
 
 def outline(west, south, size=0.004):
@@ -39,7 +56,7 @@ def outline(west, south, size=0.004):
 
 
 with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-box-") as keys:
-    routes = client_routes()
+    routes = media_routes()
     shutil.copytree(ROOT / "packs/cairns-city", db.parent / "packs/cairns-city")
     gm = Session(url, routes)
     gm.call("admin_login", password=password)
@@ -47,12 +64,12 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
     gm.call("set_active_game", game_id=game)
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     teams = {}
-    for num, name in enumerate(("Red", "Blue"), 1):
+    for num, name in enumerate(("Red", "Blue", "Green"), 1):
         player = Session(url, routes)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
-        teams[name] = dict(team=player.call("create_team", team_name=name)["id"], cookies=cookies(player))
+        teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player, at=PLACES[name])
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE game_sessions SET starting_challenges = 0, powerup_hand_limit = NULL")
         for name, west in (("Esplanade", 145.7761), ("Marina", 145.7801)):
@@ -71,8 +88,8 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
 
     cards = {(row["pack_id"], row["card"]["id"]): row["game_card_id"]
              for row in gm.call("admin_list_game_cards", game_id=game)}
-    held = {"Red": ("dowsing", "echo", "farsighted", "nearsighted", "thermometer"),
-            "Blue": ("decoy", "projection")}
+    held = {"Red": ("dowsing", "echo", "farsighted", "nearsighted", "scrying", "thermometer"),
+            "Blue": ("decoy", "projection", "radar")}
     for name, keys_held in held.items():
         for key in keys_held:
             gm.call("admin_grant_card", game_id=game, team_id=teams[name]["team"],
@@ -82,9 +99,9 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
     # Scrying is the starter pack's: a dark card with no details face.
     uploads = db.parent / "uploads" / str(game)
     uploads.mkdir(parents=True, exist_ok=True)
-    (uploads / "photo.png").write_bytes(png())
-    shared = (("starter-pack", "powerup-scrying", "Scrying", "photo", dict(media_path=f"{game}/photo.png", mime_type="image/png",
-                                                               bytes=len(png()))),
+    (uploads / "photo.jpg").write_bytes(PHOTO)
+    shared = (("starter-pack", "powerup-scrying", "Scrying", "photo", dict(media_path=f"{game}/photo.jpg",
+                                                                          mime_type="image/jpeg", bytes=len(PHOTO))),
               ("cairns-city", "radar", "Radar", "gps", dict(lat=-16.9200, lon=145.7770, accuracy_m=9, located_at=now)))
     for pack, key, title, capture, evidence in shared:
         gm.call("admin_grant_card", game_id=game, team_id=blue, game_card_id=cards[pack, key])
@@ -98,6 +115,8 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
                 "INSERT INTO team_intel_reports(game_id, team_id, card_instance_id, submission_id, kind, title, summary)"
                 " VALUES (?, ?, ?, ?, 'shared_evidence', ?, ?)",
                 (game, teams["Red"]["team"], instance, sent, title, f"Blue answered {title}."))
+            conn.execute("UPDATE game_card_instances SET closed_at = max(acquired_at, ?), closed_reason = 'completed'"
+                         " WHERE id = ?", (now + 60, instance))
     with sqlite3.connect(db) as conn:
         # The Radar went out before Blue took The Box, so its place shows.
         conn.execute("UPDATE box_holds SET started_at = ? WHERE team_id = ?", (now + 30, blue))
@@ -107,6 +126,10 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
             (game, teams["Red"]["team"], "The nearest restaurant to The Box is Coral Diner.",
              json.dumps(dict(place_type="restaurant", name="Coral Diner"))))
     print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm),
-                                       red=teams["Red"], blue=teams["Blue"], box=BOX_AT)), flush=True)
-    sys.stdin.read()
+                                       **{name.lower(): dict(team=t["team"], cookies=cookies(t["session"]))
+                                          for name, t in teams.items()})), flush=True)
+    for line in sys.stdin:
+        _, name, title = line.split()
+        answer(gm, game, teams[name], title)
+        print("ANSWERED", flush=True)
     box.disconnect()

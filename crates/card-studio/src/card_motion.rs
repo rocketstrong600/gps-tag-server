@@ -18,7 +18,10 @@ pub enum Arrival {
     Deal(&'static str),
     FaceUp(&'static str),
     Reveal(&'static str),
+    /// From off the table, as a curse another team plays.
     Incoming,
+    /// Back from off the table, with an answer.
+    Returned,
     Lottery {
         backfire: bool,
     },
@@ -33,6 +36,7 @@ impl Arrival {
             Self::FaceUp(id) => ("face-up", id),
             Self::Reveal(id) => ("reveal", id),
             Self::Incoming => ("incoming", ""),
+            Self::Returned => ("returned", ""),
             Self::Lottery { backfire } => {
                 (if backfire { "backfire" } else { "lottery" }, "curse-stack")
             }

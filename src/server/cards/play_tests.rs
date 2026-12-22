@@ -3,7 +3,7 @@
 use super::*;
 use crate::models::{Finding, IntelReport};
 use card_studio::{
-    card_table::{ChannelState, Countdown, InPlay, SealKind, TableState},
+    card_table::{AcquiredVia, ChannelState, Countdown, InPlay, ReturnedProof, SealKind, TableCard, TableState},
     decision::CheckOutcome,
     gps::{self, Heat, Position},
     schema::CaptureMode,
@@ -984,8 +984,10 @@ mod prompts {
     async fn a_prompt_starts_once_seen_waits_for_its_verdict_and_shares_the_proof() {
         let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
         let scrying = game.grant(RED, "scrying").await;
-        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let sent = game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        assert!(sent.played.unwrap().ends_with("The card comes back to you with what they send."));
         let prompt = game.incoming(BLUE).await;
+        assert_eq!(game.table_of(RED).await.cards, [], "it has left Red's hand");
 
         // Only the team it was played on sends proof for it.
         let mut conn = game.pool.acquire().await.unwrap();
@@ -1008,10 +1010,12 @@ mod prompts {
         assert_eq!(next_due(&game.pool).await.unwrap(), None, "the scheduler doesn't spin on it");
         let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
         assert_eq!(seal.countdown, Countdown::AwaitingVerdict, "the seal stops counting down");
+        assert_eq!(game.table_of(RED).await.cards, [], "and it isn't back until the photo is approved");
 
         // Approval fulfils it: no penalty and no reward, and Red sees the proof.
         let done = game.settle(proof, "gm", Settle::Approve { option: None }).await;
         assert_eq!(done.intel, [RED].into());
+        assert!(done.teams.contains(&RED), "Red's hand is told");
         assert_eq!(game.fate(prompt).await, ("discard".into(), Some("completed".into())));
         assert!(game.active().await.is_empty());
         game.run_clock(1000).await;
@@ -1035,6 +1039,74 @@ mod prompts {
         let now = unix_now();
         assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
         assert!(media_for(&game.pool, None, Some("green"), proof, now).await.unwrap().is_none());
+
+        // The card itself is back in Red's hand, and only Red's, with the photo on it.
+        let back = game.table_of(RED).await.cards;
+        let [card] = back.as_slice() else { panic!("{back:?}") };
+        assert_eq!((card.instance_id, card.acquired_via), (scrying, AcquiredVia::Returned));
+        let photo = ReturnedProof { team: "Blue".into(), proof: shown };
+        assert_eq!(card.status.in_play, Some(InPlay::Returned { proofs: vec![photo] }));
+        assert_eq!(game.table_of(BLUE).await.cards, []);
+        assert_eq!(game.table_of(GREEN).await.cards, []);
+        // It can't be played again, and only Red can put it away.
+        game.refused("red", RED, Action::Play(play(scrying, Some(BLUE)), Field::default()), "can't be played now").await;
+        let away = || Action::PutAway { instance_id: scrying };
+        game.refused("blue", BLUE, away(), "already left").await;
+        let revision = game.table_of(RED).await.revision;
+        assert!(game.act("red", RED, away()).await.unwrap().changed);
+        let table = game.table_of(RED).await;
+        assert_eq!(table.cards, []);
+        assert!(table.revision > revision);
+        game.refused("red", RED, away(), "already left").await;
+        // Red's log keeps it, photo and all.
+        assert_eq!(game.intel(RED).await, ["Blue did scrying in time."]);
+        assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn a_card_played_on_everyone_comes_back_once_with_each_answer() {
+        let game = start(
+            &[power("radar", "hunted", json!({
+                "targeting": {"target": "all_hunters", "deadline_secs": 120},
+                "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"}}))],
+            SEED_TIME,
+        )
+        .await;
+        let radar = game.grant(BLUE, "radar").await;
+        game.play(BLUE, play(radar, None)).await.unwrap();
+        let teams = |table: TableState| -> Vec<Vec<String>> {
+            let proofs = |c: &TableCard| match &c.status.in_play {
+                Some(InPlay::Returned { proofs }) => proofs.iter().map(|p| p.team.clone()).collect(),
+                other => panic!("{other:?}"),
+            };
+            table.cards.iter().map(proofs).collect()
+        };
+        let answer = async |team| {
+            let prompt = game.incoming(team).await;
+            game.started(prompt, 5).await;
+            let proof = game.sent(team, prompt, 1).await;
+            game.settle(proof, "gm", Settle::Approve { option: None }).await;
+        };
+        answer(RED).await;
+        assert_eq!(teams(game.table_of(BLUE).await), [["Red"]]);
+        answer(GREEN).await;
+        assert_eq!(teams(game.table_of(BLUE).await), [["Red", "Green"]]);
+        game.act("blue", BLUE, Action::PutAway { instance_id: radar }).await.unwrap();
+        assert_eq!(game.table_of(BLUE).await.cards, []);
+        assert_eq!(game.intel(BLUE).await.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_card_nobody_answered_in_time_stays_gone() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        game.run_clock(0).await;
+        assert_eq!(game.balance(BLUE, "time_secs").await, 180);
+        assert_eq!(game.table_of(RED).await.cards, []);
+        assert_eq!(game.intel(RED).await, [""; 0]);
     }
 
     #[tokio::test]
