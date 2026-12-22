@@ -804,13 +804,13 @@ fn PowerShop(table: Table) -> impl IntoView {
                         let pick = card_id.clone();
                         // Any card swipes until one is chosen; then only that one.
                         let action = Signal::derive(move || {
-                            (picked.get() || chosen.with(Option::is_none)).then(|| format!("Buy · ${price}"))
+                            (picked.get() || chosen.with(Option::is_none)).then(|| "Buy".to_string())
                         });
                         let reason = Memo::new(move |_| {
                             if table.state.with(TableState::power_full) {
                                 Some("Your power-ups are full".to_string())
                             } else if too_dear.get() {
-                                Some(format!("Not enough cash · ${price}"))
+                                Some("Not enough cash".to_string())
                             } else if table.paused.get() && !buying.get() {
                                 Some("Paused".to_string())
                             } else {

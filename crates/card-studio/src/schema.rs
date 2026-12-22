@@ -425,7 +425,7 @@ pub struct CardDef {
     #[serde(default, skip_serializing_if = "is_false")]
     pub standing: bool,
     /// Curses and power-ups: the word the hand's swipe-up cue uses for playing
-    /// the card, such as "Tag" for "Swipe up to tag". Defaults to "Play".
+    /// the card, such as "Tag", which the swipe cue shows. Defaults to "Play".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_verb: Option<String>,
     /// Power-ups only: which side can use the card.

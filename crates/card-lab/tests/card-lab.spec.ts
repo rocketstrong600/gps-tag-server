@@ -47,7 +47,7 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
   await expect(dialog.getByText("Finish to unlock claims")).toBeVisible();
   await controls(page, "Toggle claim lock");
   await expect(dialog.getByText("Finish to unlock claims")).toHaveCount(0);
-  await expect(dialog.locator(".card-lock svg")).toHaveCount(0);
+  await expect(dialog.locator(".card-lock")).toBeHidden();
   await expect(dialog.locator(".checkpoint-list .complete")).toHaveCount(2);
   await controls(page, "Teammate update");
   await expect(dialog.locator(".complete")).toHaveCount(1);
@@ -103,7 +103,7 @@ test("draws focus the new card, preserve both rolls and enforce challenge capaci
     await expect(dialog.locator('[data-region="body"]')).toContainText(item);
     await expect(dialog.locator(".card-extra")).toHaveCount(0);
     await expect(dialog.getByText(/larger text/i)).toHaveCount(0);
-    await dialog.getByText("Flip", { exact: true }).tap();
+    await dialog.getByRole("button", { name: "Flip" }).tap();
     await expect(dialog.locator(".game-card-flip")).toHaveClass(/is-flipped/);
     await expect(dialog.locator(".game-card-back")).toHaveCSS("opacity", "1");
     await expect(dialog.locator(".game-card-face").first()).toHaveCSS("opacity", "0");
@@ -418,7 +418,7 @@ test("animated shop follows each snap and shows a bottom swipe cue until cancell
     const trackRect = el.closest(".fan-track")!.getBoundingClientRect();
     return Math.abs(card.left + card.width / 2 - innerWidth / 2) < 2 &&
       Math.abs(action.left + action.width / 2 - (card.left + card.width / 2)) < 2 &&
-      Math.abs(action.top + action.height / 2 - card.bottom) < 2 &&
+      Math.abs(action.top - card.bottom) < 2 &&
       action.top >= price.bottom &&
       action.bottom <= trackRect.bottom;
   })).toBe(true);

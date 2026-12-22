@@ -1053,6 +1053,7 @@ impl Swipe {
             move |px: f64| set_vars(&root, &[("--lift", format!("{px:.1}px"))])
         };
 
+        let (hop, hopped, tappable) = (root.clone(), root.clone(), live.clone());
         let (d, fresh, can) = (drag.clone(), swallow.clone(), live.clone());
         listen(
             "pointerdown",
@@ -1165,10 +1166,28 @@ impl Swipe {
             "click",
             true,
             Box::new(move |ev| {
+                let ev: Event = ev.unchecked_into();
                 if swallow.replace(false) {
-                    let ev: Event = ev.unchecked_into();
                     ev.prevent_default();
                     ev.stop_propagation();
+                } else if tappable()
+                    && ev
+                        .target()
+                        .and_then(|t| t.dyn_into::<Element>().ok())
+                        .is_some_and(|t| t.closest(".swipe-cue").ok().flatten().is_some())
+                {
+                    // Nor does the tap turn the card over.
+                    ev.stop_propagation();
+                    let _ = hop.class_list().add_1("hop");
+                }
+            }),
+        );
+        listen(
+            "animationend",
+            false,
+            Box::new(move |ev| {
+                if ev.unchecked_ref::<Event>().event_phase() == Event::AT_TARGET {
+                    let _ = hopped.class_list().remove_1("hop");
                 }
             }),
         );

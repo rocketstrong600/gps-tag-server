@@ -169,12 +169,14 @@ pub fn CardInspection(
 
 /// Swipe a card up to commit its main action: play it, or buy it. The card
 /// follows the finger, and settles back unless it's let go far or fast
-/// enough. A tap still reaches the card. The cue under the card says what a
-/// swipe does, or why it can't; keyboards and screen readers get the same
-/// action as a button, hidden until it's focused.
+/// enough. A tap still reaches the card. The cue on its lower edge names the
+/// action, with arrows for the way to go and a tick once letting go will do
+/// it, or says why it can't; tapped like a button, it has the card hop up
+/// instead. Keyboards and screen readers get the action as a button, hidden
+/// until it's focused.
 #[component]
 pub fn SwipeUp(
-    /// What a swipe does, as the button says it ("Play", "Buy · $40"), or
+    /// What a swipe does, as the button says it ("Play", "Buy"), or
     /// `None` when the card has nothing to commit.
     #[prop(into)]
     action: Signal<Option<String>>,
@@ -224,9 +226,6 @@ pub fn SwipeUp(
             });
         }
     });
-    let cue = move |gesture: &str| {
-        blocked.get().or_else(|| action.get().map(|a| format!("{gesture} to {}", a.to_lowercase())))
-    };
     view! {
         <div class="swipe-up" node_ref=root class:chosen=shown class:in-row=in_row
             class:live=live class:raised=raised class:thrown=thrown>
@@ -246,8 +245,7 @@ pub fn SwipeUp(
                     <path class="lift-arrow" d="M5 18l7-7 7 7M5 11l7-7 7 7"/>
                     <path class="release-mark" d="M4 12l5 5L20 6"/>
                 </svg>
-                <span class="lift-word">{move || cue("Swipe up")}</span>
-                <span class="release-word">{move || cue("Release")}</span>
+                {move || blocked.get().or_else(|| action.get())}
             </p>
         </div>
     }

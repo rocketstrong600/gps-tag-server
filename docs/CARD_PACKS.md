@@ -292,7 +292,7 @@ Each card type uses some fields and not others. The validator warns about a fiel
 | `copies` (default 1) | stock in the deck | stock in the deck | — (power-ups never run out) |
 | `can_backfire` (default `true`) | — | opt out of hitting a Curse Shop buyer | — |
 | `standing` (default `false`) | — | optional: `true` puts it in every team's hand instead of the deck ([Standing cards](#example-standing-card-photo-tag)) | — |
-| `play_verb` | — | optional: the word in the hand's "Swipe up to …" cue (default `"Play"`) | optional, as for curses |
+| `play_verb` | — | optional: the word on the swipe cue of a held-up card (default `"Play"`) | optional, as for curses |
 | `channel` | — | optional [curse channel](#curse-channels--per-channel-cooldowns-anti-swamping) | — |
 | `used_by` | — | — | **required**: `"hunter"`, `"hunted"` or `"any"` |
 | `economy.cost_cash` | — | — (curses are bought through the Curse Shop) | the price |
@@ -356,7 +356,7 @@ Everything else comes from fields any card can use:
 - `channel` works as for any curse: the capture stays shut while that channel is busy or cooling down on the Hunted, and a play with a lasting effect counts toward the channel, whose cooldown starts when its last curse there ends.
 - `targeting.not_during_tag_immunity = true` keeps the capture shut while the Hunted's tag immunity runs.
 - `verify.lands_within_secs` is how soon the proof must be approved. Game time counts, so time paused doesn't. Unset, a late approval still lands. Only a standing card's proof uses it.
-- `play_verb` sets the swipe's word, so *Photo Tag* says "Swipe up to tag".
+- `play_verb` sets the swipe's word, so *Photo Tag*'s cue says "Tag".
 
 *Photo Tag* puts them together:
 
@@ -370,7 +370,7 @@ template = "curse"
 title    = "Photo Tag"
 body     = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
 standing  = true            # in every hand all game: no rarity, copies or shop
-play_verb = "Tag"           # "Swipe up to tag"
+play_verb = "Tag"           # the word on the swipe cue
 
 [cards.targeting]
 target = "hunted"           # no deadline_secs: the proof is the player's own

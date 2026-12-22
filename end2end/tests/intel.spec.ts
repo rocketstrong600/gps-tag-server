@@ -165,7 +165,12 @@ test("a card that asks another team for something comes back with it", async ({ 
     const photo = card.getByRole("img", { name: "Their photo" });
     await expect(photo).toBeVisible();
     await expect.poll(() => photo.evaluate(i => (i as HTMLImageElement).naturalWidth)).toBe(240);
-    await expect(card.getByText("Swipe up to trash")).toBeVisible();
+    // The cue isn't a button: tapped, it only has the card hop.
+    const cue = card.locator(".swipe-cue");
+    await expect(cue).toHaveText("Trash");
+    await cue.click();
+    await expect(card.locator(".swipe-up")).toHaveClass(/hop/);
+    await expect(card.locator(".swipe-up")).not.toHaveClass(/hop/);
     await expect(card.getByText("A copy stays in your Log.")).toBeVisible();
     await expect(card.getByText("Answered")).toHaveCount(0);
     await card.getByRole("button", { name: "Front" }).click();

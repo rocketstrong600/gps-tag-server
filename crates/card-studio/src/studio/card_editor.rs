@@ -922,7 +922,7 @@ pub fn PackCardEditor(
                                                     <input form="studio-save"
                                                         type="text"
                                                         placeholder="Play"
-                                                        title="The word in the hand's \u{201c}Swipe up to …\u{201d} cue, such as Tag"
+                                                        title="The word beside the arrows when the card is held up, such as Tag"
                                                         class="input"
                                                         prop:value=card.play_verb.clone().unwrap_or_default()
                                                         on:input=move |ev| {

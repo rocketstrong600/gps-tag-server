@@ -154,7 +154,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     const scrolled = () => track.evaluate(el => el.scrollLeft);
     const grip = market.locator(".swipe-cue:visible");
     await expect(grip).toHaveCount(1);
-    await expect(grip.locator(".lift-word")).toHaveText(/^Swipe up to buy · \$/);
+    await expect(grip).toHaveText("Buy");
     if (browserName === "chromium") {
       // A card swipes without a tap first. Lifted, it follows the finger;
       // brought back down, it settles without being bought or chosen.
@@ -165,14 +165,14 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
       const touch = await finger(red, box.x + box.width / 2, box.y + box.height / 2);
       await touch.move([0, -10], [0, -20], [0, -40], [0, -90]);
       await expect(card).toHaveClass(/dragging/);
-      await expect(grip.locator(".release-word")).toBeVisible();
+      await expect(grip.locator(".release-mark")).toBeVisible();
       // Moves reach the page a frame later.
       await expect.poll(lift).toBeGreaterThan(50);
       await touch.move([0, -40], [0, -20], [0, 0]);
       await touch.up();
       await expect(card).not.toHaveClass(/dragging/);
       expect(await lift()).toBe(0);
-      await expect(grip.locator(".lift-word")).toBeVisible();
+      await expect(grip.locator(".lift-arrow")).toBeVisible();
       await expect(red.locator(".hud-cash")).toHaveText(cash!);
       await expect(market.locator(".swipe-up.chosen")).toHaveCount(0);
       // A sideways flick on a card still scrolls the fan.
@@ -187,7 +187,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     const power = market.getByRole("button", {name: /^Choose Dowsing/});
     await power.focus();
     await power.press("Enter");
-    await expect(market.locator(".swipe-up.chosen .swipe-commit")).toHaveText(/^Buy · \$/);
+    await expect(market.locator(".swipe-up.chosen .swipe-commit")).toHaveText("Buy");
     if (browserName === "chromium") {
       // A swipe can start on the cue below the chosen card.
       await expect.poll(scrolled).toBe(0);

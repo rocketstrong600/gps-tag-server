@@ -1664,6 +1664,14 @@
     transition: none;
     cursor: grabbing;
   }
+  .swipe-up.hop:not(.dragging) {
+    animation: swipe-hop calc(150ms * var(--card-tempo, 1)) cubic-bezier(.3,.7,.4,1) 2 alternate;
+  }
+  @keyframes swipe-hop {
+    to {
+      transform: translateY(-3.5rem);
+    }
+  }
   .swipe-up.raised {
     transform: scale(.55);
   }
@@ -1685,12 +1693,14 @@
     min-height: 44px;
     width: max-content;
     max-width: 100%;
-    padding-inline: .85rem;
+    padding-inline: 1.1rem 1.3rem;
+    border-radius: 0 0 .9rem .9rem;
     text-align: center;
     pointer-events: none;
+    background: var(--color-slate-900);
     color: var(--color-cyan-200);
     font-weight: 700;
-    font-size: .95rem;
+    font-size: 1.05rem;
     line-height: 1.2;
   }
   .swipe-cue[hidden], .swipe-commit:focus-visible + .swipe-cue, .card-slot:not(.centred) .swipe-up:not(.chosen, .dragging) .swipe-cue, .fan-track:has(.dragging) .swipe-up:not(.dragging) .swipe-cue {
@@ -1711,16 +1721,12 @@
   .swipe-cue.blocked {
     color: var(--color-amber-200);
   }
-  .swipe-cue.blocked svg, .swipe-cue :is(.release-word, .release-mark), .will-commit :is(.lift-word, .lift-arrow) {
+  .swipe-cue.blocked svg, .swipe-up:not(.will-commit) .release-mark, .will-commit .lift-arrow {
     display: none;
-  }
-  .will-commit .swipe-cue :is(.release-word, .release-mark) {
-    display: inline;
   }
   .will-commit .swipe-cue {
     color: var(--color-slate-950);
     background: var(--color-cyan-300);
-    border-radius: 0 0 .8rem .8rem;
   }
   @keyframes swipe-hint {
     to {
@@ -1801,6 +1807,7 @@
     position: absolute;
     top: 0;
     left: calc((100vw - var(--card-width)) / 2);
+    z-index: -1;
     display: grid;
     place-items: center;
   }
@@ -2247,11 +2254,7 @@
     }
     .market-browse .swipe-cue {
       transform: translate(-50%, 50%);
-      background: var(--color-slate-950);
-      border-radius: .8rem;
-    }
-    .market-browse .will-commit .swipe-cue {
-      background: var(--color-cyan-300);
+      border-radius: .9rem;
     }
     .pending-curse {
       position: absolute;
@@ -2267,7 +2270,7 @@
     .card-leaf {
       transform: none !important;
     }
-    .swipe-up:not(.dragging) .swipe-cue svg {
+    .swipe-up:not(.dragging) .swipe-cue svg, .swipe-up.hop {
       animation: none;
     }
     .swipe-up:not(.dragging) {
