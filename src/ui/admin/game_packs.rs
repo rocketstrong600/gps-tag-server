@@ -253,7 +253,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
 
                                         {if state.available_packs.is_empty() {
                                             view! {
-                                                <p class="empty-state">"No card packs installed in packs_dir."</p>
+                                                <p class="empty-state">"No card packs installed yet. Make one in Card Studio."</p>
                                             }
                                                 .into_any()
                                         } else {

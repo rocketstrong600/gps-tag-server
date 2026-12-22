@@ -1,4 +1,4 @@
-use box_proto::{BoxEvent, BoxOnlineStatus, CommandAck};
+use box_proto::{BoxEvent, BoxOnlineStatus, BoxSnapshot, CommandAck};
 use leptos::{prelude::*, reactive::signal::MappedSignal};
 
 use crate::{
@@ -13,13 +13,9 @@ use crate::{
     ui::{alert, error_note, failure, buttons::Confirm, events::{use_live_events, Feed}},
 };
 
-fn short_sha(sha: &str) -> &str {
-    sha.get(..8).unwrap_or(sha)
-}
-
 fn format_box_event(ev: &BoxEvent) -> String {
     match ev {
-        BoxEvent::CurseArmed { curse_id } => format!("Curse #{curse_id} armed"),
+        BoxEvent::CurseArmed { curse_id } => format!("Curse {curse_id} is on"),
         BoxEvent::CurseViolation {
             curse_id,
             accel_mg,
@@ -27,29 +23,29 @@ fn format_box_event(ev: &BoxEvent) -> String {
             ..
         } => {
             if let Some(a) = accel_mg {
-                format!("Curse #{curse_id} violation ({a} mg)")
+                format!("Curse {curse_id} broken by moving ({a} mg)")
             } else if let Some(s) = speed_mps {
-                format!("Curse #{curse_id} speed violation ({s:.1} m/s)")
+                format!("Curse {curse_id} broken by speed ({:.0} km/h)", s * 3.6)
             } else {
-                format!("Curse #{curse_id} violation")
+                format!("Curse {curse_id} broken")
             }
         }
         BoxEvent::CurseFinished {
             curse_id,
             violation_count,
-        } => format!("Curse #{curse_id} finished ({violation_count} violations)"),
+        } => format!("Curse {curse_id} over, broken {violation_count} times"),
         BoxEvent::RibbonLockChanged { pulled } => {
             if *pulled {
-                "Pin 3 pulled — Do Not Move active".to_string()
+                "Pin 3 pulled: The Box mustn't move".to_string()
             } else {
-                "Pin 3 reinserted — Do Not Move cleared".to_string()
+                "Pin 3 back in: The Box can move".to_string()
             }
         }
         BoxEvent::RibbonViolation { accel_mg, gyro_dps } => {
-            format!("Moved while Pin 3 pulled ({accel_mg} mg, {gyro_dps} dps)")
+            format!("Moved while Pin 3 was pulled ({accel_mg} mg, {gyro_dps}°/s)")
         }
-        BoxEvent::NfcWritten { summary } => format!("NFC written: {summary}"),
-        BoxEvent::SmsReceived { from, text } => format!("SMS from {from}: {text}"),
+        BoxEvent::NfcWritten { summary } => format!("Claim tag written: {summary}"),
+        BoxEvent::SmsReceived { from, text } => format!("Text from {from}: {text}"),
     }
 }
 
@@ -57,16 +53,18 @@ fn done(text: String) -> AnyView {
     view! { <p class="alert-success" role="status">{text}</p> }.into_any()
 }
 
+const REFUSED: &str = "The Box refused.";
+
 /// What a Box said to a command: `ok` when it worked, its own words if not.
 fn ack_note(
     result: MappedSignal<Option<Result<CommandAck, ServerFnError>>>,
-    ok: fn(&CommandAck) -> String,
+    ok: &'static str,
 ) -> impl Fn() -> Option<AnyView> {
     move || {
         result.with(|result| {
             Some(match result.as_ref()? {
-                Ok(ack) if ack.ok => done(ok(ack)),
-                Ok(ack) => alert(ack.message.clone().unwrap_or_else(|| "The Box refused.".into())),
+                Ok(ack) if ack.ok => done(ok.into()),
+                Ok(ack) => alert(ack.message.clone().unwrap_or_else(|| REFUSED.into())),
                 Err(e) => error_note(e),
             })
         })
@@ -82,247 +80,58 @@ pub fn AdminBoxPanel() -> impl IntoView {
     let prefetch_audio = ServerAction::<AdminPrefetchBoxAudio>::new();
     let ota = ServerAction::<AdminUpdateBoxWasm>::new();
 
+    let actions = BoxActions { ping, beep, sync_nfc, prefetch_audio, update: ota };
+
     let boxes = Resource::new(move || live.version(Feed::Boxes), |_| admin_list_boxes());
     let server_wasm = Resource::new(move || ota.version().get(), |_| admin_box_wasm_info());
 
     view! {
         <section class="card space-y-4">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                    <h2 class="section-title">"Hardware Boxes"</h2>
-                    <p class="section-subtitle">"Live MQTT link to EC21 game boxes"</p>
-                </div>
-                <span class="meta-text">"MQTT, token login"</span>
+            <div>
+                <h2 class="section-title">"Boxes"</h2>
+                <p class="section-subtitle">"The hardware connected to this server."</p>
             </div>
 
-            {ack_note(ping.value(), |ack| match ack.rtt_ms {
-                Some(ms) => format!("Ping OK ({ms} ms)"),
-                None => "Ping OK".into(),
-            })}
-            {ack_note(beep.value(), |_| "Beep sent.".into())}
-            {ack_note(sync_nfc.value(), |_| "NFC claim tag synced.".into())}
+            {move || match ping.value().get()? {
+                // It adds a message when it can't reach its controller.
+                Ok(ack) if ack.ok && ack.message.is_some() => {
+                    Some(alert("The Box answered, but the controller inside it didn't."))
+                }
+                Ok(ack) if ack.ok => Some(done(match ack.rtt_ms {
+                    Some(ms) => format!("The Box answered in {ms} ms."),
+                    None => "The Box answered.".into(),
+                })),
+                Ok(ack) => Some(alert(ack.message.unwrap_or_else(|| REFUSED.into()))),
+                Err(e) => Some(error_note(&e)),
+            }}
+            {ack_note(beep.value(), "The Box beeped.")}
+            {ack_note(sync_nfc.value(), "The claim tag is up to date.")}
             {move || match prefetch_audio.value().get() {
-                Some(Ok(n)) => done(format!("Queued prefetch of {n} audio clip(s).")),
+                Some(Ok(0)) => done("There are no voice clips to send.".into()),
+                Some(Ok(1)) => done("Sending 1 voice clip.".into()),
+                Some(Ok(n)) => done(format!("Sending {n} voice clips.")),
                 Some(Err(e)) => error_note(&e),
                 None => ().into_any(),
             }}
-            {ack_note(ota.value(), |_| "WASM OTA applied.".into())}
+            {ack_note(ota.value(), "The Box is running the new software.")}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading boxes…"</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading Boxes…"</p> }>
                 {move || {
-                    let wasm_info = server_wasm.get().and_then(|r| r.ok()).flatten();
-                    let wasm_banner = match &wasm_info {
-                        Some(info) => format!(
-                            "Server WASM {} ({} KiB)",
-                            short_sha(&info.sha256),
-                            (info.size_bytes + 1023) / 1024
-                        ),
-                        None => "No box_logic.wasm built".to_string(),
-                    };
-                    let server_sha = wasm_info.map(|i| i.sha256);
-
+                    let latest = server_wasm.get().and_then(Result::ok).flatten().map(|info| info.sha256);
                     boxes.get().map(|res| match res {
                         Ok(list) if list.is_empty() => view! {
-                            <div class="space-y-2">
-                                <p class="meta-text font-mono">{wasm_banner}</p>
-                                <p class="empty-state">
-                                    "No boxes connected yet — waiting for MQTT connection."
-                                </p>
-                            </div>
+                            <p class="empty-state">"No Box has connected yet."</p>
                         }
                             .into_any(),
-                        Ok(list) => {
-                            view! {
+                        Ok(list) => view! {
                             <div class="space-y-3">
-                                <p class="meta-text font-mono">{wasm_banner}</p>
                                 {list
                                     .into_iter()
-                                    .map(|b| {
-                                        let id_ping = b.box_id.clone();
-                                        let id_beep = b.box_id.clone();
-                                        let id_nfc = b.box_id.clone();
-                                        let id_audio = b.box_id.clone();
-                                        let id_ota = b.box_id.clone();
-                                        let telem = b.telemetry;
-                                        let events = b.recent_events;
-                                        let box_wasm_sha = match &b.status {
-                                            Some(BoxOnlineStatus::Online { wasm_sha256, .. }) => {
-                                                wasm_sha256.clone()
-                                            }
-                                            _ => None,
-                                        };
-                                        let wasm_matches = match (&server_sha, &box_wasm_sha) {
-                                            (Some(s), Some(b_sha)) => Some(s == b_sha),
-                                            _ => None,
-                                        };
-                                        let has_server_wasm = server_sha.is_some();
-
-                                        view! {
-                                            <div class="card-subtle space-y-3">
-                                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                                    <div class="flex flex-wrap items-center gap-2">
-                                                        <span class="font-mono text-sm font-semibold text-slate-100">
-                                                            {b.box_id}
-                                                        </span>
-                                                        {if b.online {
-                                                            view! {
-                                                                <span class="badge-emerald">
-                                                                    <span class="status-dot-emerald animate-pulse"></span>
-                                                                    "Online"
-                                                                </span>
-                                                            }
-                                                                .into_any()
-                                                        } else {
-                                                            view! {
-                                                                <span class="badge-rose">
-                                                                    <span class="status-dot-rose"></span>
-                                                                    "Offline"
-                                                                </span>
-                                                            }
-                                                                .into_any()
-                                                        }}
-                                                        {telem.as_ref().is_some_and(|t| t.ribbon_pulled).then(|| {
-                                                            view! { <span class="badge-amber">"Pin pulled"</span> }
-                                                        })}
-                                                        {match wasm_matches {
-                                                            Some(true) => view! {
-                                                                <span class="badge-emerald">"WASM Current"</span>
-                                                            }.into_any(),
-                                                            Some(false) => view! {
-                                                                <span class="badge-amber">"WASM Outdated"</span>
-                                                            }.into_any(),
-                                                            None => ().into_any(),
-                                                        }}
-                                                    </div>
-
-                                                    <div class="flex items-center gap-2">
-                                                        <button
-                                                            type="button"
-                                                            disabled=ping.pending()
-                                                            class="btn-ghost"
-                                                            on:click=move |_| {
-                                                                ping.dispatch(AdminPingBox {
-                                                                    box_id: id_ping.clone(),
-                                                                });
-                                                            }
-                                                        >
-                                                            "Ping"
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled=beep.pending()
-                                                            class="btn-secondary py-1.5 text-xs"
-                                                            on:click=move |_| {
-                                                                beep.dispatch(AdminBeepBox {
-                                                                    box_id: id_beep.clone(),
-                                                                });
-                                                            }
-                                                        >
-                                                            "Beep"
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled=sync_nfc.pending()
-                                                            class="btn-secondary py-1.5 text-xs"
-                                                            on:click=move |_| {
-                                                                sync_nfc.dispatch(AdminSyncBoxNfc {
-                                                                    box_id: id_nfc.clone(),
-                                                                });
-                                                            }
-                                                        >
-                                                            "Sync NFC"
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled=prefetch_audio.pending()
-                                                            class="btn-secondary py-1.5 text-xs"
-                                                            on:click=move |_| {
-                                                                prefetch_audio.dispatch(AdminPrefetchBoxAudio {
-                                                                    box_id: id_audio.clone(),
-                                                                });
-                                                            }
-                                                        >
-                                                            "Sync audio"
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            disabled=move || !has_server_wasm || ota.pending().get()
-                                                            class="btn-secondary py-1.5 text-xs"
-                                                            on:click=move |_| {
-                                                                ota.dispatch(AdminUpdateBoxWasm {
-                                                                    box_id: id_ota.clone(),
-                                                                });
-                                                            }
-                                                        >
-                                                            "Push WASM"
-                                                        </button>
-                                                    </div>
-                                                </div>
-
-                                                {box_wasm_sha.map(|sha| view! {
-                                                    <p class="meta-text font-mono">
-                                                        {format!("Logic WASM: {}", short_sha(&sha))}
-                                                    </p>
-                                                })}
-
-                                                {telem.map(|t| {
-                                                    let fix_str = match t.fix {
-                                                        Some(f) => format!(
-                                                            "{:.5}, {:.5}{}",
-                                                            f.latitude,
-                                                            f.longitude,
-                                                            f.accuracy_m
-                                                                .map(|a| format!(" (±{a:.0} m)"))
-                                                                .unwrap_or_default()
-                                                        ),
-                                                        None => "No GNSS fix".to_string(),
-                                                    };
-                                                    let net_str = match (t.operator, t.rsrp_dbm) {
-                                                        (Some(op), Some(r)) => format!("{op} {r} dBm"),
-                                                        (Some(op), None) => op,
-                                                        (None, Some(r)) => format!("{r} dBm"),
-                                                        (None, None) => "No signal info".to_string(),
-                                                    };
-
-                                                    view! {
-                                                        <div class="meta-text space-y-0.5">
-                                                            <p>{format!("GNSS: {fix_str}")}</p>
-                                                            <p>
-                                                                {format!(
-                                                                    "Cell: {net_str} · STM32: {}",
-                                                                    if t.stm32_link_up { "up" } else { "down" }
-                                                                )}
-                                                            </p>
-                                                        </div>
-                                                    }
-                                                })}
-
-                                                {(!events.is_empty()).then(|| {
-                                                    view! {
-                                                        <div class="divider pt-2 space-y-1">
-                                                            <p class="field-label">"Recent Box events"</p>
-                                                            {events
-                                                                .into_iter()
-                                                                .take(5)
-                                                                .map(|ev| {
-                                                                    view! {
-                                                                        <p class="text-xs text-slate-300">
-                                                                            {format_box_event(&ev.event)}
-                                                                        </p>
-                                                                    }
-                                                                })
-                                                                .collect_view()}
-                                                        </div>
-                                                    }
-                                                })}
-                                            </div>
-                                        }
-                                    })
+                                    .map(|b| view! { <BoxCard state=b latest=latest.clone() actions=actions /> })
                                     .collect_view()}
                             </div>
                         }
-                            .into_any()
-                        },
+                            .into_any(),
                         Err(e) => error_note(&e),
                     })
                 }}
@@ -330,6 +139,120 @@ pub fn AdminBoxPanel() -> impl IntoView {
 
             <RegisteredBoxes />
         </section>
+    }
+}
+
+/// What the Gamemaster can tell a Box to do. Shared, so one answer shows at a
+/// time above the list.
+#[derive(Clone, Copy)]
+struct BoxActions {
+    ping: ServerAction<AdminPingBox>,
+    beep: ServerAction<AdminBeepBox>,
+    sync_nfc: ServerAction<AdminSyncBoxNfc>,
+    prefetch_audio: ServerAction<AdminPrefetchBoxAudio>,
+    update: ServerAction<AdminUpdateBoxWasm>,
+}
+
+#[component]
+fn BoxCard(
+    state: BoxSnapshot,
+    /// The checksum of the Box software this server has, if any.
+    latest: Option<String>,
+    actions: BoxActions,
+) -> impl IntoView {
+    let BoxSnapshot { box_id, online, status, telemetry, recent_events, .. } = state;
+    let BoxActions { ping, beep, sync_nfc, prefetch_audio, update } = actions;
+    let (link_up, running) = match status {
+        Some(BoxOnlineStatus::Online { stm32_link_up, wasm_sha256, .. }) => (Some(stm32_link_up), wasm_sha256),
+        _ => (None, None),
+    };
+    // Telemetry is the newer of the two while the Box is connected.
+    let link_down = online && telemetry.as_ref().map(|t| t.stm32_link_up).or(link_up) == Some(false);
+    let outdated = matches!((&latest, &running), (Some(latest), Some(running)) if latest != running);
+    let id = StoredValue::new(box_id.clone());
+
+    view! {
+        <div class="card-subtle space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="font-mono text-sm font-semibold text-slate-100">{box_id}</span>
+                {if online {
+                    view! { <span class="badge-emerald"><span class="status-dot-emerald animate-pulse"></span>"Online"</span> }.into_any()
+                } else {
+                    view! { <span class="badge-rose"><span class="status-dot-rose"></span>"Offline"</span> }.into_any()
+                }}
+                {telemetry.as_ref().is_some_and(|t| t.ribbon_pulled)
+                    .then(|| view! { <span class="badge-amber">"Pin 3 pulled"</span> })}
+                {outdated.then(|| view! { <span class="badge-amber">"Update available"</span> })}
+            </div>
+
+            {link_down.then(|| view! {
+                <p class="alert-error">
+                    "Its controller isn't answering, so its buzzer, lights, claim tag and movement sensor don't work. Check the board inside The Box."
+                </p>
+            })}
+
+            {telemetry.map(|t| {
+                let place = match t.fix {
+                    Some(f) => format!(
+                        "{:.5}, {:.5}{}",
+                        f.latitude,
+                        f.longitude,
+                        f.accuracy_m.map(|a| format!(" (±{a:.0} m)")).unwrap_or_default()
+                    ),
+                    None => "Not found yet".to_string(),
+                };
+                let signal = match (t.operator, t.rsrp_dbm) {
+                    (Some(op), Some(r)) => format!("{op}, {r} dBm"),
+                    (Some(op), None) => op,
+                    (None, Some(r)) => format!("{r} dBm"),
+                    (None, None) => "Unknown".to_string(),
+                };
+                view! {
+                    <div class="meta-text space-y-0.5">
+                        <p>"Location: "{place}</p>
+                        <p>"Signal: "{signal}</p>
+                    </div>
+                }
+            })}
+
+            <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn-secondary" disabled=ping.pending()
+                    on:click=move |_| { ping.dispatch(AdminPingBox { box_id: id.get_value() }); }>
+                    "Ping"
+                </button>
+                <button type="button" class="btn-secondary" disabled=beep.pending()
+                    on:click=move |_| { beep.dispatch(AdminBeepBox { box_id: id.get_value() }); }>
+                    "Beep"
+                </button>
+                <button type="button" class="btn-secondary" disabled=sync_nfc.pending()
+                    title="Writes the active game's claim link to the Box's NFC tag."
+                    on:click=move |_| { sync_nfc.dispatch(AdminSyncBoxNfc { box_id: id.get_value() }); }>
+                    "Write claim tag"
+                </button>
+                <button type="button" class="btn-secondary" disabled=prefetch_audio.pending()
+                    title="Sends the voice clips now, so calls don't wait for a download."
+                    on:click=move |_| { prefetch_audio.dispatch(AdminPrefetchBoxAudio { box_id: id.get_value() }); }>
+                    "Send voice clips"
+                </button>
+                {latest.is_some().then(|| view! {
+                    <button type="button" class="btn-secondary" disabled=update.pending()
+                        on:click=move |_| { update.dispatch(AdminUpdateBoxWasm { box_id: id.get_value() }); }>
+                        {move || if update.pending().get() { "Updating…" } else { "Update Box software" }}
+                    </button>
+                })}
+            </div>
+
+            {(!recent_events.is_empty()).then(|| view! {
+                <div class="divider pt-2 space-y-1">
+                    <p class="field-label">"Recent events"</p>
+                    {recent_events
+                        .into_iter()
+                        .take(5)
+                        .map(|ev| view! { <p class="text-xs text-slate-300">{format_box_event(&ev.event)}</p> })
+                        .collect_view()}
+                </div>
+            })}
+        </div>
     }
 }
 

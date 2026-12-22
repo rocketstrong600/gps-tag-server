@@ -181,7 +181,7 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
             .await
             .unwrap_or(0);
     checks.push(DevInvariantCheck {
-        name: "Comms Queue (SMS / VoLTE)".to_string(),
+        name: "Comms Queue (SMS / calls)".to_string(),
         status: if comms_failed > 0 {
             DevCheckStatus::Warn
         } else {

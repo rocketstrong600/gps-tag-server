@@ -10,7 +10,7 @@ The hardware box runs Linux on a 32-bit ARMv7 Cortex-A7 (Quectel EC21-AU, ~128 M
 
 Splitting the box software into a **native Rust host** (`gps-tag-box`) and a **sandboxed WebAssembly guest** (`box-logic`) gives us:
 
-1. **Fast game-rule iteration without reflashing the box:** Tweaking curse warmups, IMU thresholds, rolling speed-limit windows, LED priorities, or Pin 3 debounce only requires rebuilding a ~51 KiB `.wasm` file and clicking **Push WASM** in the Gamemaster dashboard.
+1. **Fast game-rule iteration without reflashing the box:** Tweaking curse warmups, IMU thresholds, rolling speed-limit windows, LED priorities, or Pin 3 debounce only requires rebuilding a ~51 KiB `.wasm` file and pressing **Update Box software** on the Gamemaster's Boxes page.
 2. **Offline autonomy in LTE dead zones:** The guest runs 1 Hz ticks and processes IMU/GNSS/GPIO events directly on the box, arming/disarming STM32 guards on schedule and emitting timestamped events into the host's `/data/` store-and-forward outbox.
 3. **Zero native FFI sprawl:** Instead of exposing 30 individual C host functions (`set_led`, `arm_guard`, `play_sound`, ...), the guest is a **pure state machine** with **zero host imports** and **4 tiny C ABI exports**, communicating via typed `postcard`-serialized Rust enums shared with the server through `crates/box-proto`.
 4. **Unbrickable OTA & recovery:** Infrastructure commands (`Ping`, `SendSms`, `PowerOff`, `UpdateWasm`) stay in the native host. Even if a pushed `.wasm` module traps, runs out of fuel, or exceeds its memory cap, MQTT stays up and the Gamemaster can push a fix immediately.
@@ -138,7 +138,7 @@ This lets the exact same Rust types serialize cleanly to:
 - On boot, `WasmHost::open("/data/gps-tag-box")` tries `/data/gps-tag-box/logic.wasm` first; if missing or corrupt, it seamlessly falls back to the embedded module.
 
 ### Atomic OTA Update Sequence
-1. Gamemaster clicks **Push WASM** in `/admin` (or calls `admin_update_box_wasm`).
+1. Gamemaster presses **Update Box software** in `/admin` (or calls `admin_update_box_wasm`).
 2. `gps-tag-server` reads `Config.toml`'s `box_wasm_path` from disk on demand, computes its SHA-256, and publishes `BoxCommand::UpdateWasm { url: "<public_base_url>/api/box/logic.wasm", sha256 }` over MQTT (30 s ack timeout).
 3. `gps-tag-box` downloads the bytes via its pure-Rust HTTP/1.1 client (`tokio::net::TcpStream`, 2 MiB max cap, 20 s timeout — zero TLS/C cross-compile dependencies).
 4. **Verify before swap:**
@@ -168,7 +168,7 @@ cargo build --manifest-path crates/box-logic/Cargo.toml \
 
 # 4. Push live to the box!
 #    gps-tag-server reads box_logic.wasm from disk on demand — no server restart
-#    needed. Open /admin and click "Push WASM" on the box card.
+#    needed. Open /admin and press "Update Box software" on the Box's card.
 ```
 
 > **When DO you need to rebuild `gps-tag-box` itself?**
