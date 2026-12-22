@@ -10,7 +10,7 @@ use gps_tag_server::server::{
     login::Logins,
     media,
     mqtt::BoxManager,
-    pack_snapshot, packs,
+    pack_snapshot, packs, places,
     state::AppState,
 };
 use std::time::Duration;
@@ -112,6 +112,7 @@ async fn main() {
     app_state.boxes.serve_curses(app_state.clone());
     app_state.decisions.start(app_state.clone());
     app_state.effects.start(app_state.clone());
+    places::keep_saved(app_state.clone());
 
     // Only registered Boxes may download game logic and voice clips.
     let box_routes = Router::<AppState>::new()

@@ -421,6 +421,7 @@ A review of the whole server and its screens, then fixes on the `refinement` bra
 - **Maps** all use `SectorMap`, on the spectator page and in reviews too, so nothing links out to another map.
 - **What a card tells you is on the card** (`src/ui/intel.rs`, `card_drawing.rs` in card-studio): maps, rings, *Thermometer*'s trail, places and other teams' photos are drawn on its details face, in ink that suits the artwork. The Log lists the reports, and tapping one opens its card. Reports carry a typed `Finding`, not only a sentence.
 - **A live compass for *Dowsing*** (`src/ui/compass.rs`): while the card shows it, it reads the phone's heading and asks `read_bearing` again every 4 seconds. Phones measure from magnetic north, so the server sends the declination with each bearing (`src/server/magnetic.rs`, the World Magnetic Model). iPhones ask before giving a heading, which the swipe that plays the card sets off.
+- **Places for *Take-Out* are saved ahead** (`src/server/places.rs`, `saved_places`). The free Overpass services are often too busy, so while a game with the card is on, the server saves every place of its kind within 6 km of The Box and keeps trying until it has them. A play asks a service only when nothing saved covers the signature: Photon (`photon_url`) first, then Overpass (`places_api_urls`).
 - **Rules live in `src/server`** (`ledger`, `teams`, `games`). `src/api` checks who's asking, calls them and tells the live feeds. The server imports only shared types from it.
 
 Left for later:

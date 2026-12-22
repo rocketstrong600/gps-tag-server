@@ -696,7 +696,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 | `sector` | — | *Echo*: which of the sectors the Gamemaster drew on the game's map holds the signature, or that it's outside them all. Where sectors overlap, it names the one on top, which is the newest unless the Gamemaster restacks them. It can't be played until there are at least two. |
 | `within_radius` | `radius_m` | *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player |
 | `hotter_colder` | — | *Thermometer*: hotter or colder than the last press (pair with `[cards.usage]`) |
-| `nearest_place` | `place_type` (e.g. `"restaurant"`) | *Take-Out*: the nearest such place to the signature |
+| `nearest_place` | `place_type` (e.g. `"restaurant"`) | *Take-Out*: the nearest such place to the signature, within 1.5 km. The server saves the places around The Box while the game is on, so it answers even if the outside map service is busy |
 | `swap_hands` | — | *Change of Plans*: swap challenge hands with the target team |
 | `assign_challenge` | `input` (an `own_hand_card` play input) | *Not It*: the target must complete the chosen challenge before `deadline_secs` |
 | `lethargy` | `duration_secs` | *Lethargy*: the target can't use power-ups |

@@ -38,9 +38,12 @@ pub struct ServerConfig {
     pub decision_api_key: Option<String>,
     /// Base URL of the Gemini API. Tests point it at a stub server.
     pub decision_api_base: String,
-    /// Overpass-compatible API that *Take-Out* asks for the nearest place.
-    pub places_api_url: String,
-    /// How long a place lookup may take before the play fails.
+    /// The Photon server that *Take-Out* asks for the nearest place.
+    pub photon_url: String,
+    /// Overpass servers to save the places around The Box from, and to ask if
+    /// Photon doesn't answer, tried in order.
+    pub places_api_urls: Vec<String>,
+    /// How long each may take to answer a play that nothing saved covers.
     pub places_timeout_secs: u64,
     /// Set `true` behind HTTPS so session cookies include `Secure` (forced `true` when `dev_mode = false`).
     pub secure_cookies: bool,
@@ -67,7 +70,11 @@ impl Default for ServerConfig {
             decision_model: "gemini-decision-2".to_string(),
             decision_api_key: None,
             decision_api_base: "https://generativelanguage.googleapis.com".to_string(),
-            places_api_url: "https://overpass-api.de/api/interpreter".to_string(),
+            photon_url: "https://photon.komoot.io/reverse".to_string(),
+            places_api_urls: vec![
+                "https://overpass-api.de/api/interpreter".to_string(),
+                "https://overpass.private.coffee/api/interpreter".to_string(),
+            ],
             places_timeout_secs: 8,
             secure_cookies: false,
             dev_log_conf_codes: true,

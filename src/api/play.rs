@@ -63,7 +63,7 @@ async fn act(seat: &Seat, action: Action) -> Result<PlayOutcome, ServerFnError> 
     })
 }
 
-/// *Take-Out* asks an outside service for the nearest place to the
+/// *Take-Out* may have to ask an outside service for the nearest place to the
 /// signature, so look it up before the play's write transaction. The play
 /// checks everything again.
 #[cfg(feature = "ssr")]
@@ -96,9 +96,9 @@ async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -
     }
     let signature = cards::signature(&mut tx, &game, box_fix, unix_now()).await?;
     drop(tx);
-    let config = &app_state()?.server_config;
+    let state = app_state()?;
     let near = signature.position;
-    let name = places::find_nearest_place(&config.places_api_url, config.places_timeout_secs, near, &kind)
+    let name = places::nearest(&state.pool, &state.server_config, near, &kind)
         .await
         .map_err(ServerFnError::new)?;
     Ok(Some(cards::Place { name, near }))
