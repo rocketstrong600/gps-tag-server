@@ -176,7 +176,7 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
     };
 
     view! {
-        <section class="card space-y-4">
+        <section id="settings" class="card space-y-4">
             <div>
                 <h2 class="section-title">"Game settings"</h2>
                 <p class="section-subtitle">

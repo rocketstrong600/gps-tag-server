@@ -59,13 +59,12 @@ pub fn AdminTeamAllocationUI(
 
     let create_pending = create_team.pending();
     let delete_pending = delete_team.pending();
-    let assign_pending = assign_player.pending();
     let auto_pending = auto_assign.pending();
     let verify_pending = verify_player.pending();
     let kick_pending = kick_player.pending();
 
-    // Keep the creation form and each player's pending assignment mounted
-    // when other players join, verify a number or switch teams.
+    // Keep the creation form and the player rows mounted when other players
+    // join, verify a number or switch teams.
     let team_count = move || {
         roster.with(|result| match result {
             Some(Ok(r)) => r.teams.len(),
@@ -96,10 +95,10 @@ pub fn AdminTeamAllocationUI(
                 when=move || roster.with(|r| matches!(r, Some(Ok(_))))
                 fallback=move || roster.with(|r| r.as_ref()?.as_ref().err().map(error_note))
             >
-                <section class="card space-y-5">
+                <section id="teams" class="card space-y-5">
                     <div class="flex flex-wrap items-start justify-between gap-3">
                         <div>
-                            <h3 class="section-title">"Teams"</h3>
+                            <h2 class="section-title">"Teams"</h2>
                             <p class="section-subtitle">
                                 {allocation_label(alloc_rule)}" · "{move || team_count_label(team_count(), max_teams)}
                             </p>
@@ -173,9 +172,9 @@ pub fn AdminTeamAllocationUI(
                     }}
                 </section>
 
-                <section class="card space-y-4">
+                <section id="players" class="card space-y-4">
                     <div>
-                        <h3 class="section-title">"Players"</h3>
+                        <h2 class="section-title">"Players"</h2>
                         <p class="section-subtitle">
                             {move || roster.with(|result| match result {
                                 Some(Ok(r)) => {
@@ -191,101 +190,74 @@ pub fn AdminTeamAllocationUI(
                         <Show when=move || roster.with(|r| matches!(r, Some(Ok(data)) if data.players.is_empty()))>
                             <p class="empty-state">"No players have joined this game yet."</p>
                         </Show>
+                        // A player's team isn't in the key: changing it leaves the
+                        // row, and the keyboard's place in it, alone.
                         <For
                             each=players
-                            key=|p| (p.id, p.team_id, p.number_confirmed, p.phone_number.clone(), p.player_name.clone())
+                            key=|p| (p.id, p.number_confirmed, p.phone_number.clone(), p.player_name.clone())
                             let:p
                         >
                             {
                                 let pid = p.id;
-                                let current_tid = p.team_id;
-                                let selected_tid = RwSignal::new(current_tid);
-                                let can_assign = move || {
-                                    let selected = selected_tid.get();
-                                    selected != current_tid && selected.is_none_or(|id| {
-                                        roster.with(|r| matches!(r, Some(Ok(data)) if data.teams.iter().any(|t| t.id == id)))
-                                    })
-                                };
+                                let team = Memo::new(move |_| {
+                                    players().into_iter().find(|p| p.id == pid).and_then(|p| p.team_id)
+                                });
+                                // What the list shows: the player's team, or the one
+                                // just picked. A refused pick goes back.
+                                let choice = RwSignal::new(team.get_untracked());
+                                Effect::new(move |_| choice.set(team.get()));
+                                Effect::new(move |_| {
+                                    if matches!(assign_player.value().get(), Some(Err(_))) {
+                                        choice.set(team.get_untracked());
+                                    }
+                                });
                                 let team_label = format!("Team for {}", p.player_name);
                                 let kick_title = format!("Remove {}?", p.player_name);
 
                                 view! {
-                                    <div class="panel-row flex-wrap">
-                                        <div class="min-w-0">
-                                            <div class="flex items-center gap-2">
-                                                <span class="truncate font-medium text-slate-100">
-                                                    {p.player_name}
-                                                </span>
-                                                {(!p.number_confirmed).then(|| view! {
-                                                    <span class="badge-amber">"Unverified"</span>
-                                                })}
-                                            </div>
-                                            <p class="mt-0.5 meta-text">{p.phone_number}</p>
+                                    <div class="panel-row flex-wrap gap-2 py-2">
+                                        <div class="min-w-20 flex-1">
+                                            <p class="truncate font-medium text-slate-100">{p.player_name}</p>
+                                            <p class="meta-text">{p.phone_number}</p>
                                         </div>
-
-                                        <ActionForm
-                                            action=assign_player
-                                            attr:class="flex w-full flex-wrap items-end gap-2 sm:w-auto"
-                                        >
-                                            <input type="hidden" name="game_id" value=game_id.to_string() />
-                                            <input type="hidden" name="player_id" value=pid.to_string() />
-                                            <label class="field-label w-full sm:w-40">
-                                                "Team"
-                                                <select
-                                                    name="team_id"
-                                                    aria-label=team_label
-                                                    disabled=assign_pending
-                                                    class="input"
-                                                    on:change=move |ev| {
-                                                        let tid = event_target_value(&ev)
-                                                            .parse::<i64>()
-                                                            .ok();
-                                                        selected_tid.set(tid);
-                                                    }
-                                                >
-                                                    <option
-                                                        value=""
-                                                        selected=current_tid.is_none()
-                                                    >
-                                                        "Unassigned"
-                                                    </option>
-                                                    <For each=team_options key=|t| t.id let:t>
-                                                        <option value=t.id.to_string() selected=current_tid == Some(t.id)>
-                                                            {t.team_name}
-                                                        </option>
-                                                    </For>
-                                                </select>
-                                            </label>
+                                        {(!p.number_confirmed).then(|| view! {
                                             <button
-                                                type="submit"
-                                                disabled=move || assign_pending.get() || !can_assign()
-                                                class="btn-secondary shrink-0"
-                                            >
-                                                "Assign"
-                                            </button>
-                                            {(!p.number_confirmed).then(|| view! {
-                                                <button
-                                                    type="button"
-                                                    disabled=verify_pending
-                                                    class="btn-ghost shrink-0 text-xs text-emerald-300"
-                                                    on:click=move |_| {
-                                                        verify_player.dispatch(AdminVerifyPlayer {
-                                                            player_id: pid,
-                                                        });
-                                                    }
-                                                >
-                                                    "Verify"
-                                                </button>
-                                            })}
-                                            <Confirm label="Remove" title=kick_title
-                                                text=if setup {
-                                                    "This signs the player out and deletes their sign-up. They can join again until the game starts."
-                                                } else {
-                                                    "This signs the player out and deletes their sign-up. They can't join again now the game has started."
+                                                type="button"
+                                                disabled=verify_pending
+                                                class="btn-ghost text-amber-200"
+                                                title="Their number isn't confirmed. Confirm it for them."
+                                                on:click=move |_| {
+                                                    verify_player.dispatch(AdminVerifyPlayer { player_id: pid });
                                                 }
-                                                action="Remove player" disabled=kick_pending
-                                                on_confirm=move |()| { kick_player.dispatch(AdminKickPlayer { player_id: pid }); } />
-                                        </ActionForm>
+                                            >
+                                                "Verify"
+                                            </button>
+                                        })}
+                                        <select
+                                            aria-label=team_label
+                                            class="input w-34 px-2.5 sm:w-44"
+                                            prop:value=move || choice.get().map(|id| id.to_string()).unwrap_or_default()
+                                            on:change=move |ev| {
+                                                let team_id = event_target_value(&ev).parse::<i64>().ok();
+                                                choice.set(team_id);
+                                                assign_player.dispatch(AdminAssignPlayer { game_id, player_id: pid, team_id });
+                                            }
+                                        >
+                                            <option value="" selected=team.get_untracked().is_none()>"No team"</option>
+                                            <For each=team_options key=|t| t.id let:t>
+                                                <option value=t.id.to_string() selected=team.get_untracked() == Some(t.id)>
+                                                    {t.team_name}
+                                                </option>
+                                            </For>
+                                        </select>
+                                        <Confirm label="✕" called=kick_title.trim_end_matches('?').to_string() title=kick_title.clone()
+                                            text=if setup {
+                                                "This signs the player out and deletes their sign-up. They can join again until the game starts."
+                                            } else {
+                                                "This signs the player out and deletes their sign-up. They can't join again now the game has started."
+                                            }
+                                            action="Remove player" disabled=kick_pending
+                                            on_confirm=move |()| { kick_player.dispatch(AdminKickPlayer { player_id: pid }); } />
                                     </div>
                                 }
                             }

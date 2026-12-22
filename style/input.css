@@ -300,6 +300,15 @@
         @apply border-cyan-500/40 bg-cyan-500/15 text-cyan-200;
     }
 
+    /* Links down a long tab, in one line that scrolls sideways. Each lands
+       its section below the sticky bar. */
+    .jump-links {
+        @apply -mx-4 flex gap-2 overflow-x-auto px-4;
+        scrollbar-width: none;
+    }
+    .jump-links > * { @apply shrink-0; }
+    .gm-page section[id] { @apply scroll-mt-32; }
+
     .status-dot-emerald {
         @apply h-1.5 w-1.5 rounded-full bg-emerald-400;
     }

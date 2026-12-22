@@ -354,7 +354,7 @@ pub fn SectorEditor(
     };
 
     view! {
-        <section class="card space-y-3" aria-labelledby="echo-sectors">
+        <section id="sectors" class="card space-y-3" aria-labelledby="echo-sectors">
             <div class="space-y-1">
                 <h2 id="echo-sectors" class="section-title">"Echo sectors"</h2>
                 <p class="text-sm text-slate-400">

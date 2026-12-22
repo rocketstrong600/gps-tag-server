@@ -84,6 +84,17 @@ impl GmTab {
     }
 }
 
+/// The Setup tab's sections, by id, for the links at its top.
+const SETUP_SECTIONS: [(&str, &str); 7] = [
+    ("game", "Codes"),
+    ("settings", "Settings"),
+    ("packs", "Packs"),
+    ("teams", "Teams"),
+    ("players", "Players"),
+    ("sectors", "Sectors"),
+    ("finish", "Finish"),
+];
+
 #[component]
 pub fn AdminGamePage() -> impl IntoView {
     let params = use_params_map();
@@ -352,7 +363,10 @@ pub fn AdminGamePage() -> impl IntoView {
                                     {[set_active.value(), delete_game.value()].map(failure)}
                                     {[rotate_spectator.value(), rotate_claim.value()].map(failure)}
 
-                                    <section class="card space-y-3" hidden=move || current.get() != Some(GmTab::Setup)>
+                                    <nav class="jump-links" aria-label="Setup sections" hidden=move || current.get() != Some(GmTab::Setup)>
+                                        {SETUP_SECTIONS.map(|(id, name)| view! { <a href=format!("#{id}") class="chip">{name}</a> })}
+                                    </nav>
+                                    <section id="game" class="card space-y-3" hidden=move || current.get() != Some(GmTab::Setup)>
                                         <div class="space-y-1">
                                             <h2 class="section-title">"Game"</h2>
                                             <p class="meta-text">{rules}</p>
@@ -395,7 +409,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                         <A href=claim_href attr:class="btn-ghost w-fit">"Test claim link ↗"</A>
                                     </section>
 
-                                    <section class="card space-y-3 order-last" hidden=move || current.get() != Some(GmTab::Setup)>
+                                    <section id="finish" class="card space-y-3 order-last" hidden=move || current.get() != Some(GmTab::Setup)>
                                         <div class="space-y-1">
                                             <h2 class="section-title">"Finish or remove"</h2>
                                             <p class="text-sm text-slate-400">

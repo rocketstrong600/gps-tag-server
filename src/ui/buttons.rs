@@ -26,6 +26,9 @@ pub fn Confirm(
     /// On the page's button.
     #[prop(into)]
     label: Signal<String>,
+    /// What the page's button is called when its label is only a symbol.
+    #[prop(optional, into)]
+    called: Option<String>,
     /// The page button's class.
     #[prop(default = "btn-danger-ghost")]
     class: &'static str,
@@ -62,7 +65,7 @@ pub fn Confirm(
         }
     };
     view! {
-        <button type="button" class=class aria-haspopup="dialog" disabled=disabled on:click=show>{label}</button>
+        <button type="button" class=class aria-label=called aria-haspopup="dialog" disabled=disabled on:click=show>{label}</button>
         <dialog node_ref=dialog class="confirm" aria-label=name on:close=move |_| open.set(false)>
             <h2 class="section-title">{title}</h2>
             <p class="text-sm text-slate-300">{text}</p>
