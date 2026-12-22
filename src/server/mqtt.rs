@@ -708,12 +708,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_box_logs_in_only_as_itself() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         let keys = BoxKeys::load(pool).await.unwrap();
         let key = BoxKey::generate().unwrap().0;
         keys.register("box-1", &key.public_key().to_string()).await.unwrap();
@@ -732,12 +727,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_box_taken_for_offline_catches_up_when_heard_from() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         let keys = BoxKeys::load(pool.clone()).await.unwrap();
         let key = BoxKey::generate().unwrap().0;
         keys.register("box-1", &key.public_key().to_string()).await.unwrap();
@@ -798,12 +788,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_unanswered_command_leaves_no_waiter_and_a_dead_broker_shows() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         let keys = BoxKeys::load(pool.clone()).await.unwrap();
         let key = BoxKey::generate().unwrap().0;
         keys.register("box-1", &key.public_key().to_string()).await.unwrap();
@@ -829,12 +814,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_taken_mqtt_address_stops_the_server_from_starting() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         let keys = BoxKeys::load(pool.clone()).await.unwrap();
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let cfg = ServerConfig {

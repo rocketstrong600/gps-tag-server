@@ -325,7 +325,6 @@ pub fn project_effect_view(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     /// Expire what's due at `now`, as the scheduler does, and say in which games.
     async fn expire_due_effects(pool: &sqlx::SqlitePool, now: i64) -> Result<Vec<i64>, ServerFnError> {
@@ -450,12 +449,7 @@ mod tests {
 
     #[tokio::test]
     async fn pause_resume_and_expire_timed_effects() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
 
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
@@ -509,12 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn pause_at_exact_expiry_settles_due_effect_instead_of_freezing_at_zero() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
 
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)

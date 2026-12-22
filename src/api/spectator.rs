@@ -309,12 +309,7 @@ mod tests {
 
     #[tokio::test]
     async fn pause_preserves_the_window_but_reactivation_opens_a_new_one() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 1, 'SPEC', 'CLAIM');

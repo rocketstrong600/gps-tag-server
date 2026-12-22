@@ -119,12 +119,7 @@ mod tests {
 
     #[tokio::test]
     async fn card_settings_use_the_shared_defaults_and_lock_on_start() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::query("INSERT INTO game_sessions (game_name, spectator_code, claim_code) VALUES ('Test','s','c')")
             .execute(&pool).await.unwrap();
         let mut settings = read(&pool).await;

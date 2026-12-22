@@ -861,7 +861,6 @@ pub async fn snapshot_asset_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
     async fn snapshot_persists_overrides_and_survives_disk_pack_deletion() {
@@ -872,12 +871,7 @@ mod tests {
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
 
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
@@ -953,12 +947,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("gps-tag-refresh-test-{}", uuid::Uuid::new_v4()));
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
              VALUES (1, 'Refresh', 1, 'running', 'SPEC9999', 'CLAIM99999')",
@@ -1104,12 +1093,7 @@ mod tests {
         .unwrap();
         cards.push(tag);
         packs::save_pack_cards(dir_str, "starter-pack", &cards).unwrap();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
                 VALUES (1, 'Standing', 1, 'running', 'SPEC9999', 'CLAIM99999');
@@ -1188,12 +1172,7 @@ mod tests {
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
 
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
              VALUES (1, 'MergeTest', 1, 'setup', 'SPEC7777', 'CLAIM77777')",

@@ -527,12 +527,7 @@ mod tests {
     use super::*;
 
     async fn verification_fixture() -> CommsQueue {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
                      VALUES (1, 'Game', 1, 'A', 'X')",

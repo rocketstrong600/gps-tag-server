@@ -545,12 +545,7 @@ mod tests {
     use super::*;
 
     async fn setup() -> sqlx::SqlitePool {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::query(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
                      VALUES (1, 'Old', 0, 'A', 'X'), (2, 'New', 1, 'B', 'Y')",

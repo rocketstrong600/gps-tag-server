@@ -790,12 +790,7 @@ mod tests {
 
     #[tokio::test]
     async fn time_penalties_are_capped_at_the_live_score() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
@@ -923,12 +918,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_locked_team_cannot_claim_and_a_claim_locks_the_old_holder() {
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');

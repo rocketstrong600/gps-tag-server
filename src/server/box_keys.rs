@@ -159,12 +159,7 @@ mod tests {
     const NOW: i64 = 1_800_000_000;
 
     async fn keys() -> Arc<BoxKeys> {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         BoxKeys::load(pool).await.unwrap()
     }
 

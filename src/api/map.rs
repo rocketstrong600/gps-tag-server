@@ -258,12 +258,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_change_from_an_older_copy_gets_the_sector_as_it_is_now() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
                 VALUES (1, 'Test', 1, 'SPECTATE', 'CLAIM');
@@ -286,12 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn restacking_moves_a_sector_to_the_top_or_bottom() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
                 VALUES (1, 'Test', 1, 'SPECTATE', 'CLAIM');

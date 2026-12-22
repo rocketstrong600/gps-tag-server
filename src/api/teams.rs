@@ -477,12 +477,7 @@ mod tests {
 
     #[tokio::test]
     async fn auto_assign_shuffles_everyone_in_setup_and_only_newcomers_after() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 1, 'SPEC', 'CLAIM');
@@ -523,12 +518,7 @@ mod tests {
 
     #[tokio::test]
     async fn running_and_paused_holders_need_a_verified_member() {
-        let pool = sqlx::sqlite::SqlitePoolOptions::new()
-            .max_connections(1)
-            .connect("sqlite::memory:")
-            .await
-            .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        let pool = crate::server::test_pool().await;
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, status, spectator_code, claim_code)
              VALUES (1, 'Test', 'running', 'SPEC', 'CLAIM');
