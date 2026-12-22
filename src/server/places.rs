@@ -218,17 +218,26 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
     // To the nearest hundredth of a degree, about a kilometre.
     let hundredth = |deg: f64| (deg * 100.0).round() / 100.0;
     let centre = Position { lat: hundredth(at.lat), lon: hundredth(at.lon), accuracy_m: 0.0 };
+    // One kind that can't be saved doesn't hold up the others.
+    let mut failed = Vec::new();
     for kind in kinds {
         let fresh = saved(pool, at, REACH_M + ROOM_M, &kind, now - FRESH_SECS).await.map_err(|e| e.to_string())?;
         if fresh.is_some() {
             continue;
         }
-        let places = fetch(urls, SAVE_TIMEOUT, centre, SAVED_M, &kind).await?;
-        // A service missing its map says there's nothing there, and saving that
-        // would hide the real ones for a month.
-        if places.is_empty() {
-            return Err(format!("no named {kind} within {:.0} km", SAVED_M / 1000.0));
-        }
+        let places = match fetch(urls, SAVE_TIMEOUT, centre, SAVED_M, &kind).await {
+            Ok(places) if !places.is_empty() => places,
+            // A service missing its map says there's nothing there, and saving
+            // that would hide the real ones for a month.
+            Ok(_) => {
+                failed.push(format!("no named {kind} within {:.0} km", SAVED_M / 1000.0));
+                continue;
+            }
+            Err(e) => {
+                failed.push(e);
+                continue;
+            }
+        };
         let json = serde_json::to_string(&places).map_err(|e| e.to_string())?;
         sqlx::query("INSERT INTO saved_places(place_type, lat, lon, radius_m, places_json, saved_at) VALUES (?, ?, ?, ?, ?, ?)")
             .bind(&kind)
@@ -242,7 +251,10 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
             .map_err(|e| e.to_string())?;
         println!("Saved {} places ({kind}) for Take-Out", places.len());
     }
-    Ok(())
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(failed.join("; ")),
+    }
 }
 
 fn client(patience: Duration) -> Result<reqwest::Client, String> {
