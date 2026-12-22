@@ -4,7 +4,7 @@ use crate::models::{LobbyRoster, SpectatorBoxInfo, SpectatorState};
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::is_admin_on, boxes, db, teams::public_roster},
+    api::{auth::is_admin_on, boxes, db, games::game_columns, teams::public_roster},
     models::GameSession,
     server::cookies::{self, SPECTATOR_COOKIE},
 };
@@ -17,15 +17,11 @@ fn normalize_code(raw: &str) -> String {
 #[cfg(feature = "ssr")]
 async fn find_game_by_spectator_code(code: &str) -> Result<Option<GameSession>, ServerFnError> {
     let pool = db()?;
-    let game = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         WHERE spectator_code = ?
-         LIMIT 1",
-    )
+    let game = sqlx::query_as::<_, GameSession>(concat!(
+        "SELECT ",
+        game_columns!(),
+        " FROM game_sessions WHERE spectator_code = ? LIMIT 1",
+    ))
     .bind(code)
     .fetch_optional(&pool)
     .await?;

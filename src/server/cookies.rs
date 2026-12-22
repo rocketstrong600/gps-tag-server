@@ -12,6 +12,21 @@ pub const SPECTATOR_COOKIE: &str = "spectator_session";
 
 pub const SESSION_MAX_AGE_SECS: i64 = 604_800;
 
+/// Whether `token` is a Gamemaster's session that is still good.
+pub async fn is_admin_session<'e>(
+    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
+    token: &str,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auth_sessions
+         WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?)",
+    )
+    .bind(token)
+    .bind(SESSION_MAX_AGE_SECS)
+    .fetch_one(conn)
+    .await
+}
+
 pub async fn get_cookie(name: &str) -> Result<Option<String>, ServerFnError> {
     let jar: CookieJar = extract().await?;
     Ok(jar.get(name).map(|c| c.value().to_string()))

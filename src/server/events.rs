@@ -230,20 +230,10 @@ struct SessionPlayer {
 }
 
 async fn is_valid_admin(pool: &SqlitePool, token: Option<&str>) -> bool {
-    let Some(token) = token else {
-        return false;
-    };
-    sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(
-            SELECT 1 FROM auth_sessions
-            WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?
-        )",
-    )
-    .bind(token)
-    .bind(cookies::SESSION_MAX_AGE_SECS)
-    .fetch_one(pool)
-    .await
-    .unwrap_or(false)
+    match token {
+        Some(token) => cookies::is_admin_session(pool, token).await.unwrap_or(false),
+        None => false,
+    }
 }
 
 async fn session_player(pool: &SqlitePool, token: Option<&str>) -> Option<SessionPlayer> {

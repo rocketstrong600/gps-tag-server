@@ -23,18 +23,7 @@ impl CardStudioAuthorizer for AdminSessionAuthorizer {
             let Some(token) = jar.get(cookies::ADMIN_COOKIE).map(|c| c.value()) else {
                 return Err("Admin authorization required".to_string());
             };
-            let ok = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(
-                    SELECT 1 FROM auth_sessions
-                    WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?
-                )",
-            )
-            .bind(token)
-            .bind(cookies::SESSION_MAX_AGE_SECS)
-            .fetch_one(&self.pool)
-            .await
-            .unwrap_or(false);
-            if ok {
+            if cookies::is_admin_session(&self.pool, token).await.unwrap_or(false) {
                 Ok(())
             } else {
                 Err("Admin authorization required".to_string())

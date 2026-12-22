@@ -3,7 +3,7 @@ use leptos::prelude::*;
 use crate::models::{ClaimPageState, LedgerAdjustment, LedgerCurrency, Scoreboard, ViewerMode};
 
 #[cfg(feature = "ssr")]
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{rngs::StdRng, seq::IndexedRandom, SeedableRng};
 #[cfg(feature = "ssr")]
 use std::collections::HashMap;
 
@@ -95,16 +95,10 @@ pub(crate) async fn pick_random_team_tx(
     .fetch_all(&mut **tx)
     .await?;
 
-    if team_ids.is_empty() {
-        return Err(ServerFnError::new(
-            "Need at least one team with a verified player to start",
-        ));
-    }
-
-    let bytes = uuid::Uuid::new_v4();
-    let idx =
-        (u64::from_le_bytes(bytes.as_bytes()[0..8].try_into().unwrap()) as usize) % team_ids.len();
-    Ok(team_ids[idx])
+    team_ids
+        .choose(&mut rand::rng())
+        .copied()
+        .ok_or_else(|| ServerFnError::new("Need at least one team with a verified player to start"))
 }
 
 /// Get per-team hold totals, economy balances, active curse counts, and hold history.
@@ -244,6 +238,7 @@ pub async fn get_scoreboard(
 
 /// Append a single `team_ledger` entry inside an existing transaction.
 #[cfg(feature = "ssr")]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_ledger_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,

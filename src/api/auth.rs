@@ -3,6 +3,9 @@ use leptos::prelude::*;
 use crate::models::Player;
 
 #[cfg(feature = "ssr")]
+use rand::Rng;
+
+#[cfg(feature = "ssr")]
 use crate::{
     api::{app_state, comms, db, events, games::get_active_game_id, srv_cfg},
     models::ServerEvent,
@@ -29,9 +32,7 @@ const SIGNUP_WINDOW_SECS: i64 = 10 * 60;
 
 #[cfg(feature = "ssr")]
 fn generate_conf_code() -> String {
-    let id = uuid::Uuid::new_v4();
-    let n = u32::from_le_bytes(id.as_bytes()[0..4].try_into().unwrap()) % 1_000_000;
-    format!("{n:06}")
+    format!("{:06}", rand::rng().random_range(..1_000_000u32))
 }
 
 #[cfg(feature = "ssr")]
@@ -483,17 +484,9 @@ pub async fn is_admin() -> Result<bool, ServerFnError> {
 pub(crate) async fn is_admin_on<'e>(
     conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
 ) -> Result<bool, ServerFnError> {
-    if let Some(token) = cookies::get_cookie(cookies::ADMIN_COOKIE).await? {
-        let admin_session_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token = ? AND is_admin = 1 AND created_at > unixepoch() - ?)",
-        )
-        .bind(token)
-        .bind(cookies::SESSION_MAX_AGE_SECS)
-        .fetch_one(conn)
-        .await?;
-        Ok(admin_session_exists)
-    } else {
-        Ok(false)
+    match cookies::get_cookie(cookies::ADMIN_COOKIE).await? {
+        Some(token) => Ok(cookies::is_admin_session(conn, &token).await?),
+        None => Ok(false),
     }
 }
 

@@ -8,6 +8,9 @@ use crate::models::{
 pub(crate) mod settings;
 
 #[cfg(feature = "ssr")]
+use rand::Rng;
+
+#[cfg(feature = "ssr")]
 use crate::{
     api::{
         auth::{active_player_on, is_admin, require_admin},
@@ -25,6 +28,18 @@ use crate::{
     },
 };
 
+/// Every column a [`GameSession`] is read from, for a query to list.
+#[cfg(feature = "ssr")]
+macro_rules! game_columns {
+    () => {
+        "id, game_name, is_active, status, team_alloc_rule, max_teams_rule, hunted_team_id, \
+         tag_immunity_secs, starting_cash, challenge_hand_limit, curse_hand_limit, \
+         powerup_hand_limit, time_zone"
+    };
+}
+#[cfg(feature = "ssr")]
+pub(crate) use game_columns;
+
 #[cfg(feature = "ssr")]
 fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError> {
     let bus = events()?;
@@ -41,10 +56,9 @@ fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError>
 #[cfg(feature = "ssr")]
 pub(crate) fn generate_code(len: usize) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let bytes = uuid::Uuid::new_v4();
-    bytes.as_bytes()[..len]
-        .iter()
-        .map(|b| ALPHABET[(*b as usize) % ALPHABET.len()] as char)
+    let mut rng = rand::rng();
+    (0..len)
+        .map(|_| char::from(ALPHABET[rng.random_range(..ALPHABET.len())]))
         .collect()
 }
 
@@ -76,18 +90,16 @@ pub async fn create_game(
     let cash = starting_cash.unwrap_or(0).max(0);
 
     let mut tx = pool.begin().await?;
-    let game = sqlx::query_as::<_, GameSession>(
+    let game = sqlx::query_as::<_, GameSession>(concat!(
         "INSERT INTO game_sessions (
              game_name, team_alloc_rule, max_teams_rule,
              spectator_code, claim_code, tag_immunity_secs,
              starting_cash, time_zone
          )
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs,
-                   starting_cash, challenge_hand_limit, curse_hand_limit,
-                   powerup_hand_limit, time_zone",
-    )
+         RETURNING ",
+        game_columns!(),
+    ))
     .bind(&game_name)
     .bind(team_alloc_rule)
     .bind(max_teams_rule)
@@ -117,15 +129,11 @@ pub(crate) async fn game_on<'e>(
     conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
     id: i64,
 ) -> Result<Option<GameSession>, ServerFnError> {
-    let game = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         WHERE id = ?
-         LIMIT 1",
-    )
+    let game = sqlx::query_as::<_, GameSession>(concat!(
+        "SELECT ",
+        game_columns!(),
+        " FROM game_sessions WHERE id = ? LIMIT 1",
+    ))
     .bind(id)
     .fetch_optional(conn)
     .await?;
@@ -139,14 +147,11 @@ pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
     require_admin().await?;
     let pool = db()?;
 
-    let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         ORDER BY created_at DESC",
-    )
+    let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(concat!(
+        "SELECT ",
+        game_columns!(),
+        " FROM game_sessions ORDER BY created_at DESC",
+    ))
     .fetch_all(&pool)
     .await?;
 
@@ -436,18 +441,9 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
         .await?;
     }
 
-    let updated = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         WHERE id = ?
-         LIMIT 1",
-    )
-    .bind(game.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let updated = game_on(&mut *tx, game.id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
     tx.commit().await?;
 
@@ -473,15 +469,13 @@ pub async fn admin_pause_game(game_id: i64) -> Result<GameSession, ServerFnError
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
 
-    let updated = sqlx::query_as::<_, GameSession>(
+    let updated = sqlx::query_as::<_, GameSession>(concat!(
         "UPDATE game_sessions
          SET status = 'paused'
          WHERE id = ? AND status = 'running'
-         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs,
-                   starting_cash, challenge_hand_limit, curse_hand_limit,
-                   powerup_hand_limit, time_zone",
-    )
+         RETURNING ",
+        game_columns!(),
+    ))
     .bind(game.id)
     .fetch_optional(&mut *tx)
     .await?
@@ -569,18 +563,9 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
     crate::api::teams::ensure_holder_tx(&mut tx, game.id).await?;
     let changes = resume_game_effects_tx(&mut tx, game.id, now).await?;
 
-    let updated = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         WHERE id = ?
-         LIMIT 1",
-    )
-    .bind(game.id)
-    .fetch_one(&mut *tx)
-    .await?;
+    let updated = game_on(&mut *tx, game.id)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
     tx.commit().await?;
 
@@ -611,15 +596,13 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
 
-    let updated = sqlx::query_as::<_, GameSession>(
+    let updated = sqlx::query_as::<_, GameSession>(concat!(
         "UPDATE game_sessions
          SET status = 'completed'
          WHERE id = ? AND status IN ('running', 'paused')
-         RETURNING id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                   hunted_team_id, tag_immunity_secs,
-                   starting_cash, challenge_hand_limit, curse_hand_limit,
-                   powerup_hand_limit, time_zone",
-    )
+         RETURNING ",
+        game_columns!(),
+    ))
     .bind(game.id)
     .fetch_optional(&mut *tx)
     .await?
@@ -654,15 +637,11 @@ pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
 pub(crate) async fn active_game_on<'e>(
     conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
 ) -> Result<Option<GameSession>, ServerFnError> {
-    let active_game = sqlx::query_as::<_, GameSession>(
-        "SELECT id, game_name, is_active, status, team_alloc_rule, max_teams_rule,
-                hunted_team_id, tag_immunity_secs,
-                starting_cash, challenge_hand_limit, curse_hand_limit,
-                powerup_hand_limit, time_zone
-         FROM game_sessions
-         WHERE is_active = 1
-         LIMIT 1",
-    )
+    let active_game = sqlx::query_as::<_, GameSession>(concat!(
+        "SELECT ",
+        game_columns!(),
+        " FROM game_sessions WHERE is_active = 1 LIMIT 1",
+    ))
     .fetch_optional(conn)
     .await?;
 
