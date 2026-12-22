@@ -57,6 +57,9 @@ pub fn CardFan(
     #[prop(optional)] initial: usize,
     #[prop(default = None)] locked: Option<Signal<bool>>,
     #[prop(default = "Hand")] label: &'static str,
+    /// A control for the row of dots under the cards.
+    #[prop(optional, into)]
+    tools: ViewFn,
     children: Children,
 ) -> impl IntoView {
     let root = CardAnchor::new();
@@ -87,6 +90,7 @@ pub fn CardFan(
                     }).collect_view())}
                 </div>
                 <button data-step="1" aria-label="Next card" disabled=at_end>"›"</button>
+                {tools.run()}
             </div>
         </div>
     }

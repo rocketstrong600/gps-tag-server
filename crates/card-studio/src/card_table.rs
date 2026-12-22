@@ -319,8 +319,7 @@ pub fn HandTable(
                 </div>
             </Show>
         </section>
-        <HandOrderToggle state=state order=order />
-        <CardFan initial=initial>
+        <CardFan initial=initial tools=move || view! { <SortToggle state=state order=order /> }>
             <For each=move || state.with(|s| s.ordered_ids(order.get())) key=|id| *id
                 children=move |id| view! { <HandCard table=table id=id arrival=arrival(id) /> } />
         </CardFan>
@@ -346,18 +345,21 @@ pub fn HandTable(
     .into_any()
 }
 
-/// Dealt | Type, above the fan once there is more than one card to sort. The
-/// fan slides each card to its new place.
+/// Sorts the hand by type and back to the dealt order, once there is more
+/// than one card to sort. The fan slides each card to its new place.
 #[component]
-fn HandOrderToggle(state: Signal<TableState>, order: RwSignal<HandOrder>) -> impl IntoView {
+fn SortToggle(state: Signal<TableState>, order: RwSignal<HandOrder>) -> impl IntoView {
     let sortable = move || state.with(|s| s.cards.len() > 1);
     view! {
-        <div class="hand-order" role="group" aria-label="Sort hand" hidden=move || !sortable()>
-            {HandOrder::ALL.map(|choice| view! {
-                <button type="button" aria-pressed=move || (order.get() == choice).to_string()
-                    on:click=move |_| order.set(choice)>{choice.label()}</button>
-            })}
-        </div>
+        <button type="button" class="hand-sort" hidden=move || !sortable() aria-label="Sort by type"
+            aria-pressed=move || (order.get() == HandOrder::Type).to_string()
+            on:click=move |_| order.update(|o| *o = o.flipped())>
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M7 20V4M3 8l4-4 4 4M17 4v16M13 16l4 4 4-4"/>
+            </svg>
+            "Type"
+        </button>
     }
 }
 

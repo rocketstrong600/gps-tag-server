@@ -155,7 +155,6 @@
         display: flex;
         flex-direction: column;
         flex: 1;
-        min-height: 22rem;
     }
 
     .hand-pane > .loading-text, .hand-pane > .table-failed { margin: auto; }
@@ -258,12 +257,19 @@
     }
     .intel-proof { display: inline-flex; align-items: center; margin-top: .2rem; color: var(--color-cyan-300); text-decoration: underline; }
 
-    .hand-pane > .card-fan { min-height: 19rem; }
+    .hand-pane > .card-fan { min-height: 14.5rem; }
     .hand-pane .pile-action { white-space: nowrap; }
     @media (max-height: 720px) {
         .hand-pane .pile { width: 4.4rem; padding-bottom: 2.1rem; }
         .game-screen { gap: .35rem; }
         .claim-lock-notice { margin-bottom: .4rem; padding-block: .3rem; }
+    }
+    /* A small phone with the browser's bars showing: smaller decks, so the
+       hand and its dots stay on the screen. */
+    @media (max-height: 620px) {
+        .hand-pane .pile { width: 3.4rem; padding-bottom: 1.8rem; }
+        .hand-pane > .table-piles { margin-bottom: 0; }
+        .claim-lock-notice { font-size: .82rem; }
     }
     @media (orientation: landscape) and (min-width: 540px) and (max-height: 510px) {
         .page-narrow:has(> .game-screen) { max-width: 66rem; padding-inline: .65rem; }
