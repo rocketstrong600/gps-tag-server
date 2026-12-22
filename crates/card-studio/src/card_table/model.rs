@@ -114,7 +114,8 @@ pub use super::face::*;
 /// keeps cards in the order they were dealt.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HandOrder {
-    /// The order the cards reached the hand.
+    /// The order the cards reached the hand, with the cards every team
+    /// always holds at the end.
     #[default]
     Dealt,
     /// Challenges, then curses, then power-ups, each in dealt order.
@@ -124,10 +125,11 @@ pub enum HandOrder {
 impl HandOrder {
     pub const ALL: [Self; 2] = [Self::Dealt, Self::Type];
 
-    pub fn label(self) -> &'static str {
+    /// The other order.
+    pub fn flipped(self) -> Self {
         match self {
-            Self::Dealt => "Dealt",
-            Self::Type => "Type",
+            Self::Dealt => Self::Type,
+            Self::Type => Self::Dealt,
         }
     }
 
@@ -207,17 +209,17 @@ impl TableState {
     /// dealt in.
     pub fn ordered_ids(&self, order: HandOrder) -> Vec<InstanceId> {
         let mut cards: Vec<&TableCard> = self.cards.iter().collect();
-        if order == HandOrder::Type {
-            cards.sort_by_key(|c| {
-                let type_rank = match c.face.card().kind {
-                    CardKind::Challenge => 0,
-                    CardKind::Curse => 1,
-                    CardKind::Powerup => 2,
-                };
-                let cursed = c.status.seal.as_ref().is_some_and(|s| s.kind.is_curse());
-                (type_rank, !cursed)
-            });
-        }
+        cards.sort_by_key(|c| {
+            let type_rank = match (order, c.face.card().kind) {
+                (HandOrder::Dealt, _) | (_, CardKind::Challenge) => 0,
+                (_, CardKind::Curse) => 1,
+                (_, CardKind::Powerup) => 2,
+            };
+            let cursed = c.status.seal.as_ref().is_some_and(|s| s.kind.is_curse());
+            // Every team has one, so it never stands ahead of a team's own.
+            let standing = c.face.card().standing && c.status.seal.is_none();
+            (type_rank, order == HandOrder::Type && !cursed, standing)
+        });
         cards.into_iter().map(|c| c.instance_id).collect()
     }
 
@@ -868,6 +870,26 @@ mod tests {
         assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(state.ordered_ids(HandOrder::Type), [7, 2, 4, 8, 6, 3, 1, 5]);
         assert_eq!(HandOrder::from_key(HandOrder::Type.key()), Some(HandOrder::Type));
+    }
+
+    #[test]
+    fn a_card_every_team_holds_follows_the_dealt_ones() {
+        let card = |id, kind: &str, standing: bool| TableCard {
+            instance_id: id,
+            face: CardFace::new("p".into(), test_card(json!({ "kind": kind, "standing": standing })), BTreeMap::new()),
+            acquired_via: AcquiredVia::Deal,
+            status: CardStatus::default(),
+        };
+        let mut state = TableState {
+            cards: vec![card(1, "curse", true), card(2, "challenge", false), card(3, "curse", false), card(4, "powerup", false)],
+            ..TableState::default()
+        };
+        assert_eq!(state.ordered_ids(HandOrder::Dealt), [2, 3, 4, 1]);
+        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 3, 1, 4]);
+        // In effect on this team, it counts like any other curse.
+        state.cards[0].status.seal = Some(Seal { kind: SealKind::Curse, countdown: Countdown::Running { ends_at: 9 } });
+        assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4]);
+        assert_eq!(state.ordered_ids(HandOrder::Type), [2, 1, 3, 4]);
     }
 
     #[test]
