@@ -16,6 +16,7 @@ use crate::{
         events,
         games::{active_game_on, generate_claim_code},
     },
+    duration::format_duration,
     models::{
         BoxHold, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType, ServerEvent, Team,
         TeamScore,
@@ -310,12 +311,6 @@ pub fn cap_time_penalty(score_secs: i64, delta: i64) -> i64 {
     }
 }
 
-#[cfg(feature = "ssr")]
-fn format_mmss(secs: i64) -> String {
-    let s = secs.abs();
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
 /// Record a time reward or penalty, capping penalties at the team's live score.
 /// The ledger stores what was actually taken, and the reason notes the requested
 /// amount when it was capped. Every penalty should go through here.
@@ -341,13 +336,13 @@ pub(crate) async fn record_time_delta_tx(
     } else if applied == 0 {
         format!(
             "{reason} (-{} waived: the team had no time to lose)",
-            format_mmss(delta)
+            format_duration(delta.abs())
         )
     } else {
         format!(
             "{reason} (-{} capped to -{}: the team's whole score)",
-            format_mmss(delta),
-            format_mmss(applied)
+            format_duration(delta.abs()),
+            format_duration(applied.abs())
         )
     };
     record_ledger_tx(
@@ -839,13 +834,13 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert_eq!(reasons[2], ("Big (-2:00 capped to -0:30: the team's whole score)".to_string(), -30));
+        assert_eq!(reasons[2], ("Big (-02:00 capped to -00:30: the team's whole score)".to_string(), -30));
         let blue: (String, i64) =
             sqlx::query_as("SELECT reason, delta FROM team_ledger WHERE team_id = 2")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(blue, ("Broke (-1:00 waived: the team had no time to lose)".to_string(), 0));
+        assert_eq!(blue, ("Broke (-01:00 waived: the team had no time to lose)".to_string(), 0));
 
         // Holding time after the cap counts in full: no debt to pay off first.
         // At t=1080: holds 100 + 80, ledger -30 - 60 - 30 + 45.

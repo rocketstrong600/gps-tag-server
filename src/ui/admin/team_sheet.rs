@@ -9,13 +9,13 @@ use leptos_router::{
 
 use crate::{
     api::ledger::AdminSetHunted,
+    duration::format_duration,
     models::{GameStatus, ServerEvent, TeamScore},
     ui::{
         failure,
         admin::controls::{plural, AdjustForm, MessageForm, TimerForm},
         events::use_live_events,
         live_game::LiveGame,
-        scoreboard::format_duration,
     },
 };
 

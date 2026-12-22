@@ -490,7 +490,7 @@ pub fn InPlayButtons(
                         );
                     }>
                     {move || match waiting() {
-                        Some(secs) => format!("Next reading in {}", card_studio::card_table::format_duration(secs)),
+                        Some(secs) => format!("Next reading in {}", crate::duration::format_duration(secs)),
                         None if spent => "No readings left".into(),
                         None => format!("Take a reading · {} left", total - used),
                     }}

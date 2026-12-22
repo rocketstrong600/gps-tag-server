@@ -3,21 +3,10 @@ use std::collections::HashMap;
 use leptos::prelude::*;
 
 use crate::{
+    duration::format_duration,
     models::{GameStatus, TeamScore},
     ui::{error_note, live_game::LiveGame},
 };
-
-pub fn format_duration(total_secs: i64) -> String {
-    let s = total_secs.max(0);
-    let hours = s / 3600;
-    let mins = (s % 3600) / 60;
-    let secs = s % 60;
-    if hours > 0 {
-        format!("{hours}:{mins:02}:{secs:02}")
-    } else {
-        format!("{mins:02}:{secs:02}")
-    }
-}
 
 // Team ID gives tied rows a stable display order, never a winning margin.
 fn standings(mut scores: Vec<(i64, i64)>) -> Vec<(i64, usize)> {

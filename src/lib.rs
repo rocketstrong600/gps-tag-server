@@ -4,6 +4,7 @@
 pub mod api;
 pub mod app;
 pub mod card_packs;
+pub mod duration;
 pub mod models;
 #[cfg(feature = "ssr")]
 pub mod server;

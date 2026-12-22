@@ -20,6 +20,7 @@ use crate::{
         dev::get_dev_mode,
         games::{get_admin_home, CreateGame},
     },
+    duration::parse_minutes,
     models::{AdminHomeState, GameSession, TeamAllocRule},
     ui::{
         alert, error_note, failure,
@@ -109,7 +110,7 @@ pub fn GameListUI(games: Vec<GameSession>) -> impl IntoView {
             {if games.is_empty() {
                 view! {
                     <p class="empty-state">
-                        "No games yet — create one above."
+                        "No games yet. Create one below."
                     </p>
                 }
                     .into_any()
@@ -173,6 +174,7 @@ pub fn AdminHome() -> impl IntoView {
     let logout = ServerAction::<AdminLogout>::new();
     let create_game = ServerAction::<CreateGame>::new();
     let pending = create_game.pending();
+    let immunity = RwSignal::new(String::new());
     let live = use_live_events();
 
     live.watch_auth(login.value(), |success| *success);
@@ -266,7 +268,7 @@ pub fn AdminHome() -> impl IntoView {
                                 <div>
                                     <h2 class="section-title">"Create new game"</h2>
                                     <p class="section-subtitle">
-                                        "Configure lobby rules before activating."
+                                        "Then set it up and make it active, so players can join."
                                     </p>
                                 </div>
 
@@ -320,14 +322,18 @@ pub fn AdminHome() -> impl IntoView {
                                         </label>
 
                                         <label class="field-label">
-                                            "Tag immunity (seconds)"
+                                            "Tag immunity (minutes)"
                                             <input
-                                                type="number"
-                                                name="tag_immunity_secs"
-                                                min="0"
+                                                type="text"
+                                                inputmode="decimal"
+                                                pattern=r"\s*\d+([.:]\d+)?\s*"
+                                                title="Minutes, like 5 or 1:30."
                                                 placeholder="Off"
                                                 class="input font-mono"
+                                                on:input=move |ev| immunity.set(event_target_value(&ev))
                                             />
+                                            <input type="hidden" name="tag_immunity_secs"
+                                                prop:value=move || parse_minutes(&immunity.get()).unwrap_or(0).to_string() />
                                         </label>
                                     </div>
 
@@ -342,7 +348,7 @@ pub fn AdminHome() -> impl IntoView {
                                         Some(Ok(game)) => {
                                             view! {
                                                 <div class="alert-success">
-                                                    {format!("Created '{}' (ID {})", game.game_name, game.id)}
+                                                    {format!("Created {}.", game.game_name)}
                                                 </div>
                                             }
                                                 .into_any()

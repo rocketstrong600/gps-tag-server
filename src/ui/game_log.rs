@@ -2,13 +2,14 @@ use leptos::prelude::*;
 
 use crate::{
     api::effects::AdminEndTimedEffect,
+    duration::format_duration,
     models::{
         GameLogCategory, GameLogEntry, ServerEvent, TimedEffectKind, TimedEffectStatus,
     },
     ui::{
         error_note, failure,
         buttons::Confirm,
-        events::use_live_events, live_game::LiveGame, scoreboard::format_duration,
+        events::use_live_events, live_game::LiveGame,
     },
 };
 

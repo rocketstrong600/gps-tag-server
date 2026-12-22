@@ -15,6 +15,7 @@ use crate::{
             SetActiveGame,
         },
     },
+    duration,
     models::{AdminGameState, GameStatus},
     ui::{
         alert, error_note, failure,
@@ -236,7 +237,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                 let spectate_href = format!("/spectate/{spectator_code}");
                                 let claim_href = format!("/claim/{claim_code}");
                                 let immunity_str = if game.tag_immunity_secs > 0 {
-                                    format!(" · {}s tag immunity", game.tag_immunity_secs)
+                                    format!(" · {} tag immunity", duration::short(game.tag_immunity_secs))
                                 } else {
                                     String::new()
                                 };

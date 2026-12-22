@@ -13,6 +13,7 @@ use crate::{
         games::game_on,
         spectator::is_spectator_of_with_code,
     },
+    duration,
     models::{
         BoxHold, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason, HoldStartReason,
         LedgerCurrency, LedgerSourceType, ServerEvent, Team, TeamLedgerEntry, TimedEffectView,
@@ -66,18 +67,6 @@ fn kind_label(kind: TimedEffectKind) -> &'static str {
         TimedEffectKind::ChannelCooldown => "Cooldown",
         TimedEffectKind::Immunity => "Reminder",
         TimedEffectKind::Other => "Effect",
-    }
-}
-
-#[cfg(feature = "ssr")]
-fn format_secs_short(secs: i64) -> String {
-    let s = secs.max(0);
-    let m = s / 60;
-    let rem = s % 60;
-    if m > 0 {
-        format!("{m}m {rem:02}s")
-    } else {
-        format!("{rem}s")
     }
 }
 
@@ -309,7 +298,7 @@ pub async fn get_game_log(
         let detail = match (h.ended_at, h.end_reason) {
             (Some(end), Some(reason)) => format!(
                 "Held {} ({})",
-                format_secs_short((end - h.started_at).max(0)),
+                duration::short((end - h.started_at).max(0)),
                 hold_end_verb(reason)
             ),
             _ => "Currently holding The Box".to_string(),
@@ -354,9 +343,9 @@ pub async fn get_game_log(
             LedgerCurrency::TimeSecs if row.delta == 0 => "no change".to_string(),
             LedgerCurrency::TimeSecs => {
                 if row.delta > 0 {
-                    format!("+{}", format_secs_short(row.delta))
+                    format!("+{}", duration::short(row.delta))
                 } else {
-                    format!("-{}", format_secs_short(row.delta.abs()))
+                    format!("-{}", duration::short(row.delta.abs()))
                 }
             }
         };
@@ -399,7 +388,7 @@ pub async fn get_game_log(
                 if eff.duration_secs == 0 {
                     "Until cleared".into()
                 } else {
-                    format_secs_short(eff.duration_secs)
+                    duration::short(eff.duration_secs)
                 },
                 caster_suffix
             ),

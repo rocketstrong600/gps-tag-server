@@ -9,6 +9,7 @@ use crate::{
         auth::PlayerLogin,
         ledger::{get_claim_page_state, ClaimBoxWithCode},
     },
+    duration::format_duration,
     models::ClaimPageState,
     ui::{
         alert, error_note, failure,
@@ -16,7 +17,6 @@ use crate::{
         hand::hand_link,
         live_game::server_clock,
         player::auth::LoginUI,
-        scoreboard::format_duration,
         GameStatusBadge,
     },
 };

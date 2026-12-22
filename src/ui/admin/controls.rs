@@ -12,30 +12,13 @@ use crate::{
         ledger::AdminAdjustTeamLedger,
         teams::get_admin_roster,
     },
+    duration::{format_duration, parse_minutes},
     models::{CommsStatus, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
     ui::{
         alert, error_note,
         events::{use_live_events, Feed},
     },
 };
-
-/// Reads "5" as five minutes, "1.5" as a minute and a half, and "1:30" as
-/// minutes and seconds. Phone keypads have no minus sign, so it's never
-/// negative: the buttons say which way the time goes.
-pub fn parse_minutes(text: &str) -> Option<i64> {
-    let text = text.trim();
-    let secs = match text.split_once(':') {
-        Some((m, s)) => {
-            let s: i64 = s.parse().ok().filter(|s| (0..60).contains(s))?;
-            m.parse::<i64>().ok()?.checked_mul(60)?.checked_add(s)?
-        }
-        None => {
-            let minutes: f64 = text.parse().ok().filter(|m: &f64| m.is_finite())?;
-            (minutes * 60.0).round() as i64
-        }
-    };
-    (secs > 0).then_some(secs)
-}
 
 /// Texts the team's confirmed phones and lists what was sent to them.
 #[component]
@@ -185,7 +168,7 @@ pub fn AdjustForm(game_id: i64, team_id: i64) -> impl IntoView {
         let text = amount.get();
         match currency.get() {
             LedgerCurrency::Cash => text.trim().parse::<i64>().ok().filter(|n| *n > 0),
-            LedgerCurrency::TimeSecs => parse_minutes(&text),
+            LedgerCurrency::TimeSecs => parse_minutes(&text).filter(|s| *s > 0),
         }
     };
     let apply = move |sign: i64| {
@@ -275,7 +258,7 @@ pub fn TimerForm(
             consequence.set(String::new());
         }
     });
-    let secs = move || parse_minutes(&duration.get()).filter(|s| *s <= 86_400);
+    let secs = move || parse_minutes(&duration.get()).filter(|s| (1..=86_400).contains(s));
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let Some(duration_secs) = secs() else { return };
@@ -359,10 +342,9 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 
 /// What the Gamemaster sees after an adjustment, including when "no time debt" capped it.
 fn adjustment_message(adj: LedgerAdjustment) -> String {
-    let mmss = |s: i64| format!("{}:{:02}", s.abs() / 60, s.abs() % 60);
     let what = |n: i64| match adj.currency {
         LedgerCurrency::Cash => format!("${}", n.abs()),
-        LedgerCurrency::TimeSecs => mmss(n),
+        LedgerCurrency::TimeSecs => format_duration(n.abs()),
     };
     if adj.applied == adj.requested {
         let verb = if adj.applied > 0 { "Added" } else { "Took away" };
@@ -370,22 +352,6 @@ fn adjustment_message(adj: LedgerAdjustment) -> String {
     } else if adj.applied == 0 {
         "No time taken: the team's score is already 0.".to_string()
     } else {
-        format!("Only {} taken: a score can't go below 0.", mmss(adj.applied))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_minutes;
-
-    #[test]
-    fn minutes_read_as_whole_decimal_or_clock() {
-        assert_eq!(parse_minutes("5"), Some(300));
-        assert_eq!(parse_minutes(" 1.5 "), Some(90));
-        assert_eq!(parse_minutes("1:30"), Some(90));
-        assert_eq!(parse_minutes("0:45"), Some(45));
-        for bad in ["", "0", "-2", "1:75", "abc", "1:", "inf"] {
-            assert_eq!(parse_minutes(bad), None, "{bad:?}");
-        }
+        format!("Only {} taken: a score can't go below 0.", format_duration(adj.applied.abs()))
     }
 }

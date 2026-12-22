@@ -10,6 +10,7 @@ use crate::{
         AdminToggleGamePack,
     },
     card_packs::ChannelScope,
+    duration,
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
@@ -23,7 +24,14 @@ fn scope_label(scope: ChannelScope) -> &'static str {
     match scope {
         ChannelScope::Hunted => "Hunted only",
         ChannelScope::All => "All teams",
-        ChannelScope::None => "Off (no cap)",
+        ChannelScope::None => "No limit",
+    }
+}
+
+fn cooldown_text(secs: u32) -> String {
+    match secs {
+        0 => "no cooldown".into(),
+        secs => format!("{} cooldown", duration::short(secs.into())),
     }
 }
 
@@ -372,12 +380,12 @@ fn describe_effective_channel(
         }
     }
     let rule = match cur.applies_to {
-        ChannelScope::None => "Unlimited (limits disabled)".to_string(),
+        ChannelScope::None => "No limit".to_string(),
         scope => format!(
-            "{} · {} active · {}s cooldown",
+            "{} · {} at a time · {}",
             scope_label(scope),
             cur.max_active,
-            cur.cooldown_secs
+            cooldown_text(cur.cooldown_secs)
         ),
     };
     if chain_names.len() > 1 {
@@ -404,7 +412,7 @@ fn ChannelOverrideRow(
 
     let scope_sig = RwSignal::new(scope_to_value(channel.applies_to).to_string());
     let max_sig = RwSignal::new(channel.max_active.to_string());
-    let cd_sig = RwSignal::new(channel.cooldown_secs.to_string());
+    let cd_sig = RwSignal::new(duration::minutes_field(channel.cooldown_secs.into()));
     let merge_sig = RwSignal::new(channel.merge_into.clone().unwrap_or_default());
     let parse_err = RwSignal::new(Option::<String>::None);
 
@@ -428,15 +436,15 @@ fn ChannelOverrideRow(
                     (1, 0)
                 } else {
                     let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
-                        parse_err.set(Some("Max active must be a whole number (0–255).".to_string()));
+                        parse_err.set(Some("At a time must be a whole number up to 255.".to_string()));
                         return;
                     };
                     if ma == 0 && applies_to != ChannelScope::None {
-                        parse_err.set(Some("Set Max active to at least 1 or switch Applies to off.".to_string()));
+                        parse_err.set(Some("Allow at least 1 at a time, or switch the limit off.".to_string()));
                         return;
                     }
-                    let Ok(cd) = cd_sig.get_untracked().trim().parse::<u32>() else {
-                        parse_err.set(Some("Enter a whole number of seconds, 0 or more.".to_string()));
+                    let Some(cd) = duration::parse_minutes(&cd_sig.get_untracked()).and_then(|s| s.try_into().ok()) else {
+                        parse_err.set(Some("Enter the cooldown in minutes, like 5 or 1:30.".to_string()));
                         return;
                     };
                     (ma, cd)
@@ -536,12 +544,12 @@ fn ChannelOverrideRow(
                         >
                             <option value="hunted">"Hunted only"</option>
                             <option value="all">"All teams"</option>
-                            <option value="none">"Off (no cap)"</option>
+                            <option value="none">"No limit"</option>
                         </select>
                     </label>
 
                     <label class="field-label">
-                        "Max active"
+                        "At a time"
                         <input
                             type="number"
                             min="0"
@@ -554,11 +562,10 @@ fn ChannelOverrideRow(
                     </label>
 
                     <label class="field-label">
-                        "Cooldown (seconds)"
+                        "Cooldown (minutes)"
                         <input
-                            type="number"
-                            min="0"
-                            max="4294967295"
+                            type="text"
+                            inputmode="decimal"
                             required
                             class="input font-mono"
                             prop:value=move || cd_sig.get()
@@ -655,14 +662,14 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                                                 .into_iter()
                                                 .map(|ch| {
                                                     let summary = if ch.applies_to == ChannelScope::None {
-                                                        format!("{}: Off", ch.name)
+                                                        format!("{}: no limit", ch.name)
                                                     } else {
                                                         format!(
-                                                            "{}: {} · max {} · {}s cooldown",
+                                                            "{}: {} · {} at a time · {}",
                                                             ch.name,
                                                             scope_label(ch.applies_to),
                                                             ch.max_active,
-                                                            ch.cooldown_secs
+                                                            cooldown_text(ch.cooldown_secs)
                                                         )
                                                     };
                                                     view! {

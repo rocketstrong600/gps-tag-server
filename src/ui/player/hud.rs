@@ -9,12 +9,12 @@ use leptos::prelude::*;
 
 use crate::{
     api::auth::PlayerLogout,
+    duration::format_duration,
     models::{GameSession, GameStatus, Player, Scoreboard, TimedEffectView},
     ui::{
         game_log::{effect_timer, EffectRules},
         hand::{ActiveCards, LiveTable},
         live_game::LiveGame,
-        scoreboard::format_duration,
     },
 };
 
