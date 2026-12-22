@@ -345,7 +345,10 @@
      * Navigation, Tabs & Mobile HUD bar
      * ===================================================================== */
     .tab-bar {
-        @apply grid grid-flow-col auto-cols-fr gap-1 rounded-xl border border-slate-800 bg-slate-950/80 p-1;
+        /* Even widths while the names fit, then it scrolls sideways. */
+        @apply relative grid grid-flow-col gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/80 p-1;
+        grid-auto-columns: minmax(max-content, 1fr);
+        scrollbar-width: none;
     }
     .tab {
         @apply cursor-pointer rounded-lg px-3 py-2 text-center text-xs font-medium text-slate-400 transition hover:text-slate-200;

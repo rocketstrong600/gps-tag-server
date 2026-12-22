@@ -1,8 +1,6 @@
 //! The Gamemaster's view of the teams' cards: one team's table at a time in the
 //! players' own components, with approvals, grants and removals as its
 //! actions, and the backfires in play, a tap from the card.
-use std::collections::BTreeMap;
-
 use card_studio::{
     card_table::payout_text,
     card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
@@ -18,11 +16,11 @@ use crate::{
     api::hand::{
         admin_acknowledge_card_notice, admin_approve_card, admin_card_notices,
         admin_get_team_table, admin_grant_card, admin_list_backfires, admin_list_game_cards,
-        admin_remove_card, GameCard, GmCardOutcome, GmTable,
+        admin_remove_card, GmCardOutcome, GmTable,
     },
     models::{GameStatus, ServerEvent},
     ui::{
-        error_note, error_text,
+        alert, error_note, error_text,
         events::{use_live_events, Feed},
         hand::{CatalogScope, LiveTable},
         live_game::LiveGame,
@@ -74,6 +72,17 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
                 .or_else(|| t.first().map(|t| t.0))
         })
     });
+    // With many teams the tabs scroll sideways: keep the open one in sight.
+    let tabs = NodeRef::<leptos::html::Div>::new();
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        use wasm_bindgen::JsCast;
+        let (Some(id), Some(tabs)) = (team.get(), tabs.get()) else { return };
+        let tab = document().get_element_by_id(&format!("team-tab-{id}"));
+        if let Some(tab) = tab.and_then(|t| t.dyn_into::<web_sys::HtmlElement>().ok()) {
+            tabs.set_scroll_left(tab.offset_left() - (tabs.client_width() - tab.offset_width()) / 2);
+        }
+    });
     let reveal = RwSignal::new(None::<InstanceId>);
     let name = move |id: i64| {
         teams.with(|t| {
@@ -107,9 +116,9 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
                         }).collect_view()}
                     </ul>
                 })}
-                <div role="tablist" aria-label="Teams" class="tab-bar flex-wrap">
+                <div role="tablist" aria-label="Teams" class="tab-bar" node_ref=tabs>
                     {move || teams.get().into_iter().map(|(id, team_name)| view! {
-                        <button type="button" role="tab" aria-selected=move || (team.get() == Some(id)).to_string()
+                        <button type="button" role="tab" id=format!("team-tab-{id}") aria-selected=move || (team.get() == Some(id)).to_string()
                             class=move || if team.get() == Some(id) { "tab-active" } else { "tab" }
                             on:click=move |_| choose.run(id)>{team_name}</button>
                     }).collect_view()}
@@ -469,67 +478,70 @@ fn GrantPicker(
         live.version(Feed::Decks(game_id));
         admin_list_game_cards(game_id)
     });
-    let picked = RwSignal::new(String::new());
-    let grant = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let Ok(game_card_id) = picked.get_untracked().parse() else {
-            return;
-        };
+    let search = RwSignal::new(String::new());
+    // Memos, so a card leaving the deck doesn't reset the search or the list's
+    // place.
+    let failed = Memo::new(move |_| cards.with(|c| c.as_ref().and_then(|c| c.as_ref().err().map(error_text))));
+    let found = Memo::new(move |_| {
+        let search = search.get().trim().to_lowercase();
+        let mut found = cards
+            .with(|c| c.as_ref().and_then(|c| c.as_ref().ok()).cloned())
+            .unwrap_or_default();
+        found.retain(|c| {
+            [c.card.title.as_str(), &c.pack_id, kind_name(c.card.kind)]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&search))
+        });
+        found.sort_by(|a, b| a.card.title.cmp(&b.card.title));
+        found
+    });
+    let grant = move |game_card_id: i64| {
         let request = admin_grant_card(game_id, team_id, game_card_id);
         table.run(request, move |o| on_granted.run(o), events.run(()));
     };
     view! {
-        {move || cards.get().map(|result| match result {
-            Ok(cards) => {
-                let groups = group_by_kind(cards);
-                view! {
-                    <form class="flex flex-wrap items-end gap-2" on:submit=grant>
-                        <label class="field-label grow">
-                            "Grant a card"
-                            <select class="input" on:change=move |ev| picked.set(event_target_value(&ev))>
-                                <option value="">"Choose a card…"</option>
-                                {groups.into_iter().map(|(label, cards)| view! {
-                                    <optgroup label=label>
-                                        {cards.into_iter().map(|card| {
-                                            let unlimited = card.card.kind == CardKind::Powerup;
-                                            let text = if unlimited {
-                                                card.card.title.clone()
-                                            } else {
-                                                format!("{} · {} left", card.card.title, card.available)
-                                            };
-                                            let text = format!("{text} · {}", card.pack_id);
-                                            view! {
-                                                <option value=card.game_card_id.to_string()
-                                                    disabled=!unlimited && card.available == 0>{text}</option>
-                                            }
-                                        }).collect_view()}
-                                    </optgroup>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                        <button type="submit" class="btn-secondary"
-                            disabled=move || blocked.get() || picked.with(String::is_empty)>"Grant"</button>
-                    </form>
-                }.into_any()
-            }
-            Err(e) => error_note(&e),
-        })}
+        <details class="card-subtle">
+            <summary class="disclosure">"Grant a card"</summary>
+            <div class="mt-3 space-y-3">
+                <input type="search" class="input" aria-label="Search the cards" placeholder="Search by name, kind or pack"
+                    bind:value=search />
+                {move || failed.get().map(alert)}
+                <Show when=move || failed.with(Option::is_none) && found.with(Vec::is_empty)>
+                    <p class="empty-state">"No card matches."</p>
+                </Show>
+                <ul class="scroll-list" aria-label="Cards to grant" hidden=move || found.with(Vec::is_empty)>
+                    <For each=move || found.get() key=|c| (c.game_card_id, c.available) let:card>
+                        {
+                            let id = card.game_card_id;
+                            let kind = kind_name(card.card.kind);
+                            let left = match card.card.kind {
+                                CardKind::Powerup => kind.to_string(),
+                                _ => format!("{kind} · {} left", card.available),
+                            };
+                            let gone = card.card.kind != CardKind::Powerup && card.available == 0;
+                            let label = format!("Grant {}", card.card.title);
+                            view! {
+                                <li class="panel-row py-2">
+                                    <div class="min-w-0">
+                                        <p class="font-medium text-slate-100">{card.card.title}</p>
+                                        <p class="meta-text">{left}" · "{card.pack_id}</p>
+                                    </div>
+                                    <button type="button" class="btn-secondary shrink-0" aria-label=label
+                                        disabled=move || blocked.get() || gone on:click=move |_| grant(id)>"Grant"</button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ul>
+            </div>
+        </details>
     }
 }
 
-fn group_by_kind(cards: Vec<GameCard>) -> Vec<(&'static str, Vec<GameCard>)> {
-    let mut groups = BTreeMap::<u8, (&'static str, Vec<GameCard>)>::new();
-    for card in cards {
-        let (order, label) = match card.card.kind {
-            CardKind::Challenge => (0, "Challenges"),
-            CardKind::Curse => (1, "Curses"),
-            CardKind::Powerup => (2, "Power-ups"),
-        };
-        groups
-            .entry(order)
-            .or_insert((label, Vec::new()))
-            .1
-            .push(card);
+fn kind_name(kind: CardKind) -> &'static str {
+    match kind {
+        CardKind::Challenge => "Challenge",
+        CardKind::Curse => "Curse",
+        CardKind::Powerup => "Power-up",
     }
-    groups.into_values().collect()
 }
