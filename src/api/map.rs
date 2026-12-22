@@ -8,9 +8,9 @@ use crate::models::Sector;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{app_state, auth::require_admin, db, events, games::game_on, hand::seat},
+    api::{app_state, auth::require_admin, db, events, hand::seat},
     models::{GameStatus, ServerEvent},
-    server::{ai::latest_box_fix, sectors},
+    server::{ai::latest_box_fix, games::game_on, sectors},
 };
 
 /// What the Gamemaster's map opens with.

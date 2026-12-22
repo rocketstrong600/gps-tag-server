@@ -2,7 +2,10 @@ use card_studio::rules::ShopSettings;
 use leptos::prelude::ServerFnError;
 use sqlx::{Row, SqliteConnection, SqlitePool};
 
-use super::{GameSession, GameSettings, MAX_HAND_LIMIT};
+use crate::{
+    api::games::MAX_HAND_LIMIT,
+    models::{GameSession, GameSettings},
+};
 
 /// Read the GM-only fields in the same transaction as the public game data.
 pub(crate) async fn load(
@@ -42,7 +45,7 @@ pub(crate) async fn load(
     ))
 }
 
-pub(super) async fn save(
+pub(crate) async fn save(
     pool: &SqlitePool,
     game_id: i64,
     settings: GameSettings,
@@ -112,7 +115,7 @@ mod tests {
     use super::*;
 
     async fn read(pool: &SqlitePool) -> GameSettings {
-        let game = crate::api::games::game_on(pool, 1).await.unwrap().unwrap();
+        let game = crate::server::games::game_on(pool, 1).await.unwrap().unwrap();
         let mut conn = pool.acquire().await.unwrap();
         load(&mut conn, &game).await.unwrap().0
     }

@@ -45,7 +45,7 @@ impl Buyer {
                 .fetch_one(&mut *conn)
                 .await?;
         let immune = hunted == Some(team)
-            && crate::api::ledger::remaining_immunity_secs(&mut *conn, game, immunity_secs, unix_now()).await? > 0;
+            && crate::server::ledger::remaining_immunity_secs(&mut *conn, game, immunity_secs, unix_now()).await? > 0;
         let keys: Vec<String> = sqlx::query_scalar("SELECT channel_key FROM game_curse_channels WHERE game_id = ?")
             .bind(game)
             .fetch_all(&mut *conn)

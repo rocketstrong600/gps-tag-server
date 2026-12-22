@@ -416,7 +416,7 @@ pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
         return Err(ServerFnError::new("Player not found"));
     };
 
-    crate::api::teams::ensure_holder_tx(&mut tx, game_id).await?;
+    crate::server::teams::ensure_holder_tx(&mut tx, game_id).await?;
     tx.commit().await?;
     comms()?.notify_changed();
     let bus = events()?;

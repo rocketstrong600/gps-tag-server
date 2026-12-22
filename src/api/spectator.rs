@@ -4,9 +4,13 @@ use crate::models::{LobbyRoster, SpectatorBoxInfo, SpectatorState};
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::is_admin_on, boxes, db, games::game_columns, teams::public_roster},
+    api::{auth::is_admin_on, boxes, db},
     models::GameSession,
-    server::cookies::{self, SPECTATOR_COOKIE},
+    server::{
+        cookies::{self, SPECTATOR_COOKIE},
+        games::game_columns,
+        teams::public_roster,
+    },
 };
 
 #[cfg(feature = "ssr")]

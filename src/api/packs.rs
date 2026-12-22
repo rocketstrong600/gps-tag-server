@@ -10,10 +10,10 @@ use crate::models::StandingCardSetup;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::require_admin, db, events, games::{game_on, get_game}, srv_cfg},
+    api::{auth::require_admin, db, events, games::get_game, srv_cfg},
     card_packs::is_valid_pack_id,
     models::{GameStatus, ServerEvent},
-    server::{pack_snapshot, packs},
+    server::{games::game_on, pack_snapshot, packs},
 };
 
 /// Fetch available disk packs, enabled toggles, and merged Curse Channel configs for a game in Setup.

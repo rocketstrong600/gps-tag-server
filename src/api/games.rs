@@ -5,40 +5,26 @@ use crate::models::{
 };
 
 #[cfg(feature = "ssr")]
-pub(crate) mod settings;
-
-#[cfg(feature = "ssr")]
-use rand::Rng;
-
-#[cfg(feature = "ssr")]
 use crate::{
     api::{
         auth::{active_player_on, is_admin, require_admin},
         boxes, db, effects_mgr, events,
-        ledger::{close_open_hold_tx, open_hold_tx, pick_random_team_tx},
         srv_cfg,
-        teams::auto_assign_teams_tx,
     },
     models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
         cards::{box_curses::BoxReport, BoxOp},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
+        games::{
+            active_game_on, game_columns, game_on, generate_claim_code, generate_spectator_code,
+            pick_random_team_tx, settings,
+        },
+        ledger::{close_open_hold_tx, open_hold_tx},
         pack_snapshot::{seed_default_enabled_packs_tx, snapshot_game_packs_tx},
+        teams::{auto_assign_teams_tx, ensure_holder_tx},
         unix_now,
     },
 };
-
-/// Every column a [`GameSession`] is read from, for a query to list.
-#[cfg(feature = "ssr")]
-macro_rules! game_columns {
-    () => {
-        "id, game_name, is_active, status, team_alloc_rule, max_teams_rule, hunted_team_id, \
-         tag_immunity_secs, starting_cash, challenge_hand_limit, curse_hand_limit, \
-         powerup_hand_limit, time_zone"
-    };
-}
-#[cfg(feature = "ssr")]
-pub(crate) use game_columns;
 
 #[cfg(feature = "ssr")]
 fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError> {
@@ -51,25 +37,6 @@ fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError>
         bus.emit_game(game_id, ev);
     }
     Ok(())
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) fn generate_code(len: usize) -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let mut rng = rand::rng();
-    (0..len)
-        .map(|_| char::from(ALPHABET[rng.random_range(..ALPHABET.len())]))
-        .collect()
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) fn generate_spectator_code() -> String {
-    generate_code(8)
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) fn generate_claim_code() -> String {
-    generate_code(10)
 }
 
 /// Create Game
@@ -122,23 +89,6 @@ pub async fn create_game(
 #[server]
 pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
     game_on(&db()?, id).await
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) async fn game_on<'e>(
-    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
-    id: i64,
-) -> Result<Option<GameSession>, ServerFnError> {
-    let game = sqlx::query_as::<_, GameSession>(concat!(
-        "SELECT ",
-        game_columns!(),
-        " FROM game_sessions WHERE id = ? LIMIT 1",
-    ))
-    .bind(id)
-    .fetch_optional(conn)
-    .await?;
-
-    Ok(game)
 }
 
 /// Get All Games
@@ -560,7 +510,7 @@ pub async fn admin_resume_game(game_id: i64) -> Result<GameSession, ServerFnErro
         HoldEndReason::AdminOverride,
     )
     .await?;
-    crate::api::teams::ensure_holder_tx(&mut tx, game.id).await?;
+    ensure_holder_tx(&mut tx, game.id).await?;
     let changes = resume_game_effects_tx(&mut tx, game.id, now).await?;
 
     let updated = game_on(&mut *tx, game.id)
@@ -631,21 +581,6 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
 #[server]
 pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
     active_game_on(&db()?).await
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) async fn active_game_on<'e>(
-    conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
-) -> Result<Option<GameSession>, ServerFnError> {
-    let active_game = sqlx::query_as::<_, GameSession>(concat!(
-        "SELECT ",
-        game_columns!(),
-        " FROM game_sessions WHERE is_active = 1 LIMIT 1",
-    ))
-    .fetch_optional(conn)
-    .await?;
-
-    Ok(active_game)
 }
 
 #[server]

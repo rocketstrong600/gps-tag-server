@@ -17,12 +17,12 @@ use crate::{
         app_state,
         auth::{active_player_on, is_admin_on, require_admin},
         db,
-        games::game_on,
     },
     models::GameStatus,
     server::{
         cards::{self, Action},
         cookies,
+        games::game_on,
     },
 };
 

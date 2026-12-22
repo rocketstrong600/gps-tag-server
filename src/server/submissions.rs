@@ -16,10 +16,11 @@ use sqlx::{SqliteConnection, SqlitePool};
 use super::{
     cards::{self, bump, open_checkpoint},
     cookies::SESSION_MAX_AGE_SECS,
+    games::game_on,
     state::AppState,
 };
 use crate::{
-    api::{games::game_on, submissions::CaptureTicket},
+    api::submissions::CaptureTicket,
     models::{GameStatus, ServerEvent},
 };
 
@@ -33,6 +34,10 @@ pub const TOKEN_TTL_SECS: i64 = 15 * 60;
 /// upload route answers it with `410 Gone`, so the camera knows to fetch a new
 /// token and send again.
 pub const TOKEN_EXPIRED: &str = "This capture has expired. Open the camera again.";
+
+/// The refusal for someone who isn't in the seat they're sending from. The
+/// upload route answers it with `403 Forbidden`.
+pub const UNAUTHORIZED: &str = "Unauthorized";
 
 /// A capture token that is still good, and what it may upload.
 #[derive(Clone, Debug)]
@@ -432,7 +437,7 @@ async fn admit(
     sending: Sending,
 ) -> Result<VerifySpec> {
     if seated(conn, session, row.game, row.team, now).await? != row.player {
-        return Err(ServerFnError::new("Unauthorized"));
+        return Err(ServerFnError::new(UNAUTHORIZED));
     }
     match sending {
         Sending::Starting => running(conn, row.game).await?,
@@ -460,7 +465,7 @@ async fn seated(
     .bind(team)
     .fetch_optional(conn)
     .await?
-    .ok_or_else(|| ServerFnError::new("Unauthorized"))
+    .ok_or_else(|| ServerFnError::new(UNAUTHORIZED))
 }
 
 /// Which end of an upload is being checked.

@@ -274,7 +274,7 @@ fn refused(e: ServerFnError) -> Refusal {
         other => other.to_string(),
     };
     let status = match message.as_str() {
-        "Unauthorized" => StatusCode::FORBIDDEN,
+        submissions::UNAUTHORIZED => StatusCode::FORBIDDEN,
         submissions::TOKEN_EXPIRED => StatusCode::GONE,
         _ => StatusCode::CONFLICT,
     };

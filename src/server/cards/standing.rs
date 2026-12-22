@@ -8,7 +8,7 @@ use card_studio::card_table::PlayBlock;
 use sqlx::SqliteConnection;
 
 use super::channels;
-use crate::api::ledger::remaining_immunity_secs;
+use crate::server::ledger::remaining_immunity_secs;
 use crate::models::GameSession;
 
 /// Why `team` can't play standing card `card` right now, if it can't. The
