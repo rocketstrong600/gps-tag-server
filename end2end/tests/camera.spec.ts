@@ -154,21 +154,28 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     gm.setDefaultTimeout(10000);
     await gm.goto(url + "/admin/game/" + game, { timeout: 30000 });
     const queue = gm.locator("section[aria-labelledby=review-queue]");
-    const entry = (title: string) => queue.getByRole("article", { name: title });
+    // One attempt is open at a time.
+    const entry = async (title: string) => {
+      const article = queue.getByRole("article", { name: title });
+      const head = article.locator(".review-head");
+      if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+      await expect(article.locator(".review-body")).toBeVisible();
+      return article;
+    };
     await expect(queue.getByRole("article")).toHaveCount(browserName === "webkit" ? 2 : 4);
     if (browserName !== "webkit") {
-      const photo = entry("Historian");
+      const photo = await entry("Historian");
       await expect(photo).toContainText("Which monument is it? The Cenotaph");
       await expect.poll(() => photo.locator("img.review-media")
         .evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-      await expect(entry("Pedestrian").locator("video.review-media")).toHaveCount(1);
+      await expect((await entry("Pedestrian")).locator("video.review-media")).toHaveCount(1);
     }
-    const riddle = entry("The Holy Mouth");
+    const riddle = await entry("The Holy Mouth");
     // The card sits beside the proof, drawn from the queue's own catalog.
     await expect(riddle.locator(".review-card .game-card-stage")).toBeVisible();
     await expect(riddle).toContainText("Answer: The Trinity Inlet");
     await expect(riddle.getByLabel("Gamemaster notes")).toContainText("Check the proposed Cairns venue");
-    const lagoon = entry("Lagoon Dip");
+    const lagoon = await entry("Lagoon Dip");
     await expect(lagoon).toContainText("The team appealed");
     await expect(lagoon).toContainText(/Rejected automatically: You were about 4\d0 m from the spot/);
     await expect(lagoon).toContainText(/4\d0 m from the target, which allows 50 m/);
@@ -178,7 +185,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await lagoon.getByLabel("Reason for the team (optional)").fill("Still too far away");
     await lagoon.getByRole("button", { name: "Reject", exact: true }).click();
     await expect(lagoon).toHaveCount(0);
-    await riddle.getByRole("button", { name: "Approve" }).click();
+    await (await entry("The Holy Mouth")).getByRole("button", { name: "Approve" }).click();
     await expect(riddle).toHaveCount(0);
     await expect(phone.locator(".card-slot")).toHaveCount(4);
     // The verdict opens the card at its checkpoints by itself.

@@ -40,6 +40,19 @@ pub fn AdminReviewPanel(
         )
     });
     let items = move || queue.get().and_then(Result::ok).unwrap_or_default();
+    // One attempt is open at a time: the one picked, or else the longest
+    // waiting. Picking the open one closes it.
+    let picked = RwSignal::new(Pick::First);
+    let open = Memo::new(move |_| {
+        queue.with(|q| {
+            let items = q.as_ref()?.as_ref().ok()?;
+            match picked.get() {
+                Pick::Closed => None,
+                Pick::Item(id) if items.iter().any(|item| item.id == id) => Some(id),
+                _ => items.first().map(|item| item.id),
+            }
+        })
+    });
     let count = move || queue.with(|q| q.as_ref().and_then(|r| r.as_ref().ok()).map_or(0, Vec::len));
     if let Some(waiting) = waiting {
         Effect::new(move |_| waiting.set(count()));
@@ -64,14 +77,32 @@ pub fn AdminReviewPanel(
                     Err(e) => error_note(&e),
                 })}
                 // Mounted once and keyed, so a refresh keeps each entry's draft.
-                <ul class="space-y-4" aria-label="Attempts to review" hidden=move || count() == 0>
+                <ul class="space-y-2.5" aria-label="Attempts to review" hidden=move || count() == 0>
                     <For each=items key=|item| item.id let:item>
-                        <li><ReviewEntry game_id=game_id item=item paused=paused now=game.now /></li>
+                        {
+                            let id = item.id;
+                            let is_open = Memo::new(move |_| open.get() == Some(id));
+                            let toggle = move |()| picked.set(if is_open.get_untracked() { Pick::Closed } else { Pick::Item(id) });
+                            view! {
+                                <li>
+                                    <ReviewEntry game_id=game_id item=item paused=paused now=game.now
+                                        open=is_open on_toggle=toggle />
+                                </li>
+                            }
+                        }
                     </For>
                 </ul>
             </CatalogScope>
         </section>
     }
+}
+
+/// Which attempt the Gamemaster has open.
+#[derive(Clone, Copy, PartialEq)]
+enum Pick {
+    First,
+    Item(i64),
+    Closed,
 }
 
 #[component]
@@ -80,6 +111,8 @@ fn ReviewEntry(
     item: ReviewItem,
     paused: Signal<bool>,
     now: RwSignal<i64>,
+    open: Memo<bool>,
+    #[prop(into)] on_toggle: Callback<()>,
 ) -> impl IntoView {
     let live = use_live_events();
     let (id, team_id, sent_at) = (item.id, item.team_id, item.sent_at);
@@ -129,93 +162,104 @@ fn ReviewEntry(
     let rejecting = RwSignal::new(false);
     let has_details = !item.checks.is_empty() || item.choice.is_some() || item.gm_notes.is_some();
     let why_class = if item.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
+    // The photo or clip loads the first time the attempt opens. After that the
+    // body only hides, so a half-written reason stays.
+    let seen = Memo::new(move |seen| open.get() || seen == Some(&true));
+    let (title, step) = (item.card_title.clone(), item.step.clone());
 
     view! {
         <article class="review-entry" aria-label=label>
-            <header class="review-head">
-                <div class="min-w-0">
-                    <h3 class="review-title">{item.card_title.clone()}</h3>
-                    {item.step.clone().map(|step| view! { <p class="review-step">{step}</p> })}
-                </div>
-                <div class="review-from">
-                    <span>{sender}</span>
-                    <span>{move || ago(now.get() - sent_at)}</span>
-                </div>
-            </header>
-            <div class="review-why">
-                <span class=why_class>{item.why.clone()}</span>
-                {item.appealed.clone().map(|reason| view! {
-                    <p class="text-sm text-slate-300">"Rejected automatically: " {reason}</p>
-                })}
-            </div>
-            // The card beside what the team sent, so the two read together.
-            <div class="review-pair">
-                <div class="review-card">
-                    <CardFaceView face=Signal::stored(Some(item.face.clone())) />
-                </div>
-                <div class="review-proof">
-                    <Evidence item=item.clone() />
-                </div>
-            </div>
-            {has_details.then(|| view! {
-                <div class="review-details">
-                    <Checks checks=item.checks.clone() />
-                    {item.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
-                    {item.gm_notes.clone().map(|notes| view! {
-                        <div class="space-y-1">
-                            <p class="field-label">"Your notes"</p>
-                            <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
+            <h3>
+                <button type="button" class="review-head" aria-expanded=move || open.get().to_string()
+                    on:click=move |_| on_toggle.run(())>
+                    <span class="min-w-0">
+                        <span class="review-title">{title}</span>
+                        {step.map(|step| view! { <span class="review-step">{step}</span> })}
+                    </span>
+                    <span class="review-from">
+                        <span>{sender}</span>
+                        <span>{move || ago(now.get() - sent_at)}</span>
+                    </span>
+                </button>
+            </h3>
+            <Show when=move || seen.get()>
+                <div class="review-body" hidden=move || !open.get()>
+                    <div class="review-why">
+                        <span class=why_class>{item.why.clone()}</span>
+                        {item.appealed.clone().map(|reason| view! {
+                            <p class="text-sm text-slate-300">"Rejected automatically: " {reason}</p>
+                        })}
+                    </div>
+                    // The card beside what the team sent, so the two read together.
+                    <div class="review-pair">
+                        <div class="review-card">
+                            <CardFaceView face=Signal::stored(Some(item.face.clone())) />
+                        </div>
+                        <div class="review-proof">
+                            <Evidence item=item.clone() />
+                        </div>
+                    </div>
+                    {has_details.then(|| view! {
+                        <div class="review-details">
+                            <Checks checks=item.checks.clone() />
+                            {item.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
+                            {item.gm_notes.clone().map(|notes| view! {
+                                <div class="space-y-1">
+                                    <p class="field-label">"Your notes"</p>
+                                    <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
+                                </div>
+                            })}
                         </div>
                     })}
-                </div>
-            })}
-            <footer class="review-actions">
-                <div class="review-buttons" hidden=move || rejecting.get()>
-                    {item.choice.clone().map(|choice| view! {
-                        <label class="field-label grow">
-                            {choice.prompt}
-                            <select class="input" on:change=move |ev| {
-                                let value = event_target_value(&ev);
-                                option.set((!value.is_empty()).then_some(value));
+                    <footer class="review-actions">
+                        <div class="review-buttons" hidden=move || rejecting.get()>
+                            {item.choice.clone().map(|choice| view! {
+                                <label class="field-label grow">
+                                    {choice.prompt}
+                                    <select class="input" on:change=move |ev| {
+                                        let value = event_target_value(&ev);
+                                        option.set((!value.is_empty()).then_some(value));
+                                    }>
+                                        <option value="">"Choose…"</option>
+                                        {choice.options.into_iter().filter(|o| !o.reject).map(|o| view! {
+                                            <option value=o.id>{o.label}</option>
+                                        }).collect_view()}
+                                    </select>
+                                </label>
+                            })}
+                            <button type="button" class="btn-primary"
+                                disabled=move || blocked() || (needs_option && option.with(Option::is_none))
+                                on:click=move |_| rule(GmRuling::Approve { option: option.get_untracked() })>
+                                "Approve"
+                            </button>
+                            <button type="button" class="btn-danger-ghost" disabled=blocked
+                                on:click=move |_| rejecting.set(true)>
+                                "Reject…"
+                            </button>
+                        </div>
+                        {move || rejecting.get().then(|| view! {
+                            <form class="review-reject" on:submit=move |ev| {
+                                ev.prevent_default();
+                                rule(GmRuling::Reject { reason: reason.get_untracked() });
                             }>
-                                <option value="">"Choose…"</option>
-                                {choice.options.into_iter().filter(|o| !o.reject).map(|o| view! {
-                                    <option value=o.id>{o.label}</option>
-                                }).collect_view()}
-                            </select>
-                        </label>
-                    })}
-                    <button type="button" class="btn-primary"
-                        disabled=move || blocked() || (needs_option && option.with(Option::is_none))
-                        on:click=move |_| rule(GmRuling::Approve { option: option.get_untracked() })>
-                        "Approve"
-                    </button>
-                    <button type="button" class="btn-danger-ghost" disabled=blocked
-                        on:click=move |_| rejecting.set(true)>
-                        "Reject…"
-                    </button>
+                                <label class="field-label grow">
+                                    "Reason for the team (optional)"
+                                    <input type="text" class="input" maxlength="200"
+                                        placeholder="The Gamemaster didn't accept this."
+                                        bind:value=reason />
+                                </label>
+                                <div class="flex gap-2">
+                                    <button type="submit" class="btn-danger" disabled=blocked>"Reject"</button>
+                                    <button type="button" class="btn-ghost" on:click=move |_| rejecting.set(false)>"Cancel"</button>
+                                </div>
+                            </form>
+                        })}
+                        <p class="alert-error" role="alert" hidden=move || error.with(String::is_empty)>
+                            {move || error.get()}
+                        </p>
+                    </footer>
                 </div>
-                {move || rejecting.get().then(|| view! {
-                    <form class="review-reject" on:submit=move |ev| {
-                        ev.prevent_default();
-                        rule(GmRuling::Reject { reason: reason.get_untracked() });
-                    }>
-                        <label class="field-label grow">
-                            "Reason for the team (optional)"
-                            <input type="text" class="input" maxlength="200"
-                                placeholder="The Gamemaster didn't accept this."
-                                bind:value=reason />
-                        </label>
-                        <div class="flex gap-2">
-                            <button type="submit" class="btn-danger" disabled=blocked>"Reject"</button>
-                            <button type="button" class="btn-ghost" on:click=move |_| rejecting.set(false)>"Cancel"</button>
-                        </div>
-                    </form>
-                })}
-                <p class="alert-error" role="alert" hidden=move || error.with(String::is_empty)>
-                    {move || error.get()}
-                </p>
-            </footer>
+            </Show>
         </article>
     }
     // Erased, so the keyed list's type stays within the compiler's limits.

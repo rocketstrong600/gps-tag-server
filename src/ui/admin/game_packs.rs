@@ -439,141 +439,141 @@ fn ChannelOverrideRow(
                 })}
                 <span class="mt-0.5 block meta-text">{rule}</span>
             </summary>
-        <form
-            class="mt-3 space-y-3"
-            on:submit=move |ev| {
-                ev.prevent_default();
-                parse_err.set(None);
-                let raw_merge = merge_sig.get_untracked();
-                let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
-                let applies_to = scope_from_value(&scope_sig.get_untracked());
-                let (max_active, cooldown_secs) = if merge_into.is_some() {
-                    (1, 0)
-                } else {
-                    let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
-                        parse_err.set(Some("At a time must be a whole number up to 255.".to_string()));
-                        return;
+            <form
+                class="mt-3 space-y-3"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    parse_err.set(None);
+                    let raw_merge = merge_sig.get_untracked();
+                    let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
+                    let applies_to = scope_from_value(&scope_sig.get_untracked());
+                    let (max_active, cooldown_secs) = if merge_into.is_some() {
+                        (1, 0)
+                    } else {
+                        let Ok(ma) = max_sig.get_untracked().trim().parse::<u8>() else {
+                            parse_err.set(Some("At a time must be a whole number up to 255.".to_string()));
+                            return;
+                        };
+                        if ma == 0 && applies_to != ChannelScope::None {
+                            parse_err.set(Some("Allow at least 1 at a time, or switch the limit off.".to_string()));
+                            return;
+                        }
+                        let Some(cd) = duration::parse_minutes(&cd_sig.get_untracked()).and_then(|s| s.try_into().ok()) else {
+                            parse_err.set(Some("Enter the cooldown in minutes, like 5 or 1:30.".to_string()));
+                            return;
+                        };
+                        (ma, cd)
                     };
-                    if ma == 0 && applies_to != ChannelScope::None {
-                        parse_err.set(Some("Allow at least 1 at a time, or switch the limit off.".to_string()));
-                        return;
-                    }
-                    let Some(cd) = duration::parse_minutes(&cd_sig.get_untracked()).and_then(|s| s.try_into().ok()) else {
-                        parse_err.set(Some("Enter the cooldown in minutes, like 5 or 1:30.".to_string()));
-                        return;
-                    };
-                    (ma, cd)
-                };
-                save_channel.dispatch(AdminSaveGameChannelOverride {
-                    game_id,
-                    channel_key: key.clone(),
-                    applies_to,
-                    max_active,
-                    cooldown_secs,
-                    merge_into,
-                });
-            }
-        >
-            {(!channel.description.is_empty()).then(|| view! {
-                <p class="text-xs text-slate-400">{channel.description}</p>
-            })}
-            {(!source_packs.is_empty()).then(|| view! {
-                <p class="meta-text">{format!("Used by {}", source_packs.join(", "))}</p>
-            })}
-
-            <Show when=move || others.with(|o| !o.is_empty())>
-                <label class="field-label">
-                    "Share another channel's limit"
-                    <select
-                        class="input"
-                        prop:value=move || merge_sig.get()
-                        on:change=move |ev| merge_sig.set(event_target_value(&ev))
-                    >
-                        <option value="">"No, keep its own"</option>
-                        <For each=move || others.get() key=|c| c.clone() let:c>
-                            <option value=c.0.clone() selected=merge_sig.get_untracked() == c.0>{c.1}</option>
-                        </For>
-                    </select>
-                </label>
-            </Show>
-
-            <Show
-                when=move || merge_sig.get().is_empty()
-                fallback=|| view! {
-                    <p class="alert-info text-xs">
-                        "From the start of the game, these cards count towards that channel's limit and cooldown."
-                    </p>
+                    save_channel.dispatch(AdminSaveGameChannelOverride {
+                        game_id,
+                        channel_key: key.clone(),
+                        applies_to,
+                        max_active,
+                        cooldown_secs,
+                        merge_into,
+                    });
                 }
             >
-                <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {(!channel.description.is_empty()).then(|| view! {
+                    <p class="text-xs text-slate-400">{channel.description}</p>
+                })}
+                {(!source_packs.is_empty()).then(|| view! {
+                    <p class="meta-text">{format!("Used by {}", source_packs.join(", "))}</p>
+                })}
+
+                <Show when=move || others.with(|o| !o.is_empty())>
                     <label class="field-label">
-                        "Applies to"
+                        "Share another channel's limit"
                         <select
                             class="input"
-                            prop:value=move || scope_sig.get()
-                            on:change=move |ev| scope_sig.set(event_target_value(&ev))
+                            prop:value=move || merge_sig.get()
+                            on:change=move |ev| merge_sig.set(event_target_value(&ev))
                         >
-                            <option value="hunted">"Hunted only"</option>
-                            <option value="all">"All teams"</option>
-                            <option value="none">"No limit"</option>
+                            <option value="">"No, keep its own"</option>
+                            <For each=move || others.get() key=|c| c.clone() let:c>
+                                <option value=c.0.clone() selected=merge_sig.get_untracked() == c.0>{c.1}</option>
+                            </For>
                         </select>
                     </label>
+                </Show>
 
-                    <label class="field-label">
-                        "At a time"
-                        <input
-                            type="number"
-                            min="0"
-                            max="255"
-                            required
-                            class="input font-mono"
-                            prop:value=move || max_sig.get()
-                            on:input=move |ev| max_sig.set(event_target_value(&ev))
-                        />
-                    </label>
-
-                    <label class="field-label">
-                        "Cooldown (minutes)"
-                        <input
-                            type="text"
-                            inputmode="decimal"
-                            required
-                            class="input font-mono"
-                            prop:value=move || cd_sig.get()
-                            on:input=move |ev| cd_sig.set(event_target_value(&ev))
-                        />
-                    </label>
-                </div>
-            </Show>
-
-            {move || parse_err.get().map(alert)}
-
-            <div class="form-actions pt-1">
-                {is_overridden.then(|| view! {
-                    <button
-                        type="button"
-                        disabled=reset_channel.pending()
-                        class="btn-ghost py-1.5 text-xs"
-                        on:click=move |_| {
-                            parse_err.set(None);
-                            reset_channel.dispatch(AdminResetGameChannelOverride {
-                                game_id,
-                                channel_key: key_reset.clone(),
-                            });
-                        }
-                    >
-                        "Reset to pack default"
-                    </button>
-                })}
-                <button
-                    type="submit"
-                    disabled=save_channel.pending()
-                    class="btn-secondary py-1.5 text-xs"
+                <Show
+                    when=move || merge_sig.get().is_empty()
+                    fallback=|| view! {
+                        <p class="alert-info text-xs">
+                            "From the start of the game, these cards count towards that channel's limit and cooldown."
+                        </p>
+                    }
                 >
-                    "Save"
-                </button>
-            </div>
-        </form>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                        <label class="field-label">
+                            "Applies to"
+                            <select
+                                class="input"
+                                prop:value=move || scope_sig.get()
+                                on:change=move |ev| scope_sig.set(event_target_value(&ev))
+                            >
+                                <option value="hunted">"Hunted only"</option>
+                                <option value="all">"All teams"</option>
+                                <option value="none">"No limit"</option>
+                            </select>
+                        </label>
+
+                        <label class="field-label">
+                            "At a time"
+                            <input
+                                type="number"
+                                min="0"
+                                max="255"
+                                required
+                                class="input font-mono"
+                                prop:value=move || max_sig.get()
+                                on:input=move |ev| max_sig.set(event_target_value(&ev))
+                            />
+                        </label>
+
+                        <label class="field-label">
+                            "Cooldown (minutes)"
+                            <input
+                                type="text"
+                                inputmode="decimal"
+                                required
+                                class="input font-mono"
+                                prop:value=move || cd_sig.get()
+                                on:input=move |ev| cd_sig.set(event_target_value(&ev))
+                            />
+                        </label>
+                    </div>
+                </Show>
+
+                {move || parse_err.get().map(alert)}
+
+                <div class="form-actions pt-1">
+                    {is_overridden.then(|| view! {
+                        <button
+                            type="button"
+                            disabled=reset_channel.pending()
+                            class="btn-ghost py-1.5 text-xs"
+                            on:click=move |_| {
+                                parse_err.set(None);
+                                reset_channel.dispatch(AdminResetGameChannelOverride {
+                                    game_id,
+                                    channel_key: key_reset.clone(),
+                                });
+                            }
+                        >
+                            "Reset to pack default"
+                        </button>
+                    })}
+                    <button
+                        type="submit"
+                        disabled=save_channel.pending()
+                        class="btn-secondary py-1.5 text-xs"
+                    >
+                        "Save"
+                    </button>
+                </div>
+            </form>
         </details>
     }
 }

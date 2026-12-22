@@ -629,23 +629,36 @@
     /* The Gamemaster's review queue: who sent what, the card beside the
        proof, the Decision Model's answers, then the verdict. */
     .review-entry {
-        display: flex;
-        flex-direction: column;
-        gap: .9rem;
-        padding: 1rem;
         border: 1px solid var(--color-slate-800);
         border-radius: 1rem;
         background: color-mix(in oklab, var(--color-slate-900) 70%, transparent);
     }
-    .review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: .75rem; }
-    .review-title { font-weight: 600; font-size: 1.05rem; color: var(--color-slate-100); }
-    .review-step { font-size: .85rem; color: var(--color-cyan-300); }
+    .review-head {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: .75rem;
+        width: 100%;
+        padding: .75rem 1rem;
+        border-radius: inherit;
+        text-align: left;
+        cursor: pointer;
+    }
+    .review-title { display: block; font-weight: 600; font-size: 1.05rem; color: var(--color-slate-100); }
+    .review-step { display: block; font-size: .85rem; font-weight: 400; color: var(--color-cyan-300); }
+    .review-body {
+        display: flex;
+        flex-direction: column;
+        gap: .9rem;
+        padding: .15rem 1rem 1rem;
+    }
     .review-from {
         display: flex;
         flex-direction: column;
         align-items: flex-end;
         flex-shrink: 0;
         font-size: .75rem;
+        font-weight: 400;
         color: var(--color-slate-400);
         text-align: right;
     }
@@ -726,14 +739,13 @@
     }
     /* Wide: the card and proof on the left, the answers and verdict beside them. */
     @media (min-width: 64rem) {
-        .review-entry {
+        .review-body {
             display: grid;
             grid-template-columns: minmax(0, 34rem) minmax(0, 1fr);
-            grid-template-areas: "head head" "why why" "pair details" "pair actions";
-            grid-template-rows: auto auto auto 1fr;
+            grid-template-areas: "why why" "pair details" "pair actions";
+            grid-template-rows: auto auto 1fr;
             column-gap: 1.5rem;
         }
-        .review-head { grid-area: head; }
         .review-why { grid-area: why; }
         .review-pair { grid-area: pair; }
         .review-details { grid-area: details; padding-top: 0; border-top: 0; }

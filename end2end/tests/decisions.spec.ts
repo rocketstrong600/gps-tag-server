@@ -143,18 +143,26 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     await gm.goto(url + "/admin/game/" + game, { timeout: 30000 });
     const queue = gm.locator("section[aria-labelledby=review-queue]");
     await expect(queue.getByRole("article")).toHaveCount(2);
-    const riddle = queue.getByRole("article", { name: "Riddle Me" });
+    // One attempt is open at a time.
+    const open = async (title: string) => {
+      const article = queue.getByRole("article", { name: title });
+      const head = article.locator(".review-head");
+      if (await head.getAttribute("aria-expanded") !== "true") await head.click();
+      await expect(article.locator(".review-body")).toBeVisible();
+      return article;
+    };
+    const riddle = await open("Riddle Me");
     await expect(riddle).toContainText("The team appealed");
     await expect(riddle).toContainText("Answer: A door");
     await expect(riddle.getByRole("row", { name: /piano or a keyboard/ })).toContainText("2% Fail");
-    const coin = queue.getByRole("article", { name: "Coin Toss" });
+    const coin = await open("Coin Toss");
     await expect(coin).toContainText("The Decision Model wasn't sure");
     await expect(coin.getByRole("row", { name: /call it right/ })).toContainText("50% Unsure");
 
     // The appeal wins; the coin toss doesn't, and can't be appealed again.
-    await riddle.getByRole("button", { name: "Approve" }).click();
+    await (await open("Riddle Me")).getByRole("button", { name: "Approve" }).click();
     await expect(hand).toHaveCount(--held);
-    await coin.getByRole("button", { name: "Reject…" }).click();
+    await (await open("Coin Toss")).getByRole("button", { name: "Reject…" }).click();
     await coin.getByRole("button", { name: "Reject", exact: true }).click();
     await expect(queue.getByRole("article")).toHaveCount(0);
     // The verdict opens the card at its checkpoints by itself.
