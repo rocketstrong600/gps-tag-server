@@ -205,7 +205,7 @@ pub fn AdminGamePage() -> impl IntoView {
     view! {
         <div class="gm-page">
             <Transition fallback=|| {
-                view! { <p class="loading-text">"Loading..."</p> }
+                view! { <p class="loading-text">"Loading…"</p> }
             }>
                 {move || {
                     state
@@ -224,7 +224,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                     <div class="space-y-6">
                                         <AdminHeader logout=logout />
                                         <A href="/admin" attr:class="btn-ghost">
-                                            "← Back to Games"
+                                            "← Back to games"
                                         </A>
                                         {alert("Game not found.")}
                                     </div>
@@ -285,7 +285,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                 set_active.dispatch(SetActiveGame { game_id: Some(id) });
                                                             }
                                                         >
-                                                            "Set Active"
+                                                            "Set active"
                                                         </button>
                                                     }
                                                         .into_any(),
@@ -299,7 +299,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                 start_game.dispatch(AdminStartGame { game_id: id });
                                                             }
                                                         >
-                                                            {move || if start_game.pending().get() { "Starting..." } else { "Start Game" }}
+                                                            {move || if start_game.pending().get() { "Starting…" } else { "Start game" }}
                                                         </button>
                                                     }
                                                         .into_any(),
@@ -312,7 +312,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                 pause_game.dispatch(AdminPauseGame { game_id: id });
                                                             }
                                                         >
-                                                            {move || if pause_game.pending().get() { "Pausing..." } else { "Pause" }}
+                                                            {move || if pause_game.pending().get() { "Pausing…" } else { "Pause" }}
                                                         </button>
                                                     }
                                                         .into_any(),
@@ -325,7 +325,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                 resume_game.dispatch(AdminResumeGame { game_id: id });
                                                             }
                                                         >
-                                                            {move || if resume_game.pending().get() { "Resuming..." } else { "Resume" }}
+                                                            {move || if resume_game.pending().get() { "Resuming…" } else { "Resume" }}
                                                         </button>
                                                     }
                                                         .into_any(),
@@ -373,7 +373,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                 {move || if show_codes.get() { spectator_code.clone() } else { "••••••••".to_string() }}
                                             </code>
                                             <div class="flex flex-wrap gap-2">
-                                                <A href=spectate_href attr:class="btn-ghost">"Open Spectator View ↗"</A>
+                                                <A href=spectate_href attr:class="btn-ghost">"Open spectator view ↗"</A>
                                                 <button
                                                     type="button"
                                                     disabled=rotate_spectator.pending()
@@ -382,7 +382,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         rotate_spectator.dispatch(AdminRotateSpectatorCode { game_id: id });
                                                     }
                                                 >
-                                                    {move || if rotate_spectator.pending().get() { "Rotating..." } else { "Rotate" }}
+                                                    {move || if rotate_spectator.pending().get() { "Rotating…" } else { "Rotate" }}
                                                 </button>
                                             </div>
                                             <span class="meta-text">"NFC claim code"</span>
@@ -398,7 +398,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         rotate_claim.dispatch(AdminRotateClaimCode { game_id: id });
                                                     }
                                                 >
-                                                    {move || if rotate_claim.pending().get() { "Syncing..." } else { "Rotate & Sync NFC" }}
+                                                    {move || if rotate_claim.pending().get() { "Syncing…" } else { "Rotate & sync NFC" }}
                                                 </button>
                                             </div>
                                         </div>
@@ -415,7 +415,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                         <p class="text-sm text-slate-400">
                                             "Opens the page an NFC tap on The Box opens, as if this browser claimed it."
                                         </p>
-                                        <A href=claim_href attr:class="btn-ghost w-fit">"Test Claim Link ↗"</A>
+                                        <A href=claim_href attr:class="btn-ghost w-fit">"Test claim link ↗"</A>
                                     </section>
 
                                     <section class="card space-y-3 order-last" hidden=move || current.get() != Some(GmTab::Setup)>
@@ -447,7 +447,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         set_active.dispatch(SetActiveGame { game_id: Some(id) });
                                                     }
                                                 >
-                                                    "Set Active"
+                                                    "Set active"
                                                 </button>
                                             })}
                                             {matches!(status, GameStatus::Running | GameStatus::Paused).then(|| move || {
@@ -464,14 +464,14 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                 complete_game.dispatch(AdminCompleteGame { game_id: id });
                                                             }
                                                         >
-                                                            "Confirm End"
+                                                            "Confirm end"
                                                         </button>
                                                     }
                                                         .into_any()
                                                 } else {
                                                     view! {
                                                         <button type="button" class="btn-danger-ghost" on:click=move |_| confirming_end.set(true)>
-                                                            "End Game"
+                                                            "End game"
                                                         </button>
                                                     }
                                                         .into_any()
@@ -492,14 +492,14 @@ pub fn AdminGamePage() -> impl IntoView {
                                                                     delete_game.dispatch(DeleteGame { id });
                                                                 }
                                                             >
-                                                                "Confirm Delete"
+                                                                "Confirm delete"
                                                             </button>
                                                         }
                                                             .into_any()
                                                     } else {
                                                         view! {
                                                             <button type="button" class="btn-danger-ghost" on:click=move |_| confirming_delete.set(true)>
-                                                                "Delete Game"
+                                                                "Delete game"
                                                             </button>
                                                         }
                                                             .into_any()

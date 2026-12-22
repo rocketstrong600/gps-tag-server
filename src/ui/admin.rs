@@ -64,7 +64,7 @@ pub fn AdminLoginCard(login: ServerAction<AdminLogin>) -> impl IntoView {
         <div class="mx-auto max-w-md pt-12">
             <section class="card space-y-5">
                 <div>
-                    <h1 class="section-title">"Gamemaster Sign In"</h1>
+                    <h1 class="section-title">"Gamemaster sign in"</h1>
                     <p class="section-subtitle">
                         "Enter the server admin password to manage games."
                     </p>
@@ -87,7 +87,7 @@ pub fn AdminLoginCard(login: ServerAction<AdminLogin>) -> impl IntoView {
                     {failure(login.value())}
 
                     <button type="submit" disabled=login_pending class="btn-primary">
-                        {move || if login_pending.get() { "Signing in..." } else { "Sign In" }}
+                        {move || if login_pending.get() { "Signing in…" } else { "Sign in" }}
                     </button>
                 </ActionForm>
             </section>
@@ -223,7 +223,7 @@ pub fn AdminHome() -> impl IntoView {
     view! {
         <div class="page-dashboard">
             <Transition fallback=|| {
-                view! { <p class="loading-text">"Loading..."</p> }
+                view! { <p class="loading-text">"Loading…"</p> }
             }>
                 <Show when=authorized fallback=move || {
                     state.get().map(|result| match result {
@@ -264,7 +264,7 @@ pub fn AdminHome() -> impl IntoView {
                             })}
                             <section class="card space-y-5">
                                 <div>
-                                    <h2 class="section-title">"Create New Game"</h2>
+                                    <h2 class="section-title">"Create new game"</h2>
                                     <p class="section-subtitle">
                                         "Configure lobby rules before activating."
                                     </p>
@@ -333,7 +333,7 @@ pub fn AdminHome() -> impl IntoView {
 
                                     <button type="submit" disabled=pending class="btn-primary">
                                         {move || {
-                                            if pending.get() { "Creating..." } else { "Create Game" }
+                                            if pending.get() { "Creating…" } else { "Create game" }
                                         }}
                                     </button>
 

@@ -120,7 +120,7 @@ pub fn PackAssetsAndFontsEditor(
             // 1. Upload Card Artwork & Fonts
             <section class="card space-y-4">
                 <div>
-                    <h3 class="mt-0.5 section-title">"Upload Artwork & Fonts"</h3>
+                    <h3 class="mt-0.5 section-title">"Upload artwork & fonts"</h3>
                     <p class="section-subtitle">
                         "Uploads and deletions take effect immediately. To delete artwork, remove it from cards and templates first."
                     </p>
@@ -128,7 +128,7 @@ pub fn PackAssetsAndFontsEditor(
 
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <label class="upload-zone focus-within:ring-2 focus-within:ring-cyan-400">
-                        <span class="font-semibold text-slate-200">"Upload Card Artwork"</span>
+                        <span class="font-semibold text-slate-200">"Upload card artwork"</span>
                         <span class="meta-text">"PNG / JPG / WebP / SVG · max 8 MiB"</span>
                         <input
                             type="file"
@@ -140,7 +140,7 @@ pub fn PackAssetsAndFontsEditor(
                     </label>
 
                     <label class="upload-zone focus-within:ring-2 focus-within:ring-cyan-400">
-                        <span class="font-semibold text-slate-200">"Upload Custom Font"</span>
+                        <span class="font-semibold text-slate-200">"Upload custom font"</span>
                         <span class="meta-text">"WOFF2 / WOFF / TTF / OTF"</span>
                         <input
                             type="file"
@@ -156,7 +156,7 @@ pub fn PackAssetsAndFontsEditor(
             // 2. Artwork gallery
             <section class="card space-y-4">
                 <div class="flex items-center justify-between gap-2">
-                    <h3 class="section-title">"Pack Artwork Files"</h3>
+                    <h3 class="section-title">"Pack artwork files"</h3>
                     <span class="meta-text">
                         {move || {
                             let n = assets_sig.get().iter().filter(|a| is_image_asset(a)).count();
@@ -241,7 +241,7 @@ pub fn PackAssetsAndFontsEditor(
             <section class="card space-y-4">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                        <h3 class="mt-0.5 section-title">"Pack Webfonts"</h3>
+                        <h3 class="mt-0.5 section-title">"Pack webfonts"</h3>
                         <p class="section-subtitle">
                             "Register a file under a key such as display or body, then save fonts to use it in templates."
                         </p>
@@ -336,7 +336,7 @@ pub fn PackAssetsAndFontsEditor(
                         new_font_file.set(String::new());
                     }
                 >
-                    <p class="field-label">"Register Uploaded Font File"</p>
+                    <p class="field-label">"Register uploaded font file"</p>
                     <div class="form-grid items-end lg:grid-cols-4">
                         <label class="field-label">
                             "Font key"

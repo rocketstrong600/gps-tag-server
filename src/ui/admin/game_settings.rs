@@ -4,7 +4,7 @@ use leptos::prelude::*;
 use crate::{
     api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
     models::{GameSettings, ServerEvent},
-    ui::{alert, events::use_live_events},
+    ui::{alert, error_text, events::use_live_events},
 };
 
 /// A numeric setting keeps its input text while the GM edits it, including a
@@ -230,12 +230,12 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                 </details>
                 {setup.then(|| view! {
                     {move || {
-                        let error = parse_err.get().or_else(|| save.value().get()?.err().map(|e| e.to_string()));
+                        let error = parse_err.get().or_else(|| save.value().get()?.err().map(|e| error_text(&e)));
                         error.map(alert)
                     }}
                     <div class="form-actions">
                         <button type="submit" disabled=save.pending() class="btn-secondary py-1.5 text-xs">
-                            {move || if save.pending().get() { "Saving..." } else { "Save Settings" }}
+                            {move || if save.pending().get() { "Saving…" } else { "Save settings" }}
                         </button>
                     </div>
                 })}

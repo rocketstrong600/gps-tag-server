@@ -195,7 +195,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
             {failure(reset_channel.value())}
             {failure(set_card.value())}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading pack configuration..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading pack configuration…"</p> }>
                 {move || {
                     setup.get().map(|res| match res {
                         Ok(state) => {
@@ -218,7 +218,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                     // 1. Installed Packs toggle list
                                     <div class="space-y-2">
                                         <div class="flex items-center justify-between">
-                                            <p class="field-label">"Enabled Packs"</p>
+                                            <p class="field-label">"Enabled packs"</p>
                                             <span class="meta-text">
                                                 {format!(
                                                     "{} / {} enabled",
@@ -350,7 +350,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                     // 3. Per-game Curse Channel overrides
                                     <div class="divider pt-4 space-y-3">
                                         <div>
-                                            <p class="field-label">"Curse Channel Rules (Per-Game)"</p>
+                                            <p class="field-label">"Curse channel rules"</p>
                                             <p class="field-hint">
                                                 "Adjust for small or large games — e.g. disable Hunted limits or shorten cooldowns for a 2–3 team game."
                                             </p>
@@ -624,7 +624,7 @@ fn ChannelOverrideRow(
                             });
                         }
                     >
-                        "Reset to Pack Default"
+                        "Reset to pack default"
                     </button>
                 })}
                 <button
@@ -632,7 +632,7 @@ fn ChannelOverrideRow(
                     disabled=save_channel.pending()
                     class="btn-secondary py-1.5 text-xs"
                 >
-                    "Save Override"
+                    "Save override"
                 </button>
             </div>
         </form>
@@ -667,7 +667,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                 <RefreshPacks game_id=game_id />
             </Show>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading frozen pack snapshot..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading frozen pack snapshot…"</p> }>
                 {move || {
                     snapshot.get().map(|res| match res {
                         Ok(snap) => {
@@ -728,9 +728,9 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                                             >
                                                 {move || {
                                                     if show_cards.get() {
-                                                        "Hide Snapshotted Cards"
+                                                        "Hide snapshotted cards"
                                                     } else {
-                                                        "Preview Snapshotted Cards"
+                                                        "Preview snapshotted cards"
                                                     }
                                                 }}
                                             </button>

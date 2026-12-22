@@ -73,7 +73,7 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
                                             class="btn-ghost flex-1 py-1 text-[11px]"
                                             on:click=move |_| live.resync()
                                         >
-                                            "Force Resync"
+                                            "Force resync"
                                         </button>
                                         <button
                                             type="button"

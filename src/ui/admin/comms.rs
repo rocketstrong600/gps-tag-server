@@ -45,7 +45,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                         class=move || if show_call.get() { "tab-active px-3 py-1 text-xs" } else { "tab px-3 py-1 text-xs" }
                         on:click=move |_| show_call.set(true)
                     >
-                        "Voice Call"
+                        "Voice call"
                     </button>
                 </div>
             </div>
@@ -86,7 +86,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                             }}
                             <div class="form-actions">
                                 <button type="submit" disabled=send_sms.pending() class="btn-secondary">
-                                    {move || if send_sms.pending().get() { "Queueing..." } else { "Queue SMS" }}
+                                    {move || if send_sms.pending().get() { "Queueing…" } else { "Queue SMS" }}
                                 </button>
                             </div>
                         </ActionForm>
@@ -94,7 +94,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                     .into_any()
                 } else {
                     view! {
-                        <Transition fallback=|| view! { <p class="loading-text">"Loading audio clips..."</p> }>
+                        <Transition fallback=|| view! { <p class="loading-text">"Loading audio clips…"</p> }>
                             {move || {
                                 let available = clips
                                     .get()
@@ -156,7 +156,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                         }}
                                         <div class="form-actions">
                                             <button type="submit" disabled=move || no_clips || place_call.pending().get() class="btn-secondary">
-                                                {move || if place_call.pending().get() { "Queueing..." } else { "Queue Voice Call" }}
+                                                {move || if place_call.pending().get() { "Queueing…" } else { "Queue voice call" }}
                                             </button>
                                         </div>
                                     </ActionForm>
@@ -169,8 +169,8 @@ pub fn AdminCommsPanel() -> impl IntoView {
             }}
 
             <div class="divider pt-4 space-y-2">
-                <p class="field-label">"Recent Queue"</p>
-                <Transition fallback=|| view! { <p class="loading-text">"Loading comms queue..."</p> }>
+                <p class="field-label">"Recent queue"</p>
+                <Transition fallback=|| view! { <p class="loading-text">"Loading comms queue…"</p> }>
                     {move || {
                         queue.get().map(|res| match res {
                             Ok(items) if items.is_empty() => view! {

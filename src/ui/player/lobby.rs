@@ -55,7 +55,7 @@ pub fn GameSetupUI(
                     </p>
                 </div>
 
-                <Transition fallback=|| view! { <p class="loading-text">"Loading lobby..."</p> }>
+                <Transition fallback=|| view! { <p class="loading-text">"Loading lobby…"</p> }>
                     {move || {
                         roster.get().map(|res| match res {
                             Ok(roster) => {
@@ -260,7 +260,7 @@ pub fn TeamSelectionUI(
                 view! {
                     <div class="card-subtle space-y-2">
                         <div class="flex items-center justify-between">
-                            <p class="field-label">"Unassigned Players"</p>
+                            <p class="field-label">"Unassigned players"</p>
                             <span class="meta-text">{unassigned.len()}</span>
                         </div>
                         <div class="flex flex-wrap gap-1.5">

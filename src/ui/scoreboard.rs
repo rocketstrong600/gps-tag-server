@@ -58,7 +58,7 @@ pub fn ScoreboardUI(
                 <span class="meta-text">"Total time"</span>
             </div>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading scoreboard..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading scoreboard…"</p> }>
                 {move || {
                     scoreboard.get().map(|res| match res {
                         Ok(sb) => {

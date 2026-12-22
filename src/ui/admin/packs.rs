@@ -30,7 +30,7 @@ pub fn AdminPacksPage() -> impl IntoView {
 
     view! {
         <div class="page-dashboard max-w-7xl">
-            <Suspense fallback=|| view! { <p class="loading-text">"Loading Card Studio..."</p> }>
+            <Suspense fallback=|| view! { <p class="loading-text">"Loading Card Studio…"</p> }>
                 {move || {
                     auth_state.get().map(|res| match res {
                         Ok(AdminHomeState::Unauthorized) => view! {

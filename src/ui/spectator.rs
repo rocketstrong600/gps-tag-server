@@ -117,7 +117,7 @@ pub fn SpectatorPage() -> impl IntoView {
 
     view! {
         <div class="page-wide">
-            <Transition fallback=|| view! { <p class="loading-text">"Loading spectator view..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading spectator view…"</p> }>
                 {
                     // Register the resource read inside the transition during SSR.
                     let state = Memo::new_with_compare(
@@ -220,7 +220,7 @@ fn SpectatorCodeCard(join: ServerAction<SpectatorJoin>, invalid: bool) -> impl I
         <div class="mx-auto max-w-md space-y-6 py-8">
             <div class="text-center space-y-2">
                 <p class="eyebrow">"GPS Tag"</p>
-                <h1 class="page-title">"Spectator View"</h1>
+                <h1 class="page-title">"Spectator view"</h1>
                 <p class="section-subtitle">
                     "Enter the spectator code from the Gamemaster to follow the game live."
                 </p>
@@ -249,7 +249,7 @@ fn SpectatorCodeCard(join: ServerAction<SpectatorJoin>, invalid: bool) -> impl I
                         />
                     </div>
                     <button type="submit" disabled=join.pending() class="btn-primary">
-                        {move || if join.pending().get() { "Checking..." } else { "Watch Game" }}
+                        {move || if join.pending().get() { "Checking…" } else { "Watch game" }}
                     </button>
                 </ActionForm>
 
@@ -278,7 +278,7 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
                 <h2 class="mt-0.5 section-title">"The Box"</h2>
             </div>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading box telemetry..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading box telemetry…"</p> }>
                 {move || {
                     boxes.get().map(|res| match res {
                         Ok(list) if list.is_empty() => view! {
@@ -360,21 +360,21 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
                                                                     rel="noopener noreferrer"
                                                                     class="text-cyan-400 hover:text-cyan-300 underline"
                                                                 >
-                                                                    "Open in Map ↗"
+                                                                    "Open in map ↗"
                                                                 </a>
                                                             </div>
                                                         }
                                                         .into_any()
                                                     }
                                                     None => view! {
-                                                        <p class="meta-text">"GPS: waiting for fix..."</p>
+                                                        <p class="meta-text">"GPS: waiting for fix…"</p>
                                                     }
                                                     .into_any(),
                                                 }}
 
                                                 {(!events.is_empty()).then(|| view! {
                                                     <div class="divider pt-2 space-y-1">
-                                                        <p class="field-label">"Recent Box Events"</p>
+                                                        <p class="field-label">"Recent Box events"</p>
                                                         {events
                                                             .into_iter()
                                                             .take(5)
@@ -423,7 +423,7 @@ fn SpectatorRosterCard(
                 </div>
             </div>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading teams..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading teams…"</p> }>
                 {move || {
                     let hunted_team_id = live_game.and_then(|game| game.scores.with(|r| r.as_ref()?.as_ref().ok()?.hunted_team_id));
                     roster.get().map(|res| match res {
@@ -479,7 +479,7 @@ fn SpectatorRosterCard(
 
                                     {(!unassigned.is_empty()).then(|| view! {
                                         <div class="divider pt-3 space-y-2">
-                                            <p class="field-label">"Unassigned Players"</p>
+                                            <p class="field-label">"Unassigned players"</p>
                                             <div class="flex flex-wrap gap-1.5">
                                                 {unassigned
                                                     .into_iter()

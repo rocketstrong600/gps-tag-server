@@ -273,7 +273,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                         </button>
 
                         <label class="btn-secondary focus-within:ring-2 focus-within:ring-cyan-400">
-                            {move || if import_busy.get() { "Importing..." } else { "Import ZIP" }}
+                            {move || if import_busy.get() { "Importing…" } else { "Import ZIP" }}
                             <input
                                 type="file"
                                 accept=".zip,application/zip"
@@ -370,7 +370,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                 disabled=create_pack.pending()
                                 class="btn-primary w-auto py-1.5 text-xs"
                             >
-                                {move || if create_pack.pending().get() { "Creating..." } else { "Create Pack" }}
+                                {move || if create_pack.pending().get() { "Creating…" } else { "Create pack" }}
                             </button>
                         </div>
                     </form>
@@ -442,7 +442,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                 })}
 
                 <Show when=move || show_pack_browser.get() || selected_pack_id.get().is_none()>
-                <Transition fallback=|| view! { <p class="loading-text">"Scanning packs..."</p> }>
+                <Transition fallback=|| view! { <p class="loading-text">"Scanning packs…"</p> }>
                     {move || {
                         packs_list.get().map(|res| match res {
                             Ok(list) if list.is_empty() => view! {
@@ -554,7 +554,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                                 });
                                                                             }
                                                                         >
-                                                                            "Confirm Delete"
+                                                                            "Confirm delete"
                                                                         </button>
                                                                         <button type="button" class="btn-ghost" on:click=move |_| confirm_delete_id.set(None)>
                                                                             "Cancel"
@@ -592,7 +592,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
             </section>
 
             // 2. Selected Pack 5-Tab Studio Workspace
-            <Transition fallback=|| view! { <p class="loading-text">"Loading pack..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading pack…"</p> }>
                 {move || {
                     active_pack.get().flatten().map(|res| match res {
                         Ok(pack) => {
@@ -640,7 +640,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                 pending.set(None);
                                                             }
                                                         >
-                                                            "Stay Here"
+                                                            "Stay here"
                                                         </button>
                                                         <button
                                                             type="button"
@@ -655,7 +655,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                                 pending.set(None);
                                                             }
                                                         >
-                                                            "Discard & Switch"
+                                                            "Discard & switch"
                                                         </button>
                                                     </div>
                                                 </div>

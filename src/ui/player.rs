@@ -67,7 +67,7 @@ pub fn HomePage() -> impl IntoView {
     view! {
         <div class="page-narrow">
             <Transition fallback=|| {
-                view! { <p class="loading-text">"Loading..."</p> }
+                view! { <p class="loading-text">"Loading…"</p> }
             }>
                 {
                     // Register the resource read inside the transition during SSR.
@@ -155,7 +155,7 @@ fn NoActiveGameUI() -> impl IntoView {
             <section class="card space-y-5">
                 <div class="space-y-1">
                     <p class="eyebrow">"GPS Tag"</p>
-                    <h1 class="page-title">"No Active Game"</h1>
+                    <h1 class="page-title">"No active game"</h1>
                     <p class="section-subtitle">
                         "There isn't an active game right now. This page will update automatically once the Gamemaster opens a session."
                     </p>

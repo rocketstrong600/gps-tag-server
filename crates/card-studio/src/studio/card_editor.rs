@@ -187,7 +187,7 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         template: default_tpl,
         front_image: None,
         back_image: None,
-        title: "New Challenge".to_string(),
+        title: "New challenge".to_string(),
         body: "Describe what the team must do to complete this card.".to_string(),
         badge: None,
         hide_regions: Vec::new(),
@@ -1872,9 +1872,9 @@ fn VerifyEditor(
                             }));
                         }
                     >
-                        <option value="photo">"Live Photo"</option>
-                        <option value="video">"Live Video"</option>
-                        <option value="audio">"Live Audio"</option>
+                        <option value="photo">"Live photo"</option>
+                        <option value="video">"Live video"</option>
+                        <option value="audio">"Live audio"</option>
                         <option value="gps">"Browser GPS"</option>
                         <option value="text">"Text"</option>
                         <option value="none">"None (Honor/GM)"</option>
@@ -1926,7 +1926,7 @@ fn VerifyEditor(
                         }
                     >
                         <option value="none">"Team & GM only"</option>
-                        <option value="caster">"Forward to Caster (Scrying)"</option>
+                        <option value="caster">"Forward to caster (scrying)"</option>
                         <option value="all_hunters">"All Hunters"</option>
                     </select>
                 </label>
@@ -1942,7 +1942,7 @@ fn VerifyEditor(
                             update_selected.run(Box::new(move |v| v.allow_appeal = b));
                         }
                     />
-                    "Allow Appeal to GM"
+                    "Allow appeal to GM"
                 </label>
                 <label class="inline-flex items-center gap-1.5 cursor-pointer">
                     <input form="studio-save"
@@ -1953,7 +1953,7 @@ fn VerifyEditor(
                             update_selected.run(Box::new(move |v| v.require_gps = b));
                         }
                     />
-                    "Attach Live GPS"
+                    "Attach live GPS"
                 </label>
             </div>
 
@@ -1973,7 +1973,7 @@ fn VerifyEditor(
                                     update_selected.run(Box::new(move |v| v.audio = Some(b)));
                                 }
                             />
-                            "Require Audio Track"
+                            "Require audio track"
                         </label>
                         <label class="field-label">
                             "Minimum (seconds)"
@@ -2056,7 +2056,7 @@ fn VerifyEditor(
                                         }));
                                     }
                                 >
-                                    "Fixed Point"
+                                    "Fixed point"
                                 </button>
                                 <button
                                     type="button"
@@ -2427,7 +2427,7 @@ fn VerifyEditor(
                                         update_selected.run(Box::new(|v| v.choice = None));
                                     }
                                 >
-                                    "Disable Choice"
+                                    "Disable choice"
                                 </button>
                             </div>
                         }

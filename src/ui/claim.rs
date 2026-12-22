@@ -41,7 +41,7 @@ pub fn ClaimPage() -> impl IntoView {
 
     view! {
         <div class="page-narrow pt-8">
-            <Transition fallback=|| view! { <p class="loading-text">"Checking box NFC tag..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Checking box NFC tag…"</p> }>
                 {move || {
                     state.get().map(|res| match res {
                         Ok(ClaimPageState::ReadyToClaim {
@@ -72,16 +72,16 @@ pub fn ClaimPage() -> impl IntoView {
                                     >
                                         {move || {
                                             if claim.pending().get() {
-                                                "Claiming..."
+                                                "Claiming…"
                                             } else {
-                                                "Confirm Claim"
+                                                "Confirm claim"
                                             }
                                         }}
                                     </button>
                                 </ActionForm>
 
                                 <div class="card-footer justify-end">
-                                    <A href="/" attr:class="btn-ghost">"Back to Game"</A>
+                                    <A href="/" attr:class="btn-ghost">"Back to game"</A>
                                 </div>
                             </section>
                         }
@@ -93,7 +93,7 @@ pub fn ClaimPage() -> impl IntoView {
                                 <p class="section-subtitle">
                                     "You need to be logged in to your player account before claiming The Box. Sign in first, then tap the NFC tag again."
                                 </p>
-                                <A href="/" attr:class="btn-primary text-center">"Go to Player Login"</A>
+                                <A href="/" attr:class="btn-primary text-center">"Go to player login"</A>
                             </section>
                         }
                         .into_any(),
@@ -103,7 +103,7 @@ pub fn ClaimPage() -> impl IntoView {
                                 <p class="section-subtitle">
                                     "Verify your confirmation code on the home screen before claiming The Box."
                                 </p>
-                                <A href="/" attr:class="btn-primary text-center">"Go to Verification"</A>
+                                <A href="/" attr:class="btn-primary text-center">"Go to verification"</A>
                             </section>
                         }
                         .into_any(),
@@ -113,7 +113,7 @@ pub fn ClaimPage() -> impl IntoView {
                                 <p class="section-subtitle">
                                     "Join or be assigned to a team before claiming The Box."
                                 </p>
-                                <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
+                                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
                             </section>
                         }
                         .into_any(),
@@ -124,7 +124,7 @@ pub fn ClaimPage() -> impl IntoView {
                                     <span class="font-semibold text-amber-300">{team_name}</span>
                                     " is currently Hunted. Any curses on your team are on your game screen."
                                 </p>
-                                <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
+                                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
                             </section>
                         }
                         .into_any(),
@@ -137,7 +137,7 @@ pub fn ClaimPage() -> impl IntoView {
                                     "Finish your team's mandatory challenge before claiming The Box."
                                 }}</p>
                                 <A href=hand_link(card) attr:class="btn-secondary text-center">
-                                    {if card.is_none() { "Choose a Challenge" } else { "Show the Challenge" }}
+                                    {if card.is_none() { "Choose a challenge" } else { "Show the challenge" }}
                                 </A>
                             </section>
                         }.into_any(),
@@ -157,14 +157,14 @@ pub fn ClaimPage() -> impl IntoView {
                                 <p class="section-subtitle">
                                     "The Box can only be claimed while the game is live."
                                 </p>
-                                <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
+                                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
                             </section>
                         }
                         .into_any(),
                         Ok(ClaimPageState::InvalidOrExpired) => view! {
                             <section class="card space-y-4">
                                 {alert("This link has expired or been used. Tap the tag on The Box again for a new one.")}
-                                <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
+                                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
                             </section>
                         }
                         .into_any(),
@@ -204,7 +204,7 @@ fn ImmunityCountdownCard(
                         if s > 0 {
                             format!("Wait {s}s before claiming The Box — this page will refresh automatically at 0s.")
                         } else {
-                            "Immunity expired — rechecking claim eligibility...".to_string()
+                            "Immunity expired — rechecking claim eligibility…".to_string()
                         }
                     }}
                 </p>
@@ -215,9 +215,9 @@ fn ImmunityCountdownCard(
                     class="btn-primary flex-1"
                     on:click=move |_| on_expired.run(())
                 >
-                    "Check Again"
+                    "Check again"
                 </button>
-                <A href="/" attr:class="btn-secondary text-center">"Back to Game"</A>
+                <A href="/" attr:class="btn-secondary text-center">"Back to game"</A>
             </div>
         </section>
     }

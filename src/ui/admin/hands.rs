@@ -92,7 +92,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
         <section class="card space-y-4" aria-labelledby="team-hands">
             <div class="space-y-1">
                 <p class="eyebrow">"Cards"</p>
-                <h2 id="team-hands" class="section-title">"Team Hands"</h2>
+                <h2 id="team-hands" class="section-title">"Team hands"</h2>
             </div>
             <ClientOnly>
                 <CardNotices game_id=game_id teams=teams />

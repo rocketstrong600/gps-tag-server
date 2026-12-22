@@ -50,7 +50,7 @@ pub fn AdminReviewPanel(
             <div class="space-y-1">
                 <p class="eyebrow">"Evidence"</p>
                 <h2 id="review-queue" class="section-title">
-                    "Review Queue"
+                    "Review queue"
                     <ClientOnly>
                         {move || (count() > 0).then(|| view! {
                             <span class="badge-cyan ml-2">{count()}</span>
@@ -281,7 +281,7 @@ fn Checks(checks: Vec<ReviewCheck>) -> impl IntoView {
     (!checks.is_empty()).then(|| {
         view! {
             <table class="review-checks">
-                <caption>"Decision Model"</caption>
+                <caption>"Decision model"</caption>
                 <thead class="sr-only">
                     <tr><th scope="col">"Question"</th><th scope="col">"Yes"</th></tr>
                 </thead>

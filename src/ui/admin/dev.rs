@@ -45,14 +45,14 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                         <div class="flex items-center gap-2">
                                             <p class="eyebrow">"dev_mode = true"</p>
                                             {if any_fail {
-                                                view! { <span class="badge-rose">"Regression Detected"</span> }.into_any()
+                                                view! { <span class="badge-rose">"Regression detected"</span> }.into_any()
                                             } else if any_warn {
                                                 view! { <span class="badge-amber">"Warnings"</span> }.into_any()
                                             } else {
-                                                view! { <span class="badge-emerald">"All Invariants Healthy"</span> }.into_any()
+                                                view! { <span class="badge-emerald">"All invariants healthy"</span> }.into_any()
                                             }}
                                         </div>
-                                        <h2 class="mt-0.5 section-title">"Dev Diagnostics & Invariants"</h2>
+                                        <h2 class="mt-0.5 section-title">"Dev diagnostics & invariants"</h2>
                                     </div>
 
                                     <div class="flex items-center gap-2">
@@ -80,7 +80,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                             class="btn-secondary py-1.5 text-xs"
                                             on:click=move |_| refresh_tick.update(|n| *n += 1)
                                         >
-                                            "Run Checks"
+                                            "Run checks"
                                         </button>
                                     </div>
                                 </div>
@@ -98,7 +98,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                         </p>
                                     </div>
                                     <div class="stat-box">
-                                        <p class="stat-label">"Client Ping RTT"</p>
+                                        <p class="stat-label">"Client ping RTT"</p>
                                         <p class="stat-value">
                                             {move || {
                                                 live.last_ping_rtt_ms
@@ -117,7 +117,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
 
                                 // Invariant checks
                                 <div class="space-y-2">
-                                    <p class="field-label">"Invariant Self-Checks"</p>
+                                    <p class="field-label">"Invariant self-checks"</p>
                                     {snap
                                         .checks
                                         .into_iter()
@@ -139,7 +139,7 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                 // Recent server EventBus emissions
                                 <div class="divider pt-4 space-y-2">
                                     <div class="flex items-center justify-between">
-                                        <p class="field-label">"Recent Server SSE Emissions"</p>
+                                        <p class="field-label">"Recent server SSE emissions"</p>
                                         <span class="meta-text">
                                             {format!("last {}", snap.recent_bus_events.len())}
                                         </span>

@@ -133,7 +133,7 @@ pub fn PackMetaAndChannelsEditor(
             <section class="card space-y-5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                        <h3 class="mt-0.5 section-title">"Curse Channels"</h3>
+                        <h3 class="mt-0.5 section-title">"Curse channels"</h3>
                         <p class="section-subtitle">
                             "Set the default limits and cooldowns. The Gamemaster can override them for each game."
                         </p>
@@ -394,7 +394,7 @@ pub fn PackMetaAndChannelsEditor(
                         new_ch_name.set(String::new());
                     }
                 >
-                    <p class="field-label">"Add Custom Channel"</p>
+                    <p class="field-label">"Add custom channel"</p>
                     <div class="form-grid items-end lg:grid-cols-4">
                         <label class="field-label">
                             "Channel key"

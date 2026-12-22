@@ -164,7 +164,7 @@ pub fn AdminTeamAllocationUI(
                                                                                     });
                                                                                 }
                                                                             >
-                                                                                "Confirm Delete"
+                                                                                "Confirm delete"
                                                                             </button>
                                                                             <button
                                                                                 type="button"
@@ -321,7 +321,7 @@ pub fn AdminTeamAllocationUI(
                                                                     });
                                                                 }
                                                             >
-                                                                "Confirm Kick"
+                                                                "Confirm kick"
                                                             </button>
                                                             <button
                                                                 type="button"

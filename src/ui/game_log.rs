@@ -137,7 +137,7 @@ pub fn GameLogUI(
 
             {failure(end_effect.value())}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading game log..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading game log…"</p> }>
                 {move || {
                     snapshot.get().map(|res| match res {
                         Ok(snap) => {

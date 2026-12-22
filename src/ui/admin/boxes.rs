@@ -108,7 +108,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
             }}
             {ack_note(ota.value(), |_| "WASM OTA applied.".into())}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading boxes..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading boxes…"</p> }>
                 {move || {
                     let wasm_info = server_wasm.get().and_then(|r| r.ok()).flatten();
                     let wasm_banner = match &wasm_info {
@@ -182,7 +182,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                                                                 .into_any()
                                                         }}
                                                         {telem.as_ref().is_some_and(|t| t.ribbon_pulled).then(|| {
-                                                            view! { <span class="badge-amber">"Pin Pulled"</span> }
+                                                            view! { <span class="badge-amber">"Pin pulled"</span> }
                                                         })}
                                                         {match wasm_matches {
                                                             Some(true) => view! {
@@ -242,7 +242,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                                                                 });
                                                             }
                                                         >
-                                                            "Sync Audio"
+                                                            "Sync audio"
                                                         </button>
                                                         <button
                                                             type="button"
@@ -300,7 +300,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                                                 {(!events.is_empty()).then(|| {
                                                     view! {
                                                         <div class="divider pt-2 space-y-1">
-                                                            <p class="field-label">"Recent Box Events"</p>
+                                                            <p class="field-label">"Recent Box events"</p>
                                                             {events
                                                                 .into_iter()
                                                                 .take(5)
@@ -358,7 +358,7 @@ fn RegisteredBoxes() -> impl IntoView {
             {failure(register.value())}
             {failure(remove.value())}
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading registered boxes..."</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Loading registered boxes…"</p> }>
                 {move || keys.get().map(|res| match res {
                     Ok(list) if list.is_empty() => view! {
                         <p class="empty-state">"No boxes registered yet."</p>

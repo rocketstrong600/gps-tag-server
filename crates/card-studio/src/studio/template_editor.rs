@@ -113,7 +113,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
         template: tpl_key.to_string(),
         front_image: None,
         back_image: None,
-        title: "Sample Card Title".to_string(),
+        title: "Sample card title".to_string(),
         body: "This preview text scales live with your % region bounds, font family, and cqh font-size hints.".to_string(),
         badge: Some("$75".to_string()),
         hide_regions: Vec::new(),

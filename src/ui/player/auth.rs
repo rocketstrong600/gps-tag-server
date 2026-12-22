@@ -38,7 +38,7 @@ pub fn LoggedOutUI(
                                 class=move || if show_signup.get() { "tab-active" } else { "tab" }
                                 on:click=move |_| show_signup.set(true)
                             >
-                                "New Player"
+                                "New player"
                             </button>
                             <button
                                 type="button"
@@ -46,7 +46,7 @@ pub fn LoggedOutUI(
                                 class=move || if !show_signup.get() { "tab-active" } else { "tab" }
                                 on:click=move |_| show_signup.set(false)
                             >
-                                "Sign In"
+                                "Sign in"
                             </button>
                         </div>
 
@@ -129,7 +129,7 @@ pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> imp
             {failure(signup.value())}
 
             <button type="submit" disabled=pending class="btn-primary">
-                {move || if pending.get() { "Joining..." } else { "Join Game" }}
+                {move || if pending.get() { "Joining…" } else { "Join game" }}
             </button>
         </ActionForm>
     }
@@ -174,7 +174,7 @@ pub fn LoginUI(login: ServerAction<PlayerLogin>) -> impl IntoView {
             {failure(login.value())}
 
             <button type="submit" disabled=pending class="btn-primary">
-                {move || if pending.get() { "Signing in..." } else { "Sign In" }}
+                {move || if pending.get() { "Signing in…" } else { "Sign in" }}
             </button>
         </ActionForm>
     }
@@ -202,7 +202,7 @@ pub fn PhoneConfirmUI(
 
             <section class="card space-y-5">
                 <div>
-                    <p class="eyebrow">"Phone Verification"</p>
+                    <p class="eyebrow">"Phone verification"</p>
                     <h2 class="mt-1 section-title">"Confirm your number"</h2>
                     <p class="section-subtitle">
                         "Enter the 6-digit code sent to "
@@ -235,7 +235,7 @@ pub fn PhoneConfirmUI(
                     {failure(confirm_phone.value())}
 
                     <button type="submit" disabled=confirm_pending class="btn-primary">
-                        {move || if confirm_pending.get() { "Verifying..." } else { "Verify Phone" }}
+                        {move || if confirm_pending.get() { "Verifying…" } else { "Verify phone" }}
                     </button>
                 </ActionForm>
 
@@ -249,7 +249,7 @@ pub fn PhoneConfirmUI(
                             resend.dispatch(ResendConfirmationCode {});
                         }
                     >
-                        {move || if resend_pending.get() { "Sending..." } else { "Resend Code" }}
+                        {move || if resend_pending.get() { "Sending…" } else { "Resend code" }}
                     </button>
                 </div>
 
@@ -302,9 +302,9 @@ pub fn PhoneConfirmUI(
                                         >
                                             {move || {
                                                 if change_pending.get() {
-                                                    "Saving..."
+                                                    "Saving…"
                                                 } else {
-                                                    "Update Number"
+                                                    "Update number"
                                                 }
                                             }}
                                         </button>
@@ -328,7 +328,7 @@ pub fn PhoneConfirmUI(
                                         class="btn-ghost"
                                         on:click=move |_| editing_number.set(true)
                                     >
-                                        "Change Number"
+                                        "Change number"
                                     </button>
                                 </div>
                             }

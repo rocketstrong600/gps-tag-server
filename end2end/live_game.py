@@ -158,7 +158,7 @@ def client_routes(binary=BINARY):
 def exercise(url, password, database):
     routes = client_routes()
     gm, spectator, guest = (Session(url, routes) for _ in range(3))
-    assert "Gamemaster Sign In" in gm.get("/admin")
+    assert "Gamemaster sign in" in gm.get("/admin")
     assert gm.call("admin_login", password=password)
     game = gm.call("create_game", game_name="Field Test", team_alloc_rule="user",
                    max_teams_rule=5, starting_cash=100, tag_immunity_secs=0)
