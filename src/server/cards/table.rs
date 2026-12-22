@@ -4,11 +4,11 @@
 use super::*;
 use card_studio::{
     card_table::{
-        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, ClaimLock, Countdown, DeckPile, InPlay, InstanceId,
+        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, DeckPile, InPlay, InstanceId,
         OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
     },
     rules::DeckEntry,
-    schema::{CardTemplateDef, PackFontDef},
+    schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
 };
 use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
@@ -202,11 +202,18 @@ pub async fn table(
         }
         // Proof sent in time holds a deadline until it's turned down (see
         // `end::may_run_out`), and late proof is refused, so any in flight
-        // holds it.
+        // holds it. The clock still counts for steps that haven't been sent.
+        let sent = |step: &str| status.attempt(step).is_some_and(|a| a.stage.in_flight());
+        let all_sent = match card.checkpoints.as_slice() {
+            [] => sent(SINGLE_STEP_CHECKPOINT),
+            steps => steps
+                .iter()
+                .all(|s| sent(&s.id) || status.checkpoint(&s.id) == CheckpointState::Approved),
+        };
         let deadline = mine
             .iter()
             .any(|e| matches!(e.effect_type.as_str(), effect::DEADLINE | effect::ASSIGNED));
-        if deadline && status.attempts.values().any(|a| a.stage.in_flight()) {
+        if deadline && all_sent {
             if let Some(seal) = &mut status.seal {
                 if matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. }) {
                     seal.countdown = Countdown::AwaitingVerdict;

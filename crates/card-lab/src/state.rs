@@ -135,6 +135,7 @@ impl Held {
             .filter(|_| lab.timer(self.id).is_none())
         {
             card.body = format!("Accept to reveal the task. You’ll have {minutes} minutes.");
+            card.verify = None;
         }
         card
     }

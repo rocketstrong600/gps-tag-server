@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use card_studio::{
     capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS},
-    card_table::{Attempt, AttemptStage, Countdown, InstanceId, PlayerCheckpoint, TableState},
+    card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
 use leptos::{html, prelude::*, task::spawn_local};
@@ -149,7 +149,8 @@ pub fn EvidenceSheet(
                     Some((table.cards.iter_mut().find(|c| c.instance_id == id)?, step))
                 });
                 if let Some((card, step)) = card {
-                    if card.status.attempt(&step).is_none_or(|a| a.submission_id < submission_id) {
+                    let news = card.status.attempt(&step).is_none_or(|a| a.submission_id < submission_id);
+                    if news && card.status.checkpoint(&step) == CheckpointState::Open {
                         card.status.attempts.insert(step, Attempt { submission_id, stage: AttemptStage::Checking });
                     }
                 }

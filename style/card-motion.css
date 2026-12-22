@@ -776,7 +776,7 @@
         .card-details .details-list > *,
         .inspection-face .game-card-face > [data-region="body"] { transition: none; }
         .card-leaf { transform: none !important; }
-        .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop { animation: none; }
+        .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop:not(.dragging) { animation: none; }
         .swipe-up:not(.dragging) { transition-duration: 1ms; }
     }
 }

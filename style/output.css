@@ -2280,7 +2280,7 @@
     .card-leaf {
       transform: none !important;
     }
-    .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop {
+    .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop:not(.dragging) {
       animation: none;
     }
     .swipe-up:not(.dragging) {

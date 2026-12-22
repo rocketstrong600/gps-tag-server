@@ -465,7 +465,7 @@ fn Markers(
     table: Table,
     id: InstanceId,
     #[prop(into)] front: Signal<bool>,
-    /// In the fan, where there's no tab to say how a single proof is going.
+    /// In the fan, where there's no tab to say how its proof is going.
     #[prop(optional)]
     fan: bool,
 ) -> impl IntoView {
@@ -474,11 +474,15 @@ fn Markers(
     let steps = checkpoint_ids(table, id);
     let multi = !steps.is_empty();
     let seal = Memo::new(move |_| status.with(|s| s.seal.clone()));
-    let single = Memo::new(move |_| {
-        let mark = status.with(|s| s.mark(SINGLE_STEP_CHECKPOINT));
-        (fan && !multi && matches!(mark, Mark::Waiting | Mark::Refused)).then_some(mark)
-    });
-    let proof_mark = move || single.get().map(|mark| view! { <CheckMark mark=mark /> });
+    // How its proof is going, where there are no rings to say.
+    let news = {
+        let steps = if multi { steps.clone() } else { vec![SINGLE_STEP_CHECKPOINT.to_string()] };
+        Memo::new(move |_| {
+            let marks = status.with(|s| steps.iter().map(|step| s.mark(step)).collect::<Vec<_>>());
+            [Mark::Refused, Mark::Waiting].into_iter().find(|mark| fan && marks.contains(mark))
+        })
+    };
+    let news_mark = move || news.get().map(|mark| view! { <CheckMark mark=mark /> });
     view! {
         {table.returned(id).then(|| view! {
             <Show when=move || front.get()><span class="active-seal benefit">"Answered"</span></Show>
@@ -489,7 +493,7 @@ fn Markers(
                 <span class="active-seal" class:benefit=seal.kind == SealKind::Benefit
                     class:deadline=seal.kind == SealKind::Deadline>
                     {matches!(seal.kind, SealKind::Assigned { .. }).then(|| view! { <LockIcon /> })}
-                    {proof_mark}
+                    {news_mark}
                     {if countdown == Countdown::AwaitingVerdict {
                         view! { <span>"Sent in time"</span> }.into_any()
                     } else {
@@ -502,9 +506,9 @@ fn Markers(
             }
         })}
         <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some)
-            || (!multi && !locked.get() && single.with(Option::is_none))
+            || (!multi && !locked.get() && news.with(Option::is_none))
             aria-hidden="true">
-            {proof_mark}
+            {(!multi).then_some(news_mark)}
             <Show when=move || locked.get()>
                 <LockIcon />
             </Show>
@@ -1272,7 +1276,7 @@ fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>) -> imp
             .into_iter()
             .map(|(label, submission, reason, appeal)| {
                 let appeal = table.actions.appeal.filter(|_| appeal).map(|run| view! {
-                    <button type="button" disabled=move || table.paused.get()
+                    <button type="button" data-control="" disabled=move || table.paused.get()
                         on:click=move |_| run.run(submission)>"Appeal to the Gamemaster"</button>
                 });
                 view! {
@@ -1339,8 +1343,7 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
     let waiting = move || !table.gm && in_flight();
     view! {
         <li class:complete=move || state.get() == CheckpointState::Approved
-            class:locked=move || state.get() == CheckpointState::Locked
-            class:sent=in_flight class:rejected=rejected>
+            class:locked=move || state.get() == CheckpointState::Locked>
             <button disabled=move || state.get() != CheckpointState::Open || table.paused.get() || waiting()
                 aria-label=move || format!("{name}, {}", spoken_state())
                 on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>

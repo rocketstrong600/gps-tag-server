@@ -1244,8 +1244,12 @@ mod prompts {
         let tour = game.grant(RED, "tour").await;
         game.play(RED, play(tour, Some(BLUE))).await.unwrap();
         let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 5).await;
         let mut proofs = Vec::new();
         for step in ["door", "bell"] {
+            // The clock counts until there's nothing left to send.
+            let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
+            assert!(matches!(seal.countdown, Countdown::Running { .. }), "{seal:?} before the {step}");
             let id: i64 = sqlx::query_scalar(
                 "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status, media_path,
                     mime_type, bytes) VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, 'image/jpeg', 10) RETURNING id",
@@ -1259,6 +1263,8 @@ mod prompts {
             .unwrap();
             proofs.push(id);
         }
+        let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
+        assert_eq!(seal.countdown, Countdown::AwaitingVerdict);
         // The door's proof is shared once the card is done, as its step says.
         assert!(game.settle(proofs[0], "gm", Settle::Approve { option: None }).await.intel.is_empty());
         assert_eq!(game.settle(proofs[1], "gm", Settle::Approve { option: None }).await.intel, [RED].into());
