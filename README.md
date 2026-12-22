@@ -4,19 +4,19 @@
 This is wide game system powered by the [Leptos](https://github.com/leptos-rs/leptos) web framework and the [cargo-leptos](https://github.com/akesson/cargo-leptos) tool using [Axum](https://github.com/tokio-rs/axum).
 
 
-## Running Debug version
+## Tools
+
+`flake.nix` has every tool the project needs, at versions that work together: Rust, cargo-leptos, wasm-bindgen, Tailwind, SQLx, Node and Playwright's browsers. Run `nix develop` to open a shell with them, or let direnv do it (`.envrc`).
+
+The end-to-end tests also need `npm install` run once in `end2end`.
+
+## Running the debug version
 
 ```bash
-npm run watch
 cargo leptos watch
 ```
 
-## Installing Additional Tools
-
-1. `rustup toolchain install nightly --allow-downgrade` - make sure you have Rust nightly
-2. `rustup target add wasm32-unknown-unknown` - add the ability to compile Rust to WebAssembly
-3. `cargo install cargo-generate` - install `cargo-generate` binary (should be installed automatically in future)
-5. Run `npm install` in end2end subdirectory before test
+cargo-leptos compiles the Tailwind styles itself. The standalone Card Studio and card lab use `style/output.css` instead, so run `npm run build` after changing anything in `style/`.
 
 ## Compiling for Release
 ```bash
@@ -27,19 +27,18 @@ Will generate your server binary in target/release and your site package in targ
 
 `LEPTOS_HASH_FILES=true` puts a content hash in the JS, WASM and CSS file names and lists them in `hash.txt` beside the server binary. Browsers then keep those files for good, and a new build can't be paired with an old cached client, which makes hydration panic. Without hashing, as under `cargo leptos watch`, the server tells browsers to check the files on every load, which costs a 304 when nothing changed.
 
-## Testing Your Project
-```bash
-npm run build
-cargo leptos end-to-end
-```
+## Testing
 
 ```bash
-npm run build
-cargo leptos end-to-end --release
+cargo test --features ssr                             # the server
+(cd crates/card-studio && cargo test --features ssr)  # card rules and packs
+(cd crates/box-logic && cargo test)                   # the Box's game logic
+cargo leptos build                                    # the site the next two use
+python3 end2end/live_game.py && python3 end2end/media_upload.py
+(cd end2end && npx playwright test)                   # players and the Gamemaster in real browsers
 ```
 
-Cargo-leptos uses Playwright as the end-to-end test tool.
-Tests are located in end2end/tests directory. Run `npm install` in `end2end` once. The Nix dev shell sets `PLAYWRIGHT_BROWSERS_PATH` to the Chromium, Firefox and WebKit builds from nixpkgs, so `playwright install` isn't needed. Keep `@playwright/test` in `end2end/package.json` at the same version as nixpkgs' `playwright-driver`, because each Playwright release expects specific browser builds.
+The Python scripts and the Playwright tests each start a server of their own with an empty database, so they don't touch a running game. `end2end/live_box.py` does the same with a real Box client; it needs the sibling `gps-tag-box` checkout, and says at the top how to build it. The Nix dev shell sets `PLAYWRIGHT_BROWSERS_PATH` to the Chromium, Firefox and WebKit builds from nixpkgs, so `playwright install` isn't needed. Keep `@playwright/test` in `end2end/package.json` at the same version as nixpkgs' `playwright-driver`, because each Playwright release expects specific browser builds.
 
 ## Executing a Server on a Remote Machine Without the Toolchain
 After running `LEPTOS_HASH_FILES=true cargo leptos build --release --precompress` the minimum files needed are:

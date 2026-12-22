@@ -9,7 +9,7 @@
   "main": "index.js",
   "name": "gps-tag-server",
   "scripts": {
-    "build": "npx tailwindcss -i ./style/input.css -o ./style/output.css",
-    "watch": "npx tailwindcss -i ./style/input.css -o ./style/output.css --watch"
+    "build": "tailwindcss -i ./style/input.css -o ./style/output.css",
+    "watch": "tailwindcss -i ./style/input.css -o ./style/output.css --watch"
   }
 }
