@@ -31,11 +31,11 @@ pub const RTTTL_CURSE_WARNING: &str = "warn:d=8,o=5,b=180:a,p,a,p,c6";
 /// like a game show's wrong answer. Chopping the notes about 40 times a second
 /// makes it rasp. Keep the gaps and the falling pitch: one continuous warble
 /// near 3 kHz is louder, but sounds like a personal attack alarm, and the game
-/// is played in public. Each buzz and its gap last 325 ms.
-pub const RTTTL_MOVED: &str = "moved:d=64,o=6,b=312:d7,p,d7,p,d7,p,d7,p,a,p,a,p,a,p,a,8p.";
-/// Three buzzes, about a second. The board reports movement once a second, so
+/// is played in public. Each buzz and its gap last 252 ms.
+pub const RTTTL_MOVED: &str = "moved:d=64,o=7,b=312:e,p,e,p,e,p,e,p,c,p,c,p,c,p,c,16p.";
+/// Four buzzes, about a second. The board reports movement once a second, so
 /// they keep coming until the Box is still.
-const MOVED_REPEATS: u8 = 2;
+const MOVED_REPEATS: u8 = 3;
 pub const RTTTL_CURSE_CLEAR: &str = "clear:d=8,o=5,b=160:c,e,g,c6";
 
 /// Imperative action builder passed through guest handlers.
