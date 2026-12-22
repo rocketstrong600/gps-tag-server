@@ -2,6 +2,7 @@ pub mod auth;
 pub mod boxes;
 pub mod comms;
 pub mod dev;
+#[allow(clippy::too_many_arguments)] // the client half of `admin_create_timed_effect`
 pub mod effects;
 pub mod games;
 pub mod hand;

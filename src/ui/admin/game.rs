@@ -347,7 +347,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         on:click=move |_| select_tab.run(t)
                                                     >
                                                         {t.label()}
-                                                        {(t == GmTab::Live).then(|| move || {
+                                                        {(t == GmTab::Live).then_some(move || {
                                                             let n = review_count.get();
                                                             (n > 0).then(|| view! {
                                                                 <span class="tab-count" aria-label=format!("{n} to review")>{n}</span>

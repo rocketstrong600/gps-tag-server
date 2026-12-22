@@ -146,7 +146,7 @@ pub fn CardInspection(
         // Focusable, so opening a card can focus the dialog rather than Close.
         <dialog class="card-inspection" aria-label=label node_ref=dialog tabindex="-1"
             on:close=move |_| on_close.run(())
-            on:cancel=move |ev| dismiss(ev)
+            on:cancel=dismiss
             on:click=move |ev| {
                 #[cfg(feature = "hydrate")]
                 if browser::Inspection::backdrop_dismisses(&ev) {

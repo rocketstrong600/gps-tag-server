@@ -389,7 +389,7 @@ pub fn list_packs(packs_dir: &str) -> Vec<PackSummary> {
             }
         }
     }
-    summaries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    summaries.sort_by_key(|pack| pack.name.to_lowercase());
     summaries
 }
 
@@ -796,7 +796,7 @@ pub fn import_pack_zip(
 
     let mut archive = ZipArchive::new(Cursor::new(zip_bytes))
         .map_err(|e| format!("Invalid zip archive: {e}"))?;
-    if archive.len() == 0 || archive.len() > MAX_ZIP_ENTRIES {
+    if archive.is_empty() || archive.len() > MAX_ZIP_ENTRIES {
         return Err(format!(
             "Zip archive entry count ({}) must be between 1 and {MAX_ZIP_ENTRIES}",
             archive.len()
