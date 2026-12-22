@@ -2,7 +2,12 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
-use card_studio::{card_table::CardFaceView, decision::CheckOutcome, schema::CaptureMode};
+use card_studio::{
+    card_table::CardFaceView,
+    decision::CheckOutcome,
+    gps::{circle_outline, distance_m},
+    schema::CaptureMode,
+};
 use leptos::prelude::*;
 
 use crate::{
@@ -11,12 +16,13 @@ use crate::{
         ReviewFix, ReviewItem,
     },
     duration::ago,
-    models::{GameStatus, ServerEvent},
+    models::{GameStatus, Sector, ServerEvent},
     ui::{
         error_note, error_text,
         events::{use_live_events, Feed},
         hand::CatalogScope,
         live_game::LiveGame,
+        map::SectorMap,
         ClientOnly,
     },
 };
@@ -197,7 +203,7 @@ fn ReviewEntry(
                             <CardFaceView face=Signal::stored(Some(item.face.clone())) />
                         </div>
                         <div class="review-proof">
-                            <Evidence item=item.clone() />
+                            <Evidence item=item.clone() open=open />
                         </div>
                     </div>
                     {has_details.then(|| view! {
@@ -269,7 +275,7 @@ fn ReviewEntry(
 
 /// The recording, answer or location the team sent.
 #[component]
-fn Evidence(item: ReviewItem) -> impl IntoView {
+fn Evidence(item: ReviewItem, open: Memo<bool>) -> impl IntoView {
     let src = format!("/api/media/{}", item.id);
     let media = item.mime_type.as_ref().map(|_| match item.capture {
         CaptureMode::Photo => view! {
@@ -292,27 +298,38 @@ fn Evidence(item: ReviewItem) -> impl IntoView {
         {item.text.map(|text| view! {
             <p class="text-sm"><span class="text-slate-400">"Answer: "</span><strong>{text}</strong></p>
         })}
-        {item.gps.map(|fix| view! { <Fix fix=fix /> })}
+        {item.gps.map(|fix| view! { <Fix fix=fix open=open /> })}
     }
 }
 
+/// Where the team was, on a map with the place the card asked for.
 #[component]
-fn Fix(fix: ReviewFix) -> impl IntoView {
-    let map = format!(
-        "https://www.openstreetmap.org/?mlat={0}&mlon={1}#map=18/{0}/{1}",
-        fix.lat, fix.lon
-    );
-    let place = format!("{:.5}, {:.5} (±{:.0} m)", fix.lat, fix.lon, fix.accuracy_m);
-    let distance = match (fix.distance_m, fix.radius_m) {
-        (Some(d), Some(r)) => Some(format!("{d:.0} m from the target, which allows {r:.0} m")),
-        (None, Some(r)) => Some(format!("Needs to be within {r:.0} m of The Box")),
-        _ => None,
+fn Fix(fix: ReviewFix, open: Memo<bool>) -> impl IntoView {
+    let ReviewFix { at, target, radius_m } = fix;
+    let says = match (target, radius_m) {
+        (Some(target), Some(radius)) => {
+            let away = distance_m(at, target);
+            format!("They were {away:.0} m from the target, which allows {radius:.0} m.")
+        }
+        (None, Some(radius)) => format!("They had to be within {radius:.0} m of The Box."),
+        _ => "Where they were.".to_string(),
     };
+    let area = target.zip(radius_m).map(|(target, radius)| Sector {
+        id: 0,
+        name: "Target".into(),
+        outline: circle_outline(target, radius),
+        revision: 0,
+        layer: 0,
+    });
+    let area = area.into_iter().collect::<Vec<_>>();
     view! {
-        <p class="text-sm">
-            <span class="text-slate-400">"Location: "</span>
-            <a href=map target="_blank" rel="noopener" class="underline">{place}</a>
-            {distance.map(|d| view! { <span class="block text-slate-400">{d}</span> })}
+        // Phones allow few maps at once, so a closed attempt gives its up.
+        <Show when=move || open.get()>
+            <SectorMap sectors=Vec::new() answer=area.clone() spots=vec![at] />
+        </Show>
+        <p class="text-sm text-slate-300">
+            {says} " "
+            <span class="text-slate-400">{format!("Their phone was sure to ±{:.0} m.", at.accuracy_m)}</span>
         </p>
     }
 }

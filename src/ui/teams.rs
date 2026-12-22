@@ -68,14 +68,12 @@ pub fn TeamMembers(
     name: String,
     members: Vec<(i64, String)>,
     #[prop(optional)] viewer: Option<i64>,
-    #[prop(default = false)] hunted: bool,
 ) -> impl IntoView {
     view! {
         <div class="min-w-0 space-y-1.5">
             <div class="flex flex-wrap items-center gap-2">
                 <span class="font-semibold text-slate-100">{name}</span>
                 <span class="badge-muted">{members.len()}</span>
-                {hunted.then(|| view! { <span class="badge-amber">"Hunted"</span> })}
             </div>
             <div class="flex flex-wrap gap-1.5">
                 {members.is_empty().then(|| view! {

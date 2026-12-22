@@ -6,6 +6,8 @@
 //! [`SectorView`], a [`SectorDraw`] or an opening that never finished removes
 //! it: phones, iPhones above all, only allow a few WebGL contexts and don't
 //! free them for detached canvases.
+use std::cell::RefCell;
+
 use js_sys::{Array, Function, Promise, Reflect, JSON};
 use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
@@ -48,6 +50,8 @@ extern "C" {
     fn fit_bounds(this: &Map, bounds: &JsValue, options: &JsValue);
     #[wasm_bindgen(method, js_name = jumpTo)]
     fn jump_to(this: &Map, options: &JsValue);
+    #[wasm_bindgen(method, js_name = getBounds)]
+    fn bounds(this: &Map) -> LngLatBounds;
     #[wasm_bindgen(method)]
     fn once(this: &Map, event: &str, listener: &Function);
     #[wasm_bindgen(method, js_name = on)]
@@ -56,6 +60,10 @@ extern "C" {
     fn off_map(this: &Map, event: &str, listener: &Function);
     #[wasm_bindgen(method, catch)]
     fn remove(this: &Map) -> Result<(), JsValue>;
+
+    type LngLatBounds;
+    #[wasm_bindgen(method)]
+    fn contains(this: &LngLatBounds, at: &JsValue) -> bool;
 
     type GeoJsonSource;
     #[wasm_bindgen(method, js_name = setData)]
@@ -262,7 +270,7 @@ async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperat
     map.add_control(&navigation, "top-right");
     // A style that can't load never fires `load`, only `error`. A tile's
     // error names its source, and doesn't stop the map loading.
-    let reject = std::rc::Rc::new(std::cell::RefCell::new(None::<Function>));
+    let reject = std::rc::Rc::new(RefCell::new(None::<Function>));
     let loaded = Promise::new(&mut |resolve, fail| {
         map.once("load", &resolve);
         *reject.borrow_mut() = Some(fail);
@@ -320,6 +328,8 @@ fn spot_collection(spots: &[Position]) -> JsValue {
 /// shared proof was sent from.
 pub struct SectorView {
     map: Owned,
+    /// What `show` last framed.
+    framed: RefCell<Vec<Vec<LonLat>>>,
 }
 
 impl SectorView {
@@ -331,7 +341,7 @@ impl SectorView {
         if let Ok(Some(credits)) = container.query_selector(".maplibregl-compact-show") {
             credits.set_class_name(&credits.class_name().replace("maplibregl-compact-show", ""));
         }
-        let view = Self { map };
+        let view = Self { map, framed: RefCell::default() };
         view.layers().map_err(describe)?;
         Ok(view)
     }
@@ -367,23 +377,32 @@ impl SectorView {
         })))
     }
 
+    /// Whether all of `outlines` is on the part of the map that's showing.
+    fn in_sight(&self, outlines: &[Vec<LonLat>]) -> bool {
+        let bounds = self.map.bounds();
+        outlines.iter().flatten().all(|at| bounds.contains(&js(json!(at))))
+    }
+
     /// Show `sectors`, `answer` (as Echo saw them) over them and `spots`,
-    /// framed on the spots, else the answer, else every sector.
+    /// framed on the spots and the answer, else every sector. After that the
+    /// view only moves to follow what it was showing: someone who has moved
+    /// the map to look elsewhere isn't pulled back.
     pub fn show(&self, sectors: &[Sector], answer: &[Sector], spots: &[Position]) {
         let others = sectors.iter().filter(|s| !answer.iter().any(|a| a.id == s.id));
         let all = others.map(|s| (s, false)).chain(answer.iter().map(|s| (s, true)));
         sectors_source(&self.map).set_data(&collection(all));
         let spot_source: GeoJsonSource = self.map.get_source("spots").unchecked_into();
         spot_source.set_data(&spot_collection(spots));
-        let points: Vec<[LonLat; 1]> = spots.iter().map(|p| [[p.lon, p.lat]]).collect();
-        let framed: Vec<&[LonLat]> = if !points.is_empty() {
-            points.iter().map(|p| p.as_slice()).collect()
-        } else if !answer.is_empty() {
-            answer.iter().map(|s| s.outline.as_slice()).collect()
-        } else {
-            sectors.iter().map(|s| s.outline.as_slice()).collect()
-        };
-        place(&self.map, &framed, None);
+        let mut frame: Vec<Vec<LonLat>> = spots.iter().map(|p| vec![[p.lon, p.lat]]).collect();
+        frame.extend(answer.iter().map(|s| s.outline.clone()));
+        if frame.is_empty() {
+            frame = sectors.iter().map(|s| s.outline.clone()).collect();
+        }
+        let before = self.framed.replace(frame);
+        let frame = self.framed.borrow();
+        if before.is_empty() || (self.in_sight(&before) && !self.in_sight(&frame)) {
+            place(&self.map, &frame.iter().map(Vec::as_slice).collect::<Vec<_>>(), None);
+        }
     }
 }
 

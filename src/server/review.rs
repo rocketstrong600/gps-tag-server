@@ -9,7 +9,7 @@ use card_studio::{
         decision_checks, fail_confidence, pass_confidence, CheckOutcome, CHOICE_QUESTION_KEY,
         DEFAULT_CHOICE_MIN_CONFIDENCE,
     },
-    gps::{distance_m, Position},
+    gps::Position,
     schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
 };
 use leptos::prelude::ServerFnError;
@@ -175,32 +175,16 @@ fn fix(
 ) -> Option<ReviewFix> {
     let (lat, lon) = lat.zip(lon)?;
     let accuracy_m = accuracy.unwrap_or(0.0);
-    let (distance_m, radius_m) = match spec.gps_rule {
-        Some(GpsRuleSpec::Point {
-            lat: t_lat,
-            lon: t_lon,
-            radius_m,
-        }) => {
-            let here = Position {
-                lat,
-                lon,
-                accuracy_m,
-            };
-            let target = Position {
-                lat: t_lat,
-                lon: t_lon,
-                accuracy_m: 0.0,
-            };
-            (Some(distance_m(here, target)), Some(radius_m))
+    let (target, radius_m) = match spec.gps_rule {
+        Some(GpsRuleSpec::Point { lat, lon, radius_m }) => {
+            (Some(Position { lat, lon, accuracy_m: 0.0 }), Some(radius_m))
         }
         Some(GpsRuleSpec::Relative { radius_m, .. }) => (None, Some(radius_m)),
         None => (None, None),
     };
     Some(ReviewFix {
-        lat,
-        lon,
-        accuracy_m,
-        distance_m,
+        at: Position { lat, lon, accuracy_m },
+        target,
         radius_m,
     })
 }

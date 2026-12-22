@@ -10,41 +10,27 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::{alert, error_note, failure, buttons::Confirm, events::{use_live_events, Feed}},
+    ui::{alert, error_note, failure, admin::controls::plural, buttons::Confirm, events::{use_live_events, Feed}},
 };
 
-fn format_box_event(ev: &BoxEvent) -> String {
+/// A Box's event in words, for the Gamemaster and for spectators, who are only
+/// sent the ones they may see.
+pub(crate) fn describe_event(ev: &BoxEvent) -> String {
     match ev {
         BoxEvent::CurseArmed { curse_id } => format!("Curse {curse_id} is on"),
-        BoxEvent::CurseViolation {
-            curse_id,
-            accel_mg,
-            speed_mps,
-            ..
-        } => {
-            if let Some(a) = accel_mg {
-                format!("Curse {curse_id} broken by moving ({a} mg)")
-            } else if let Some(s) = speed_mps {
-                format!("Curse {curse_id} broken by speed ({:.0} km/h)", s * 3.6)
-            } else {
-                format!("Curse {curse_id} broken")
-            }
+        BoxEvent::CurseViolation { curse_id, speed_mps: Some(s), .. } => {
+            format!("Curse {curse_id} broken at {:.0} km/h", s * 3.6)
         }
-        BoxEvent::CurseFinished {
-            curse_id,
-            violation_count,
-        } => format!("Curse {curse_id} over, broken {violation_count} times"),
-        BoxEvent::RibbonLockChanged { pulled } => {
-            if *pulled {
-                "Pin 3 pulled: The Box mustn't move".to_string()
-            } else {
-                "Pin 3 back in: The Box can move".to_string()
-            }
+        BoxEvent::CurseViolation { curse_id, accel_mg: Some(_), .. } => format!("Curse {curse_id} broken by moving The Box"),
+        BoxEvent::CurseViolation { curse_id, .. } => format!("Curse {curse_id} broken"),
+        BoxEvent::CurseFinished { curse_id, violation_count: 0 } => format!("Curse {curse_id} is over, never broken"),
+        BoxEvent::CurseFinished { curse_id, violation_count } => {
+            format!("Curse {curse_id} is over, broken {}", plural(*violation_count as usize, "time", "times"))
         }
-        BoxEvent::RibbonViolation { accel_mg, gyro_dps } => {
-            format!("Moved while Pin 3 was pulled ({accel_mg} mg, {gyro_dps}°/s)")
-        }
-        BoxEvent::NfcWritten { summary } => format!("Claim tag written: {summary}"),
+        BoxEvent::RibbonLockChanged { pulled: true } => "Pin 3 pulled: The Box mustn't move".to_string(),
+        BoxEvent::RibbonLockChanged { pulled: false } => "Pin 3 back in: The Box can move".to_string(),
+        BoxEvent::RibbonViolation { .. } => "The Box moved while Pin 3 was pulled".to_string(),
+        BoxEvent::NfcWritten { .. } => "Claim tag written".to_string(),
         BoxEvent::SmsReceived { from, text } => format!("Text from {from}: {text}"),
     }
 }
@@ -248,7 +234,7 @@ fn BoxCard(
                     {recent_events
                         .into_iter()
                         .take(5)
-                        .map(|ev| view! { <p class="text-xs text-slate-300">{format_box_event(&ev.event)}</p> })
+                        .map(|ev| view! { <p class="text-xs text-slate-300">{describe_event(&ev.event)}</p> })
                         .collect_view()}
                 </div>
             })}

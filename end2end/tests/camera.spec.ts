@@ -178,7 +178,8 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     const lagoon = await entry("Lagoon Dip");
     await expect(lagoon).toContainText("The team appealed");
     await expect(lagoon).toContainText(/Rejected automatically: You were about 4\d0 m from the spot/);
-    await expect(lagoon).toContainText(/4\d0 m from the target, which allows 50 m/);
+    await expect(lagoon).toContainText(/They were 4\d\d m from the target, which allows 50 m/);
+    await expect(lagoon.locator(".sector-map")).toBeVisible();
 
     // Upholding the rejection is final; approving pays and finishes the card.
     await lagoon.getByRole("button", { name: "Reject…" }).click();

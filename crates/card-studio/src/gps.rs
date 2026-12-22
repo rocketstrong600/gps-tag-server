@@ -180,6 +180,16 @@ pub fn temperature(previous_m: f64, current_m: f64, accuracy_m: f64) -> Temperat
 /// A corner of an outline on the map, `[lon, lat]` in GeoJSON's order.
 pub type LonLat = [f64; 2];
 
+/// A circle on the ground as an outline.
+pub fn circle_outline(centre: Position, radius_m: f64) -> Vec<LonLat> {
+    (0..48)
+        .map(|i| {
+            let p = destination(centre, f64::from(i) * 7.5, radius_m);
+            [p.lon, p.lat]
+        })
+        .collect()
+}
+
 /// The most corners a sector's outline may have.
 pub const MAX_OUTLINE_CORNERS: usize = 500;
 

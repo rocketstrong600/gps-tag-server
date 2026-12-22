@@ -1,4 +1,6 @@
-use box_proto::BoxEvent;
+use std::collections::HashMap;
+
+use card_studio::gps::Position;
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -10,53 +12,19 @@ use crate::{
         get_spectator_boxes, get_spectator_roster, get_spectator_state, SpectatorJoin,
         SpectatorLeave,
     },
-    models::{GameStatus, SpectatorState},
+    models::{GameStatus, SpectatorBoxInfo, SpectatorState},
     ui::{
+        admin::{boxes::describe_event, controls::plural},
         alert, error_note, failure,
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{same_game_page, LiveGame, LiveGames, Viewer},
+        map::SectorMap,
         scoreboard::ScoreboardUI,
         teams::TeamMembers,
         GameStatusBadge,
     },
 };
-
-fn format_public_box_event(ev: &BoxEvent) -> String {
-    match ev {
-        BoxEvent::CurseArmed { curse_id } => format!("Curse #{curse_id} armed"),
-        BoxEvent::CurseViolation {
-            curse_id,
-            accel_mg,
-            speed_mps,
-            ..
-        } => {
-            if let Some(a) = accel_mg {
-                format!("Curse #{curse_id} violated ({a} mg)")
-            } else if let Some(s) = speed_mps {
-                format!("Curse #{curse_id} speed violation ({s:.1} m/s)")
-            } else {
-                format!("Curse #{curse_id} violated")
-            }
-        }
-        BoxEvent::CurseFinished {
-            curse_id,
-            violation_count,
-        } => format!("Curse #{curse_id} finished ({violation_count} violations)"),
-        BoxEvent::RibbonLockChanged { pulled } => {
-            if *pulled {
-                "Pin pulled — Do Not Move active".to_string()
-            } else {
-                "Pin reinserted — Do Not Move cleared".to_string()
-            }
-        }
-        BoxEvent::RibbonViolation { accel_mg, gyro_dps } => {
-            format!("Box moved while pin pulled ({accel_mg} mg, {gyro_dps} dps)")
-        }
-        BoxEvent::NfcWritten { .. } => "Box NFC tag updated".to_string(),
-        BoxEvent::SmsReceived { .. } => "Box event".to_string(),
-    }
-}
 
 #[component]
 pub fn SpectatorPage() -> impl IntoView {
@@ -155,7 +123,7 @@ pub fn SpectatorPage() -> impl IntoView {
                                 let live_game = (status != GameStatus::Setup)
                                     .then(|| games.get(game_id, Viewer::Spectator(code.clone())));
                                 let box_code = code.clone();
-                                let roster_code = code;
+                                let roster_code = code.clone();
 
                                 view! {
                                     <div class="space-y-6">
@@ -186,21 +154,18 @@ pub fn SpectatorPage() -> impl IntoView {
                                             </div>
                                         })}
 
-                                        {live_game.map(|game| view! { <ScoreboardUI game=game my_team_id=None /> })}
+                                        {live_game.map(|game| view! { <SpectatorScoreboard game=game code=code.clone() /> })}
 
-                                        // Show Live Box telemetry right under Scoreboard (U3), only while active & live (S2).
+                                        // Only while the game is active and under way.
                                         {(is_active && matches!(status, GameStatus::Running | GameStatus::Paused)).then(|| view! {
                                             <SpectatorBoxesCard game_id=game_id code=box_code />
                                         })}
 
                                         {live_game.map(|game| view! { <GameLogUI game=game /> })}
 
-                                        <SpectatorRosterCard
-                                            game_id=game_id
-                                            code=roster_code
-                                            live_game=live_game
-                                            status=status
-                                        />
+                                        {live_game.is_none().then(|| view! {
+                                            <SpectatorRosterCard game_id=game_id code=roster_code />
+                                        })}
                                     </div>
                                 }
                                 .into_any()
@@ -270,126 +235,44 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
         move || (game_id, code.clone(), live.version(Feed::Boxes)),
         |(gid, c, _)| get_spectator_boxes(gid, Some(c)),
     );
+    // One map for as long as there's a place to show, following The Box as
+    // each reading comes in.
+    let places = Memo::new(move |_| {
+        boxes.with(|b| {
+            b.iter()
+                .flatten()
+                .flatten()
+                .filter_map(|b| b.fix.as_ref())
+                .map(|f| Position {
+                    lat: f.latitude,
+                    lon: f.longitude,
+                    accuracy_m: f.accuracy_m.unwrap_or(0.0).into(),
+                })
+                .collect::<Vec<_>>()
+        })
+    });
 
     view! {
         <section class="card space-y-4">
             <h2 class="section-title">"The Box"</h2>
 
-            <Transition fallback=|| view! { <p class="loading-text">"Loading box telemetry…"</p> }>
+            <Transition fallback=|| view! { <p class="loading-text">"Looking for The Box…"</p> }>
+                <Show when=move || places.with(|p| !p.is_empty())>
+                    <SectorMap sectors=Vec::new() spots=places />
+                </Show>
                 {move || {
                     boxes.get().map(|res| match res {
                         Ok(list) if list.is_empty() => view! {
-                            <p class="empty-state">"No box connected yet."</p>
+                            <p class="empty-state">"The Box isn't connected yet."</p>
                         }
                         .into_any(),
-                        Ok(list) => view! {
-                            <div class="space-y-3">
-                                {list
-                                    .into_iter()
-                                    .map(|b| {
-                                        let fix = b.fix;
-                                        let curses = b.active_curse_ids;
-                                        let events = b.recent_events;
-
-                                        view! {
-                                            <div class="card-subtle space-y-3">
-                                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                                    <div class="flex flex-wrap items-center gap-2">
-                                                        <span class="font-mono text-sm font-semibold text-slate-100">
-                                                            {b.box_id}
-                                                        </span>
-                                                        {if b.online {
-                                                            view! {
-                                                                <span class="badge-emerald">
-                                                                    <span class="status-dot-emerald animate-pulse"></span>
-                                                                    "Online"
-                                                                </span>
-                                                            }
-                                                            .into_any()
-                                                        } else {
-                                                            view! {
-                                                                <span class="badge-rose">
-                                                                    <span class="status-dot-rose"></span>
-                                                                    "Offline"
-                                                                </span>
-                                                            }
-                                                            .into_any()
-                                                        }}
-                                                        {b.ribbon_pulled.then(|| view! {
-                                                            <span class="badge-amber">"Pin Pulled · Do Not Move"</span>
-                                                        })}
-                                                        {(!curses.is_empty()).then(|| view! {
-                                                            <span class="badge-amber">
-                                                                {format!("{} active {}", curses.len(), if curses.len() == 1 { "curse" } else { "curses" })}
-                                                            </span>
-                                                        })}
-                                                    </div>
-                                                </div>
-
-                                                {match fix {
-                                                    Some(f) => {
-                                                        let map_url = format!(
-                                                            "https://www.openstreetmap.org/?mlat={:.6}&mlon={:.6}#map=16/{:.6}/{:.6}",
-                                                            f.latitude, f.longitude, f.latitude, f.longitude
-                                                        );
-                                                        let coords = format!(
-                                                            "{:.5}, {:.5}{}",
-                                                            f.latitude,
-                                                            f.longitude,
-                                                            f.accuracy_m
-                                                                .map(|a| format!(" (±{a:.0} m)"))
-                                                                .unwrap_or_default()
-                                                        );
-                                                        let speed = f
-                                                            .speed_mps
-                                                            .map(|s| format!("{:.1} km/h", s * 3.6));
-                                                        view! {
-                                                            <div class="flex flex-wrap items-center justify-between gap-2 meta-text">
-                                                                <span>
-                                                                    {format!(
-                                                                        "GPS: {coords}{}",
-                                                                        speed.map(|s| format!(" · {s}")).unwrap_or_default()
-                                                                    )}
-                                                                </span>
-                                                                <a
-                                                                    href=map_url
-                                                                    target="_blank"
-                                                                    rel="noopener noreferrer"
-                                                                    class="text-cyan-400 hover:text-cyan-300 underline"
-                                                                >
-                                                                    "Open in map ↗"
-                                                                </a>
-                                                            </div>
-                                                        }
-                                                        .into_any()
-                                                    }
-                                                    None => view! {
-                                                        <p class="meta-text">"GPS: waiting for fix…"</p>
-                                                    }
-                                                    .into_any(),
-                                                }}
-
-                                                {(!events.is_empty()).then(|| view! {
-                                                    <div class="divider pt-2 space-y-1">
-                                                        <p class="field-label">"Recent Box events"</p>
-                                                        {events
-                                                            .into_iter()
-                                                            .take(5)
-                                                            .map(|ev| view! {
-                                                                <p class="text-xs text-slate-300">
-                                                                    {format_public_box_event(&ev.event)}
-                                                                </p>
-                                                            })
-                                                            .collect_view()}
-                                                    </div>
-                                                })}
-                                            </div>
-                                        }
-                                    })
-                                    .collect_view()}
-                            </div>
+                        Ok(list) => {
+                            let several = list.len() > 1;
+                            list.into_iter()
+                                .map(|b| view! { <SpectatorBox state=b named=several /> })
+                                .collect_view()
+                                .into_any()
                         }
-                        .into_any(),
                         Err(e) => error_note(&e),
                     })
                 }}
@@ -398,13 +281,73 @@ fn SpectatorBoxesCard(game_id: i64, code: String) -> impl IntoView {
     }
 }
 
+/// What a Box is up to, under the map.
 #[component]
-fn SpectatorRosterCard(
-    game_id: i64,
-    code: String,
-    live_game: Option<LiveGame>,
-    status: GameStatus,
+fn SpectatorBox(
+    state: SpectatorBoxInfo,
+    /// Say which Box it is: only worth it when there's more than one.
+    named: bool,
 ) -> impl IntoView {
+    let curses = state.active_curse_ids.len();
+    let speed = state.fix.as_ref().and_then(|f| f.speed_mps).map(|s| format!("{:.0} km/h", s * 3.6));
+    let place = match (&state.fix, speed) {
+        (Some(_), Some(speed)) => format!("Moving at {speed}"),
+        (Some(_), None) => String::new(),
+        (None, _) => "Waiting for its location…".to_string(),
+    };
+    view! {
+        <div class="space-y-3">
+            <div class="flex flex-wrap items-center gap-2">
+                {named.then(|| view! { <span class="font-mono text-sm font-semibold text-slate-100">{state.box_id}</span> })}
+                {if state.online {
+                    view! { <span class="badge-emerald"><span class="status-dot-emerald animate-pulse"></span>"Online"</span> }.into_any()
+                } else {
+                    view! { <span class="badge-rose"><span class="status-dot-rose"></span>"Offline"</span> }.into_any()
+                }}
+                {state.ribbon_pulled.then(|| view! { <span class="badge-amber">"Pin 3 pulled: it mustn't move"</span> })}
+                {(curses > 0).then(|| view! { <span class="badge-amber">{plural(curses, "active curse", "active curses")}</span> })}
+                <span class="meta-text">{place}</span>
+            </div>
+            {(!state.recent_events.is_empty()).then(|| view! {
+                <div class="divider pt-2 space-y-1">
+                    <p class="field-label">"Recent events"</p>
+                    {state.recent_events
+                        .into_iter()
+                        .take(5)
+                        .map(|ev| view! { <p class="text-xs text-slate-300">{describe_event(&ev.event)}</p> })
+                        .collect_view()}
+                </div>
+            })}
+        </div>
+    }
+}
+
+/// The scoreboard with each team's players, so the teams are listed once.
+#[component]
+fn SpectatorScoreboard(game: LiveGame, code: String) -> impl IntoView {
+    let game_id = game.id;
+    let live = use_live_events();
+    let roster = Resource::new(
+        move || (code.clone(), live.version(Feed::Roster(game_id))),
+        move |(code, _)| get_spectator_roster(game_id, Some(code)),
+    );
+    // Derived rather than a memo, so the scoreboard's transition waits for it.
+    let players = Signal::derive(move || {
+        let mut teams = HashMap::<i64, Vec<String>>::new();
+        if let Some(Ok(roster)) = roster.get() {
+            for player in roster.players {
+                if let Some(team) = player.team_id {
+                    teams.entry(team).or_default().push(player.player_name);
+                }
+            }
+        }
+        teams
+    });
+    view! { <ScoreboardUI game=game my_team_id=None players=players /> }
+}
+
+#[component]
+fn SpectatorRosterCard(game_id: i64, code: String) -> impl IntoView {
     let live = use_live_events();
     let roster = Resource::new(
         move || (game_id, code.clone(), live.version(Feed::Roster(game_id))),
@@ -417,7 +360,6 @@ fn SpectatorRosterCard(
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading teams…"</p> }>
                 {move || {
-                    let hunted_team_id = live_game.and_then(|game| game.scores.with(|r| r.as_ref()?.as_ref().ok()?.hunted_team_id));
                     roster.get().map(|res| match res {
                         Ok(roster) => {
                             let unassigned: Vec<_> = roster
@@ -446,20 +388,13 @@ fn SpectatorRosterCard(
                                                     .teams
                                                     .into_iter()
                                                     .map(|team| {
-                                                        let hunted = hunted_team_id == Some(team.id)
-                                                            && status != GameStatus::Completed;
                                                         let members = roster.players.iter()
                                                             .filter(|p| p.team_id == Some(team.id))
                                                             .map(|p| (p.id, p.player_name.clone()))
                                                             .collect();
-                                                        let row = if hunted {
-                                                            "panel-row border-amber-500/50 bg-amber-500/10"
-                                                        } else {
-                                                            "panel-row"
-                                                        };
                                                         view! {
-                                                            <div class=row>
-                                                                <TeamMembers name=team.team_name members=members hunted=hunted />
+                                                            <div class="panel-row">
+                                                                <TeamMembers name=team.team_name members=members />
                                                             </div>
                                                         }
                                                     })

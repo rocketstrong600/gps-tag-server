@@ -1,6 +1,6 @@
 //! The Gamemaster's review queue: evidence the Decision Model was unsure of or
 //! couldn't check, cards only the Gamemaster reviews, and appeals.
-use card_studio::{card_table::CardFace, decision::CheckOutcome, schema::CaptureMode};
+use card_studio::{card_table::CardFace, decision::CheckOutcome, gps::Position, schema::CaptureMode};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -43,11 +43,10 @@ pub struct ReviewItem {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReviewFix {
-    pub lat: f64,
-    pub lon: f64,
-    pub accuracy_m: f64,
-    /// For a fixed point: how far the fix is from it, and the radius allowed.
-    pub distance_m: Option<f64>,
+    pub at: Position,
+    /// The point the card asks for, unless that's wherever The Box was.
+    pub target: Option<Position>,
+    /// How close the card asks them to be.
     pub radius_m: Option<f64>,
 }
 

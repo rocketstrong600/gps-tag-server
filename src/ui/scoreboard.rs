@@ -33,6 +33,9 @@ pub fn ScoreboardUI(
     /// Makes each row a button that opens that team, for the Gamemaster.
     #[prop(optional)]
     on_team: Option<Callback<i64>>,
+    /// Each team's players, to list under its name.
+    #[prop(optional, into)]
+    players: Option<Signal<HashMap<i64, Vec<String>>>>,
 ) -> impl IntoView {
     let LiveGame {
         scores: scoreboard,
@@ -194,6 +197,11 @@ pub fn ScoreboardUI(
                                                                                 }
                                                                             })}
                                                                         </div>
+                                                                        {players.map(|players| view! {
+                                                                            <p class="text-xs text-slate-300">
+                                                                                {move || players.with(|p| p.get(&tid).map(|names| names.join(", ")))}
+                                                                            </p>
+                                                                        })}
                                                                         <p class="meta-text">
                                                                             {format!("{holds_text}{bonus_text}")}
                                                                         </p>
