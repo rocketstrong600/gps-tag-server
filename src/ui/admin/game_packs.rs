@@ -13,7 +13,7 @@ use crate::{
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
-        buttons::Confirm,
+        buttons::{Confirm, Switch},
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
     },
@@ -112,26 +112,21 @@ fn StandingCards(
             <div class="space-y-2">
                 {cards.into_iter().map(|card| {
                     let StandingCardSetup { pack_id, card_id, title, body, included } = card;
-                    let row_cls = if included { "panel-row-active" } else { "panel-row" };
                     view! {
-                        <div class=row_cls>
+                        <div class="panel-row">
                             <div class="min-w-0 space-y-0.5">
                                 <span class="font-semibold text-slate-100">{title.clone()}</span>
                                 <p class="meta-text">{body}</p>
                             </div>
-                            <button type="button" disabled=set_card.pending()
-                                class=if included { "btn-secondary shrink-0" } else { "btn-primary w-auto shrink-0" }
-                                aria-label=format!("{title}: {}", if included { "on, switch off" } else { "off, switch on" })
-                                on:click=move |_| {
+                            <Switch label=title on=included disabled=set_card.pending()
+                                on_toggle=move |included| {
                                     set_card.dispatch(AdminSetGameCardIncluded {
                                         game_id,
                                         pack_id: pack_id.clone(),
                                         card_id: card_id.clone(),
-                                        included: !included,
+                                        included,
                                     });
-                                }>
-                                {if included { "On ✓" } else { "Off" }}
-                            </button>
+                                } />
                         </div>
                     }
                 }).collect_view()}
@@ -260,15 +255,10 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                         .map(|pack| {
                                                             let is_enabled = enabled_set.contains(&pack.id);
                                                             let pid = pack.id.clone();
-                                                            let has_errors = pack.error_count > 0;
-                                                            let row_cls = if is_enabled {
-                                                                "panel-row-active"
-                                                            } else {
-                                                                "panel-row"
-                                                            };
+                                                            let name = pack.name.clone();
 
                                                             view! {
-                                                                <div class=row_cls>
+                                                                <div class="panel-row">
                                                                     <div class="min-w-0 space-y-0.5">
                                                                         <div class="flex flex-wrap items-center gap-2">
                                                                             <span class="truncate font-semibold text-slate-100">
@@ -277,20 +267,15 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                                             <span class="badge-muted font-mono">
                                                                                 {format!("v{}", pack.version)}
                                                                             </span>
-                                                                            {if has_errors {
-                                                                                view! {
-                                                                                    <span class="badge-rose">
-                                                                                        {format!("{} errors", pack.error_count)}
-                                                                                    </span>
-                                                                                }
-                                                                                    .into_any()
-                                                                            } else {
-                                                                                view! { <span class="badge-emerald">"Valid"</span> }.into_any()
-                                                                            }}
+                                                                            {(pack.error_count > 0).then(|| view! {
+                                                                                <span class="badge-rose">
+                                                                                    {format!("{} errors", pack.error_count)}
+                                                                                </span>
+                                                                            })}
                                                                         </div>
                                                                         <p class="meta-text">
                                                                             {format!(
-                                                                                "{} cards ({} Challenges · {} Curses · {} Power-Ups)",
+                                                                                "{} cards · {} challenges · {} curses · {} power-ups",
                                                                                 pack.card_count,
                                                                                 pack.challenge_count,
                                                                                 pack.curse_count,
@@ -299,20 +284,14 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                                         </p>
                                                                     </div>
 
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled=toggle_pack.pending()
-                                                                        class=if is_enabled { "btn-secondary shrink-0" } else { "btn-primary w-auto shrink-0" }
-                                                                        on:click=move |_| {
+                                                                    <Switch label=name on=is_enabled disabled=toggle_pack.pending()
+                                                                        on_toggle=move |enabled| {
                                                                             toggle_pack.dispatch(AdminToggleGamePack {
                                                                                 game_id,
                                                                                 pack_id: pid.clone(),
-                                                                                enabled: !is_enabled,
+                                                                                enabled,
                                                                             });
-                                                                        }
-                                                                    >
-                                                                        {if is_enabled { "Enabled ✓" } else { "Enable" }}
-                                                                    </button>
+                                                                        } />
                                                                 </div>
                                                             }
                                                         })
@@ -664,7 +643,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                                 <div class="space-y-4">
                                     <p class="meta-text">
                                         {format!(
-                                            "Packs: {pack_list} · {total_cards} cards ({} Challenges · {} Curses · {} Power-Ups)",
+                                            "{pack_list} · {total_cards} cards · {} challenges · {} curses · {} power-ups",
                                             snap.challenge_count, snap.curse_count, snap.powerup_count
                                         )}
                                     </p>
