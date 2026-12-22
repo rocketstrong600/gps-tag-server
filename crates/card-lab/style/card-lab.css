@@ -54,7 +54,8 @@ main:has(.card-lab) {
 .lab-controls { position: relative; z-index: 20; }
 .lab-controls summary { display: grid; place-items: center; width: 44px; color: var(--color-slate-300); }
 .lab-controls summary::-webkit-details-marker { display: none; }
-.card-inspection .lab-controls { position: absolute; left: 0; top: 0; }
+/* Beside the turn icon, which has the corner. */
+.card-inspection .lab-controls { position: absolute; left: 4rem; top: 0; }
 .lab-options {
     display: grid;
     position: absolute;
