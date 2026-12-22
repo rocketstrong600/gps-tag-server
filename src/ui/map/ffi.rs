@@ -290,6 +290,11 @@ async fn open_map(maplibre: &JsValue, container: &web_sys::HtmlElement, cooperat
     Ok(map)
 }
 
+/// Add an empty source of shapes, to fill with `set_data`.
+fn add_shapes(map: &Map, id: &str) -> Result<(), JsValue> {
+    map.add_source(id, &js(json!({ "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } })))
+}
+
 /// Sector names, drawn over their outlines.
 fn add_names(map: &Map) -> Result<(), JsValue> {
     map.add_layer(&js(json!({
@@ -347,7 +352,7 @@ impl SectorView {
 
     fn layers(&self) -> Result<(), JsValue> {
         let map = &self.map;
-        map.add_source("sectors", &js(json!({ "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } })))?;
+        add_shapes(map, "sectors")?;
         let colour = json!(["case", ["get", "answer"], ANSWER, SECTOR]);
         map.add_layer(&js(json!({
             "id": "sector-fill",
@@ -362,7 +367,7 @@ impl SectorView {
             "paint": { "line-color": colour, "line-width": ["case", ["get", "answer"], 3, 1.5] },
         })))?;
         add_names(map)?;
-        map.add_source("spots", &spot_collection(&[]))?;
+        add_shapes(map, "spots")?;
         map.add_layer(&js(json!({
             "id": "spots",
             "type": "circle",
@@ -452,7 +457,7 @@ impl SectorDraw {
                 &js(json!({ "positionOptions": { "enableHighAccuracy": true } })),
             )?;
             map.add_control(&locate, "top-right");
-            map.add_source("sectors", &js(json!({ "type": "geojson", "data": { "type": "FeatureCollection", "features": [] } })))?;
+            add_shapes(&map, "sectors")?;
             add_names(&map)?;
             let draw = terra_draw(&map, terra, adapter)?;
             let on_event = std::rc::Rc::new(on_event);
