@@ -255,7 +255,7 @@ pub fn PhoneConfirmUI(
 
                 {move || match resend.value().get() {
                     Some(Ok(())) => view! {
-                        <div class="alert-success">"Verification SMS re-queued."</div>
+                        <div class="alert-success">"A new code is on its way."</div>
                     }
                     .into_any(),
                     Some(Err(e)) => error_note(&e),

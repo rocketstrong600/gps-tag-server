@@ -37,6 +37,16 @@ pub fn short(secs: i64) -> String {
     }
 }
 
+/// How long ago something happened.
+pub fn ago(secs: i64) -> String {
+    match secs {
+        ..10 => "just now".to_string(),
+        10..60 => format!("{secs} s ago"),
+        60..3600 => format!("{} min ago", secs / 60),
+        _ => format!("{} h {} min ago", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

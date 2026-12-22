@@ -4,8 +4,9 @@ use crate::{
     api::comms::{
         admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms,
     },
-    models::{CommsChannel, CommsStatus},
-    ui::{error_note, events::{use_live_events, Feed}},
+    duration::ago,
+    models::{CommsChannel, CommsEntry, CommsStatus},
+    ui::{error_note, failure, events::{use_live_events, Feed}, live_game::server_clock},
 };
 
 #[component]
@@ -20,16 +21,22 @@ pub fn AdminCommsPanel() -> impl IntoView {
     live.after_write(send_sms.value(), ServerEvent::CommsChanged);
     live.after_write(place_call.value(), ServerEvent::CommsChanged);
     live.after_write(retry.value(), ServerEvent::CommsChanged);
-    let queue = Resource::new(move || live.version(Feed::Comms), |_| admin_list_comms());
+    let recent = Resource::new(move || live.version(Feed::Comms), |_| admin_list_comms());
+    let clock = server_clock();
+    Effect::new(move |_| {
+        if let Some(now) = recent.with(|r| r.as_ref()?.as_ref().ok().map(|list| list.now)) {
+            clock.sync(now);
+        }
+    });
     let clips = Resource::new(|| (), |_| admin_list_audio_clips());
 
     view! {
         <section class="card space-y-5">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                    <h2 class="section-title">"SMS & Voice Calls"</h2>
+                    <h2 class="section-title">"Texts and calls"</h2>
                     <p class="section-subtitle">
-                        "Queued outbound texts and VoLTE audio calls via the box SIM"
+                        "Sent from The Box's SIM."
                     </p>
                 </div>
                 <div class="tab-bar w-auto">
@@ -38,14 +45,14 @@ pub fn AdminCommsPanel() -> impl IntoView {
                         class=move || if !show_call.get() { "tab-active px-3 py-1 text-xs" } else { "tab px-3 py-1 text-xs" }
                         on:click=move |_| show_call.set(false)
                     >
-                        "SMS"
+                        "Text"
                     </button>
                     <button
                         type="button"
                         class=move || if show_call.get() { "tab-active px-3 py-1 text-xs" } else { "tab px-3 py-1 text-xs" }
                         on:click=move |_| show_call.set(true)
                     >
-                        "Voice call"
+                        "Call"
                     </button>
                 </div>
             </div>
@@ -71,14 +78,14 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                         type="text"
                                         name="text"
                                         required
-                                        placeholder="Test SMS from GPS Tag box"
+                                        placeholder="e.g. Head back to the station by 4:30."
                                         class="input"
                                     />
                                 </label>
                             </div>
                             {move || match send_sms.value().get() {
-                                Some(Ok(id)) => view! {
-                                    <div class="alert-success">{format!("Queued SMS #{id}.")}</div>
+                                Some(Ok(_)) => view! {
+                                    <p class="alert-success" role="status">"Sending the text."</p>
                                 }
                                 .into_any(),
                                 Some(Err(e)) => error_note(&e),
@@ -86,7 +93,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                             }}
                             <div class="form-actions">
                                 <button type="submit" disabled=send_sms.pending() class="btn-secondary">
-                                    {move || if send_sms.pending().get() { "Queueing…" } else { "Queue SMS" }}
+                                    {move || if send_sms.pending().get() { "Sending…" } else { "Send text" }}
                                 </button>
                             </div>
                         </ActionForm>
@@ -94,7 +101,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                     .into_any()
                 } else {
                     view! {
-                        <Transition fallback=|| view! { <p class="loading-text">"Loading audio clips…"</p> }>
+                        <Transition fallback=|| view! { <p class="loading-text">"Loading voice clips…"</p> }>
                             {move || {
                                 let available = clips
                                     .get()
@@ -116,39 +123,32 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                                 />
                                             </label>
                                             <label class="field-label">
-                                                "Audio clip (WAV)"
+                                                "Voice clip"
                                                 <select name="clip_name" required disabled=no_clips class="input">
                                                     {no_clips.then(|| view! {
-                                                        <option value="">"No audio clips available"</option>
+                                                        <option value="">"No voice clips installed"</option>
                                                     })}
                                                     {available
                                                         .into_iter()
                                                         .map(|c| {
-                                                            let label = format!(
-                                                                "{} ({} KiB)",
-                                                                c.name,
-                                                                (c.size_bytes + 1023) / 1024
-                                                            );
-                                                            view! {
-                                                                <option value=c.name>{label}</option>
-                                                            }
+                                                            let label = c.name.trim_end_matches(".wav").to_string();
+                                                            view! { <option value=c.name>{label}</option> }
                                                         })
                                                         .collect_view()}
                                                 </select>
                                             </label>
                                         </div>
                                         <label class="field-label">
-                                            "Fallback SMS if unanswered (optional)"
+                                            "Text to send if nobody answers (optional)"
                                             <input
                                                 type="text"
                                                 name="fallback_sms"
-                                                placeholder="Sent automatically if the call isn't answered"
                                                 class="input"
                                             />
                                         </label>
                                         {move || match place_call.value().get() {
-                                            Some(Ok(id)) => view! {
-                                                <div class="alert-success">{format!("Queued Voice Call #{id}.")}</div>
+                                            Some(Ok(_)) => view! {
+                                                <p class="alert-success" role="status">"Making the call."</p>
                                             }
                                             .into_any(),
                                             Some(Err(e)) => error_note(&e),
@@ -156,7 +156,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                         }}
                                         <div class="form-actions">
                                             <button type="submit" disabled=move || no_clips || place_call.pending().get() class="btn-secondary">
-                                                {move || if place_call.pending().get() { "Queueing…" } else { "Queue voice call" }}
+                                                {move || if place_call.pending().get() { "Calling…" } else { "Call" }}
                                             </button>
                                         </div>
                                     </ActionForm>
@@ -169,69 +169,22 @@ pub fn AdminCommsPanel() -> impl IntoView {
             }}
 
             <div class="divider pt-4 space-y-2">
-                <p class="field-label">"Recent queue"</p>
-                <Transition fallback=|| view! { <p class="loading-text">"Loading comms queue…"</p> }>
+                <p class="field-label">"Recent"</p>
+                {failure(retry.value())}
+                <Transition fallback=|| view! { <p class="loading-text">"Loading messages…"</p> }>
                     {move || {
-                        queue.get().map(|res| match res {
-                            Ok(items) if items.is_empty() => view! {
-                                <p class="empty-state">"No SMS or calls queued yet."</p>
+                        recent.get().map(|res| match res {
+                            Ok(list) if list.entries.is_empty() => view! {
+                                <p class="empty-state">"No texts or calls yet."</p>
                             }
                             .into_any(),
-                            Ok(items) => view! {
-                                <div class="scroll-list max-h-64">
-                                    {items
+                            Ok(list) => view! {
+                                <ul class="space-y-2">
+                                    {list.entries
                                         .into_iter()
-                                        .map(|item| {
-                                            let id = item.id;
-                                            let ch_badge = match item.channel {
-                                                CommsChannel::Sms => ("badge-cyan", "SMS"),
-                                                CommsChannel::Call => ("badge-amber", "Call"),
-                                            };
-                                            let st_badge = match item.status {
-                                                CommsStatus::Pending => ("badge-muted", "Pending"),
-                                                CommsStatus::Sending => ("badge-amber", "Sending"),
-                                                CommsStatus::Sent => ("badge-emerald", "Sent"),
-                                                CommsStatus::Failed => ("badge-rose", "Failed"),
-                                            };
-                                            let can_retry = item.status == CommsStatus::Failed && !item.is_verification;
-
-                                            view! {
-                                                <div class="panel-row flex-wrap gap-2 py-2.5">
-                                                    <div class="min-w-0 space-y-1">
-                                                        <div class="flex flex-wrap items-center gap-1.5">
-                                                            <span class=ch_badge.0>{ch_badge.1}</span>
-                                                            <span class=st_badge.0>{st_badge.1}</span>
-                                                            <span class="font-mono text-xs text-slate-200">
-                                                                {item.to_number}
-                                                            </span>
-                                                            <span class="meta-text">
-                                                                {format!("({}/{})", item.attempts, item.max_attempts)}
-                                                            </span>
-                                                        </div>
-                                                        <p class="truncate text-xs text-slate-300">
-                                                            {item.body}
-                                                        </p>
-                                                        {item.last_error.map(|err| view! {
-                                                            <p class="text-xs text-rose-400">{err}</p>
-                                                        })}
-                                                    </div>
-                                                    {can_retry.then(|| view! {
-                                                        <button
-                                                            type="button"
-                                                            disabled=retry.pending()
-                                                            class="btn-ghost py-1 text-xs shrink-0"
-                                                            on:click=move |_| {
-                                                                retry.dispatch(AdminRetryComms { id });
-                                                            }
-                                                        >
-                                                            "Retry"
-                                                        </button>
-                                                    })}
-                                                </div>
-                                            }
-                                        })
+                                        .map(|entry| view! { <Entry entry=entry now=clock.seconds loaded=list.now retry=retry /> })
                                         .collect_view()}
-                                </div>
+                                </ul>
                             }
                             .into_any(),
                             Err(e) => error_note(&e),
@@ -240,5 +193,57 @@ pub fn AdminCommsPanel() -> impl IntoView {
                 </Transition>
             </div>
         </section>
+    }
+}
+
+/// A text or call: who it's to and how it went, then what it said in full.
+#[component]
+fn Entry(
+    entry: CommsEntry,
+    now: RwSignal<i64>,
+    /// The server's time when the list was read, until the clock catches up.
+    loaded: i64,
+    retry: ServerAction<AdminRetryComms>,
+) -> impl IntoView {
+    let CommsEntry { item, player_name, team_name } = entry;
+    let (id, created_at) = (item.id, item.created_at);
+    let (tone, status) = match item.status {
+        CommsStatus::Pending => ("badge-muted", "Waiting"),
+        CommsStatus::Sending => ("badge-amber", "Sending"),
+        CommsStatus::Sent => ("badge-emerald", "Sent"),
+        CommsStatus::Failed => ("badge-rose", "Failed"),
+    };
+    let body = match item.channel {
+        CommsChannel::Sms => item.body,
+        CommsChannel::Call => format!("Voice clip: {}", item.body),
+    };
+    let to = match (&player_name, team_name) {
+        (Some(_), Some(team)) => Some(format!("{team} · {}", item.to_number)),
+        (Some(_), None) => Some(item.to_number.clone()),
+        (None, _) => None,
+    };
+    let can_retry = item.status == CommsStatus::Failed && !item.is_verification;
+    view! {
+        <li class="panel-row flex-wrap items-start gap-2 py-2.5">
+            <div class="min-w-0 flex-1 basis-56 space-y-1">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <span class="font-medium text-slate-100">{player_name.unwrap_or(item.to_number)}</span>
+                    <span class=tone>{status}</span>
+                    <span class="meta-text">{move || ago(now.get().max(loaded) - created_at)}</span>
+                </div>
+                {to.map(|to| view! { <p class="meta-text">{to}</p> })}
+                <p class="whitespace-pre-line text-sm text-slate-300">{body}</p>
+                {item.fallback_sms.map(|text| view! {
+                    <p class="meta-text">"If nobody answers: "{text}</p>
+                })}
+                {item.last_error.map(|err| view! { <p class="text-xs text-rose-300">{err}</p> })}
+            </div>
+            {can_retry.then(|| view! {
+                <button type="button" disabled=retry.pending() class="btn-ghost shrink-0"
+                    on:click=move |_| { retry.dispatch(AdminRetryComms { id }); }>
+                    "Try again"
+                </button>
+            })}
+        </li>
     }
 }

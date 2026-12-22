@@ -12,6 +12,7 @@ use card_studio::{
 use leptos::prelude::*;
 
 use crate::{
+    duration::ago,
     api::{
         map::get_sectors,
         play::{clear_blocker, get_rival_channel, get_team_intel, press_power_up, read_bearing},
@@ -20,7 +21,6 @@ use crate::{
     ui::{
         error_note,
         events::{use_live_events, Feed},
-        game_log::format_relative_age,
         hand::LiveTable,
         map::SectorMap,
     },
@@ -582,7 +582,7 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
                                             })}
                                         </div>
                                         <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
-                                            {move || format_relative_age(now.get(), at)}
+                                            {move || ago(now.get() - at)}
                                         </span>
                                     </div>
                                 }

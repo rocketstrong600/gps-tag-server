@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 use crate::{
     api::effects::AdminEndTimedEffect,
-    duration::format_duration,
+    duration::{ago, format_duration},
     models::{
         GameLogCategory, GameLogEntry, ServerEvent, TimedEffectKind, TimedEffectStatus,
     },
@@ -40,17 +40,6 @@ fn kind_badge_class(kind: TimedEffectKind) -> &'static str {
         TimedEffectKind::ChannelCooldown => "badge-amber",
         TimedEffectKind::Immunity => "badge-emerald",
         TimedEffectKind::Other => "badge-muted",
-    }
-}
-
-pub(crate) fn format_relative_age(now: i64, ts: i64) -> String {
-    let diff = (now - ts).max(0);
-    if diff < 60 {
-        format!("{diff}s ago")
-    } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
-    } else {
-        format!("{}h {}m ago", diff / 3600, (diff % 3600) / 60)
     }
 }
 
@@ -289,7 +278,7 @@ fn LogEntries(
                                                 <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
                                                     {move || {
                                                         let now = now_secs.get().max(snapshot_now);
-                                                        format_relative_age(now, ts)
+                                                        ago(now - ts)
                                                     }}
                                                 </span>
                                             </div>

@@ -524,6 +524,24 @@ pub struct CommsItem {
     pub last_error: Option<String>,
 }
 
+/// The newest texts and calls, with the server's time to work out their age.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CommsList {
+    pub now: i64,
+    pub entries: Vec<CommsEntry>,
+}
+
+/// A text or call and who it's to, while they're still in the game.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct CommsEntry {
+    #[cfg_attr(feature = "ssr", sqlx(flatten))]
+    #[serde(flatten)]
+    pub item: CommsItem,
+    pub player_name: Option<String>,
+    pub team_name: Option<String>,
+}
+
 /// One text the Gamemaster sent to a team, with each player's delivery.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TeamMessage {

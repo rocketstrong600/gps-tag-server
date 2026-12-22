@@ -14,7 +14,7 @@ use sqlx::SqlitePool;
 use tokio::sync::Notify;
 
 use crate::{
-    models::{CommsChannel, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient},
+    models::{CommsChannel, CommsEntry, CommsItem, CommsStatus, ServerEvent, TeamMessage, TeamMessageRecipient},
     server::{
         audio,
         cards::{self, Notice},
@@ -181,14 +181,17 @@ impl CommsQueue {
         Ok(rows > 0)
     }
 
-    pub async fn list_recent(&self, limit: i64) -> Result<Vec<CommsItem>, sqlx::Error> {
-        sqlx::query_as::<_, CommsItem>(
-            "SELECT id, game_id, channel, to_number, purpose IS 'verify' AS is_verification,
-                    CASE WHEN purpose = 'verify' THEN 'Phone verification' ELSE body END AS body,
-                    fallback_sms, status,
-                    attempts, max_attempts, created_at, sent_at, last_error
-             FROM comms_queue
-             ORDER BY id DESC
+    pub async fn list_recent(&self, limit: i64) -> Result<Vec<CommsEntry>, sqlx::Error> {
+        sqlx::query_as::<_, CommsEntry>(
+            "SELECT q.id, q.game_id, q.channel, q.to_number, q.purpose IS 'verify' AS is_verification,
+                    CASE WHEN q.purpose = 'verify' THEN 'Phone verification' ELSE q.body END AS body,
+                    q.fallback_sms, q.status,
+                    q.attempts, q.max_attempts, q.created_at, q.sent_at, q.last_error,
+                    p.player_name, t.team_name
+             FROM comms_queue q
+             LEFT JOIN players p ON p.id = q.player_id
+             LEFT JOIN teams t ON t.id = p.team_id
+             ORDER BY q.id DESC
              LIMIT ?",
         )
         .bind(limit)
@@ -591,7 +594,7 @@ mod tests {
         let first = claim_next(&pool).await.unwrap().unwrap().item;
         assert_eq!(first.body, "GPS Tag verification code: 000001");
         assert_eq!(
-            queue.list_recent(1).await.unwrap()[0].body,
+            queue.list_recent(1).await.unwrap()[0].item.body,
             "Phone verification"
         );
         let mut tx = pool.begin().await.unwrap();
@@ -620,7 +623,7 @@ mod tests {
             .await
             .unwrap()
             .iter()
-            .all(|i| i.status == crate::models::CommsStatus::Failed));
+            .all(|i| i.item.status == crate::models::CommsStatus::Failed));
 
         let id = queue
             .enqueue_sms(None, "0412345678", "Normal SMS")

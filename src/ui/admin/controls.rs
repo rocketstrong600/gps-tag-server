@@ -89,14 +89,14 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
                 )}</span>
             </label>
             {move || send.value().get().map(|result| match result {
-                Ok(n) => view! { <p class="alert-success" role="status">{plural(n as usize, "text", "texts") + " queued."}</p> }.into_any(),
+                Ok(n) => view! { <p class="alert-success" role="status">{plural(n as usize, "text", "texts") + " on the way."}</p> }.into_any(),
                 Err(e) => error_note(&e),
             })}
             <div class="form-actions">
                 <button type="submit" class="btn-primary"
                     disabled=move || pending.get() || length() == 0 || phones() == 0>
                     {move || if pending.get() {
-                        "Queueing…".to_string()
+                        "Sending…".to_string()
                     } else {
                         format!("Text {}", plural(phones(), "phone", "phones"))
                     }}

@@ -187,7 +187,7 @@ def exercise(url, password, database):
             tid = client.call("create_team", team_name=team)["id"]
             players[tid] = (client, pid)
         assert not db.execute("SELECT 1 FROM comms_queue WHERE status = 'pending'").fetchone()
-        assert all(i["body"] == "Phone verification" for i in gm.call("admin_list_comms"))
+        assert all(i["body"] == "Phone verification" for i in gm.call("admin_list_comms")["entries"])
     print("Three players verified, three teams created, pending messages cancelled")
 
     # The server renders before the browser opens its first event stream.
@@ -365,7 +365,7 @@ def exercise(url, password, database):
     gm.call("admin_resume_game", game_id=gid, reject="Activate")
     gm.call("set_active_game", game_id=gid)
     gm.call("admin_complete_game", game_id=gid)
-    pending = next(item for item in gm.call("admin_list_comms") if item["to_number"] == "0400000008")
+    pending = next(item for item in gm.call("admin_list_comms")["entries"] if item["to_number"] == "0400000008")
     assert pending["status"] == "failed" and pending["last_error"] == "Game completed"
     guest = Session(url, routes)
     final = guest.call("get_scoreboard", game_id=gid, viewer_mode="player")

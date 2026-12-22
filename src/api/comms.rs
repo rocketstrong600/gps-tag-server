@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use crate::models::{AudioClipInfo, CommsItem, TeamMessage};
+use crate::models::{AudioClipInfo, CommsList, TeamMessage};
 
 #[cfg(feature = "ssr")]
 use crate::api::{
@@ -11,9 +11,10 @@ use crate::api::{
 };
 
 #[server]
-pub async fn admin_list_comms() -> Result<Vec<CommsItem>, ServerFnError> {
+pub async fn admin_list_comms() -> Result<CommsList, ServerFnError> {
     require_admin().await?;
-    comms()?.list_recent(25).await.map_err(ServerFnError::new)
+    let entries = comms()?.list_recent(25).await.map_err(ServerFnError::new)?;
+    Ok(CommsList { now: crate::server::unix_now(), entries })
 }
 
 #[server]

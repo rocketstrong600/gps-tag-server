@@ -10,6 +10,7 @@ use crate::{
         admin_review_queue, admin_review_submission, GmRuling, ReviewCheck, ReviewChoice,
         ReviewFix, ReviewItem,
     },
+    duration::ago,
     models::{GameStatus, ServerEvent},
     ui::{
         error_note, error_text,
@@ -404,13 +405,5 @@ fn percent(p: f32) -> String {
         format!("{tenths:.0}%")
     } else {
         format!("{tenths:.1}%")
-    }
-}
-
-fn ago(secs: i64) -> String {
-    match secs {
-        ..60 => "just now".to_string(),
-        60..3600 => format!("{} min ago", secs / 60),
-        _ => format!("{} h {} min ago", secs / 3600, secs % 3600 / 60),
     }
 }

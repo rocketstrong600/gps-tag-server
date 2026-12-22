@@ -234,7 +234,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(sheet.getByText(`To ${other.name}, ${other.name} 2.`)).toBeVisible();
     await sheet.getByLabel("Text message").fill("Meet at the fountain");
     await sheet.getByRole("button", {name: "Text 2 phones"}).click();
-    await expect(sheet.getByText("2 texts queued.")).toBeVisible();
+    await expect(sheet.getByText("2 texts on the way.")).toBeVisible();
     await expect(sheet.locator("li", {hasText: "Meet at the fountain"}).getByText(/· waiting$/)).toHaveCount(2);
     await sheet.getByRole("tab", {name: "Cash & time"}).click();
     await sheet.getByLabel("Dollars").fill("25");
