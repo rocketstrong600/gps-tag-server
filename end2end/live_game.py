@@ -402,11 +402,11 @@ def exercise(url, password, database):
     assert 0 < preview["remaining_secs"] <= before <= 90
     assert preview["server_now"] > 0
     hunter.call("claim_box_with_code", code=code, reject="immunity active")
-    assert "Tag immunity" in hunter.get("/") and "Tag immunity" in users[holder].get("/")
+    assert "Immune " in hunter.get("/") and "Immune " in users[holder].get("/")
     time.sleep(1.1)
     gm.call("admin_pause_game", game_id=gid)
     frozen = immunity()
-    assert 0 < frozen < 90 and "Immunity paused" in hunter.get("/")
+    assert 0 < frozen < 90 and "Paused · " in hunter.get("/")
     time.sleep(1.1)
     assert immunity() == frozen
     gm.call("admin_set_hunted", game_id=gid, team_id=other)

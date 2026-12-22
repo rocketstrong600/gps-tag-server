@@ -157,15 +157,19 @@ fn TeamSummary(
                 }>
                     {move || match (state(), hunted) {
                         (ClaimState::Paused(0), _) => "Paused".to_string(),
-                        (ClaimState::Paused(secs), _) => format!("Immunity paused · {}", format_duration(secs)),
-                        (ClaimState::Immune(secs), _) => format!("Tag immunity · {}", format_duration(secs)),
+                        (ClaimState::Paused(secs), _) => format!("Paused · {}", format_duration(secs)),
+                        (ClaimState::Immune(secs), _) => format!("Immune {}", format_duration(secs)),
                         (ClaimState::Open, true) => "Can be claimed".to_string(),
-                        (ClaimState::Open, false) if locked.get() => "No tag immunity".to_string(),
+                        (ClaimState::Open, false) if locked.get() => "Not immune".to_string(),
                         (ClaimState::Open, false) => "Open to claims".to_string(),
                     }}
                 </span>
             </summary>
-            <p>{move || if !paused && !hunted && locked.get() { "Complete the mandatory challenge before attempting a claim." } else { how }}</p>
+            <p>{move || match state() {
+                ClaimState::Immune(_) if !hunted => "Nobody can claim The Box until the immunity runs out.",
+                ClaimState::Open if !hunted && locked.get() => "Finish your mandatory challenge before you claim The Box.",
+                _ => how,
+            }}</p>
         </details>
     }
     .into_any()
