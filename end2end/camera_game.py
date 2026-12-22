@@ -63,6 +63,9 @@ with server() as (url, password, db):
                    starting_cash=500, tag_immunity_secs=0)["id"]
     gm.call("set_active_game", game_id=game)
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
+    # Only the cards this test grants, so without the one every team holds.
+    gm.call("admin_set_game_card_included", game_id=game, pack_id="cairns-city",
+            card_id="photo-tag", included="false")
     teams = []
     for num, name in enumerate(("Red", "Blue"), 1):
         player = Session(url, routes)

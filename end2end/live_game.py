@@ -193,7 +193,7 @@ def exercise(url, password, database):
     # The server renders before the browser opens its first event stream.
     # Do not show a disconnection warning during that normal startup.
     lobby = client.get("/")
-    assert "Waiting for game to start" in lobby and "Your team" in lobby
+    assert "Waiting for the game to start" in lobby and "You can change teams until it starts" in lobby
     assert "Live updates disconnected" not in lobby and "Verified" not in lobby
     setup = gm.get(f"/admin/game/{gid}")
     for page in (lobby, setup):
@@ -203,7 +203,7 @@ def exercise(url, password, database):
     assert "Authorised" not in admin and "Live updates disconnected" not in admin
     # A failed resource embedded in SSR can break hydration even when the
     # diagnostics panel itself was rendered successfully on a later pass.
-    assert "Run Checks" in admin and "missing from context" not in admin
+    assert "Run checks" in admin and "missing from context" not in admin
     client.call("player_logout")
     assert "LoggedOut" in client.call("get_session_state")
     assert client.call("player_login", identifier="player 3", pin="1234")
@@ -335,8 +335,7 @@ def exercise(url, password, database):
     assert "Private adjustment" not in str(log(players[caster][0]))
     management = gm.get(f"/admin/game/{gid}")
     assert label in management
-    for field in ("delta", "reason", "duration_secs", "target_team_id"):
-        control = f'name="{field}"'
+    for control in ('aria-label="Game sections"', ">Pause<", "Card Studio"):
         assert control in management and control not in active_page and control not in spectator_page
     gm.call("admin_pause_game", game_id=gid)
     assert "Nobody earns time while the game is paused" in hunter.get("/")
@@ -348,6 +347,8 @@ def exercise(url, password, database):
     with spectator.client.open(url + "/api/events", timeout=12) as stream:
         await_event(stream, "ping")
         gm.call("admin_resume_game", game_id=gid)
+        # Resuming restarts the curse's clock, then says the game is running.
+        await_event(stream, "effects_changed")
         await_event(stream, "game_changed")
     after = log(hunter)["active_effects"][0]
     assert after["started_at"] and after["remaining_secs"] == paused["remaining_secs"]

@@ -86,7 +86,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     expect(claim.ok(), await claim.text()).toBeTruthy();
     await expect(red.locator(".claim-lock-notice")).toBeVisible();
     await changeHolder(holder);
-    await expect(red.locator(".hud-claim")).toHaveText("No tag immunity");
+    await expect(red.locator(".hud-claim")).toHaveText("Not immune");
     await green.getByRole("button", {name: "Choose", exact: true}).tap();
     await expect(green.getByRole("dialog", {name: "Good Boy"})).toBeVisible();
     await green.getByText("Make mandatory").tap();
@@ -245,7 +245,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await sheet.getByLabel("Minutes").fill("1:30");
     await sheet.getByLabel("Reason").fill("Bonus time");
     await sheet.getByRole("button", {name: "Add"}).click();
-    await expect(sheet.getByText("Added 1:30.")).toBeVisible();
+    await expect(sheet.getByText("Added 01:30.")).toBeVisible();
     await sheet.getByRole("button", {name: "Give them The Box", exact: true}).click();
     await sheet.getByRole("button", {name: "Yes, give them The Box"}).click();
     await expect(sheet.getByText("Hunted", {exact: true})).toBeVisible();

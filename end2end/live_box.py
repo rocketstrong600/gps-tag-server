@@ -45,7 +45,11 @@ class TestBox:
 
     def receive(self):
         for line in self.proc.stdout:
-            self.messages.put(json.loads(line))
+            message = json.loads(line)
+            # Sent on every connection and whenever a Box curse changes, so its
+            # place among the others isn't fixed.
+            if "sync_curses" not in message:
+                self.messages.put(message)
 
     def expect_nothing(self, seconds):
         try:
