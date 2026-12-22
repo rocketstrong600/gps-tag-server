@@ -172,7 +172,6 @@ pub fn GameLogUI(
                                                                 Some(_) => " · caster hidden until expiry".to_string(),
                                                                 None => String::new(),
                                                             };
-                                                            let channel = eff.channel_key;
 
                                                             view! {
                                                                 <div class="panel-row flex-wrap">
@@ -184,13 +183,6 @@ pub fn GameLogUI(
                                                                             <span class="font-semibold text-slate-100">
                                                                                 {eff.label}
                                                                             </span>
-                                                                            {channel.map(|ch| {
-                                                                                view! {
-                                                                                    <span class="badge-muted font-mono text-[11px]">
-                                                                                        {ch}
-                                                                                    </span>
-                                                                                }
-                                                                            })}
                                                                         </div>
                                                                         <EffectRules instructions=eff.instructions consequence=eff.consequence />
                                                                         <p class="meta-text">

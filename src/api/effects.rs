@@ -387,11 +387,6 @@ pub async fn get_game_log(
             Some(_) => " · caster hidden".to_string(),
             None => String::new(),
         };
-        let channel_suffix = eff
-            .channel_key
-            .as_ref()
-            .map(|c| format!(" [{c}]"))
-            .unwrap_or_default();
 
         entries.push(GameLogEntry {
             key: format!("eff-start-{}", eff.id),
@@ -400,13 +395,12 @@ pub async fn get_game_log(
             badge: kind_label(eff.kind).to_string(),
             title: format!("{} on {target_label}", eff.label),
             detail: format!(
-                "{}{}{}",
+                "{}{}",
                 if eff.duration_secs == 0 {
                     "Until cleared".into()
                 } else {
                     format_secs_short(eff.duration_secs)
                 },
-                channel_suffix,
                 caster_suffix
             ),
             tone: if eff.kind == TimedEffectKind::Curse {
