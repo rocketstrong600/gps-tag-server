@@ -17,6 +17,8 @@ use box_proto::{
 /// pull-ribbon alarm reports. The board reports motion up to once a second,
 /// so without it a few seconds of rough handling would cost a penalty each.
 const VIOLATION_HOLDOFF_SECS: i64 = 5;
+/// How long the Box has to lie still before its pose is taken as settled.
+const SETTLE_SECS: i64 = 2;
 const GNSS_STALE_SECS: i64 = 30;
 
 /// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
@@ -123,6 +125,51 @@ impl ActiveCurse {
     }
 }
 
+/// What the board's `move` guard measures from. The board takes the Box's pose
+/// the moment the guard is armed. A pose taken while the Box is being carried
+/// is wrong, and once the Box is put down it reads as movement for good. So
+/// the pose is taken again, by arming the guard again, until it's one the Box
+/// has lain still in.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Pose {
+    /// The guard is off.
+    #[default]
+    Off,
+    /// Taken at `taken_unix`, perhaps while the Box was moving. `moved` is
+    /// whether the guard has tripped since then.
+    Settling { since_unix: i64, taken_unix: i64, moved: bool },
+    /// Taken while the Box lay still, and it hasn't moved since.
+    Settled,
+}
+
+impl Pose {
+    /// Whether the guard tripping at `now_unix` means the Box really moved. A
+    /// pose that hasn't settled may be the wrong one, until the Box has gone
+    /// so long without lying still that it must be moving.
+    fn shows_movement(self, now_unix: i64) -> bool {
+        match self {
+            Pose::Off => false,
+            Pose::Settling { since_unix, .. } => {
+                has_passed(since_unix, now_unix, VIOLATION_HOLDOFF_SECS)
+            }
+            Pose::Settled => true,
+        }
+    }
+
+    /// The pose after the guard trips.
+    fn tripped(self, now_unix: i64) -> Self {
+        match self {
+            Pose::Off => Pose::Off,
+            Pose::Settling { since_unix, taken_unix, .. } => {
+                Pose::Settling { since_unix, taken_unix, moved: true }
+            }
+            Pose::Settled => {
+                Pose::Settling { since_unix: now_unix, taken_unix: now_unix, moved: true }
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct BoxLogic {
     stm32_link_up: bool,
@@ -135,6 +182,7 @@ pub struct BoxLogic {
     manual_move_guard: Vec<GuardThreshold>,
     manual_shock_guard: Vec<GuardThreshold>,
     last_move_guard: Option<Vec<GuardThreshold>>,
+    move_pose: Pose,
     last_shock_guard: Option<Vec<GuardThreshold>>,
     last_led: Option<BoxLedMode>,
     manual_led_override: Option<BoxLedMode>,
@@ -143,9 +191,15 @@ pub struct BoxLogic {
 }
 
 /// Whether a violation at `now_unix` is far enough from the last one counted
-/// to count too. A clock that went backwards counts it rather than wait.
+/// to count too.
 fn past_holdoff(last_unix: Option<i64>, now_unix: i64) -> bool {
-    last_unix.is_none_or(|last| now_unix < last || now_unix - last >= VIOLATION_HOLDOFF_SECS)
+    last_unix.is_none_or(|last| has_passed(last, now_unix, VIOLATION_HOLDOFF_SECS))
+}
+
+/// Whether `secs` have passed since `then_unix`. If the clock went backwards
+/// they have, rather than wait for it to catch up.
+fn has_passed(then_unix: i64, now_unix: i64, secs: i64) -> bool {
+    now_unix < then_unix || now_unix - then_unix >= secs
 }
 
 impl BoxLogic {
@@ -295,6 +349,7 @@ impl BoxLogic {
         if guards_dirty {
             self.sync_guards(ctx, false);
         }
+        self.settle_pose(ctx);
         // Always check LED on tick so stale GNSS fixes flip the status LED accurately.
         self.sync_led(ctx, false);
         if curses_changed {
@@ -304,15 +359,18 @@ impl BoxLogic {
 
     fn on_imu_moved(&mut self, now_unix: i64, accel_mg: u16, gyro_dps: u16, ctx: &mut Ctx) {
         let mut alarm = false;
+        let really_moved = self.move_pose.shows_movement(now_unix);
+        self.move_pose = self.move_pose.tripped(now_unix);
 
         if self.ribbon_pulled && self.ribbon_cfg.enabled {
             let tripped = (self.ribbon_cfg.accel_mg > 0 && accel_mg >= self.ribbon_cfg.accel_mg)
                 || (self.ribbon_cfg.gyro_dps > 0 && gyro_dps >= self.ribbon_cfg.gyro_dps);
             if tripped {
-                // The alarm sounds every time; the report waits out the holdoff
-                // so a Box carried off doesn't flood its outbox.
+                // The alarm sounds every time, so it's heard until the Box is
+                // still. The report waits out the holdoff so a Box carried off
+                // doesn't flood its outbox.
                 alarm = true;
-                if past_holdoff(self.last_ribbon_violation_unix, now_unix) {
+                if really_moved && past_holdoff(self.last_ribbon_violation_unix, now_unix) {
                     self.last_ribbon_violation_unix = Some(now_unix);
                     ctx.emit_event(BoxEvent::RibbonViolation { accel_mg, gyro_dps });
                 }
@@ -330,7 +388,7 @@ impl BoxLogic {
             {
                 let tripped =
                     (max_a > 0 && accel_mg >= max_a) || (max_g > 0 && gyro_dps >= max_g);
-                if tripped && curse.past_holdoff(now_unix) {
+                if tripped && really_moved && curse.past_holdoff(now_unix) {
                     alarm = true;
                     curse.violation_count += 1;
                     curse.last_violation_unix = Some(now_unix);
@@ -654,6 +712,11 @@ impl BoxLogic {
             }],
         };
         if force || self.last_move_guard.as_ref() != Some(&want_move) {
+            self.move_pose = if want_move.is_empty() {
+                Pose::Off
+            } else {
+                Pose::Settling { since_unix: ctx.now_unix, taken_unix: ctx.now_unix, moved: false }
+            };
             self.last_move_guard = Some(want_move.clone());
             ctx.set_guard(GuardKind::Move, want_move);
         }
@@ -669,6 +732,25 @@ impl BoxLogic {
             self.last_shock_guard = Some(want_shock.clone());
             ctx.set_guard(GuardKind::Shock, want_shock);
         }
+    }
+
+    /// Takes the pose again while the Box is on the move, and once more when
+    /// it has lain still, since a pose taken on the way down can be close
+    /// enough not to trip the guard and still be off.
+    fn settle_pose(&mut self, ctx: &mut Ctx) {
+        let Pose::Settling { since_unix, taken_unix, moved } = self.move_pose else {
+            return;
+        };
+        self.move_pose = if moved {
+            Pose::Settling { since_unix, taken_unix: ctx.now_unix, moved: false }
+        } else if has_passed(taken_unix, ctx.now_unix, SETTLE_SECS) {
+            Pose::Settled
+        } else {
+            return;
+        };
+        // Off first, so that the board arms afresh.
+        ctx.set_guard(GuardKind::Move, Vec::new());
+        ctx.set_guard(GuardKind::Move, self.last_move_guard.clone().unwrap_or_default());
     }
 
     fn sync_led(&mut self, ctx: &mut Ctx, force: bool) {
@@ -1300,7 +1382,196 @@ mod tests {
             assert_eq!(sounds(&acts), 1, "alarm at {now}");
             total += reports(&acts);
         }
-        // Reported at 7001, 7006 and 7011.
-        assert_eq!(total, 3);
+        // Reported at 7005 and 7010: until then the Box may only have been
+        // moving when the guard was armed.
+        assert_eq!(total, 2);
+    }
+
+    /// The board's `move` guard: it takes the Box's pose the moment it's armed,
+    /// and reports `moved` once a second for as long as the reading is away from it.
+    struct Board {
+        logic: BoxLogic,
+        /// Quarter seconds since the start.
+        quarters: i64,
+        guard: Option<(u16, i32)>,
+        next_report: i64,
+        /// When an alarm sounded, and every event, in seconds since the start.
+        alarms: Vec<i64>,
+        events: Vec<(i64, BoxEvent)>,
+    }
+
+    const START: i64 = 9000;
+
+    impl Board {
+        fn new() -> Self {
+            let mut board = Self {
+                logic: BoxLogic::new(),
+                quarters: 0,
+                guard: None,
+                next_report: 0,
+                alarms: Vec::new(),
+                events: Vec::new(),
+            };
+            board.send(
+                GuestInput::Init { now_unix: START, ribbon_pulled: false, stm32_link_up: true, mqtt_connected: true },
+                0,
+            );
+            board
+        }
+
+        fn now(&self) -> i64 {
+            START + self.quarters / 4
+        }
+
+        /// `reading` is what the accelerometer shows, in mg along one axis.
+        fn send(&mut self, input: GuestInput, reading: i32) {
+            let at = self.now() - START;
+            for action in self.logic.handle(input) {
+                match action {
+                    HostAction::SetGuard { check: GuardKind::Move, levels, .. } => {
+                        self.guard = levels.first().map(|l| (l.accel_mg, reading));
+                    }
+                    HostAction::PlaySound { name, .. } if name == "error" => self.alarms.push(at),
+                    HostAction::EmitEvent { event, .. } => self.events.push((at, event)),
+                    _ => {}
+                }
+            }
+        }
+
+        /// A *Don't Move* curse that counts from now.
+        fn dont_move(&mut self, reading: i32) {
+            let job = CurseJob {
+                curse_id: 31,
+                kind: BoxCurseKind::DontMove { accel_mg: 250, gyro_dps: 0 },
+                warmup_secs: 0,
+                duration_secs: 60,
+                expires_at_unix: self.now() + 60,
+            };
+            let cmd = BoxCommand::StartCurse(job);
+            self.send(GuestInput::Command { now_unix: self.now(), req_id: "d".into(), cmd }, reading);
+        }
+
+        fn pin(&mut self, pulled: bool, reading: i32) {
+            self.send(GuestInput::Pin3Changed { now_unix: self.now(), pulled }, reading);
+        }
+
+        /// Runs for `secs`, with the reading a function of the quarter second.
+        fn run(&mut self, secs: i64, reading: impl Fn(i64) -> i32) {
+            for _ in 0..secs * 4 {
+                self.quarters += 1;
+                let reading = reading(self.quarters);
+                if self.quarters % 4 == 0 {
+                    self.send(GuestInput::Tick { now_unix: self.now() }, reading);
+                }
+                let Some((limit, pose)) = self.guard else { continue };
+                let accel_mg = reading.abs_diff(pose) as u16;
+                if accel_mg >= limit && self.quarters >= self.next_report {
+                    self.next_report = self.quarters + 4;
+                    let now_unix = self.now();
+                    self.send(GuestInput::ImuMoved { now_unix, level: 0, accel_mg, gyro_dps: 0 }, reading);
+                }
+            }
+        }
+
+        fn reports(&self) -> Vec<i64> {
+            let ribbon = |e: &BoxEvent| matches!(e, BoxEvent::RibbonViolation { .. });
+            self.events.iter().filter(|(_, e)| ribbon(e)).map(|(at, _)| *at).collect()
+        }
+
+        fn broken(&self) -> Vec<i64> {
+            let curse = |e: &BoxEvent| matches!(e, BoxEvent::CurseViolation { .. });
+            self.events.iter().filter(|(_, e)| curse(e)).map(|(at, _)| *at).collect()
+        }
+    }
+
+    /// Someone running with The Box: the reading swings by more than a g.
+    fn running(quarter: i64) -> i32 {
+        [900, -700, 1400, -200, 600][quarter.rem_euclid(5) as usize]
+    }
+
+    #[test]
+    fn a_pin_pulled_on_the_run_stops_beeping_once_the_box_is_still() {
+        let mut board = Board::new();
+        board.run(3, running);
+        board.pin(true, 1400);
+        board.run(3, running);
+        assert!(!board.alarms.is_empty(), "it sounds while they keep running");
+
+        // Put down at 6 s, on its side.
+        board.run(30, |_| 0);
+        assert!(board.alarms.iter().all(|at| *at <= 7), "{:?}", board.alarms);
+        assert_eq!(board.reports(), [0; 0], "stopping in time isn't reported");
+
+        // Picked up again at 36 s, and put down another way up.
+        board.alarms.clear();
+        board.run(1, running);
+        assert_eq!(board.alarms, [36]);
+        assert_eq!(board.reports(), [36]);
+        board.run(20, |_| 1000);
+        assert!(board.alarms.iter().all(|at| *at <= 38), "{:?}", board.alarms);
+        assert_eq!(board.reports(), [36]);
+    }
+
+    #[test]
+    fn a_box_that_never_stops_is_still_reported() {
+        let mut board = Board::new();
+        board.pin(true, 1400);
+        board.run(17, running);
+        assert_eq!(board.reports(), [5, 10, 15]);
+    }
+
+    #[test]
+    fn dont_move_forgives_a_box_put_down_as_it_starts() {
+        let mut board = Board::new();
+        board.run(3, running);
+        board.dont_move(1400);
+        board.run(2, running);
+        board.run(20, |_| 0);
+        assert_eq!(board.broken(), [0; 0]);
+        assert!(board.alarms.is_empty());
+
+        // Picked up at 25 s: that counts straight away.
+        board.run(2, running);
+        assert_eq!(board.broken(), [25]);
+
+        // Carried on through the start instead.
+        let mut board = Board::new();
+        board.dont_move(1400);
+        board.run(8, running);
+        assert_eq!(board.broken(), [5]);
+    }
+
+    #[test]
+    fn a_pose_taken_on_the_way_down_is_taken_again() {
+        let mut board = Board::new();
+        // 250 mg off is under the ribbon's 300, so it doesn't trip.
+        board.pin(true, 250);
+        board.run(5, |_| 0);
+        assert_eq!(board.guard, Some((300, 0)));
+        // Lying still, it's left alone.
+        board.run(5, |_| 20);
+        assert_eq!(board.guard, Some((300, 0)));
+        assert!(board.alarms.is_empty());
+
+        // The pin goes back in: nothing left to settle.
+        board.pin(false, 20);
+        board.run(5, running);
+        assert_eq!(board.guard, None);
+        assert!(board.alarms.is_empty());
+    }
+
+    #[test]
+    fn the_pose_settles_again_after_the_board_comes_back() {
+        let mut board = Board::new();
+        board.pin(true, 0);
+        board.run(5, |_| 0);
+        for stm32_link_up in [false, true] {
+            let now_unix = board.now();
+            board.send(GuestInput::LinkState { now_unix, stm32_link_up, mqtt_connected: true }, 900);
+        }
+        board.run(10, |_| 0);
+        assert!(board.alarms.iter().all(|at| *at <= 6), "{:?}", board.alarms);
+        assert_eq!(board.reports(), [0; 0]);
+        assert_eq!(board.guard, Some((300, 0)));
     }
 }
