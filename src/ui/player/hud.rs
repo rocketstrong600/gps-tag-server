@@ -124,7 +124,7 @@ fn TeamSummary(
     } else if hunted {
         "When you're tagged, stay still until the claim goes through. Then hand over The Box and put the pin back in."
     } else {
-        "Pull the ribbon, tap the NFC tag and press Confirm Claim. Once it goes through, take The Box and put the pin back in."
+        "Pull the ribbon, tap the NFC tag and press Confirm claim. Once it goes through, take The Box and put the pin back in."
     };
     let score = me.clone();
     view! {

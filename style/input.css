@@ -147,6 +147,10 @@
     .input, .input-code, .textarea {
         @apply block min-w-0 font-normal normal-case tracking-normal;
     }
+    /* The line that opens a folded section. */
+    .disclosure {
+        @apply cursor-pointer text-sm font-semibold text-slate-200;
+    }
     .field-error {
         @apply mt-1 text-xs text-rose-400;
     }
@@ -264,6 +268,14 @@
     }
     .badge-muted {
         @apply inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs font-medium text-slate-400;
+    }
+
+    /* One of a row of small choices, such as the log's filters. */
+    .chip {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-xs font-medium text-slate-300 transition hover:text-slate-100;
+    }
+    .chip[aria-pressed="true"] {
+        @apply border-cyan-500/40 bg-cyan-500/15 text-cyan-200;
     }
 
     .status-dot-emerald {
@@ -424,9 +436,16 @@
         .btn-danger-sm,
         .tab,
         .tab-active,
-        .input {
+        .input,
+        .chip,
+        .intel-proof,
+        .sector-chip,
+        .hud-card,
+        :is(.hud-box, .hud-effect) > summary {
             min-height: 44px;
         }
+        .chip, .tab, .tab-active { min-width: 44px; }
+        .disclosure { padding-block: .75rem; }
     }
 
     @media (prefers-reduced-motion: reduce) {

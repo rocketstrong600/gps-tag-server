@@ -256,7 +256,7 @@
     @media (prefers-reduced-motion: reduce) {
         .play-tray { animation: none; }
     }
-    .intel-proof { display: inline-block; margin-top: .2rem; color: var(--color-cyan-300); text-decoration: underline; }
+    .intel-proof { display: inline-flex; align-items: center; margin-top: .2rem; color: var(--color-cyan-300); text-decoration: underline; }
 
     .hand-pane > .card-fan { min-height: 19rem; }
     .hand-pane .pile-action { white-space: nowrap; }

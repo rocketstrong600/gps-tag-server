@@ -117,13 +117,7 @@ pub fn GameLogUI(
                         view! {
                             <button
                                 type="button"
-                                class=move || {
-                                    if filter.get() == f {
-                                        "badge-cyan cursor-pointer"
-                                    } else {
-                                        "badge-muted cursor-pointer hover:text-slate-100"
-                                    }
-                                }
+                                class="chip"
                                 aria-pressed=move || (filter.get() == f).to_string()
                                 on:click=move |_| filter.set(f)
                             >

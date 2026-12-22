@@ -247,7 +247,7 @@ def exercise(url, password, database):
     print("Lobby, team switch, game start, SSE and pack snapshot passed")
 
     claim = gm.call("get_admin_game", id=gid)["Authorized"]["claim_code"]
-    assert "Confirm Claim" in hunter.get("/claim/" + claim)
+    assert "Confirm claim" in hunter.get("/claim/" + claim)
     assert "ReadyToClaim" in hunter.call("get_claim_page_state", code=claim)
     with hunter.client.open(url + "/api/events", timeout=12) as stream:
         await_event(stream, "ping")

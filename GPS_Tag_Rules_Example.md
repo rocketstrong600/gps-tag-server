@@ -39,7 +39,7 @@ The Hunters don’t get a live map of The Box. That’s what the information gat
 ## Tagging the Hunted
 
 1. Catch up to the Hunted and pull the ribbon out of The Box. The Box immediately goes into **Do Not Move** mode and sounds an alert if moved.
-2. Tap your phone on the NFC tag on The Box. Open the link and press **Confirm Claim**. You need to be signed in, verified and on a team.
+2. Tap your phone on the NFC tag on The Box. Open the link and press **Confirm claim**. You need to be signed in, verified and on a team.
 3. Once the claim goes through, the old team stops earning time and your team starts earning it. Hand over The Box and put the pin back in.
 
 Pulling the ribbon stops the Hunted moving off. The Hunted keep earning time until the claim goes through. If two teams try to claim at once, the first valid claim wins. The code changes at the start of the game and every time The Box changes hands, so an old link won’t work.

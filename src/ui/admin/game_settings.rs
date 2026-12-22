@@ -214,7 +214,7 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                     }}
                 </p>
                 <details class="space-y-3">
-                    <summary class="cursor-pointer text-sm font-semibold">"Curse Shop"</summary>
+                    <summary class="disclosure">"Curse Shop"</summary>
                     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
                         <NumberSetting field=minimum setup=setup show=dollars />
                         <NumberSetting field=scale setup=setup min=1 show=dollars />
