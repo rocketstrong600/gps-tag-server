@@ -27,22 +27,23 @@ const VOLUME_PERCENT: u8 = 100;
 /// cuts off the one playing. The longest lasts about a second.
 const SOUND_SECS: i64 = 2;
 
-/// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
-/// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
+// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
+// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
+
 /// The countdown to a curse: a beep, a higher double beep for the last few
 /// seconds, and a long tone, higher again, when the sensors start checking.
 pub const RTTTL_COUNTDOWN: &str = "count:d=16,o=7,b=150:c";
 pub const RTTTL_COUNTDOWN_LAST: &str = "last:d=32,o=7,b=100:e,p,e";
 pub const RTTTL_CURSE_ARMED: &str = "armed:d=2,o=7,b=200:g";
 /// The alarm for a Box that moves when it mustn't: a buzz that drops in pitch,
-/// like a game show's wrong answer. Chopping the notes about 40 times a second
+/// like a game show's wrong answer. Chopping the notes about 50 times a second
 /// makes it rasp. Keep the gaps and the falling pitch: one continuous warble
 /// near 3 kHz is louder, but sounds like a personal attack alarm, and the game
-/// is played in public. Each buzz and its gap last 252 ms.
-pub const RTTTL_MOVED: &str = "moved:d=64,o=7,b=312:e,p,e,p,e,p,e,p,c,p,c,p,c,p,c,16p.";
-/// Four buzzes, about a second. The board reports movement once a second, so
+/// is played in public. Each buzz and its gap last 197 ms.
+pub const RTTTL_MOVED: &str = "moved:d=64,o=7,b=400:g,p,g,p,g,p,g,p,d#,p,d#,p,d#,p,d#,16p.";
+/// Five buzzes, about a second. The board reports movement once a second, so
 /// they keep coming until the Box is still.
-const MOVED_REPEATS: u8 = 3;
+const MOVED_REPEATS: u8 = 4;
 pub const RTTTL_CURSE_CLEAR: &str = "clear:d=8,o=5,b=160:c,e,g,c6";
 
 /// Imperative action builder passed through guest handlers.
