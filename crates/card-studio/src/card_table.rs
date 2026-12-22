@@ -1075,6 +1075,7 @@ fn Checklist(
                 <p class="checkpoint-lock"><LockIcon />"Finish to unlock claims"</p>
             </Show>
             <Rejections table=table id=id
+                reward=steps.first().filter(|s| !multi && !s.reward.is_empty()).map(|s| s.reward.clone())
                 steps=steps.iter().map(|s| (s.id.clone(), s.label.clone())).collect() />
             {multi.then(|| view! {
                 <p class="checkpoint-count">{move || status.with(|s| {
@@ -1082,7 +1083,7 @@ fn Checklist(
                     format!("{remaining} of {} remaining", s.checkpoints.len())
                 })}</p>
             })}
-            <ol class="checkpoint-list">
+            <ol class="checkpoint-list" class:single=!multi>
                 {steps.into_iter().map(|step| view! { <StepRow table=table id=id step=step /> }).collect_view()}
             </ol>
     }
@@ -1125,9 +1126,9 @@ pub fn ChecklistSample(
 }
 
 /// A note for each refused step, above the list: what was refused, why, and
-/// what the team can do. The step's own row just says it wasn't accepted.
+/// what the team can do. On a single proof it replaces the row, reward and all.
 #[component]
-fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>) -> impl IntoView {
+fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>, reward: Option<String>) -> impl IntoView {
     let status = table.status(id);
     let refused = Memo::new(move |_| {
         status.with(|s| {
@@ -1163,6 +1164,7 @@ fn Rejections(table: Table, id: InstanceId, steps: Vec<(String, String)>) -> imp
                     <div class="rejection" role="alert">
                         <p class="rejection-title">{format!("{label} wasn't accepted")}</p>
                         {reason.map(|r| view! { <p class="rejection-reason">{r}</p> })}
+                        {reward.clone().map(|text| view! { <p class="reward">{text}</p> })}
                         {actions}
                     </div>
                 }
@@ -1193,18 +1195,15 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
     };
     let in_flight = move || attempt.with(|a| a.as_ref().is_some_and(|a| a.stage.in_flight()));
     let rejected = move || {
-        attempt.with(|a| match a {
-            Some(Attempt {
-                submission_id,
-                stage: AttemptStage::Rejected { reason, appeal },
-            }) => Some((*submission_id, reason.clone(), *appeal)),
-            _ => None,
-        })
+        attempt.with(|a| a.as_ref().is_some_and(|a| matches!(a.stage, AttemptStage::Rejected { .. })))
     };
     let mut spoken = evidence.clone().unwrap_or_default();
     if table.gm {
         spoken.push_str(" · Approve");
     }
+    // A plain photo already has a camera beside the step. Keep requirements
+    // such as a rear camera, GPS or sharing, and always speak the full text.
+    let evidence = evidence.filter(|e| table.gm || capture != CaptureMode::Photo || e != "Photo");
     let name = label.clone();
     let spoken_state = move || match state.get() {
         CheckpointState::Approved => "done".to_string(),
@@ -1225,7 +1224,7 @@ fn StepRow(table: Table, id: InstanceId, step: PlayerCheckpoint) -> impl IntoVie
     view! {
         <li class:complete=move || state.get() == CheckpointState::Approved
             class:locked=move || state.get() == CheckpointState::Locked
-            class:sent=in_flight class:rejected=move || rejected().is_some()>
+            class:sent=in_flight class:rejected=rejected>
             <button disabled=move || state.get() != CheckpointState::Open || table.paused.get() || waiting()
                 aria-label=move || format!("{name}, {}", spoken_state())
                 on:click=move |_| table.actions.checkpoint.run((id, key.clone()))>

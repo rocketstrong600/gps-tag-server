@@ -427,6 +427,7 @@ A review of the whole server and its screens, then fixes on the `refinement` bra
 - **Rules live in `src/server`** (`ledger`, `teams`, `games`). `src/api` checks who's asking, calls them and tells the live feeds. The server imports only shared types from it.
 - **Swipe feedback.** The same cue follows a held card and the centre of the power-up shop. It changes when letting go would commit the swipe. Moving back down cancels it. A keyboard still gets the action as a button.
 - **Holding a card.** The turn icon opposite Close shows its back. Tap the back to return. The clock stays on the card even at its proof, and only a face that doesn't show its answer needs an Answered marker. Instructions the card already gives stay available to screen readers.
+- **Proof.** A single refusal takes the place of the proof row, with the reason, reward and ways to try again or appeal. A route still shows every checkpoint, with a camera for a photo.
 
 Left for later:
 - The Card Studio's card and template editors are each one very long component. Split them before adding to them.

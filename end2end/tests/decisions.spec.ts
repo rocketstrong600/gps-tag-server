@@ -110,7 +110,7 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     // A confident fail: rejected with a reason that doesn't give the answer
     // away, and the card allows an appeal.
     await answer("Riddle Me", "A door");
-    await expect(attempt).toHaveText("Not accepted");
+    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection).toContainText("wasn't accepted");
     await expect(rejection.locator(".rejection-reason")).toHaveText("That answer wasn't accepted.");
     await rejection.getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
@@ -171,7 +171,7 @@ test("the Decision Model approves, rejects and refers, and a restart resumes", a
     // The verdict opens the card at its checkpoints by itself.
     await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
     await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
-    await expect(attempt).toHaveText("Not accepted");
+    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection.locator(".rejection-reason")).toHaveText("The Gamemaster didn't accept this.");
     await expect(rejection.getByRole("button", { name: "Try again" })).toBeVisible();
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);

@@ -1979,6 +1979,14 @@
     text-align: left;
     text-shadow: none;
   }
+  .rejection ~ .checkpoint-list.single {
+    display: none;
+  }
+  .rejection .reward {
+    color: #066448;
+    font-size: .85em;
+    font-weight: 600;
+  }
   .rejection p {
     margin: 0;
   }

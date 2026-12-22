@@ -127,7 +127,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await prove(phone, "Lagoon Dip");
     await sheet.getByRole("button", { name: "Send my location" }).tap();
     await expect(sheet).toBeHidden();
-    await expect(attempt(phone)).toHaveText("Not accepted");
+    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection(phone)).toContainText("wasn't accepted");
     await expect(rejection(phone).locator(".rejection-reason")).toHaveText(/You were about 4\d0 m from the spot/);
     await rejection(phone).getByRole("button", { name: "Appeal to the Gamemaster" }).tap();
@@ -192,7 +192,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     // The verdict opens the card at its checkpoints by itself.
     await expect(phone.locator(".card-inspection .card-details.shown")).toBeVisible();
     await expect(phone.locator(".inspect-actions").getByText("Front", { exact: true })).toBeVisible();
-    await expect(attempt(phone)).toHaveText("Not accepted");
+    await expect(phone.locator(".checkpoint-list")).toBeHidden();
     await expect(rejection(phone).locator(".rejection-reason")).toHaveText("Still too far away");
     await expect(phone.getByRole("button", { name: "Appeal to the Gamemaster" })).toHaveCount(0);
     await putAway(phone);

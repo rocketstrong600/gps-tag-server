@@ -620,6 +620,8 @@
         text-align: left;
         text-shadow: none;
     }
+    .rejection ~ .checkpoint-list.single { display: none; }
+    .rejection .reward { color: #066448; font-size: .85em; font-weight: 600; }
     .rejection p { margin: 0; }
     .rejection-title { font-weight: 700; color: #8f1a2d; }
     .rejection .rejection-reason { margin-top: .15em; font-size: .85em; line-height: 1.3; }
