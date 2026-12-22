@@ -356,7 +356,9 @@ pub fn DowsingCompass(id: InstanceId, paused: Signal<bool>) -> impl IntoView {
                 }
                 .into_any()
             }
-            Compass::Pointing(_) => "Hold your phone flat and away from metal.",
+            Compass::Pointing(_) => {
+                return view! { <span class="sr-only">"Hold your phone flat and away from metal."</span> }.into_any()
+            }
             Compass::Refused => {
                 "The compass is off, so north is at the top. Allow motion sensors in your browser's settings, or restart it to be asked again."
             }

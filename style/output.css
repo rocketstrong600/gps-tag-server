@@ -2413,17 +2413,6 @@
     font-size: 1.8em;
     line-height: 1.05;
   }
-  .reading-headline.heat {
-    align-self: center;
-    margin: .8cqh 0 .3cqh;
-    padding: .16em .6em .2em;
-    border-radius: 999px;
-    background: var(--heat);
-    color: var(--on-heat);
-    text-shadow: none;
-    border: .25cqh solid var(--ink);
-    transition: background-color calc(160ms * var(--card-tempo, 1)), color calc(160ms * var(--card-tempo, 1));
-  }
   .reading-text {
     font-weight: 600;
     text-wrap: balance;
@@ -2607,9 +2596,6 @@
   .heat.on-fire {
     --heat: #7a0714;
   }
-  .reading-headline.on-fire {
-    animation: fire-glows calc(360ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
-  }
   .gauge .level rect {
     fill: var(--heat);
     @supports (color: color-mix(in lab, red, red)) {
@@ -2629,7 +2615,7 @@
   }
   .gauge .level.lit text {
     fill: var(--on-heat);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 800;
   }
   .gauge :is(.glass, .mercury) {
@@ -2695,14 +2681,6 @@
       transform: scale(1.2, 1.2) skewX(-2deg);
     }
   }
-  @keyframes fire-glows {
-    from {
-      box-shadow: 0 0 .4cqh #ff8a1f;
-    }
-    to {
-      box-shadow: 0 0 1.2cqh .3cqh #ff8a1f;
-    }
-  }
   @keyframes mercury-rises {
     from {
       stroke-dasharray: 0 200;
@@ -2760,14 +2738,11 @@
     .inspection-face.revealed {
       animation: none;
     }
-    .compass :is(.dial, .upright, .needle), .reading-headline.heat, .gauge * {
+    .compass :is(.dial, .upright, .needle), .gauge * {
       transition: none;
     }
-    .gauge .mercury, .newest .flame, .reading-headline.on-fire {
+    .gauge .mercury, .newest .flame {
       animation: none;
-    }
-    .reading-headline.on-fire {
-      box-shadow: 0 0 .8cqh #ff8a1f;
     }
   }
   .page-narrow:has(> .game-screen) {

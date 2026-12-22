@@ -6,8 +6,8 @@
 //! game sit in the same place as the shapes here.
 //!
 //! The shapes take their colours from custom properties the drawing's layer
-//! sets by tone (`style/card-reading.css`), and are hidden from screen
-//! readers: the caption under each says the same thing in words.
+//! sets by tone (`style/card-reading.css`). The caption speaks for the
+//! drawing, except for the temperature scale which names its lit level.
 use leptos::prelude::*;
 
 use crate::{
@@ -145,16 +145,13 @@ pub fn Reading(
     /// The answer in a word or two, above the drawing.
     #[prop(optional, into)]
     headline: Signal<String>,
-    /// Puts the headline on this level's colour.
-    #[prop(optional, into)]
-    heat: Signal<Option<Heat>>,
     #[prop(into)] text: Signal<String>,
     /// More under the words, such as a button.
     #[prop(optional, into)]
     extra: ViewFn,
 ) -> impl IntoView {
     view! {
-        <p class=move || format!("reading-headline {}", heat.get().map(heat_class).unwrap_or_default()) hidden=move || headline.with(String::is_empty)>{headline}</p>
+        <p class="reading-headline" hidden=move || headline.with(String::is_empty)>{headline}</p>
         <div class="reading-art">{art.run()}</div>
         <p class="reading-text" hidden=move || text.with(String::is_empty)>{text}</p>
         {extra.run()}
@@ -346,7 +343,8 @@ pub fn HeatGauge(
         view! { <path class="so-far" d=line />{marks} }
     };
     view! {
-        <svg class="reading-shape gauge" viewBox="-100 -72 200 144" aria-hidden="true">
+        <svg class="reading-shape gauge" viewBox="-100 -72 200 144" role="img"
+            aria-label=move || now.get().map(Heat::label)>
             <rect class="plate" x="-99" y="-71" width="198" height="142" rx="12" />
             {levels}
             {marks}

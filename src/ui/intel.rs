@@ -102,7 +102,8 @@ pub fn InPlayReading(
                 _ => String::new(),
             };
             view! {
-                <HowHot heats=heats total=total said=Signal::derive(said) hint="Move, then take another reading." />
+                <HowHot heats=heats total=total said=Signal::derive(said) />
+                <span class="sr-only">"Move, then take another reading."</span>
             }
             .into_any()
         }
@@ -115,22 +116,17 @@ fn HowHot(
     #[prop(into)] heats: Signal<Vec<Heat>>,
     #[prop(into)] total: Signal<usize>,
     said: Signal<String>,
-    /// What to do next, while the card is still in play.
-    #[prop(optional)]
-    hint: &'static str,
 ) -> impl IntoView {
-    let heat = Memo::new(move |_| heats.with(|h| h.last().copied()));
-    let headline = Memo::new(move |_| heat.get().map(Heat::label).unwrap_or_default().to_string());
-    let text = move || headline.with(|h| after(h, &said.get()));
+    let text = move || {
+        let level = heats.with(|h| h.last().copied().map(Heat::label).unwrap_or_default());
+        after(level, &said.get())
+    };
     view! {
-        <Reading headline=headline heat=heat text=Signal::derive(text)
-            art=move || view! { <HeatGauge heats=heats total=total /> }
-            extra=move || (!hint.is_empty()).then(|| view! { <p class="reading-hint">{hint}</p> }) />
+        <Reading text=Signal::derive(text) art=move || view! { <HeatGauge heats=heats total=total /> } />
     }
 }
 
-/// `summary` without the answer it starts with, when that's shown above it in
-/// large type.
+/// `summary` without the answer it starts with, when the drawing already gives it.
 fn after(headline: &str, summary: &str) -> String {
     let rest = summary.strip_prefix(headline).and_then(|s| s.strip_prefix(": "));
     let Some(rest) = rest.filter(|_| !headline.is_empty()) else {

@@ -454,6 +454,7 @@ pub fn InPlayButtons(
             let off = move || blocked.get() || lethargic() || spent || waiting().is_some();
             view! {
                 <button disabled=off
+                    aria-label=move || (!off()).then(|| format!("Take a reading · {} left", total - used))
                     on:click=move |_| {
                         let events = hand_events.clone();
                         note.set("Finding your location…".into());
@@ -469,7 +470,8 @@ pub fn InPlayButtons(
                     {move || match waiting() {
                         Some(secs) => format!("Next reading in {}", crate::duration::format_duration(secs)),
                         None if spent => "No readings left".into(),
-                        None => format!("Take a reading · {} left", total - used),
+                        None if lethargic() => "Lethargy blocks readings".into(),
+                        None => "Take a reading".into(),
                     }}
                 </button>
             }

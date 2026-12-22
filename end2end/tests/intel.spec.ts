@@ -228,11 +228,13 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
   test.skip(browserName === "webkit", "Playwright's WebKit can't walk");
   await hunting(phone(browser, browserName), async (page, context) => {
     const card = await play(page, "Thermometer");
-    const headline = card.locator(".reading-headline");
+    const gauge = card.locator(".gauge");
     const lit = card.locator(".gauge .lit");
     // Each card rolls its own scale, so 600 m is one or the other.
-    await expect(headline).toHaveText(/^(Lukewarm|Warm)$/);
-    await expect(lit).toHaveText(await headline.innerText());
+    await expect(lit).toHaveText(/^(Lukewarm|Warm)$/);
+    await expect(gauge).toHaveAccessibleName((await lit.textContent())!);
+    await expect(gauge.locator(".level")).toHaveCount(8);
+    await expect(card.getByRole("button", { name: "Take a reading · 3 left" })).toBeVisible();
     await expect(card.locator(".reading-text")).toContainText("Reading 1 of 4.");
     await expect(card.locator(".reading-mark")).toHaveCount(1);
     const move = async (latitude: number, longitude: number) => {
@@ -242,12 +244,12 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
       await card.getByRole("button", { name: /Take a reading/ }).click();
     };
     await move(-16.9187, 145.7781);
-    await expect(headline).toHaveText("You're on fire");
+    await expect(lit).toHaveText("You're on fire");
     await expect(card.locator(".reading-text")).toContainText("warmer than the last one");
     await expect(card.locator(".reading-mark.newest .flame")).toBeVisible();
     await move(-16.9586, 145.7781);
-    await expect(headline).toHaveText("Really cold");
     await expect(lit).toHaveText("Really cold");
+    await expect(gauge).toHaveAccessibleName("Really cold");
     await expect(card.locator(".reading-text")).toContainText("colder than the last one");
     await expect(card.locator(".reading-mark")).toHaveCount(3);
     await expect(card.locator(".reading-mark.newest")).toHaveClass(/really-cold/);
@@ -256,7 +258,7 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
     await expect(card.getByRole("button", { name: "Readings", exact: true }).last()).toBeVisible();
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Thermometer\./ }).first().click({ force: true });
-    await expect(headline).toHaveText("Really cold");
+    await expect(lit).toHaveText("Really cold");
   });
 });
 
@@ -280,7 +282,8 @@ test("Dowsing's compass turns with the phone", async ({ browser, browserName }) 
     await turn(page, 0);
     await expect(headline).toHaveText("Turn right 35°");
     await expect(card.locator(".compass")).not.toHaveAttribute("data-facing");
-    await expect(card.getByText("Hold your phone flat and away from metal.")).toBeVisible();
+    await expect(card.locator(".reading-hint")).toHaveCount(0);
+    await expect(card.getByText("Hold your phone flat and away from metal.")).toHaveClass("sr-only");
     // A turn takes a moment to settle, so the last events land after it.
     const face = async (heading: number, words: string) => {
       await expect(async () => {
