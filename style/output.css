@@ -1635,14 +1635,6 @@
   .market-browse .fan-track {
     --leaf: min(71cqw, calc((100cqh - 66px) / 1.68));
   }
-  .market-hint {
-    position: absolute;
-    inset: .7rem 3rem auto;
-    text-align: center;
-    font-size: .95rem;
-    font-weight: 600;
-    color: var(--color-cyan-200);
-  }
   .too-dear {
     filter: grayscale(.7) brightness(.5);
   }
@@ -1684,50 +1676,59 @@
     position: absolute;
     left: 50%;
     bottom: 0;
-    transform: translate(-50%, 50%);
+    transform: translate(-50%, 100%);
     z-index: 2;
     display: flex;
     align-items: center;
-    gap: .3rem;
-    padding: .45rem 1.1rem .45rem .8rem;
-    white-space: nowrap;
+    justify-content: center;
+    gap: .4rem;
+    min-height: 44px;
+    width: max-content;
+    max-width: 100%;
+    padding-inline: .85rem;
+    text-align: center;
     pointer-events: none;
-    background: var(--color-cyan-500);
-    color: var(--color-slate-950);
+    color: var(--color-cyan-200);
     font-weight: 700;
-    font-size: .9rem;
-    border-radius: 2rem;
-    box-shadow: 0 8px 20px #000a;
+    font-size: .95rem;
+    line-height: 1.2;
   }
-  .swipe-cue[hidden] {
+  .swipe-cue[hidden], .swipe-commit:focus-visible + .swipe-cue, .card-slot:not(.centred) .swipe-up:not(.chosen, .dragging) .swipe-cue, .fan-track:has(.dragging) .swipe-up:not(.dragging) .swipe-cue {
     display: none;
   }
   .swipe-cue svg {
-    width: 1.1rem;
-    height: 1.1rem;
+    width: 1.25rem;
+    flex: none;
     fill: none;
     stroke: currentColor;
-    stroke-width: 3;
+    stroke-width: 2.5;
     stroke-linecap: round;
     stroke-linejoin: round;
-    animation: swipe-hint calc(900ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+  }
+  .swipe-up:not(.dragging) .swipe-cue svg {
+    animation: swipe-hint calc(540ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
   }
   .swipe-cue.blocked {
-    background: var(--color-slate-700);
-    color: var(--color-slate-300);
-    padding-inline: 1.1rem;
+    color: var(--color-amber-200);
   }
-  .swipe-cue.blocked svg {
+  .swipe-cue.blocked svg, .swipe-cue :is(.release-word, .release-mark), .will-commit :is(.lift-word, .lift-arrow) {
     display: none;
   }
-  .swipe-up.dragging .swipe-cue {
-    opacity: 0;
-    transition: opacity 120ms;
+  .will-commit .swipe-cue :is(.release-word, .release-mark) {
+    display: inline;
+  }
+  .will-commit .swipe-cue {
+    color: var(--color-slate-950);
+    background: var(--color-cyan-300);
+    border-radius: 0 0 .8rem .8rem;
   }
   @keyframes swipe-hint {
     to {
-      transform: translateY(-3px);
+      transform: translateY(-5px);
     }
+  }
+  .inspection-face:has(.swipe-cue:not([hidden])) + .inspect-actions {
+    margin-top: 44px;
   }
   .swipe-commit:not(:focus-visible) {
     position: absolute;
@@ -2225,10 +2226,13 @@
     .market-browse {
       height: 96dvh;
     }
-    .market-hint {
-      inset: auto auto 1rem .25rem;
-      width: 7rem;
-      text-align: left;
+    .market-browse .swipe-cue {
+      transform: translate(-50%, 50%);
+      background: var(--color-slate-950);
+      border-radius: .8rem;
+    }
+    .market-browse .will-commit .swipe-cue {
+      background: var(--color-cyan-300);
     }
     .pending-curse {
       position: absolute;
@@ -2244,7 +2248,7 @@
     .card-leaf {
       transform: none !important;
     }
-    .swipe-cue svg {
+    .swipe-up:not(.dragging) .swipe-cue svg {
       animation: none;
     }
     .swipe-up:not(.dragging) {

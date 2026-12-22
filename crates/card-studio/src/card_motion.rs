@@ -190,9 +190,8 @@ pub fn SwipeUp(
     thrown: Signal<bool>,
     /// For a card in a row that scrolls sideways, as in the shop: whether
     /// it's the row's chosen card. Every card in the row swipes, chosen or
-    /// not, and a sideways flick still scrolls the row; only the chosen one
-    /// shows its cue and button. Without it, the card is always the chosen
-    /// one.
+    /// not, and a sideways flick still scrolls the row. The cue follows
+    /// the centre until a card is chosen, when its keyboard button appears.
     #[prop(optional, into)]
     chosen: Option<Signal<bool>>,
     on_commit: Callback<()>,
@@ -225,11 +224,8 @@ pub fn SwipeUp(
             });
         }
     });
-    let cue = move || match (action.get(), blocked.get()) {
-        (None, _) => None,
-        _ if !chosen.get() => None,
-        (Some(_), Some(reason)) => Some(reason),
-        (Some(action), None) => Some(format!("Swipe up to {}", action.to_lowercase())),
+    let cue = move |gesture: &str| {
+        blocked.get().or_else(|| action.get().map(|a| format!("{gesture} to {}", a.to_lowercase())))
     };
     view! {
         <div class="swipe-up" node_ref=root class:chosen=shown class:in-row=in_row
@@ -239,11 +235,19 @@ pub fn SwipeUp(
                 disabled=move || !live() on:click=move |ev| {
                     ev.stop_propagation();
                     on_commit.run(());
-                }>{move || action.get()}</button>
+                }>{move || if let Some(reason) = blocked.get() {
+                    format!("{} · {reason}", action.get().unwrap_or_default())
+                } else {
+                    action.get().unwrap_or_default()
+                }}</button>
             <p class="swipe-cue" aria-hidden="true" class:blocked=move || blocked.with(Option::is_some)
-                hidden=move || cue().is_none() || raised.get() || thrown.get()>
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 15l6-6 6 6"/></svg>
-                {cue}
+                hidden=move || action.with(Option::is_none) || raised.get() || thrown.get()>
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path class="lift-arrow" d="M5 18l7-7 7 7M5 11l7-7 7 7"/>
+                    <path class="release-mark" d="M4 12l5 5L20 6"/>
+                </svg>
+                <span class="lift-word">{move || cue("Swipe up")}</span>
+                <span class="release-word">{move || cue("Release")}</span>
             </p>
         </div>
     }

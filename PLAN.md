@@ -425,6 +425,7 @@ A review of the whole server and its screens, then fixes on the `refinement` bra
 - **A live compass for *Dowsing*** (`src/ui/compass.rs`): while the card shows it, it reads the phone's heading and asks `read_bearing` again every 4 seconds. Phones measure from magnetic north, so the server sends the declination with each bearing (`src/server/magnetic.rs`, the World Magnetic Model). iPhones ask before giving a heading, which the swipe that plays the card sets off.
 - **Places for *Take-Out* are saved ahead** (`src/server/places.rs`, `saved_places`). The free Overpass services are often too busy, so while a game with the card is on, the server saves every place of its kind within 6 km of The Box and keeps trying until it has them. A play asks a service only when nothing saved covers the signature: Photon (`photon_url`) first, then Overpass (`places_api_urls`).
 - **Rules live in `src/server`** (`ledger`, `teams`, `games`). `src/api` checks who's asking, calls them and tells the live feeds. The server imports only shared types from it.
+- **Swipe feedback.** The same cue follows a held card and the centre of the power-up shop. It changes when letting go would commit the swipe. Moving back down cancels it. A keyboard still gets the action as a button.
 
 Left for later:
 - The Card Studio's card and template editors are each one very long component. Split them before adding to them.

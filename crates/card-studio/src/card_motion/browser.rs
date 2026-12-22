@@ -205,6 +205,15 @@ impl State {
             let raw = f64::from(self.scroll) / self.step;
             self.current = (raw.round().max(0.) as usize).min(self.slots.len() - 1);
         }
+        // The shop's swipe cue travels with the card at the current dot.
+        if let Some(slot) = self.slots.get(self.current) {
+            if !slot.class_list().contains("centred") {
+                if let Some(old) = query(&self.track, ".card-slot.centred") {
+                    let _ = old.class_list().remove_1("centred");
+                }
+                let _ = slot.class_list().add_1("centred");
+            }
+        }
         let next = FanDots {
             count: self.slots.len(),
             current: self.current,
@@ -991,6 +1000,12 @@ impl Drag {
         self.y - f64::from(ev.client_y())
     }
 
+    /// The cue and the release must agree, including on a short, fast flick.
+    fn commits(&self, el: &HtmlElement) -> bool {
+        let up = self.last.0;
+        up > f64::from(el.offset_height()) * COMMIT_SHARE || (self.speed > COMMIT_SPEED && up > 3. * SLOP)
+    }
+
     /// Follow the pointer to `ev`, and return the height.
     fn follow(&mut self, ev: &web_sys::PointerEvent) -> f64 {
         let up = self.height(ev);
@@ -1093,6 +1108,7 @@ impl Swipe {
                 // move that starts the drag counts too.
                 ev.prevent_default();
                 let up = drag.follow(&ev);
+                let _ = el.class_list().toggle_with_force("will-commit", drag.commits(&el));
                 to(if up > 0. { up } else { up * 0.25 });
             }),
         );
@@ -1112,7 +1128,7 @@ impl Swipe {
                     return;
                 };
                 swallow.set(true);
-                let _ = el.class_list().remove_1("dragging");
+                let _ = el.class_list().remove_2("dragging", "will-commit");
                 to(0.);
                 if cancelled {
                     return;
@@ -1122,10 +1138,7 @@ impl Swipe {
                 if drag.height(&ev) != drag.last.0 {
                     drag.follow(&ev);
                 }
-                let up = drag.last.0;
-                let far = up > f64::from(el.offset_height()) * COMMIT_SHARE;
-                let fast = drag.speed > COMMIT_SPEED && up > 3. * SLOP;
-                if (far || fast) && live() {
+                if drag.commits(&el) && live() {
                     commit();
                 }
             }

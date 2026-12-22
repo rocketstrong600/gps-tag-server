@@ -779,9 +779,6 @@ fn PowerShop(table: Table) -> impl IntoView {
         }
     });
     view! {
-        <p class="market-hint" aria-hidden="true" hidden=move || chosen.with(Option::is_some)>
-            "Swipe a card up to buy it"
-        </p>
         <div class="inspection-face power-market"
             data-disarm=move || chosen.with(Option::is_some).then_some("")
             on:click=move |_| if chosen.with_untracked(Option::is_some) { cancel(); }>
@@ -812,9 +809,6 @@ fn PowerShop(table: Table) -> impl IntoView {
                                 None
                             }
                         });
-                        // Only the chosen card says why it can't be bought, so a
-                        // swipe on one that can't just chooses it.
-                        let blocked = Signal::derive(move || picked.get().then(|| reason.get()).flatten());
                         let buy = Callback::new({
                             let id = card_id.clone();
                             move |()| {
@@ -827,7 +821,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                         });
                         view! {
                             <CardSlot anchor=CardAnchor::new()>
-                                <SwipeUp action=action blocked=blocked chosen=picked
+                                <SwipeUp action=action blocked=reason chosen=picked
                                     thrown=Signal::derive(move || picked.get() && buying.get()) on_commit=buy>
                                     <div class:too-dear=too_dear>{render_face(table.catalog, face, None, None, None, None)}</div>
                                     <button class="hand-pick" data-center-on-pick
