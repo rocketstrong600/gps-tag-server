@@ -581,7 +581,7 @@ pub fn TeamIntel(game_id: i64, team_id: i64, #[prop(into)] now: Signal<i64>) -> 
                                                 </button>
                                             })}
                                         </div>
-                                        <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                                        <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
                                             {move || format_relative_age(now.get(), at)}
                                         </span>
                                     </div>

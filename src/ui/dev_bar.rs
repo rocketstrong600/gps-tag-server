@@ -40,24 +40,24 @@ pub fn DevDiagnosticsBar() -> impl IntoView {
                                     </div>
 
                                     <div class="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[11px] text-slate-300">
-                                        <span class="text-slate-500">"Status:"</span>
+                                        <span class="text-slate-400">"Status:"</span>
                                         <span>{move || format!("{:?}", live.connection.get())}</span>
 
-                                        <span class="text-slate-500">"Connect:"</span>
+                                        <span class="text-slate-400">"Connect:"</span>
                                         <span>
                                             {move || live.connect_ms.get().map_or("—".into(), |ms| format!("{ms} ms"))}
                                         </span>
 
-                                        <span class="text-slate-500">"Events:"</span>
+                                        <span class="text-slate-400">"Events:"</span>
                                         <span>{move || live.events_received.get()}</span>
 
-                                        <span class="text-slate-500">"Reconnects:"</span>
+                                        <span class="text-slate-400">"Reconnects:"</span>
                                         <span>{move || live.reconnect_count.get()}</span>
 
-                                        <span class="text-slate-500">"Resyncs:"</span>
+                                        <span class="text-slate-400">"Resyncs:"</span>
                                         <span>{move || live.resync_count.get()}</span>
 
-                                        <span class="text-slate-500">"Ping RTT:"</span>
+                                        <span class="text-slate-400">"Ping RTT:"</span>
                                         <span>
                                             {move || live.last_ping_rtt_ms.get().map_or("—".into(), |ms| format!("{ms} ms"))}
                                         </span>

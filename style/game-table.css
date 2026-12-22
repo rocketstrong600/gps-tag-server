@@ -595,7 +595,7 @@
         font: inherit;
         resize: vertical;
     }
-    .answer-count { margin-top: -.3rem; text-align: right; font-size: .78rem; color: var(--color-slate-500); }
+    .answer-count { margin-top: -.3rem; text-align: right; font-size: .78rem; color: var(--color-slate-400); }
     .answer-form .btn-primary { width: auto; min-height: 48px; }
     @media (prefers-reduced-motion: reduce) {
         .camera-status.mic.recording::before { animation: none; }

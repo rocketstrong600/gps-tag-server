@@ -154,11 +154,11 @@ pub fn AdminDevDiagnosticsPanel() -> impl IntoView {
                                                         view! {
                                                             <div class="flex items-center justify-between gap-2 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-1.5 font-mono text-[11px]">
                                                                 <div class="flex items-center gap-2 min-w-0">
-                                                                    <span class="text-slate-500">{format!("#{}", ev.seq)}</span>
+                                                                    <span class="text-slate-400">{format!("#{}", ev.seq)}</span>
                                                                     <span class="badge-muted py-0 text-[10px]">{ev.audience}</span>
                                                                     <span class="truncate text-cyan-300">{ev.event_type}</span>
                                                                 </div>
-                                                                <span class="shrink-0 text-slate-500">{format!("{age}s ago")}</span>
+                                                                <span class="shrink-0 text-slate-400">{format!("{age}s ago")}</span>
                                                             </div>
                                                         }
                                                     })

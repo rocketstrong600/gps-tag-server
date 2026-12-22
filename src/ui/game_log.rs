@@ -306,7 +306,7 @@ fn LogEntries(
                                                     </div>
                                                     <p class="meta-text">{entry.detail}</p>
                                                 </div>
-                                                <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-500">
+                                                <span class="shrink-0 font-mono text-[11px] tabular-nums text-slate-400">
                                                     {move || {
                                                         let now = now_secs.get().max(snapshot_now);
                                                         format_relative_age(now, ts)

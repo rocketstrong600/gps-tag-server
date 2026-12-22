@@ -241,7 +241,7 @@
         @apply border-cyan-500/50 bg-cyan-500/10 transition hover:border-cyan-400/80;
     }
     .empty-state {
-        @apply rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-500;
+        @apply rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-400;
     }
 
     /* =====================================================================
