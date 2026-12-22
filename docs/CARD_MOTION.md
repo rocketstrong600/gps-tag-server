@@ -15,7 +15,7 @@ Keep plain language for decisions with consequences, unfamiliar rules and errors
 
 ## Component boundaries
 
-The [player screen](../src/ui/player.rs) places the shared hand below the HUD in portrait and beside it on short landscape screens. The [drawers](../src/ui/drawer.rs) open the leaderboard and history without replacing the hand.
+The [player screen](../src/ui/player.rs) places the shared hand below the HUD in portrait and beside it on short landscape screens. The [drawers](../src/ui/drawer.rs) open the scoreboard and log without replacing the hand.
 
 | Responsibility | Shared UI | Feature code |
 | --- | --- | --- |
@@ -64,7 +64,7 @@ Run `npm run build` from the project root if shared styles changed, then run `ca
 - Open the sliders menu while inspecting a challenge to simulate a teammate update or an incoming curse. The incoming reveal waits until you close the current card. The default speed is slow. The system reduced-motion preference takes priority.
 - Keep the standalone [lab sandbox](../crates/card-lab/src/lab.rs) separate from the reusable [fan and inspection components](../crates/card-studio/src/card_motion.rs) and [motion controller](../crates/card-studio/src/card_motion/browser.rs) and [motion styles](../style/card-motion.css). Run the [touch tests](../crates/card-lab/tests/card-lab.spec.ts) with `NODE_PATH=end2end/node_modules end2end/node_modules/.bin/playwright test -c crates/card-lab/tests/playwright.config.cjs` while the Card Lab is running.
 
-The live game shows the same table with no tabs: the leaderboard and history are side drawers, opened by tapping their handles rather than by swiping, so the fan has the only horizontal gesture. The [live card test](../end2end/tests/cards.spec.ts) drives the real player and GM screens with touch, at 320 px and 375 px wide and in landscape, with a teammate watching with motion on. Run it with `npx playwright test` in `end2end` after `cargo leptos build`.
+The live game shows the same table with no tabs: the scoreboard and log are side drawers, opened by tapping their handles rather than by swiping, so the fan has the only horizontal gesture. The [live card test](../end2end/tests/cards.spec.ts) drives the real player and GM screens with touch, at 320 px and 375 px wide and in landscape, with a teammate watching with motion on. Run it with `npx playwright test` in `end2end` after `cargo leptos build`.
 
 ## Rendering and timing
 
