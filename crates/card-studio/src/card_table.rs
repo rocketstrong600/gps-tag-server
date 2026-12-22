@@ -1076,7 +1076,9 @@ fn CardInspector(
             }
             .into_any()
         }
-        _ if has_steps && !table.gm => {
+        // Any challenge, as one can show what it asks for only once it's
+        // accepted. Without a tab it doesn't swipe.
+        _ if !table.gm && (has_steps || card.kind == CardKind::Challenge) => {
             // On the list of steps, each has its own row.
             let action = Signal::derive(move || {
                 if back.get() || (multi && details.get()) {
