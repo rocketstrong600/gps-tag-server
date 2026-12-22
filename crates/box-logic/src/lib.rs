@@ -24,7 +24,13 @@ const GNSS_STALE_SECS: i64 = 30;
 /// Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
 /// so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
 pub const RTTTL_CURSE_WARNING: &str = "warn:d=8,o=5,b=180:a,p,a,p,c6";
-pub const RTTTL_CURSE_VIOLATION: &str = "alarm:d=16,o=6,b=200:c,g5,c,g5,c,g5";
+/// The alarm for a Box that moves when it mustn't. The piezo is loudest around
+/// 3 kHz (F#7), chopping the note about 60 times a second makes it rasp, and
+/// the jump to C8 clashes with it. Each pass is 128 ms.
+pub const RTTTL_MOVED: &str = "moved:d=64,o=7,b=469:f#,p,f#,p,f#,p,f#,p,c8,p,c8,p,c8,p,c8,p";
+/// Makes the alarm last just over a second. The board reports movement once a
+/// second, so it sounds without a gap until the Box is still.
+const MOVED_REPEATS: u8 = 8;
 pub const RTTTL_CURSE_CLEAR: &str = "clear:d=8,o=5,b=160:c,e,g,c6";
 
 /// Imperative action builder passed through guest handlers.
@@ -44,6 +50,13 @@ impl Ctx {
     fn play_sound(&mut self, name: &str, repeat: u8) {
         self.actions.push(HostAction::PlaySound {
             name: name.to_string(),
+            repeat,
+        });
+    }
+
+    fn play_rtttl(&mut self, tune: &str, repeat: u8) {
+        self.actions.push(HostAction::PlayRtttl {
+            tune: tune.to_string(),
             repeat,
         });
     }
@@ -403,7 +416,7 @@ impl BoxLogic {
         }
 
         if alarm {
-            ctx.play_sound("error", 0);
+            ctx.play_rtttl(RTTTL_MOVED, MOVED_REPEATS);
         }
     }
 
@@ -1373,7 +1386,7 @@ mod tests {
         };
         let sounds = |acts: &[HostAction]| {
             acts.iter()
-                .filter(|a| matches!(a, HostAction::PlaySound { name, .. } if name == "error"))
+                .filter(|a| matches!(a, HostAction::PlayRtttl { tune, .. } if tune == RTTTL_MOVED))
                 .count()
         };
         let mut total = 0;
@@ -1431,7 +1444,7 @@ mod tests {
                     HostAction::SetGuard { check: GuardKind::Move, levels, .. } => {
                         self.guard = levels.first().map(|l| (l.accel_mg, reading));
                     }
-                    HostAction::PlaySound { name, .. } if name == "error" => self.alarms.push(at),
+                    HostAction::PlayRtttl { tune, .. } if tune == RTTTL_MOVED => self.alarms.push(at),
                     HostAction::EmitEvent { event, .. } => self.events.push((at, event)),
                     _ => {}
                 }
