@@ -460,8 +460,9 @@ pub fn InPlayButtons(
                         note.set("Finding your location…".into());
                         table.run(
                             async move {
-                                let fix = crate::ui::camera::locate().await.map_err(ServerFnError::new)?;
-                                press_power_up(id, fix).await
+                                let fix = crate::ui::camera::locate().await;
+                                note.try_set(String::new());
+                                press_power_up(id, fix.map_err(ServerFnError::new)?).await
                             },
                             move |outcome| show_outcome(outcome, id, note, revealed),
                             events,

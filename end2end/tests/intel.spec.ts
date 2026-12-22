@@ -259,6 +259,16 @@ test("Thermometer keeps its readings on the card", async ({ browser, browserName
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Thermometer\./ }).first().click({ force: true });
     await expect(lit).toHaveText("Really cold");
+
+    // A refused fix leaves the explanation and the unused reading.
+    await page.evaluate(() => {
+      navigator.geolocation.getCurrentPosition = (_, reject) => reject?.({ code: 1 } as GeolocationPositionError);
+    });
+    const again = card.getByRole("button", { name: "Take a reading · 1 left" });
+    await again.click();
+    await expect(card.getByRole("alert")).toContainText("Location is blocked");
+    await expect(card.locator(".inspect-note")).toBeEmpty();
+    await expect(again).toBeEnabled();
   });
 });
 
