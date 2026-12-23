@@ -879,6 +879,14 @@ fn CursePurchase(table: Table) -> impl IntoView {
     let cash = move || table.balance.get().unwrap_or(0);
     let top = move || max().min(cash());
     let valid = move || (min()..=top()).contains(&spend.get());
+    // The last price stays up until the team can't meet it, then drops to what
+    // they can. Only the cash moves it: an amount being typed is left alone.
+    let most = Memo::new(move |_| table.balance.get().map(|_| top().max(min())));
+    Effect::new(move |_| {
+        if let Some(most) = most.get().filter(|&most| spend.get_untracked() > most) {
+            spend.set(most);
+        }
+    });
     let range = move || match (min(), max()) {
         (min, max) if min == max => format!("${min}"),
         (min, max) => format!("${min} to ${max}"),

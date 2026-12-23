@@ -26,8 +26,8 @@ with server() as (url, password, db):
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
-        player.call("create_team", team_name=name)
-        players[name] = cookies(player)
+        team = player.call("create_team", team_name=name)["id"]
+        players[name] = dict(cookies=cookies(player), team=team)
     print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm),
                                        red=players["Red"])), flush=True)
     sys.stdin.read()

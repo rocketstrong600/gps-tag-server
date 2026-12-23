@@ -80,7 +80,7 @@ test("the Gamemaster sets what each spend is worth and a team sees the risk fall
     await table.scrollIntoViewIfNeeded();
     await shot(gm, "locked");
 
-    const phone = await open(red, "/");
+    const phone = await open(red.cookies, "/");
     await phone.locator(".pile-action").nth(1).click();
     const odds = phone.locator(".odds");
     await expect(phone.locator(".spend-amount")).toContainText("Available $900 · $60 to $350");
@@ -93,6 +93,40 @@ test("the Gamemaster sets what each spend is worth and a team sees the risk fall
     await shot(phone, "shop-high");
     await phone.getByLabel("Dollar amount").fill("400");
     await expect(phone.getByRole("button", { name: "The most is $350" })).toBeDisabled();
+
+    // The shop keeps the last price, until the team can't meet it.
+    const pay = async (delta: number) => {
+      const paid = await gm.request.post(url + routes.admin_adjust_team_ledger,
+        { form: { game_id: game, team_id: red.team, currency: "cash", delta, reason: "Test" } });
+      expect(paid.ok(), await paid.text()).toBeTruthy();
+    };
+    const amount = phone.getByLabel("Dollar amount");
+    const slider = phone.getByLabel("Spend");
+    const reopen = () => phone.locator(".pile-action").nth(1).click();
+    await amount.fill("300");
+    await phone.keyboard.press("Escape");
+    await expect(amount).toBeHidden();
+    await reopen();
+    await expect(amount).toHaveValue("300");
+    await phone.keyboard.press("Escape");
+    await pay(-750);
+    await expect(phone.locator(".hud-cash")).toContainText("$150");
+    await reopen();
+    await expect(phone.getByRole("button", { name: "Draw for $150" })).toBeEnabled();
+    await expect(amount).toHaveValue("150");
+    await expect(slider).toHaveValue("150");
+    await expect(slider).toBeEnabled();
+    await shot(phone, "shop-lowered");
+    // It follows with the shop open, down to the least a curse costs.
+    await pay(-90);
+    await expect(phone.getByRole("button", { name: "Draw for $60" })).toBeEnabled();
+    await expect(amount).toHaveValue("60");
+    await pay(-10);
+    await expect(phone.getByRole("button", { name: "Not enough cash" })).toBeDisabled();
+    // More cash leaves the price where it is.
+    await pay(500);
+    await expect(phone.getByRole("button", { name: "Draw for $60" })).toBeEnabled();
+    await expect(slider).toBeEnabled();
   } finally {
     for (const context of contexts) await context.close();
     server.stdin?.end();
