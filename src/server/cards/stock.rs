@@ -18,7 +18,7 @@ pub(super) struct Buyer {
 impl Buyer {
     pub(super) async fn load(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Self> {
         // A curse in play sits on the buyer's card, or on the challenge it
-        // put on the buyer's clock (*Not It*), whose own card is discarded.
+        // put on the buyer's clock (*Not It*), whose own card nobody holds.
         let cursed_with: Vec<i64> = sqlx::query_scalar(
             "SELECT c.game_card_id FROM game_card_instances i
              JOIN game_card_copies c ON c.id = i.copy_id

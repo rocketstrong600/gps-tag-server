@@ -97,14 +97,17 @@ fn lasts(effect: &CardEffectSpec, card: &CardDef) -> bool {
     }
 }
 
-/// Whether the card asks its targets for proof against the clock. *Not It*'s
-/// deadline sits on the challenge it passes instead.
+/// Whether the card works by putting a challenge on the clock, as *Not It*
+/// does. Its deadline sits on that challenge, and nobody holds the card.
+fn assigns_challenge(card: &CardDef) -> bool {
+    card.effects
+        .iter()
+        .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+}
+
+/// Whether the card asks its targets for proof against the clock.
 fn asks_proof(card: &CardDef) -> bool {
-    card.asks_target_for_proof()
-        && !card
-            .effects
-            .iter()
-            .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+    card.asks_target_for_proof() && !assigns_challenge(card)
 }
 
 /// Where The Box reads as being: its fix, moved by the newest *Projection*
@@ -240,7 +243,7 @@ impl Turn<'_, '_> {
         // Put the card where it will work, or spend it.
         let lasting = card.effects.iter().any(|e| lasts(e, &card)) || asks_proof(&card);
         if !lasting {
-            self.close(&held, "completed").await?;
+            self.leave_play(&held).await?;
         } else if targets.is_empty() {
             self.set_location(held.copy, "active").await?;
             play.seats.push((self.team, held.id));
@@ -338,9 +341,20 @@ impl Turn<'_, '_> {
         };
         let lasting = card.effects.iter().any(|e| lasts(e, &card)) || asks_proof(&card);
         if !lasting {
-            self.close(&held, "completed").await?;
+            self.leave_play(&held).await?;
         }
         self.work(&mut play, &[self.team]).await
+    }
+
+    /// Take a played card that stays on nobody's table out of its hand. One
+    /// that put a challenge on the clock isn't back in the deck until that
+    /// clock ends, when the `settle_source_card` trigger discards it.
+    async fn leave_play(&mut self, held: &Held) -> Result<()> {
+        if !assigns_challenge(&held.card) {
+            return self.close(held, "completed").await;
+        }
+        self.close_instance(held, "completed").await?;
+        self.set_location(held.copy, "active").await
     }
 
     /// A play of `card` with each of its choices made at random.
@@ -701,8 +715,7 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// *Not It*: the chosen challenge goes to the target with a deadline, and
-    /// the curse is spent.
+    /// *Not It*: the chosen challenge goes to the target with a deadline.
     async fn pass_challenge(&mut self, play: &mut Playing<'_>, input: &str) -> Result<()> {
         let chosen: i64 = play
             .req

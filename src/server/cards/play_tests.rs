@@ -433,7 +433,8 @@ async fn lethargy_not_it_blockers_and_swaps() {
     let seal = card.status.seal.as_ref().unwrap();
     assert_eq!(seal.kind, SealKind::Assigned { by: "not-it".into() });
     assert_eq!(seal.countdown, Countdown::WaitingForNotice { duration_secs: 180 });
-    assert_eq!(game.fate(not_it).await, ("discard".into(), Some("completed".into())));
+    // It has left Red's hand, but it isn't back in the deck yet.
+    assert_eq!(game.fate(not_it).await, ("active".into(), Some("completed".into())));
 
     // Once seen, missing the deadline runs Not It's on_expire on Green.
     let assigned = game.effect_id("assign_challenge", GREEN).await;
@@ -444,6 +445,7 @@ async fn lethargy_not_it_blockers_and_swaps() {
     .await;
     game.run_clock(181).await;
     assert_eq!(game.balance(GREEN, "time_secs").await, 210);
+    assert_eq!(game.fate(not_it).await.0, "discard");
     // The challenge stays with Green, off the clock.
     let kept = game.table_of(GREEN).await;
     let kept = kept.cards.iter().find(|c| c.instance_id == card.instance_id).unwrap();
@@ -922,8 +924,8 @@ async fn a_backfire_never_repeats_a_not_it_already_on_the_clock() {
     )
     .await;
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
-    // Not It's own card is in the discard, but its clock is on Red's
-    // challenge, so the other copy can't backfire on Red's spare one.
+    // Nobody holds Not It's own card, but its clock is on Red's challenge,
+    // so the other copy can't backfire on Red's spare one.
     use card_studio::rules::RiskBand;
     let quote = game.buy(RED, 60).await;
     let Action::BuyCurse(ref odds) = quote else { unreachable!() };
@@ -1623,12 +1625,56 @@ mod prompts {
             .await
             .unwrap();
         game.started(passed, 30).await;
+        // The one copy stays out of the deck until the challenge is done.
+        assert_eq!(game.fate(not_it).await, ("active".into(), Some("completed".into())));
+        let left = game.table_of(RED).await.curses.left;
 
         game.approve(GREEN, passed, None).await.unwrap();
         assert!(game.active().await.is_empty());
+        assert_eq!(game.fate(not_it).await.0, "discard");
+        assert_eq!(game.table_of(RED).await.curses.left, left + 1);
         game.run_clock(1000).await;
         assert_eq!(game.balance(GREEN, "time_secs").await, 300);
         assert_eq!(game.cash(GREEN).await, 250, "a challenge still pays its reward");
+    }
+
+    #[tokio::test]
+    async fn a_copy_stays_in_play_until_everything_it_started_has_ended() {
+        for taken in [false, true] {
+            let game = start(
+                &[
+                    challenge("task", json!({"copies": 6})),
+                    curse("not-it", 45, json!({
+                        "targeting": {"target": "any_team", "deadline_secs": 180},
+                        "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                        "effects": [{"type": "assign_challenge", "input": "card"}, {"type": "lethargy", "duration_secs": 10}]})),
+                ],
+                SEED_TIME,
+            )
+            .await;
+            let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+            let not_it = game.grant(RED, "not-it").await;
+            let mut req = play(not_it, Some(GREEN));
+            req.inputs.insert("card".into(), task.to_string());
+            game.play(RED, req).await.unwrap();
+            // Lethargy ends first, and takes the curse's own card with it.
+            let theirs = game.incoming(GREEN).await;
+            match taken {
+                true => drop(game.act("gm", GREEN, Action::Remove { instance_id: theirs }).await.unwrap()),
+                false => drop(game.run_clock(11).await),
+            }
+            assert_eq!(game.active().await, [("assign_challenge".into(), Some(GREEN))]);
+            assert_eq!(game.fate(theirs).await, ("active".into(), Some(if taken { "removed" } else { "expired" }.into())));
+
+            let assigned = game.effect_id("assign_challenge", GREEN).await;
+            let passed: i64 = sqlx::query_scalar("SELECT card_instance_id FROM timed_effects WHERE id = ?")
+                .bind(assigned)
+                .fetch_one(&game.pool)
+                .await
+                .unwrap();
+            game.approve(GREEN, passed, None).await.unwrap();
+            assert_eq!(game.fate(theirs).await.0, "discard");
+        }
     }
 }
 

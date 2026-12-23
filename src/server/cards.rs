@@ -474,11 +474,18 @@ impl<'a, 'db> Turn<'a, 'db> {
         } else {
             "discard"
         };
-        sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
-            .bind(location)
-            .bind(held.copy)
-            .execute(&mut **self.tx)
-            .await?;
+        // A challenge it put on someone's clock keeps the copy in play until
+        // that ends (`settle_source_card`).
+        sqlx::query(
+            "UPDATE game_card_copies SET location = CASE WHEN EXISTS (
+                 SELECT 1 FROM timed_effects e JOIN game_card_instances i ON i.id = e.source_instance_id
+                 WHERE e.status = 'active' AND i.copy_id = game_card_copies.id) THEN 'active' ELSE ? END
+             WHERE id = ?",
+        )
+        .bind(location)
+        .bind(held.copy)
+        .execute(&mut **self.tx)
+        .await?;
         self.changes.stock |= location == "discard";
         Ok(())
     }

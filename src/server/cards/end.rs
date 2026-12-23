@@ -118,6 +118,10 @@ pub(crate) async fn end(
         .await?;
         let Some(ended) = ended else { continue };
         ender.changes.effects = true;
+        // A curse's card goes back to the pile when it's over. One the
+        // Gamemaster made up has no card.
+        ender.changes.stock |= ended.kind == TimedEffectKind::Curse
+            && ended.source_instance_id.or(ended.card_instance_id).is_some();
         ender.changes.teams.extend(ended.target_team_id);
         after(&mut ender, &ended, ending).await?;
     }
