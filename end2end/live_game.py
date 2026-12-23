@@ -3,6 +3,7 @@
 Use real HTTP, cookies, SSE and a throwaway local server. No device or SIM required.
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import http.cookiejar
 import json
@@ -201,15 +202,17 @@ def exercise(url, password, database):
     lobby = client.get("/")
     assert "Waiting for the game to start" in lobby and "You can change teams until it starts" in lobby
     assert "Live updates disconnected" not in lobby and "Verified" not in lobby
+    assert "Team name" in lobby and 'name="team_name"' in lobby and "Create team" in lobby
     setup = gm.get(f"/admin/game/{gid}")
-    for page in (lobby, setup):
-        assert "Team name" in page and 'name="team_name"' in page and "Create team" in page
     assert "Players choose teams" in setup and 'name="delta"' not in setup
     admin = gm.get("/admin")
     assert "Authorised" not in admin and "Live updates disconnected" not in admin
-    # A failed resource embedded in SSR can break hydration even when the
-    # diagnostics panel itself was rendered successfully on a later pass.
-    assert "Run checks" in admin and "missing from context" not in admin
+    # A failed resource embedded in SSR can break hydration even when its panel
+    # was rendered successfully on a later pass. They fail on a busy server.
+    with ThreadPoolExecutor(8) as pool:
+        for path in ("/admin", f"/admin/game/{gid}"):
+            pages = pool.map(gm.get, [path] * 40)
+            assert not any("missing from context" in page for page in pages), path
     client.call("player_logout")
     assert "LoggedOut" in client.call("get_session_state")
     assert client.call("player_login", identifier="player 3", pin="1234")

@@ -87,8 +87,11 @@ pub fn AdminTeamAllocationUI(
 
     view! {
         <Transition fallback=|| view! {
-            <section class="card">
-                <p class="loading-text">"Loading teams & players…"</p>
+            // Both ids, so the Setup tab's links lead here until the lists load.
+            <section id="teams">
+                <section id="players" class="card">
+                    <p class="loading-text">"Loading teams & players…"</p>
+                </section>
             </section>
         }>
             <Show

@@ -27,7 +27,7 @@ use crate::{
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
         events::{use_live_events, Feed},
         teams::{allocation_label, team_limit_label},
-        hydrated, GameStatusBadge,
+        hydrated, ClientOnly, GameStatusBadge,
     },
 };
 
@@ -359,9 +359,11 @@ pub fn AdminHome() -> impl IntoView {
                             </section>
 
                         </div>
-                        <div hidden=hidden("boxes")><AdminBoxPanel /></div>
-                        <div hidden=hidden("messages")><AdminCommsPanel /></div>
-                        <div hidden=hidden("dev")><AdminDevDiagnosticsPanel /></div>
+                        <ClientOnly>
+                            <div hidden=hidden("boxes")><AdminBoxPanel /></div>
+                            <div hidden=hidden("messages")><AdminCommsPanel /></div>
+                            <div hidden=hidden("dev")><AdminDevDiagnosticsPanel /></div>
+                        </ClientOnly>
                     </div>
                 </Show>
             </Transition>

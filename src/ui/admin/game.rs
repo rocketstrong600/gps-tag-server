@@ -32,7 +32,7 @@ use crate::{
         map::SectorEditor,
         scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
-        hydrated, GameStatusBadge,
+        hydrated, ClientOnly, GameStatusBadge,
     },
 };
 
@@ -566,8 +566,10 @@ fn AdminGamePanels(
                     {move || settings.get().map(|(id, setup, settings)| view! {
                         <AdminGameSettingsPanel game_id=id setup=setup settings=settings />
                     })}
-                    <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
-                    <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
+                    <ClientOnly>
+                        <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
+                        <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
+                    </ClientOnly>
                     <SectorEditor game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Setup)) locked=finished />
                 </div>
             }

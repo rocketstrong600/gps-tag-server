@@ -44,6 +44,13 @@ pub fn hydrated() -> Signal<bool> {
 /// `fallback` until then. For views that read a `LocalResource`: one never
 /// resolves on the server, so reading it there would make the nearest
 /// `Suspense` fall back over the whole page.
+///
+/// Also for a view that makes its own `Resource` inside a `Suspense`, when it's
+/// hidden until the page hydrates anyway. The server renders those children
+/// more than once and drops the first copy, whose reads can then fail with
+/// "missing from context". The browser starts from that first copy, so it
+/// panics as it hydrates and the page stops responding. A view that must
+/// render on the server makes its reads outside instead, as `LiveGames` does.
 #[component]
 pub fn ClientOnly(#[prop(optional, into)] fallback: ViewFn, children: ChildrenFn) -> impl IntoView {
     let mounted = hydrated();
