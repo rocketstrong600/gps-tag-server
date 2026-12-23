@@ -145,6 +145,8 @@ impl<T: TableView> LiveTable<T> {
             this.reload.track();
             live.version(Feed::Hand { game_id, team_id });
             live.version(Feed::Decks(game_id));
+            // A team that joins is another to play a card on.
+            live.version(Feed::Roster(game_id));
             let generation = live.resync_generation();
             let request = fetch();
             async move { (generation, request.await) }
@@ -559,7 +561,7 @@ fn PlayerTable(
         let card = state.with_untracked(|s| s.card(id).map(|c| c.face.card().clone()))?;
         let shape = card.play.clone()?;
         Some(view! {
-            <PlayTray game_id=game_id id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked
+            <PlayTray id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked
                 on_play=send on_cancel=Callback::new(move |()| throw.set(None)) />
         })
     };
@@ -798,7 +800,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> impl IntoView {
         (CardKind::Challenge, _) => (visible, "Show the Gamemaster when it's done to collect the reward."),
         (CardKind::Curse, _) if active => (spoken, "This curse is on your team. Stick to it until it ends."),
         (CardKind::Curse, _) if def.standing => {
-            (visible, "Once approved, it hits the Hunted and stays in your hand.")
+            (visible, "This card stays in your hand.")
         }
         (CardKind::Powerup, _) if active => (spoken, "This power-up is working for your team."),
         (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => {

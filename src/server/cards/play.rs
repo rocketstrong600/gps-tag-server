@@ -20,8 +20,9 @@ use card_studio::{
 
 use super::{
     actions::Hook,
-    channels, standing,
+    standing,
     effect::{self, BoxCurse, Charges, Clock, NewEffect},
+    waits::Waits,
 };
 use crate::{
     models::{range_label, GameSession, TimedEffectKind},
@@ -217,16 +218,9 @@ impl Turn<'_, '_> {
         }
         let session = self.session().await?;
         let targets = self.targets(&card, req.target_team_id, &session).await?;
-        if card.waits_out_tag_immunity() {
-            if let Some(block) = standing::tag_immunity(self.tx, &session, self.now).await? {
-                return Err(ServerFnError::new(block.message(self.now)));
-            }
-        }
-        if card.kind == CardKind::Curse {
-            for &team in &targets {
-                channels::require_ready(self.tx, self.game, card.channel.as_deref(), team, session.hunted_team_id)
-                    .await?;
-            }
+        let waits = Waits::load(self.tx, &session, self.team, self.now).await?;
+        if let Some(block) = targets.iter().find_map(|&team| waits.landing(&card, team)) {
+            return Err(ServerFnError::new(block.message(self.now)));
         }
         let fix = req.fix.filter(|f| f.is_valid());
         let mut play = Playing {
@@ -273,10 +267,8 @@ impl Turn<'_, '_> {
     pub(super) async fn play_proved(&mut self, held: &Held, sent: i64) -> Result<String> {
         let card = held.card.clone();
         let session = self.session().await?;
-        let mut late = standing::blocked(self.tx, self.game, self.team, &card, self.now)
-            .await?
-            .filter(|block| block.holds(self.now))
-            .map(|block| block.message(self.now));
+        let waits = Waits::load(self.tx, &session, self.team, self.now).await?;
+        let mut late = waits.blocked(&card).map(|block| block.outcome());
         if let (None, Some(hunted)) = (&late, session.hunted_team_id) {
             late = standing::too_late(self.tx, self.game, &card, hunted, sent, self.now).await?;
         }

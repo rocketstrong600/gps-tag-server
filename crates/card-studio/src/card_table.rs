@@ -459,7 +459,8 @@ fn Icon(path: &'static str) -> impl IntoView {
     stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"><path d=path/></svg> }
 }
 
-/// The seal and checkpoint rings laid over a card.
+/// The seal and checkpoint rings laid over a card, and in the fan how long the
+/// one in front still has to wait.
 #[component]
 fn Markers(
     table: Table,
@@ -483,6 +484,15 @@ fn Markers(
         })
     };
     let news_mark = move || news.get().map(|mark| view! { <CheckMark mark=mark /> });
+    let marked = Memo::new(move |_| multi || locked.get() || news.with(Option::is_some));
+    let wait = Memo::new(move |_| {
+        if !fan || marked.get() || table.actions.play.is_none() {
+            return None;
+        }
+        let now = table.now.get();
+        let block = table.state.with(|s| s.play_check(id, now))?.err()?;
+        Some(block.wait?.short(now))
+    });
     view! {
         {table.returned(id).then(|| view! {
             <Show when=move || front.get()><span class="active-seal benefit">"Answered"</span></Show>
@@ -505,8 +515,12 @@ fn Markers(
                 </span>
             }
         })}
-        <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some)
-            || (!multi && !locked.get() && news.with(Option::is_none))
+        {move || wait.get().map(|wait| view! {
+            <span class="card-lock wait" hidden=move || !front.get() aria-hidden="true">
+                <Icon path="M6 3h12M6 21h12M8 3v3c0 3 4 4 4 6s-4 3-4 6v3M16 3v3c0 3-4 4-4 6s4 3 4 6v3" />{wait}
+            </span>
+        })}
+        <span class="card-lock" hidden=move || !front.get() || seal.with(Option::is_some) || !marked.get()
             aria-hidden="true">
             {(!multi).then_some(news_mark)}
             <Show when=move || locked.get()>
@@ -646,6 +660,9 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
             }
             for attempt in s.attempts.values().filter(|a| !matches!(a.stage, AttemptStage::Approved { .. })) {
                 text.push_str(&format!(". {}", attempt.stage.label()));
+            }
+            if let Some(block) = s.block(table.now.get()) {
+                text.push_str(&format!(". {}", block.message(table.now.get())));
             }
             if total > 0 {
                 let done = s
@@ -1059,21 +1076,22 @@ fn CardInspector(
                 table.state.with(|s| s.play_check(id, now))
             });
             let action = Signal::derive(move || (check.get().is_some() && !back.get()).then(|| verb.clone()));
-            let blocked = Signal::derive(move || match check.get() {
-                Some(Err(reason)) => Some(reason),
-                _ if table.paused.get() => Some("Paused".to_string()),
-                _ => None,
+            let block = move || check.get().and_then(Result::err);
+            let blocked = Signal::derive(move || match block() {
+                Some(block) => Some(block.reason),
+                None => table.paused.get().then(|| "Paused".to_string()),
             });
+            let wait = Signal::derive(move || Some(block()?.wait?.text(table.now.get())));
             let throw = table.throw;
             let commit = move |()| match standing {
                 true => table.actions.checkpoint.run((id, SINGLE_STEP_CHECKPOINT.to_string())),
                 false => play.run(id),
             };
             view! {
-                <SwipeUp action=action blocked=blocked taps=standing
+                <SwipeUp action=action blocked=blocked wait=wait taps=standing
                     icon=move || standing_capture.map(|capture| match status.with(|s| s.mark(SINGLE_STEP_CHECKPOINT)) {
                         Mark::Waiting => view! { <WaitsIcon /> }.into_any(),
-                        _ => view! { <CaptureIcon capture=capture /> }.into_any(),
+                        _ => check.with(|c| matches!(c, Some(Ok(())))).then(|| view! { <CaptureIcon capture=capture /> }).into_any(),
                     })
                     raised=Signal::derive(move || throw.get() == Some(Throw::Aiming(id)))
                     thrown=Signal::derive(move || throw.get() == Some(Throw::Flying(id)))

@@ -198,6 +198,9 @@ pub fn SwipeUp(
     /// Why the action can't go now, shown in the cue instead.
     #[prop(optional, into)]
     blocked: Signal<Option<String>>,
+    /// How long it's held up, under the reason.
+    #[prop(optional, into)]
+    wait: Signal<Option<String>>,
     /// Hold the card up, as while the host asks what to play it on.
     #[prop(optional, into)]
     raised: Signal<bool>,
@@ -249,11 +252,7 @@ pub fn SwipeUp(
                 disabled=move || !live() on:click=move |ev| {
                     ev.stop_propagation();
                     on_commit.run(());
-                }>{move || if let Some(reason) = blocked.get() {
-                    format!("{} · {reason}", action.get().unwrap_or_default())
-                } else {
-                    action.get().unwrap_or_default()
-                }}</button>
+                }>{move || [action.get(), blocked.get(), wait.get()].into_iter().flatten().collect::<Vec<_>>().join(" · ")}</button>
             <p class="swipe-cue" aria-hidden="true" class:taps=taps class:blocked=move || blocked.with(Option::is_some)
                 hidden=move || action.with(Option::is_none) || raised.get() || thrown.get()
                 on:click=move |ev| if taps && live() {
@@ -265,7 +264,7 @@ pub fn SwipeUp(
                     <path class="release-mark" d="M4 12l5 5L20 6"/>
                 </svg>
                 {move || icon.run()}
-                <span>{move || blocked.get().or_else(|| action.get())}</span>
+                <span>{move || blocked.get().or_else(|| action.get())}{move || wait.get().map(|wait| view! { <b>{wait}</b> })}</span>
             </p>
         </div>
     }

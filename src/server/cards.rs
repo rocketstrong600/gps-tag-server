@@ -30,6 +30,7 @@ mod settle;
 mod standing;
 mod stock;
 mod table;
+mod waits;
 
 #[cfg(test)]
 mod tests;

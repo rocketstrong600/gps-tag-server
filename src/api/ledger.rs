@@ -22,7 +22,7 @@ use crate::{
     server::{
         games::{active_game_on, generate_claim_code},
         ledger::{
-            close_open_hold_tx, open_hold_tx, record_ledger_tx, record_time_delta_tx,
+            close_open_hold_tx, immunity_secs, open_hold_tx, record_ledger_tx, record_time_delta_tx,
             remaining_immunity_secs,
         },
         teams::ensure_holder_tx,
@@ -100,16 +100,7 @@ pub async fn get_scoreboard(
     .bind(game_id)
     .fetch_all(&mut *tx)
     .await?;
-    let immunity_remaining_secs = match game.status {
-        GameStatus::Paused if history.first().map(|h| h.team_id) != game.hunted_team_id => {
-            // A handoff during pause only opens its new capture span on resume.
-            game.tag_immunity_secs
-        }
-        GameStatus::Running | GameStatus::Paused => {
-            remaining_immunity_secs(&mut *tx, game.id, game.tag_immunity_secs, now).await?
-        }
-        _ => 0,
-    };
+    let immunity_remaining_secs = immunity_secs(&mut tx, &game, now).await?;
     tx.commit().await?;
     let curse_count_by_team: HashMap<i64, i64> = active_curses.into_iter().collect();
 

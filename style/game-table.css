@@ -240,13 +240,16 @@
         padding: .55rem .9rem;
         text-align: left;
     }
-    .play-teams small { font-weight: 500; color: var(--color-slate-400); font-variant-numeric: tabular-nums; }
+    .play-teams small { flex: none; font-weight: 500; color: var(--color-slate-400); font-variant-numeric: tabular-nums; }
     :is(.play-teams, .play-compass) button[aria-checked="true"] {
         background: var(--color-cyan-500);
         color: var(--color-slate-950);
     }
     :is(.play-teams, .play-compass) button[aria-checked="true"] small { color: var(--color-slate-900); }
     .play-tray button:disabled { opacity: .45; cursor: not-allowed; }
+    /* A team to wait for: still easy to read, as when is the point. */
+    .play-teams button.waiting { opacity: 1; background: none; box-shadow: inset 0 0 0 1px #fff2; color: var(--color-slate-300); }
+    .play-teams button.waiting small { color: var(--color-amber-200); }
     .play-compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: .4rem; }
     .play-tray input[type="range"] { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
     .play-text { width: 100%; min-height: 44px; padding-inline: .7rem; border-radius: .7rem; background: var(--color-slate-800); }

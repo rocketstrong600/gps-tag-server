@@ -6,7 +6,7 @@ use crate::{
     server::places::Found,
 };
 use card_studio::{
-    card_table::{AcquiredVia, ChannelState, Countdown, InPlay, ReturnedProof, SealKind, TableCard, TableState},
+    card_table::{AcquiredVia, Countdown, InPlay, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
     decision::CheckOutcome,
     gps::{self, Heat, Position},
     schema::CaptureMode,
@@ -112,6 +112,11 @@ impl Game {
         table(&mut conn, &session, team).await.unwrap()
     }
 
+    /// What holds back card `id` in `team`'s hand, as its table says.
+    async fn blocked(&self, team: i64, id: i64) -> Option<PlayBlock> {
+        self.table_of(team).await.card(id).unwrap().status.blocked.clone()
+    }
+
     /// Run every clock `secs` further on, then expire what's due, as the
     /// scheduler would.
     async fn run_clock(&self, secs: i64) -> Changes {
@@ -210,17 +215,18 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     assert!(matches!((changes.boxes.as_slice(), jobs.as_slice()),
         ([BoxOp::Start(id)], [job]) if *id == job.curse_id && job.warmup_secs == 10));
     assert_eq!(changes.teams, [BLUE].into());
-    game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is already busy")
+    game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is busy")
         .await;
 
-    // Anyone can see the channel is busy, but not with what or by whom.
-    let mut conn = game.pool.acquire().await.unwrap();
-    let statuses = channels::statuses(&mut conn, 1, BLUE, Some(BLUE)).await.unwrap();
-    drop(conn);
-    let movement = statuses.iter().find(|s| s.key == "box_movement").unwrap();
-    assert!(matches!(movement.state, ChannelState::Busy(_)));
-    let json = serde_json::to_string(&statuses).unwrap();
-    assert!(!json.contains("fragile") && !json.contains("Red"), "{json}");
+    // Green's card says so before they swipe it, with the whole wait (the
+    // warm-up, the curse and the cooldown), but not with what or by whom.
+    let block = game.blocked(GREEN, second).await.unwrap();
+    assert_eq!(block.reason, "Box Movement");
+    assert!(matches!(block.wait, Some(Wait { kind: WaitKind::Busy, then_secs: 180, .. })), "{block:?}");
+    let secs = block.wait.unwrap().secs(unix_now()).unwrap();
+    assert!((245..=250).contains(&secs), "{secs}");
+    let json = serde_json::to_string(&block).unwrap();
+    assert!(!json.contains("ragile") && !json.contains("Red"), "{json}");
 
     // Disruption only protects the Hunted, so curses stack on a Hunter.
     for caster in [RED, BLUE] {
@@ -232,7 +238,7 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     let lava = game.grant(BLUE, "lava").await;
     let again = game.grant(GREEN, "lava").await;
     game.play(BLUE, play(lava, Some(RED))).await.unwrap();
-    game.play_refused(GREEN, play(again, Some(RED)), "Photo & Task is already busy")
+    game.play_refused(GREEN, play(again, Some(RED)), "Photo & Task is busy")
         .await;
 
     // Once the curse runs out its card is discarded, The Box isn't told
@@ -248,6 +254,103 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
         .await;
     game.run_clock(180).await;
     game.play(GREEN, play(second, Some(BLUE))).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_card_in_the_hand_says_whom_it_waits_for_and_how_long() {
+    let game = start(
+        &[
+            curse("fragile", 50, json!({"channel": "box_movement", "copies": 3,
+                "targeting": {"target": "hunted", "not_during_tag_immunity": true},
+                "effects": [{"type": "box_fragile", "duration_secs": 60}]})),
+            curse("lethargy", 30, json!({"channel": "task_prompt", "copies": 3,
+                "targeting": {"target": "any_team"},
+                "effects": [{"type": "lethargy", "duration_secs": 60}]})),
+            curse("lava", 40, json!({"channel": "task_prompt",
+                "targeting": {"target": "any_team", "deadline_secs": 120},
+                "verify": {"capture": "photo", "reviewer": "gm_only"}})),
+        ],
+        CHANNELS,
+    )
+    .await;
+    let kind = |block: &Option<PlayBlock>| block.as_ref().and_then(|b| Some(b.wait?.kind));
+
+    // A curse for the Hunted is no use to them, nor while nobody is.
+    let fragile = game.grant(RED, "fragile").await;
+    let own = game.grant(BLUE, "fragile").await;
+    assert_eq!(game.blocked(RED, fragile).await, None);
+    assert_eq!(game.blocked(BLUE, own).await, Some(PlayBlock::new("Your team holds The Box")));
+
+    // With one team busy the other can still take the curse.
+    let mine = game.grant(RED, "lethargy").await;
+    let on_blue = game.grant(GREEN, "lethargy").await;
+    game.play(GREEN, play(on_blue, Some(BLUE))).await.unwrap();
+    let status = game.table_of(RED).await.card(mine).unwrap().status.clone();
+    assert_eq!(status.blocked, None);
+    assert!(matches!(status.team_waits.as_slice(), [(BLUE, Wait { kind: WaitKind::Busy, ends: Some(_), then_secs: 60 })]), "{status:?}");
+
+    // With both busy it waits for the first to come free. Green haven't seen
+    // their curse yet, which nobody else is told: only that it can't be timed.
+    let on_green = game.grant(BLUE, "lava").await;
+    game.play(BLUE, play(on_green, Some(GREEN))).await.unwrap();
+    let table = game.table_of(RED).await;
+    let status = &table.card(mine).unwrap().status;
+    let on_team = |team| status.team_wait(team, unix_now()).unwrap();
+    assert_eq!(on_team(GREEN), Wait { kind: WaitKind::Busy, ends: None, then_secs: 60 });
+    assert_eq!(status.blocked, Some(PlayBlock { reason: "Photo & Task".into(), wait: Some(on_team(BLUE)) }));
+    game.run_clock(61).await;
+    let cooling = game.blocked(RED, mine).await;
+    assert_eq!(kind(&cooling), Some(WaitKind::Cooldown));
+
+    // Immunity and a channel can both be in the way: the longer one shows.
+    game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
+    let again = game.grant(RED, "fragile").await;
+    game.run_sql(
+        "INSERT INTO box_holds (game_id, team_id, started_at, start_reason) VALUES (1, 2, unixepoch() - 100, 'game_start');
+         UPDATE game_sessions SET tag_immunity_secs = 100000;",
+    )
+    .await;
+    assert_eq!(kind(&game.blocked(RED, again).await), Some(WaitKind::Immunity));
+    game.play_refused(RED, play(again, Some(BLUE)), "Tag immunity is running").await;
+    game.run_sql("UPDATE game_sessions SET tag_immunity_secs = 110").await;
+    assert_eq!(kind(&game.blocked(RED, again).await), Some(WaitKind::Busy));
+
+    // A handoff during a pause gives the new Hunted all of it, as their hold
+    // only starts on resume.
+    game.run_sql("UPDATE game_sessions SET status = 'paused', hunted_team_id = 3").await;
+    let fresh = Some(Countdown::Paused { remaining_secs: 110 });
+    assert_eq!(game.blocked(RED, again).await.unwrap().wait, Some(Wait { kind: WaitKind::Immunity, ends: fresh, then_secs: 0 }));
+
+    game.run_sql("UPDATE game_sessions SET hunted_team_id = NULL").await;
+    assert_eq!(game.blocked(RED, again).await, Some(PlayBlock::new("Nobody holds The Box")));
+}
+
+#[tokio::test]
+async fn a_cooldown_that_ran_out_lets_a_play_in_before_its_row_expires() {
+    let game = start(
+        &[
+            curse("fragile", 50, json!({"channel": "box_movement", "targeting": {"target": "hunted"},
+                "effects": [{"type": "box_fragile", "duration_secs": 60}]})),
+            power("radar", "hunter", json!({"channel": "box_movement", "targeting": {"target": "hunted"},
+                "effects": [{"type": "lethargy", "duration_secs": 60}]})),
+        ],
+        CHANNELS,
+    )
+    .await;
+    let fragile = game.grant(RED, "fragile").await;
+    let radar = game.grant(RED, "radar").await;
+    let cooldown = |left: i64| format!(
+        "DELETE FROM timed_effects;
+         INSERT INTO timed_effects (game_id, kind, effect_type, label, channel_key, target_team_id, duration_secs,
+            remaining_secs, started_at, status, created_at)
+         VALUES (1, 'channel_cooldown', 'channel_cooldown', 'Cooldown', 'box_movement', 2, 180, 180,
+            unixepoch() - 180 + {left}, 'active', unixepoch());");
+    game.run_sql(&cooldown(60)).await;
+    game.play_refused(RED, play(fragile, Some(BLUE)), "Box Movement is cooling down · ").await;
+    assert_eq!(game.blocked(RED, radar).await, None, "channels only limit curses");
+    game.run_sql(&cooldown(0)).await;
+    assert_eq!(game.blocked(RED, fragile).await, None);
+    game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
 }
 
 #[tokio::test]
@@ -929,12 +1032,6 @@ impl Game {
         let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
         dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), fixed(THE_BOX), now).await
     }
-}
-
-#[test]
-fn the_channel_state_serialises_without_naming_a_curse() {
-    let busy = ChannelState::Busy(None);
-    assert_eq!(serde_json::to_string(&busy).unwrap(), r#"{"state":"busy","until":null}"#);
 }
 
 mod prompts {

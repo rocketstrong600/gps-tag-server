@@ -4,65 +4,23 @@
 //! (`targeting.not_during_tag_immunity`) and how soon the proof must be
 //! approved (`verify.lands_within_secs`).
 use super::*;
-use card_studio::card_table::PlayBlock;
 use sqlx::SqliteConnection;
 
-use super::channels;
-use crate::server::ledger::remaining_immunity_secs;
-use crate::models::GameSession;
-
-/// Why `team` can't play standing card `card` right now, if it can't. The
-/// camera won't open, and a proof won't start sending, while this says no.
-/// An approval asks again, as the game moves on while a proof is judged.
-pub(crate) async fn blocked(
-    conn: &mut SqliteConnection,
-    game: i64,
-    team: i64,
-    card: &CardDef,
-    now: i64,
-) -> Result<Option<PlayBlock>> {
-    if !card.standing {
-        return Ok(None);
-    }
-    let session = games::game_on(&mut *conn, game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    // A standing card always lands on the Hunted.
-    let Some(hunted) = session.hunted_team_id else {
-        return Ok(Some(PlayBlock::new("Nobody holds The Box right now")));
-    };
-    if hunted == team {
-        return Ok(Some(PlayBlock::new("Your team holds The Box")));
-    }
-    if card.waits_out_tag_immunity() {
-        if let Some(block) = tag_immunity(conn, &session, now).await? {
-            return Ok(Some(block));
-        }
-    }
-    channels::closed(conn, game, card.channel.as_deref(), hunted, Some(hunted)).await
-}
-
-/// The Hunted's tag immunity, while it runs. It counts down only while the
-/// game runs, so a paused one has no end yet.
-pub(super) async fn tag_immunity(conn: &mut SqliteConnection, session: &GameSession, now: i64) -> Result<Option<PlayBlock>> {
-    let immune = remaining_immunity_secs(&mut *conn, session.id, session.tag_immunity_secs, now).await?;
-    if immune <= 0 {
-        return Ok(None);
-    }
-    let running = session.status == GameStatus::Running;
-    Ok(Some(PlayBlock {
-        reason: "Tag immunity".into(),
-        until: running.then_some(now + immune),
-    }))
-}
+use super::waits::Waits;
 
 /// Refuse a new attempt at a standing card's proof while the card couldn't
 /// be played: a proof that couldn't land isn't worth judging.
 pub(crate) async fn require_playable(conn: &mut SqliteConnection, game: i64, team: i64, instance: i64, now: i64) -> Result<()> {
     let held = Held::load(&mut *conn, game, team, instance).await?;
-    match blocked(conn, game, team, &held.card, now).await? {
-        Some(block) if block.holds(now) => Err(ServerFnError::new(block.message(now))),
-        _ => Ok(()),
+    if !held.card.standing {
+        return Ok(());
+    }
+    let session = games::game_on(&mut *conn, game)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    match Waits::load(conn, &session, team, now).await?.blocked(&held.card) {
+        Some(block) => Err(ServerFnError::new(block.message(now))),
+        None => Ok(()),
     }
 }
 

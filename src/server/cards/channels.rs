@@ -3,11 +3,10 @@
 //! says which teams the limit protects.
 use super::*;
 use card_studio::{
-    card_table::{ChannelState, ChannelStatus, Countdown, PlayBlock},
+    card_table::{Countdown, PlayBlock, Wait, WaitKind},
     schema::ChannelScope,
 };
 use sqlx::SqliteConnection;
-use std::collections::BTreeSet;
 
 use super::effect::{Clock, NewEffect, CHANNEL_COOLDOWN};
 use crate::{models::TimedEffectKind, server::pack_snapshot::scope_from_db};
@@ -15,23 +14,21 @@ use crate::{models::TimedEffectKind, server::pack_snapshot::scope_from_db};
 struct Channel {
     name: String,
     scope: ChannelScope,
-    max_active: i64,
     cooldown_secs: i64,
 }
 
 async fn channel(conn: &mut SqliteConnection, game: i64, key: &str) -> Result<Option<Channel>> {
-    let row: Option<(String, String, i64, i64)> = sqlx::query_as(
-        "SELECT name, applies_to, max_active, cooldown_secs FROM game_curse_channels
+    let row: Option<(String, String, i64)> = sqlx::query_as(
+        "SELECT name, applies_to, cooldown_secs FROM game_curse_channels
          WHERE game_id = ? AND channel_key = ?",
     )
     .bind(game)
     .bind(key)
     .fetch_optional(conn)
     .await?;
-    Ok(row.map(|(name, scope, max_active, cooldown_secs)| Channel {
+    Ok(row.map(|(name, scope, cooldown_secs)| Channel {
         name,
         scope: scope_from_db(&scope),
-        max_active,
         cooldown_secs,
     }))
 }
@@ -57,62 +54,6 @@ async fn active(conn: &mut SqliteConnection, game: i64, team: i64, key: &str) ->
     .bind(key)
     .fetch_one(conn)
     .await?)
-}
-
-/// Refuse a curse in channel `key` on `team` while the channel is full or
-/// cooling down there.
-pub(super) async fn require_ready(
-    conn: &mut SqliteConnection,
-    game: i64,
-    key: Option<&str>,
-    team: i64,
-    hunted: Option<i64>,
-) -> Result<()> {
-    match closed(conn, game, key, team, hunted).await? {
-        Some(block) => Err(ServerFnError::new(block.reason)),
-        None => Ok(()),
-    }
-}
-
-/// Why channel `key` can't take another curse on `team`, if it can't: it's
-/// full or cooling down there.
-pub(super) async fn closed(
-    conn: &mut SqliteConnection,
-    game: i64,
-    key: Option<&str>,
-    team: i64,
-    hunted: Option<i64>,
-) -> Result<Option<PlayBlock>> {
-    let Some(key) = key.filter(|k| !k.is_empty()) else {
-        return Ok(None);
-    };
-    let Some(ch) = channel(conn, game, key).await? else {
-        return Ok(None);
-    };
-    if !protects(ch.scope, team, hunted) {
-        return Ok(None);
-    }
-    // A cooldown that's running ends by itself; a paused one waits.
-    let cooling: Option<(Option<i64>,)> = sqlx::query_as(
-        "SELECT started_at + remaining_secs FROM timed_effects WHERE game_id = ? AND effect_type = ?
-         AND status = 'active' AND target_team_id = ? AND channel_key = ? LIMIT 1",
-    )
-    .bind(game)
-    .bind(CHANNEL_COOLDOWN)
-    .bind(team)
-    .bind(key)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if let Some((until,)) = cooling {
-        return Ok(Some(PlayBlock {
-            reason: format!("{} is cooling down on that team", ch.name),
-            until,
-        }));
-    }
-    if active(conn, game, team, key).await? >= ch.max_active {
-        return Ok(Some(PlayBlock::new(format!("{} is already busy on that team", ch.name))));
-    }
-    Ok(None)
 }
 
 /// Start channel `key`'s cooldown on `team` once its last curse there has
@@ -160,54 +101,66 @@ pub(crate) async fn cool_down(tx: &mut Tx<'_>, game: i64, team: i64, key: &str, 
     Ok(true)
 }
 
-/// Every channel's state on `team`, without naming any curse or caster.
-pub async fn statuses(
-    conn: &mut SqliteConnection,
-    game: i64,
-    team: i64,
-    hunted: Option<i64>,
-) -> Result<Vec<ChannelStatus>> {
-    let channels: Vec<(String, String, String, String, i64)> = sqlx::query_as(
-        "SELECT channel_key, name, color, applies_to, max_active FROM game_curse_channels
-         WHERE game_id = ? ORDER BY channel_key",
-    )
-    .bind(game)
-    .fetch_all(&mut *conn)
-    .await?;
-    // Each active curse or cooldown on the team, soonest end first.
-    let effects: Vec<ChannelEffect> = sqlx::query_as(
-        "SELECT channel_key, effect_type, coalesce(card_instance_id, -id) AS card,
-                remaining_secs, started_at, duration_secs, awaiting_notice
-         FROM timed_effects
-         WHERE game_id = ? AND status = 'active' AND target_team_id = ?
-         AND channel_key IS NOT NULL AND kind IN ('curse', 'channel_cooldown')
-         ORDER BY coalesce(started_at + remaining_secs, 1e18)",
-    )
-    .bind(game)
-    .bind(team)
-    .fetch_all(&mut *conn)
-    .await?;
-    Ok(channels
-        .into_iter()
-        .map(|(key, name, color, scope, max_active)| {
-            let mine = || effects.iter().filter(|e| e.channel_key == key);
-            let cooldown = mine().find(|e| e.effect_type == CHANNEL_COOLDOWN);
-            let curses = || mine().filter(|e| e.effect_type != CHANNEL_COOLDOWN);
-            let cards: BTreeSet<i64> = curses().map(|e| e.card).collect();
-            let busy = cards.len() as i64 >= max_active;
-            let state = match (protects(scope_from_db(&scope), team, hunted), cooldown) {
-                (false, _) => ChannelState::Ready,
-                (true, Some(cooldown)) => ChannelState::CoolingDown(cooldown.countdown()),
-                (true, None) if busy => ChannelState::Busy(curses().next().map(ChannelEffect::countdown)),
-                (true, None) => ChannelState::Ready,
-            };
-            ChannelStatus { key, name, color, state }
+/// Where a game's curse channels can't take another curse: they're full or
+/// cooling down on a team they protect.
+pub(super) struct ChannelWaits(BTreeMap<String, OneChannel>);
+
+struct OneChannel {
+    name: String,
+    teams: BTreeMap<i64, Wait>,
+}
+
+impl ChannelWaits {
+    pub(super) async fn load(conn: &mut SqliteConnection, game: i64, hunted: Option<i64>, now: i64) -> Result<Self> {
+        let channels: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
+            "SELECT channel_key, name, applies_to, max_active, cooldown_secs FROM game_curse_channels
+             WHERE game_id = ?",
+        )
+        .bind(game)
+        .fetch_all(&mut *conn)
+        .await?;
+        let effects: Vec<ChannelEffect> = sqlx::query_as(
+            "SELECT target_team_id AS team, channel_key, effect_type, coalesce(card_instance_id, -id) AS card,
+                    remaining_secs, started_at, duration_secs, awaiting_notice
+             FROM timed_effects
+             WHERE game_id = ? AND status = 'active' AND target_team_id IS NOT NULL
+             AND channel_key IS NOT NULL AND kind IN ('curse', 'channel_cooldown')",
+        )
+        .bind(game)
+        .fetch_all(&mut *conn)
+        .await?;
+        Ok(Self(
+            channels
+                .into_iter()
+                .map(|(key, name, scope, max_active, cooldown_secs)| {
+                    let scope = scope_from_db(&scope);
+                    let mut on_team = BTreeMap::<i64, Vec<&ChannelEffect>>::new();
+                    for effect in effects.iter().filter(|e| e.channel_key == key && protects(scope, e.team, hunted)) {
+                        on_team.entry(effect.team).or_default().push(effect);
+                    }
+                    let teams = on_team
+                        .into_iter()
+                        .filter_map(|(team, effects)| Some((team, wait(&effects, max_active, cooldown_secs, now)?)))
+                        .collect();
+                    (key, OneChannel { name, teams })
+                })
+                .collect(),
+        ))
+    }
+
+    /// Why channel `key` can't take another curse on `team`, if it can't.
+    pub(super) fn on(&self, key: Option<&str>, team: i64) -> Option<PlayBlock> {
+        let channel = self.0.get(key?)?;
+        Some(PlayBlock {
+            reason: channel.name.clone(),
+            wait: Some(*channel.teams.get(&team)?),
         })
-        .collect())
+    }
 }
 
 #[derive(sqlx::FromRow)]
 struct ChannelEffect {
+    team: i64,
     channel_key: String,
     effect_type: String,
     /// The card it belongs to, or its own negated id if it has none.
@@ -219,7 +172,95 @@ struct ChannelEffect {
 }
 
 impl ChannelEffect {
-    fn countdown(&self) -> Countdown {
-        Countdown::of_effect(self.duration_secs, self.remaining_secs, self.started_at, self.awaiting_notice)
+    /// Its clock, or `None` while it has none that counts down. A rival isn't
+    /// told which: a curse its team hasn't seen yet would give it away.
+    fn clock(&self) -> Option<Countdown> {
+        Some(Countdown::of_effect(self.duration_secs, self.remaining_secs, self.started_at, self.awaiting_notice))
+            .filter(|c| matches!(c, Countdown::Running { .. } | Countdown::Paused { .. }))
+    }
+}
+
+/// How long a channel with these effects on a team keeps another curse out,
+/// or `None` while it has room.
+fn wait(effects: &[&ChannelEffect], max_active: i64, cooldown_secs: i64, now: i64) -> Option<Wait> {
+    let (cooldowns, effects): (Vec<&ChannelEffect>, Vec<_>) =
+        effects.iter().partition(|e| e.effect_type == CHANNEL_COOLDOWN);
+    let cooldown = cooldowns.first().map(|cooldown| Wait {
+        kind: WaitKind::Cooldown,
+        ends: cooldown.clock(),
+        then_secs: 0,
+    });
+    // One whose clock has run out is over, though its row waits to be expired.
+    if let Some(cooldown) = cooldown.filter(|c| c.holds(now)) {
+        return Some(cooldown);
+    }
+    let later = |c: &Option<Countdown>| c.and_then(|c| c.remaining(now)).unwrap_or(i64::MAX);
+    // A card ends with the last of its effects.
+    let mut cards = BTreeMap::<i64, Option<Countdown>>::new();
+    for effect in effects {
+        let clock = effect.clock();
+        let ends = cards.entry(effect.card).or_insert(clock);
+        if later(&clock) > later(ends) {
+            *ends = clock;
+        }
+    }
+    let mut ends: Vec<_> = cards.into_values().collect();
+    ends.sort_by_key(later);
+    // The end that takes the channel below its limit.
+    let opens = usize::try_from(ends.len() as i64 - max_active).ok()?;
+    Some(Wait {
+        kind: WaitKind::Busy,
+        ends: ends.get(opens).copied().flatten(),
+        // The cooldown follows only the last curse there.
+        then_secs: if opens + 1 == ends.len() { cooldown_secs } else { 0 },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn effect(card: i64, secs: i64) -> ChannelEffect {
+        ChannelEffect {
+            team: 1,
+            channel_key: "c".into(),
+            effect_type: "lethargy".into(),
+            card,
+            remaining_secs: secs,
+            started_at: Some(1_000),
+            duration_secs: secs,
+            awaiting_notice: false,
+        }
+    }
+
+    /// The seconds a channel with a 60 s cooldown keeps another curse out.
+    fn secs(effects: &[ChannelEffect], max_active: i64) -> Option<Option<i64>> {
+        let effects: Vec<_> = effects.iter().collect();
+        wait(&effects, max_active, 60, 1_000).map(|w| w.secs(1_000))
+    }
+
+    #[test]
+    fn a_full_channel_waits_for_the_curse_that_makes_room() {
+        // One at a time: the whole card, then the cooldown.
+        assert_eq!(secs(&[effect(1, 30)], 1), Some(Some(90)));
+        assert_eq!(secs(&[effect(1, 30), effect(1, 100)], 1), Some(Some(160)));
+        // Two at a time: the first to end, with no cooldown, as one is left.
+        let three = [effect(1, 300), effect(2, 30), effect(3, 100)];
+        assert_eq!(secs(&three[..1], 2), None);
+        assert_eq!(secs(&three[..2], 2), Some(Some(30)));
+        // Over the limit, as after a backfire, one more has to go.
+        assert_eq!(secs(&three, 2), Some(Some(100)));
+
+        // A curse with no clock, or none that has started, can't be timed.
+        let cleared = ChannelEffect { duration_secs: 0, ..effect(1, 0) };
+        let unseen = ChannelEffect { awaiting_notice: true, started_at: None, ..effect(1, 30) };
+        for endless in [cleared, unseen] {
+            assert_eq!(secs(&[endless], 1), Some(None));
+        }
+        let cooling = ChannelEffect { effect_type: CHANNEL_COOLDOWN.into(), ..effect(-1, 45) };
+        assert_eq!(secs(std::slice::from_ref(&cooling), 2), Some(Some(45)));
+        // Its clock ran out this second: the hand has already let the card go.
+        let over = ChannelEffect { started_at: Some(955), ..cooling };
+        assert_eq!(secs(&[over], 1), None);
     }
 }

@@ -1,0 +1,71 @@
+"""Start a disposable game where Red and Green hunt with curses and Blue holds
+The Box. Lines on stdin: `play <team> <card> <target team>` has a team play a
+curse, `end <card>` has the Gamemaster end one, `pause` and `resume` hold the
+game, and `leave <secs>` cuts a paused game's clocks to that long; each is
+answered with `DONE`. EOF tears down the server."""
+
+import json
+import shutil
+import sqlite3
+import sys
+
+from live_game import ROOT, Session, client_routes, server
+
+
+def cookies(session):
+    return [{"name": c.name, "value": c.value, "url": session.base} for c in session.cookies]
+
+
+HELD = {"Red": ("dont-move", "not-it"), "Green": ("fragile-box", "take-this"), "Blue": ("stranded",)}
+
+with server() as (url, password, db):
+    routes = client_routes()
+    shutil.copytree(ROOT / "packs/cairns-city", db.parent / "packs/cairns-city")
+    gm = Session(url, routes)
+    gm.call("admin_login", password=password)
+    game = gm.call("create_game", game_name="Channel test", team_alloc_rule="user")["id"]
+    gm.call("set_active_game", game_id=game)
+    gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
+    teams = {}
+    for num, name in enumerate(("Red", "Blue", "Green"), 1):
+        player = Session(url, routes)
+        pid = player.call("create_player", game_id=game, player_name=name,
+                          phone_contact=f"040000000{num}", pin="1234")["id"]
+        gm.call("admin_verify_player", player_id=pid)
+        teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player)
+    with sqlite3.connect(db) as conn:
+        conn.execute("UPDATE game_sessions SET starting_challenges = 0, curse_hand_limit = 9")
+    blue = teams["Blue"]["team"]
+    if gm.call("admin_start_game", game_id=game)["hunted_team_id"] != blue:
+        gm.call("admin_set_hunted", game_id=game, team_id=blue)
+    cards = {row["card"]["id"]: row for row in gm.call("admin_list_game_cards", game_id=game)
+             if row["pack_id"] == "cairns-city"}
+    for name, keys in HELD.items():
+        for key in keys:
+            gm.call("admin_grant_card", game_id=game, team_id=teams[name]["team"],
+                    game_card_id=cards[key]["game_card_id"])
+    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm),
+                                       **{name.lower(): dict(team=t["team"], cookies=cookies(t["session"]))
+                                          for name, t in teams.items()})), flush=True)
+    for line in sys.stdin:
+        verb, *rest = line.split()
+        if verb == "play":
+            name, key, target = rest
+            held = teams[name]["session"].call("get_team_table")["cards"]
+            instance = next(c["instance_id"] for c in held if c["face"]["card"]["title"] == cards[key]["card"]["title"])
+            teams[name]["session"].call("play_card", as_json=True, req=dict(
+                instance_id=instance, target_team_id=teams[target]["team"], inputs={}, fix=None))
+        elif verb == "end":
+            with sqlite3.connect(db) as conn:
+                effect, = conn.execute(
+                    "SELECT e.id FROM timed_effects e JOIN game_card_instances i ON i.id = e.card_instance_id"
+                    " JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id"
+                    " WHERE e.status = 'active' AND d.card_key = ?", (rest[0],)).fetchone()
+            gm.call("admin_end_timed_effect", game_id=game, effect_id=effect, status="cancelled")
+        elif verb == "leave":
+            with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE timed_effects SET remaining_secs = min(remaining_secs, ?)"
+                             " WHERE status = 'active'", (int(rest[0]),))
+        else:
+            gm.call(f"admin_{verb}_game", game_id=game)
+        print("DONE", flush=True)

@@ -5,16 +5,15 @@
 use std::collections::BTreeMap;
 
 use card_studio::{
-    card_table::{ChannelState, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
+    card_table::{InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
     schema::{CardKind, PlayInputSpec, PlayInputType, TargetKind},
 };
 use leptos::prelude::*;
 
 use crate::{
-    api::play::{clear_blocker, get_rival_channel, press_power_up},
+    api::play::{clear_blocker, press_power_up},
     models::IntelReport,
     ui::{
-        events::{use_live_events, Feed},
         hand::LiveTable,
         intel::show_outcome,
     },
@@ -158,7 +157,6 @@ const COMPASS: [(&str, u16); 8] = [
 /// a team to choose, tapping a team plays it; otherwise Confirm sends the lot.
 #[component]
 pub fn PlayTray(
-    game_id: i64,
     id: InstanceId,
     card: PlayerCard,
     shape: PlayShape,
@@ -190,36 +188,9 @@ pub fn PlayTray(
         }
     }
     let teams = Memo::new(move |_| rivals.with(|r| candidates(&shape, r)));
-    // A curse needs its channel free on the team it lands on.
-    let channel = card.channel.clone().filter(|_| card.kind == CardKind::Curse);
-    // Fetched again when any effect changes, as when a curse ends.
-    let live = use_live_events();
-    let channels = LocalResource::new({
-        let channel = channel.clone();
-        move || {
-            live.version(Feed::Decks(game_id));
-            let channel = channel.clone();
-            // A team whose channel couldn't be read stays open to choose: the
-            // server checks the play anyway.
-            async move {
-                match channel {
-                    Some(channel) => get_rival_channel(channel).await.unwrap_or_default(),
-                    None => Vec::new(),
-                }
-                .into_iter()
-                .collect::<BTreeMap<_, _>>()
-            }
-        }
-    });
-    let checks_channel = channel.is_some();
-    let channel_state = move |team: i64| channels.get().and_then(|c| c.get(&team).cloned());
-    // A busy channel's curse running out may leave it cooling down, so it
-    // waits for the status the change brings.
-    let free = move |team: i64| match channel_state(team) {
-        None | Some(ChannelState::Ready) => true,
-        Some(ChannelState::Busy(_)) => false,
-        Some(ChannelState::CoolingDown(until)) => until.remaining(now.get()) == Some(0),
-    };
+    // A team whose channel is full or cooling down has to wait its turn.
+    let wait = move |team: i64| state.with(|s| s.card(id)?.status.team_wait(team, now.get()));
+    let free = move |team: i64| wait(team).is_none();
     let request = {
         let team_key = team_key.clone();
         move || {
@@ -284,15 +255,12 @@ pub fn PlayTray(
                             teams.get().into_iter().map(move |rival| {
                                 let request = request.clone();
                                 let (rid, hunted) = (rival.id, rival.hunted);
-                                let status = move || match channel_state(rid) {
-                                    None if checks_channel && channels.get().is_none() => "Checking…".to_string(),
-                                    None | Some(ChannelState::Ready) => if hunted { "Has The Box".into() } else { String::new() },
-                                    Some(ChannelState::Busy(Some(until))) => format!("Busy · {}", until.text(now.get())),
-                                    Some(ChannelState::Busy(None)) => "Busy".into(),
-                                    Some(ChannelState::CoolingDown(until)) => format!("Cooling · {}", until.text(now.get())),
+                                let status = move || match wait(rid) {
+                                    Some(wait) => wait.text(now.get()),
+                                    None => if hunted { "Has The Box".into() } else { String::new() },
                                 };
                                 view! {
-                                    <button type="button" role=(!direct).then_some("radio")
+                                    <button type="button" class:waiting=move || !free(rid) role=(!direct).then_some("radio")
                                         aria-checked=move || (!direct).then(|| (team.get() == Some(rid)).to_string())
                                         disabled=move || busy.get() || !free(rid)
                                         on:click=move |_| {

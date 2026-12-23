@@ -928,7 +928,7 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 
 | Field | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `name` | `string` | *required* | User-friendly channel label shown on cards, target status strips, and cast modals (e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`). |
+| `name` | `string` | *required* | User-friendly channel label shown on cards, and on the tab of a card that waits for it (e.g. `"Box Movement"`, `"Photo & Task"`, `"Disruption"`). |
 | `description` | `string` | `""` | Short plain-English explanation shown in tooltips / help drawers so players understand what shares a channel. |
 | `icon` | `string?` | `None` | Optional icon identifier for the channel chip. The built-in keys are `box`, `camera` and `bolt`. An unknown or missing key shows a colour dot. |
 | `color` | `string` | `"#ef4444"` | Accent color for channel chips and status indicators. |
@@ -946,11 +946,9 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 
 - **Clear Player UI Requirements:**
   - **On Curse Cards in Hand:** Always display the card's user-friendly channel chip (`color` + `icon` + `name`, e.g., `Box Movement`) so players immediately see which cards share a channel vs. combo together.
-  - **Target Channel Status Strip (in the Cast Modal & Team Target Picker):** When targeting the **Hunted** (or any target covered by `applies_to = "all"`), show each channel's live status using its friendly `name` and a clear 3-state indicator — while strictly preserving **Curse Anonymity Until Expiry** (never revealing *which* curse is active to other teams):
-    - **Ready** (green): `Box Movement — Ready to cast`
-    - **Busy / Active** (red): `Box Movement — Active curse (2m 40s left)` *(button disabled or clearly explains when it frees up, without naming the active curse)*
-    - **Cooling Down** (amber): `Box Movement — Cooling down (52s left)` *(live ticking countdown so Hunters know exactly when to strike next)*
-    - When targeting a **Hunter** on a `hunted`-only channel, show `"No channel limit on Hunters — casts immediately"` (plus their anonymised active curse count if any).
+  - **On a card that can't be played yet:** The held-up card's own tab says what holds it and for how long, in place of its swipe cue: `Box Movement` over `Busy · about 04:40` or `Cooldown · 02:56`. There is one number, the time to the next chance to play it, so a busy channel counts what's left of the curse *and* the cooldown after it. It never names the curse or its caster. When nobody can say (the target hasn't seen the curse yet, it has no clock, or a proof is being checked) it says `Busy for now`, without saying which. In the fan, only the card in front shows a small `~04:40` or `02:56`.
+  - **When a card can go to several teams:** It stays playable while any of them can take it. The team picker shows each team's wait beside its name and only offers the free ones. If they all have to wait, the card shows the shortest wait.
+  - **The same for every hold-up:** Tag immunity shows the same way. If both immunity and a channel are in the way, the longer wait shows. A hold-up that waiting doesn't fix gets one line, such as `Your team holds The Box`. A pause freezes the time and says `Paused`.
   - **On the Cursed Team's Screen:** Shows the active curse's full details (still hiding the caster until expiry) and, once it ends on a protected channel, displays a brief `"Box Movement protected for 3m 00s"` breather chip so the Hunted team clearly feels the relief window.
 
 ---

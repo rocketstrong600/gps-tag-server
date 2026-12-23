@@ -4,7 +4,7 @@ use leptos::prelude::ServerFnError;
 
 use crate::{
     duration::format_duration,
-    models::{HoldEndReason, HoldStartReason, LedgerAdjustment, LedgerCurrency, LedgerSourceType},
+    models::{GameSession, GameStatus, HoldEndReason, HoldStartReason, LedgerAdjustment, LedgerCurrency, LedgerSourceType},
 };
 
 /// Close any currently open `box_holds` span for `game_id` at `now` with `end_reason`.
@@ -177,6 +177,25 @@ pub(crate) async fn record_time_delta_tx(
         requested: delta,
         applied,
     })
+}
+
+/// The Hunted's tag immunity left at `now`, running or paused.
+pub(crate) async fn immunity_secs(conn: &mut sqlx::SqliteConnection, game: &GameSession, now: i64) -> Result<i64, ServerFnError> {
+    match game.status {
+        GameStatus::Running => {}
+        GameStatus::Paused => {
+            let last: Option<i64> = sqlx::query_scalar("SELECT team_id FROM box_holds WHERE game_id = ? ORDER BY started_at DESC, id DESC LIMIT 1")
+                .bind(game.id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            // A handoff during a pause only opens its new hold on resume.
+            if last != game.hunted_team_id {
+                return Ok(game.tag_immunity_secs);
+            }
+        }
+        _ => return Ok(0),
+    }
+    remaining_immunity_secs(conn, game.id, game.tag_immunity_secs, now).await
 }
 
 /// Returns remaining immunity seconds based on *running* hold time since the latest

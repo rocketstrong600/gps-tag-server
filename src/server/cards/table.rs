@@ -19,7 +19,7 @@ use crate::{
     server::pack_snapshot::game_channel_defs,
 };
 
-use super::effect;
+use super::{effect, waits::Waits};
 
 /// Templates, fonts and channels for every pack in a started game's snapshot,
 /// with artwork served from the snapshot rather than the packs on disk.
@@ -155,6 +155,7 @@ pub async fn table(
     .await?;
     let blockers = blocked.iter().filter(|(t,)| t == effect::BLOCKER).count() as u32;
 
+    let waits = Waits::load(conn, game, team, unix_now()).await?;
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
@@ -169,8 +170,9 @@ pub async fn table(
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
         status.in_play = in_play(&mine)?;
-        if location == "held" && card.standing {
-            status.blocked = super::standing::blocked(conn, game.id, team, &card, unix_now()).await?;
+        if location == "held" && card.kind != CardKind::Challenge {
+            status.blocked = waits.blocked(&card);
+            status.team_waits = waits.by_team(&card);
         }
         for attempt in attempts.iter().filter(|a| a.instance_id == id) {
             let stage = match attempt.status.as_str() {

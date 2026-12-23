@@ -228,7 +228,7 @@ To play a card, tap it in your hand and swipe it up. If it needs a team or anoth
 
 The cursed team can see what they have to do, how long they have and what happens if they fail. They don’t get to see who did it. The team that played the curse and the Gamemaster know the full details.
 
-Everyone else can see that the team is cursed. When picking a target you can check which channels are busy without seeing the name of the curse. When it ends, whether it ran out, was broken or was cancelled, the game log reveals the curse and who played it.
+Everyone else can see that the team is cursed. If a curse in your hand has to wait, the card says which channel it’s waiting for and roughly how long, but not the name of the curse in the way. When it ends, whether it ran out, was broken or was cancelled, the game log reveals the curse and who played it.
 
 ## Curse channels
 
@@ -239,8 +239,8 @@ Curses are grouped into channels such as **Box Movement**, **Photo & Task** and 
 Say Box Movement allows one curse at a time and has a 3 minute cooldown.
 
 - **Ready** — You can play *Fragile Box* on the Hunted.
-- **Active** — Someone has already played a movement curse. You can see how long is left. You could still play *Paparazzi* if Photo & Task is free.
-- **Cooling down** — The movement curse has finished. Everyone has to wait another 3 minutes before playing a movement curse on that team.
+- **Busy** — Someone has already played a movement curse. Your card counts down to when you can play it, which is what’s left of the curse plus the 3 minutes after it. It could be sooner if the curse ends early. If the Hunted haven’t seen the curse yet, nobody can say how long, so it just says it’s busy. You could still play *Paparazzi* if Photo & Task is free.
+- **Cooldown** — The movement curse has finished. Everyone has to wait another 3 minutes before playing a movement curse on that team, and your card counts them down.
 
 By default only the Hunted get this protection. Several teams can curse the same Hunter at once. The Gamemaster can protect everyone, protect just the Hunted or turn the limit off for a channel. They can also combine channels from different card packs so the same limit covers both.
 

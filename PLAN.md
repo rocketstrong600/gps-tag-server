@@ -389,7 +389,7 @@ Swipe UI and Echo's map (06ed673):
 - An Echo report keeps every sector as Echo saw it, so its map stays right if the sectors are redrawn. Sectors can't cross the 180° meridian.
 - A card waiting to be seen is acknowledged only when it's on screen, not under a drawer, the camera sheet, the shop or another card (the rules say the website has to show the prompt).
 - In-play power-ups can't be used under Lethargy. A swipe checks again when it's let go, and a lost pointer settles the card back.
-- The tray's directions and distances start inside the card's range, can reach every value in it and take exact numbers. Arrow keys move through its choices, and channel states refresh when effects change.
+- The tray's directions and distances start inside the card's range, can reach every value in it and take exact numbers. Arrow keys move through its choices, and the teams that have to wait come with the table.
 - Static files vary by encoding, a 404 isn't cached, and the vendored adapter's folder names Terra Draw's version as well as its own.
 
 Swiping on phones (decided 21 December 2026):
@@ -408,7 +408,9 @@ Photo tag (decided 22 December 2026): a curse with `standing = true`, so any car
 - What else holds a play back comes from fields any card can use, not from code for photo tag: its `channel` (Box Movement, shared with the deck's curses), `targeting.not_during_tag_immunity` (which a deck curse can use too), `verify.lands_within_secs` (Photo Tag's is 2 minutes of game time; later, it's approved with a note that it didn't land) and `play_verb` ("Swipe up to tag"). Appeals are off on the Cairns card, since one would be decided too late.
 - The first version named a rule (`standing = "photo_tag"`) and kept these in code. `20261222100000_standing_flag.sql` turns it into the flag and writes the fields into a game's existing photo tag card.
 - The AI judges the photo (The Box is purple, a little bigger than a phone, with a pink ribbon). With `gps_rule = within_box_m`, an approval goes to the Gamemaster instead when the player's fix and The Box's are fresh and more than 150 m apart.
-- The table counts down blocks that run out by themselves (immunity, a cooldown) from `PlayBlock::until`, since nothing reloads it when they do.
+- The table counts down blocks that run out by themselves (immunity, a cooldown) from their own clock (`Wait`).
+
+What a card waits for (decided 23 December 2026): the server works out every held card's hold-up with its table (`src/server/cards/waits.rs`), and every play asks the same code again. A held card has one reason and one number, the time to the next chance to play it: a busy channel counts the curse and the cooldown behind it, several teams give the shortest wait, and immunity and a channel together give the longer. A busy channel never opens by the clock, only when the server says the curse has ended, as a proof may still be being checked. Rivals aren't told why a curse can't be timed.
 
 Still to do: the phone checks of M5 step 7 and M5.5 step 4 with cards being played. A phone-test game started before f157b66 has the old Cairns City definitions frozen in it, so start it again (`end2end/phone_test.py --reset`) or refresh its pack.
 

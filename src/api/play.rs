@@ -2,7 +2,7 @@
 //! action returns the table it produced and what it did in words, so the
 //! player sees the result without waiting for the SSE refetch.
 use card_studio::{
-    card_table::{ChannelState, InstanceId, TableState},
+    card_table::{InstanceId, TableState},
     gps::Position,
 };
 use leptos::prelude::*;
@@ -187,26 +187,4 @@ pub async fn get_google_place(report: i64) -> Result<GooglePlace, ServerFnError>
         eprintln!("Couldn't get a place's name from Google Maps: {e}");
         ServerFnError::new("Google Maps isn't answering.")
     })
-}
-
-/// How one curse channel stands on every other team, for choosing whom to
-/// curse. Every team can see that a channel is busy, but not with what.
-#[server]
-pub async fn get_rival_channel(channel: String) -> Result<Vec<(i64, ChannelState)>, ServerFnError> {
-    let seat = seat().await?;
-    let mut tx = db()?.begin().await?;
-    let game = game_on(&mut *tx, seat.game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let rivals: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams WHERE game_id = ? AND id <> ? ORDER BY id")
-        .bind(game.id)
-        .bind(seat.team)
-        .fetch_all(&mut *tx)
-        .await?;
-    let mut states = Vec::with_capacity(rivals.len());
-    for rival in rivals {
-        let statuses = cards::channels::statuses(&mut tx, game.id, rival, game.hunted_team_id).await?;
-        states.extend(statuses.into_iter().find(|s| s.key == channel).map(|s| (rival, s.state)));
-    }
-    Ok(states)
 }

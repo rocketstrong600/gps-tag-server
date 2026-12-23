@@ -243,6 +243,10 @@
     }
     .card-lock[hidden] { display: none; }
     .card-lock svg { margin-right: .1rem; }
+    /* How long the card in front has to wait; the ones beside it keep quiet. */
+    .card-lock.wait { font-size: .8rem; font-weight: 700; line-height: 1.05rem; font-variant-numeric: tabular-nums; }
+    .card-lock.wait svg { width: .8rem; }
+    .card-slot:not(.centred) .card-lock.wait { display: none; }
     :is(.card-lock, .active-seal) .check-mark { --mark: 1.05rem; --ring: var(--color-slate-200); --ring-fill: transparent; }
     .card-lock .check-mark.waiting { --ring: var(--color-amber-300); }
     /* A step's ring, filled once there's an answer, wherever it shows. */
@@ -434,6 +438,9 @@
         animation: swipe-hint calc(540ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
     }
     .swipe-cue.blocked { color: var(--color-amber-200); }
+    /* Held up for a time: what holds it, over how long. */
+    .swipe-cue > span:has(b) { display: grid; text-align: center; font-size: .75rem; font-weight: 600; line-height: 1.2; color: var(--color-slate-300); }
+    .swipe-cue b { font-size: .95rem; font-weight: 700; color: var(--color-amber-200); font-variant-numeric: tabular-nums; }
     /* Sent, and nothing to do but carry on. */
     .swipe-cue:has(.waits) { color: var(--color-slate-300); }
     .swipe-cue.taps:not(.blocked) { cursor: pointer; }
@@ -766,6 +773,8 @@
         /* The card fills the height, so its tab sits on it. */
         .swipe-cue { transform: translate(-50%, -.5rem); border-radius: .9rem; }
         .market-browse .swipe-cue { transform: translate(-50%, 50%); }
+        /* A wait's tab says what the chip under it does. */
+        .swipe-up:has(.swipe-cue b) .channel-chip { visibility: hidden; }
         .pending-curse { position: absolute; left: 106%; bottom: 0; width: 7rem; }
     }
     @media (prefers-reduced-motion: reduce) {

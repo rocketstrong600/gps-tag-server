@@ -680,7 +680,7 @@ pub fn CardView(
                         );
                         view! {
                             <div
-                                class="pointer-events-none absolute inline-flex max-w-[47%] items-center rounded-full border border-slate-700/80 bg-slate-950/85 font-semibold text-slate-100 backdrop-blur-sm"
+                                class="channel-chip pointer-events-none absolute inline-flex max-w-[47%] items-center rounded-full border border-slate-700/80 bg-slate-950/85 font-semibold text-slate-100 backdrop-blur-sm"
                                 style=chip_style
                             >
                                 <ChannelIcon icon=ch.icon color=color />

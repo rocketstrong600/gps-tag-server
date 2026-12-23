@@ -3,7 +3,7 @@
 //! minutes, outside tag immunity. Blue holds The Box, and has for ten minutes.
 use super::*;
 use card_studio::{
-    card_table::{AttemptStage, PlayBlock, TableState},
+    card_table::{AttemptStage, Countdown, PlayBlock, TableState, Wait, WaitKind},
     schema::SINGLE_STEP_CHECKPOINT,
 };
 
@@ -171,7 +171,7 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
 
     let photo = game.snap(RED, 20).await;
     assert_eq!(game.view(RED).await.play_check(game.photo_tag(RED).await, unix_now()),
-        Some(Err("Waiting for a decision".into())));
+        Some(Err(PlayBlock::new("Waiting for a decision"))));
     let (changes, note) = game.approve_photo(photo).await;
     assert_eq!(note.as_deref(), Some("Photo Tag landed on Blue."));
     assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(_)]), "{:?}", changes.boxes);
@@ -187,11 +187,11 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
     assert_eq!(attempt.stage, AttemptStage::Approved { note: Some("Photo Tag landed on Blue.".into()) });
 
     // It shares Box Movement with the deck's curses.
-    game.cant_tag(GREEN, "Box Movement is already busy").await;
+    game.cant_tag(GREEN, "Box Movement is busy").await;
     let fragile = game.grant(GREEN, "fragile").await;
     let error = game.act("green", GREEN, Action::Play(PlayRequest { instance_id: fragile, target_team_id: Some(BLUE), ..PlayRequest::default() }, Field::default()))
         .await.unwrap_err().to_string();
-    assert!(error.contains("Box Movement is already busy"), "{error}");
+    assert!(error.contains("Box Movement is busy"), "{error}");
 
     // When the freeze ends its copy is spent, never shuffled into the deck,
     // and the channel cools down until a clock says it's over.
@@ -206,7 +206,8 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
     .unwrap();
     assert_eq!(spent, ("spent".into(), Some("expired".into())));
     let block = game.block(GREEN).await.unwrap();
-    assert!(block.reason.contains("cooling down") && block.until.is_some_and(|t| t > unix_now()), "{block:?}");
+    assert_eq!((block.reason.as_str(), block.wait.unwrap().kind), ("Box Movement", WaitKind::Cooldown));
+    assert!(block.wait.unwrap().secs(unix_now()).is_some_and(|s| s > 170), "{block:?}");
     game.run_effects(181).await;
     assert_eq!(game.block(GREEN).await, None);
     game.can_tag(GREEN).await.unwrap();
@@ -256,7 +257,9 @@ async fn tag_immunity_holds_off_a_photo_tag_until_it_runs_out() {
     game.run_sql_str("UPDATE game_sessions SET tag_immunity_secs = 900").await;
     let block = game.block(RED).await.unwrap();
     assert_eq!(block.reason, "Tag immunity");
-    let until = block.until.unwrap();
+    let Some(Wait { kind: WaitKind::Immunity, ends: Some(Countdown::Running { ends_at: until }), .. }) = block.wait else {
+        panic!("{block:?}");
+    };
     assert!((until - (unix_now() + 300)).abs() <= 1, "{until}");
     game.cant_tag(RED, "Tag immunity").await;
     // The table counts it down without asking the server again.

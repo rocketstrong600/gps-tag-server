@@ -262,7 +262,7 @@ impl TableState {
     /// `None` for a card that isn't played (a challenge, or a card already in
     /// play), else why it can't go now. A card that came back with an answer
     /// goes the same way, to the trash.
-    pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), String>> {
+    pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), PlayBlock>> {
         let card = self.card(id)?;
         if card.returned() {
             return Some(Ok(()));
@@ -273,17 +273,14 @@ impl TableState {
             return None;
         }
         // A standing card is played by sending its proof, one at a time.
-        if card.face.card.standing {
-            let waiting = card.status.attempts.values().any(|a| a.stage.in_flight());
-            return Some(match &card.status.blocked {
-                _ if waiting => Err("Waiting for a decision".into()),
-                Some(block) if block.holds(now) => Err(block.message(now)),
-                _ => Ok(()),
-            });
-        }
-        Some(match kind {
-            CardKind::Powerup if self.powerups_blocked => Err("Lethargy: power-ups are blocked".into()),
-            _ => Ok(()),
+        let judged = card.face.card.standing && card.status.attempts.values().any(|a| a.stage.in_flight());
+        Some(match card.status.block(now) {
+            _ if judged => Err(PlayBlock::new("Waiting for a decision")),
+            _ if kind == CardKind::Powerup && self.powerups_blocked => {
+                Err(PlayBlock::new("Lethargy: power-ups are blocked"))
+            }
+            Some(block) => Err(block),
+            None => Ok(()),
         })
     }
 }
@@ -417,41 +414,148 @@ pub struct CardStatus {
     /// What a card in play still lets its holder do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_play: Option<InPlay>,
-    /// Why a standing card can't be played right now, such as a photo tag
-    /// while the Hunted are immune.
+    /// Why a held card can't be played on anyone right now, such as a photo
+    /// tag while the Hunted are immune.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<PlayBlock>,
+    /// For a card whose player chooses the team: the teams it can't land on
+    /// yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub team_waits: Vec<(i64, Wait)>,
 }
 
 /// Why a card can't be played now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayBlock {
+    /// What holds it: a curse channel's name, "Tag immunity", or how the
+    /// game stands, such as "Your team holds The Box".
     pub reason: String,
-    /// When the block lifts by itself, in game-clock seconds: tag immunity
-    /// or a channel's cooldown running out. Any other block lasts until the
+    /// What it waits for, if waiting helps. Any other block lasts until the
     /// table changes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub until: Option<i64>,
+    pub wait: Option<Wait>,
 }
 
 impl PlayBlock {
     pub fn new(reason: impl Into<String>) -> Self {
         Self {
             reason: reason.into(),
-            until: None,
+            wait: None,
         }
     }
 
     /// Whether it still stands at `now`.
     pub fn holds(&self, now: i64) -> bool {
-        self.until.is_none_or(|until| now < until)
+        self.wait.is_none_or(|wait| wait.holds(now))
     }
 
-    /// The reason, with the time left when it runs out by itself.
+    /// The whole story in a line: "Box Movement is cooling down · 02:56".
     pub fn message(&self, now: i64) -> String {
-        match self.until {
-            Some(until) => format!("{} · {}", self.reason, format_duration(until - now)),
+        let told = self.sentence("is");
+        match self.wait.and_then(|wait| wait.time(now)) {
+            Some(time) => format!("{told} · {time}"),
+            None => told,
+        }
+    }
+
+    /// Why a play that's over didn't land: "Box Movement was cooling down".
+    pub fn outcome(&self) -> String {
+        self.sentence("was")
+    }
+
+    fn sentence(&self, verb: &str) -> String {
+        match self.wait.map(|wait| wait.kind) {
+            Some(WaitKind::Busy) => format!("{} {verb} busy", self.reason),
+            Some(WaitKind::Cooldown) => format!("{} {verb} cooling down", self.reason),
+            Some(WaitKind::Immunity) => format!("{} {verb} running", self.reason),
             None => self.reason.clone(),
+        }
+    }
+}
+
+/// A wait until a card can be played on a team. It never says which curse
+/// is in the way or who played it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Wait {
+    pub kind: WaitKind,
+    /// The clock it ends with, or `None` when nobody can say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<Countdown>,
+    /// Seconds more once that clock has run out: a channel's cooldown, after
+    /// the curse that fills it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub then_secs: i64,
+}
+
+fn is_zero(secs: &i64) -> bool {
+    *secs == 0
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitKind {
+    /// The channel is full.
+    Busy,
+    /// The channel's cooldown is running.
+    Cooldown,
+    /// The Hunted's tag immunity is running.
+    Immunity,
+}
+
+impl Wait {
+    /// How long a curse may outstay its clock before its end is anyone's
+    /// guess: time for the server to end it and say so.
+    const GRACE_SECS: i64 = 5;
+
+    /// Whether it still stands at `now`. A cooldown or immunity lifts with its
+    /// clock. A full channel opens only once the server says so: the curse
+    /// may be waiting on a proof that's being checked.
+    pub fn holds(&self, now: i64) -> bool {
+        self.kind == WaitKind::Busy || !matches!(self.ends, Some(Countdown::Running { ends_at }) if ends_at <= now)
+    }
+
+    /// Seconds until the card can be played, as far as anyone can say.
+    pub fn secs(&self, now: i64) -> Option<i64> {
+        let ends = self.ends?;
+        if matches!(ends, Countdown::Running { ends_at } if now > ends_at + Self::GRACE_SECS) {
+            return None;
+        }
+        Some(ends.remaining(now)? + self.then_secs).filter(|secs| *secs > 0)
+    }
+
+    /// The time left: "02:56", or "about 05:00" behind a curse, which can
+    /// end early.
+    fn time(&self, now: i64) -> Option<String> {
+        let time = format_duration(self.secs(now)?);
+        Some(match self.kind {
+            WaitKind::Busy => format!("about {time}"),
+            WaitKind::Cooldown | WaitKind::Immunity => time,
+        })
+    }
+
+    /// The wait in full, beside or under what holds the card: "Busy · about
+    /// 05:00", "Cooldown · 02:56", "Busy for now".
+    pub fn text(&self, now: i64) -> String {
+        let word = match self.kind {
+            _ if matches!(self.ends, Some(Countdown::Paused { .. })) => "Paused",
+            WaitKind::Busy => "Busy",
+            WaitKind::Cooldown => "Cooldown",
+            WaitKind::Immunity => "",
+        };
+        match self.time(now) {
+            Some(time) if word.is_empty() => time,
+            Some(time) => format!("{word} · {time}"),
+            None => "Busy for now".into(),
+        }
+    }
+
+    /// The wait in a few characters, for a card in the fan: "~05:00",
+    /// "02:56", "Busy".
+    pub fn short(&self, now: i64) -> String {
+        match self.secs(now).map(format_duration) {
+            Some(time) if self.kind == WaitKind::Busy => format!("~{time}"),
+            Some(time) => time,
+            None => "Busy".into(),
         }
     }
 }
@@ -539,6 +643,23 @@ impl InPlay {
 }
 
 impl CardStatus {
+    /// Why the card can't be played on anyone at `now`. With several teams
+    /// to choose from, which comes free first can change as their clocks run.
+    pub fn block(&self, now: i64) -> Option<PlayBlock> {
+        let mut block = self.blocked.clone()?;
+        let left = |wait: &Wait| if wait.holds(now) { wait.secs(now).unwrap_or(i64::MAX) } else { 0 };
+        if let Some(first) = self.team_waits.iter().map(|(_, wait)| *wait).min_by_key(left) {
+            block.wait = Some(first);
+        }
+        block.holds(now).then_some(block)
+    }
+
+    /// What holds this card back from `team` at `now`.
+    pub fn team_wait(&self, team: i64, now: i64) -> Option<Wait> {
+        let (_, wait) = self.team_waits.iter().find(|(id, _)| *id == team)?;
+        wait.holds(now).then_some(*wait)
+    }
+
     /// Sequential challenges expose only the first unfinished checkpoint.
     pub fn for_card(card: &CardDef, seal: Option<Seal>, approved: impl Fn(&str) -> bool) -> Self {
         let mut locked = false;
@@ -563,6 +684,7 @@ impl CardStatus {
             attempts: BTreeMap::new(),
             in_play: None,
             blocked: None,
+            team_waits: Vec::new(),
         }
     }
 
@@ -773,25 +895,6 @@ impl Countdown {
     }
 }
 
-/// A curse channel on a team, as a player picking a target sees it: never
-/// which curse is in effect or who played it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChannelStatus {
-    pub key: String,
-    pub name: String,
-    pub color: String,
-    pub state: ChannelState,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "state", content = "until", rename_all = "snake_case")]
-pub enum ChannelState {
-    Ready,
-    /// Full; the soonest curse to end, when it has a clock.
-    Busy(Option<Countdown>),
-    CoolingDown(Countdown),
-}
-
 /// A draw pile: what's left in it and how many of its kind the team holds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeckPile {
@@ -930,15 +1033,16 @@ mod tests {
             acquired_via: AcquiredVia::Deal,
             status: CardStatus::default(),
         };
-        tag.status.blocked = Some(PlayBlock {
+        let immunity = PlayBlock {
             reason: "Tag immunity".into(),
-            until: Some(100),
-        });
+            wait: Some(wait(WaitKind::Immunity, Some(Countdown::Running { ends_at: 100 }), 0)),
+        };
+        tag.status.blocked = Some(immunity.clone());
         let mut state = TableState {
             cards: vec![tag],
             ..TableState::default()
         };
-        assert_eq!(state.play_check(1, 30), Some(Err("Tag immunity · 01:10".into())));
+        assert_eq!(state.play_check(1, 30), Some(Err(immunity)));
         assert_eq!(state.play_check(1, 100), Some(Ok(())));
         state.cards[0].status.attempts.insert(
             SINGLE_STEP_CHECKPOINT.into(),
@@ -947,12 +1051,91 @@ mod tests {
                 stage: AttemptStage::WithGamemaster,
             },
         );
-        assert_eq!(state.play_check(1, 100), Some(Err("Waiting for a decision".into())));
+        assert_eq!(state.play_check(1, 100), Some(Err(PlayBlock::new("Waiting for a decision"))));
         // An approved photo leaves the card free to tag again.
         state.cards[0].status.attempts.get_mut(SINGLE_STEP_CHECKPOINT).unwrap().stage =
             AttemptStage::Approved { note: Some("Photo Tag landed on Blue.".into()) };
         assert_eq!(state.play_check(1, 100), Some(Ok(())));
         assert_eq!(state.cards[0].status.attempts[SINGLE_STEP_CHECKPOINT].stage.summary(), "Photo Tag landed on Blue.");
+    }
+
+    fn wait(kind: WaitKind, ends: Option<Countdown>, then_secs: i64) -> Wait {
+        Wait { kind, ends, then_secs }
+    }
+
+    #[test]
+    fn a_wait_counts_to_the_next_chance_to_play() {
+        let running = Some(Countdown::Running { ends_at: 100 });
+        let told = |reason: &str, wait| PlayBlock { reason: reason.into(), wait: Some(wait) };
+
+        // Behind a curse: what's left of it, then the cooldown. It never
+        // opens by itself, and a curse that outstays its clock has no time.
+        let busy = wait(WaitKind::Busy, running, 180);
+        assert_eq!(busy.text(0), "Busy · about 04:40");
+        assert_eq!(busy.short(0), "~04:40");
+        assert_eq!(told("Box Movement", busy).message(0), "Box Movement is busy · about 04:40");
+        assert_eq!(busy.text(103), "Busy · about 03:00");
+        assert_eq!((busy.text(106), busy.short(106)), ("Busy for now".into(), "Busy".into()));
+        assert!(busy.holds(1_000));
+        // Without a cooldown it never counts down to a stale zero.
+        assert_eq!(wait(WaitKind::Busy, running, 0).text(100), "Busy for now");
+        let unknown = wait(WaitKind::Busy, None, 180);
+        assert_eq!(unknown.text(0), "Busy for now");
+        assert_eq!(told("Box Movement", unknown).message(0), "Box Movement is busy");
+
+        let cooling = wait(WaitKind::Cooldown, running, 0);
+        assert_eq!((cooling.text(1), cooling.short(1)), ("Cooldown · 01:39".into(), "01:39".into()));
+        assert_eq!(told("Box Movement", cooling).outcome(), "Box Movement was cooling down");
+        assert!(cooling.holds(99) && !cooling.holds(100));
+
+        // What holds the card says it's immunity, so the wait is only a time.
+        let immune = wait(WaitKind::Immunity, running, 0);
+        assert_eq!(immune.text(30), "01:10");
+        assert_eq!(told("Tag immunity", immune).message(30), "Tag immunity is running · 01:10");
+
+        // A paused game freezes every clock, and says so.
+        let paused = Some(Countdown::Paused { remaining_secs: 70 });
+        assert_eq!(wait(WaitKind::Cooldown, paused, 0).text(9_999), "Paused · 01:10");
+        assert_eq!(wait(WaitKind::Busy, paused, 60).text(9_999), "Paused · about 02:10");
+        assert!(wait(WaitKind::Cooldown, paused, 0).holds(9_999));
+    }
+
+    #[test]
+    fn a_wait_serialises_without_naming_a_curse() {
+        assert_eq!(serde_json::to_string(&wait(WaitKind::Busy, None, 0)).unwrap(), r#"{"kind":"busy"}"#);
+    }
+
+    #[test]
+    fn a_curse_waits_while_no_team_can_take_it() {
+        let mut curse = TableCard {
+            instance_id: 1,
+            face: CardFace::new(
+                "p".into(),
+                test_card(json!({"kind": "curse", "targeting": {"target": "any_team"}})),
+                BTreeMap::new(),
+            ),
+            acquired_via: AcquiredVia::Deal,
+            status: CardStatus::default(),
+        };
+        let cooling = wait(WaitKind::Cooldown, Some(Countdown::Running { ends_at: 100 }), 0);
+        curse.status.team_waits = vec![(2, cooling)];
+        assert_eq!(curse.status.team_wait(2, 40), Some(cooling));
+        assert_eq!(curse.status.team_wait(2, 100), None, "its clock ran out");
+        assert_eq!(curse.status.team_wait(3, 40), None);
+        let mut state = TableState { cards: vec![curse], ..TableState::default() };
+        assert_eq!(state.play_check(1, 40), Some(Ok(())), "another team can still take it");
+        let block = PlayBlock { reason: "Photo & Task".into(), wait: Some(cooling) };
+        state.cards[0].status.blocked = Some(block.clone());
+        assert_eq!(state.play_check(1, 40), Some(Err(block)));
+        assert_eq!(state.play_check(1, 100), Some(Ok(())));
+
+        // A curse that outstays its clock leaves the other team first.
+        let busy = wait(WaitKind::Busy, Some(Countdown::Running { ends_at: 50 }), 0);
+        let status = &mut state.cards[0].status;
+        status.team_waits.push((3, busy));
+        status.blocked = Some(PlayBlock { reason: "Photo & Task".into(), wait: Some(busy) });
+        let first = |now| status.block(now).map(|b| b.wait.unwrap());
+        assert_eq!((first(40), first(60), first(100)), (Some(busy), Some(cooling), None));
     }
 
     #[test]
@@ -1163,9 +1346,10 @@ mod tests {
                         said: "Warm: reading 1 of 3.".into(),
                     }),
                     blocked: Some(PlayBlock {
-                        reason: "Tag immunity".into(),
-                        until: Some(12),
+                        reason: "Box Movement".into(),
+                        wait: Some(wait(WaitKind::Busy, Some(Countdown::Paused { remaining_secs: 12 }), 180)),
                     }),
+                    team_waits: vec![(3, wait(WaitKind::Busy, None, 0))],
                 },
             }],
             powerups_blocked: true,

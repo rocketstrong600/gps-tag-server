@@ -3,19 +3,16 @@ use card_studio::rules::{roll_vars, CurseDraw, DeckEntry, ShopError};
 use rand::seq::{IndexedRandom, SliceRandom};
 use std::collections::BTreeSet;
 
-use super::play;
+use super::{play, waits::Waits};
 
 /// What a backfire could do to the buyer as things stand.
 pub(super) struct Buyer {
     /// Curses already in play on the buyer, by snapshot card.
     cursed_with: BTreeSet<i64>,
-    /// Channels that couldn't take another curse on the buyer, as a cast
-    /// on the buyer couldn't.
-    closed_channels: BTreeSet<String>,
-    /// The buyer is the Hunted, and their tag immunity is running.
-    immune: bool,
+    /// What would hold a cast on the buyer back.
+    waits: Waits,
+    team: i64,
     has_loose_challenge: bool,
-    has_rival: bool,
 }
 
 impl Buyer {
@@ -39,29 +36,14 @@ impl Buyer {
         .bind(team)
         .fetch_all(&mut *conn)
         .await?;
-        let (hunted, immunity_secs): (Option<i64>, i64) =
-            sqlx::query_as("SELECT hunted_team_id, tag_immunity_secs FROM game_sessions WHERE id = ?")
-                .bind(game)
-                .fetch_one(&mut *conn)
-                .await?;
-        let immune = hunted == Some(team)
-            && crate::server::ledger::remaining_immunity_secs(&mut *conn, game, immunity_secs, unix_now()).await? > 0;
-        let keys: Vec<String> = sqlx::query_scalar("SELECT channel_key FROM game_curse_channels WHERE game_id = ?")
-            .bind(game)
-            .fetch_all(&mut *conn)
-            .await?;
-        let mut closed_channels = BTreeSet::new();
-        for key in keys {
-            if super::channels::require_ready(conn, game, Some(&key), team, hunted).await.is_err() {
-                closed_channels.insert(key);
-            }
-        }
+        let session = games::game_on(&mut *conn, game)
+            .await?
+            .ok_or_else(|| ServerFnError::new("Game not found"))?;
         Ok(Self {
             cursed_with: cursed_with.into_iter().collect(),
-            closed_channels,
-            immune,
+            waits: Waits::load(conn, &session, team, unix_now()).await?,
+            team,
             has_loose_challenge: !play::loose_challenges(conn, game, team).await?.is_empty(),
-            has_rival: !play::other_teams(conn, game, team).await?.is_empty(),
         })
     }
 
@@ -74,10 +56,9 @@ impl Buyer {
             return false;
         };
         !self.cursed_with.contains(&game_card)
-            && !card.channel.as_ref().is_some_and(|key| self.closed_channels.contains(key))
-            && !(self.immune && card.waits_out_tag_immunity())
+            && self.waits.landing(card, self.team).is_none()
             && (!picks.own_challenge || self.has_loose_challenge)
-            && (!picks.other_team || self.has_rival)
+            && (!picks.other_team || self.waits.has_rival())
     }
 }
 
