@@ -1,8 +1,13 @@
 """Start a disposable game where Red and Green hunt with curses and Blue holds
-The Box. Lines on stdin: `play <team> <card> <target team>` has a team play a
-curse, `end <card>` has the Gamemaster end one, `pause` and `resume` hold the
-game, and `leave <secs>` cuts a paused game's clocks to that long; each is
-answered with `DONE`. EOF tears down the server."""
+The Box. Lines on stdin: `play <team> <card> <target team> [<challenge>]` has a
+team play a curse, handing over a challenge if it asks for one, `grant <team>
+<card>` and `take <team> <card>` have the Gamemaster give a card or take it
+away, `end <card>` has the Gamemaster end one,
+`pause` and `resume` hold the game, and `leave <secs>` cuts a paused game's
+clocks to that long; each is answered with `DONE`. EOF tears down the server.
+
+The first challenge a team has to do is dealt at random, so the fixture's
+`spare` lists photo challenges nobody holds, as `[<card>, <title>]`."""
 
 import json
 import shutil
@@ -44,17 +49,37 @@ with server() as (url, password, db):
         for key in keys:
             gm.call("admin_grant_card", game_id=game, team_id=teams[name]["team"],
                     game_card_id=cards[key]["game_card_id"])
-    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm),
+    with sqlite3.connect(db) as conn:
+        spare = conn.execute(
+            "SELECT d.card_key, json_extract(d.definition_json, '$.title') FROM game_cards d"
+            " WHERE d.kind = 'challenge' AND json_extract(d.definition_json, '$.verify.capture') = 'photo'"
+            " AND json_array_length(d.definition_json, '$.checkpoints') IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM game_card_copies c WHERE c.game_card_id = d.id AND c.location <> 'deck')"
+            " ORDER BY d.id").fetchall()
+    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm), spare=spare,
                                        **{name.lower(): dict(team=t["team"], cookies=cookies(t["session"]))
                                           for name, t in teams.items()})), flush=True)
+
+    def held(team, *keys):
+        """The instances of `keys` in the team's hand."""
+        hand = {c["face"]["card"]["title"]: c["instance_id"]
+                for c in teams[team]["session"].call("get_team_table")["cards"]}
+        return [hand[cards[key]["card"]["title"]] for key in keys]
+
     for line in sys.stdin:
         verb, *rest = line.split()
         if verb == "play":
-            name, key, target = rest
-            held = teams[name]["session"].call("get_team_table")["cards"]
-            instance = next(c["instance_id"] for c in held if c["face"]["card"]["title"] == cards[key]["card"]["title"])
+            name, key, target, *passed = rest
+            instance, *passed = held(name, key, *passed)
             teams[name]["session"].call("play_card", as_json=True, req=dict(
-                instance_id=instance, target_team_id=teams[target]["team"], inputs={}, fix=None))
+                instance_id=instance, target_team_id=teams[target]["team"],
+                inputs={"challenge": str(i) for i in passed}, fix=None))
+        elif verb == "grant":
+            gm.call("admin_grant_card", game_id=game, team_id=teams[rest[0]]["team"],
+                    game_card_id=cards[rest[1]]["game_card_id"])
+        elif verb == "take":
+            gm.call("admin_remove_card", game_id=game, team_id=teams[rest[0]]["team"],
+                    instance_id=held(*rest)[0])
         elif verb == "end":
             with sqlite3.connect(db) as conn:
                 effect, = conn.execute(

@@ -280,7 +280,9 @@ For a timed task, send your proof before the countdown runs out or take the pena
 
 ### Not It
 
-**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it. If they run out of time, they take the penalty and keep the challenge. Any steps you’d already finished stay finished, and you keep what they paid.
+**Effect** — Pick a challenge from your hand that you don’t want to do. The team you curse has X minutes to complete it. If they do, they get its reward. If they run out of time, they take the penalty and keep the challenge, and can still finish it later for the reward. Any steps you’d already finished stay finished, and you keep what they paid.
+
+Pick the team, then swipe up the challenge you’re giving them. You can’t pass on your mandatory challenge or one that’s already on the clock.
 
 ### Paparazzi
 

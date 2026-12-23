@@ -6,7 +6,7 @@ use crate::{
     server::places::Found,
 };
 use card_studio::{
-    card_table::{AcquiredVia, Countdown, InPlay, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
+    card_table::{AcquiredVia, Countdown, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
     decision::CheckOutcome,
     gps::{self, Heat, Position},
     schema::CaptureMode,
@@ -431,7 +431,8 @@ async fn lethargy_not_it_blockers_and_swaps() {
     let passed = game.table_of(GREEN).await;
     let card = passed.cards.iter().find(|c| c.face.card().title == "task" && c.status.seal.is_some()).unwrap();
     let seal = card.status.seal.as_ref().unwrap();
-    assert_eq!(seal.kind, SealKind::Assigned { by: "not-it".into() });
+    let passed_by = SealKind::Assigned { by: "not-it".into(), backfired: false, cost: Some("1 min 30 s".into()) };
+    assert_eq!(seal.kind, passed_by);
     assert_eq!(seal.countdown, Countdown::WaitingForNotice { duration_secs: 180 });
     // It has left Red's hand, but it isn't back in the deck yet.
     assert_eq!(game.fate(not_it).await, ("active".into(), Some("completed".into())));
@@ -450,6 +451,8 @@ async fn lethargy_not_it_blockers_and_swaps() {
     let kept = game.table_of(GREEN).await;
     let kept = kept.cards.iter().find(|c| c.instance_id == card.instance_id).unwrap();
     assert_eq!(kept.status.seal, None);
+    let missed = |lost: Option<&str>| Some(Missed { by: "not-it".into(), lost: lost.map(Into::into) });
+    assert_eq!(kept.status.missed, missed(Some("1 min 30 s")));
 
     // A blocker takes a challenge's place and fills its slot until paid off.
     let blocker = game.grant(RED, "blocker").await;
@@ -867,6 +870,8 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
     .await
     .unwrap();
     assert_eq!(assigned, (task, None, true));
+    let seal = game.table_of(RED).await.card(task).unwrap().status.seal.clone().unwrap();
+    assert_eq!(seal.kind, SealKind::Assigned { by: "not-it".into(), backfired: true, cost: None });
 
     // Red's only challenge is on the clock, and Not It is already on Red,
     // so nothing else can backfire on Red.
@@ -1586,6 +1591,9 @@ mod prompts {
         let first = game.sent(BLUE, prompt, 60).await;
         game.settle(first, "ai", blurry()).await;
         assert!(next_due(&game.pool).await.unwrap().unwrap() >= now + APPEAL_SECS);
+        let status = game.table_of(BLUE).await.card(prompt).unwrap().status.clone();
+        assert!(status.late(unix_now()), "no new proof counts");
+        assert!(status.seal.unwrap().appeal_until.unwrap() >= now + APPEAL_SECS);
         // Sent again in time, only the new try can be appealed.
         let token = game.begins_sending(prompt, now - 5).await.unwrap();
         let second = game.lands(&token, now - 5).await;
@@ -1597,6 +1605,58 @@ mod prompts {
         submissions::record_appeal(&game.pool, "blue", 1, BLUE, second, now).await.unwrap();
         game.settle(second, "gm", blurry()).await;
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
+    }
+
+    #[tokio::test]
+    async fn a_missed_not_it_leaves_a_challenge_that_can_still_be_done() {
+        let game = start(
+            &[
+                challenge("task", json!({"copies": 6, "economy": {"reward_cash": 50},
+                    "verify": {"capture": "photo", "reviewer": "gm_only"}})),
+                curse("not-it", 45, json!({
+                    "targeting": {"target": "any_team", "deadline_secs": 180},
+                    "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                    "effects": [{"type": "assign_challenge", "input": "card"}],
+                    "on_expire": [{"type": "add_time_secs", "delta": -600, "reason": "Missed Not It"}]})),
+            ],
+            SEED_TIME,
+        )
+        .await;
+        let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+        let not_it = game.grant(RED, "not-it").await;
+        let mut req = play(not_it, Some(BLUE));
+        req.inputs.insert("card".into(), task.to_string());
+        game.play(RED, req).await.unwrap();
+        let passed: i64 = sqlx::query_scalar("SELECT card_instance_id FROM timed_effects WHERE status = 'active'")
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        // The proof went off in time, and the Gamemaster turned it down after.
+        game.started(passed, 181).await;
+        let now = unix_now();
+        let token = game.begins_sending(passed, now - 5).await.unwrap();
+        let proof = game.lands(&token, now - 5).await;
+        game.run_clock(0).await;
+        assert_eq!(game.active().await.len(), 1, "it waits for the verdict");
+        game.settle(proof, "gm", Settle::Reject { option: None, reason: "Not it".into() }).await;
+        game.run_clock(0).await;
+
+        // It's an ordinary challenge at once: new proof counts, and it can go.
+        assert!(game.active().await.is_empty());
+        let table = game.table_of(BLUE).await;
+        let status = &table.card(passed).unwrap().status;
+        assert_eq!(status.seal, None);
+        // The card takes 10 minutes, and Blue only had 5.
+        let missed = status.missed.clone().unwrap();
+        assert!(missed.lost.as_deref().is_some_and(|lost| lost.starts_with("5 min")), "{missed:?}");
+        assert!(table.discard_price(passed).is_some());
+        let now = unix_now();
+        let cash = game.balance(BLUE, "cash").await;
+        let token = game.begins_sending(passed, now).await.unwrap();
+        let proof = game.lands(&token, now).await;
+        game.settle(proof, "gm", Settle::Approve { option: None }).await;
+        assert_eq!(game.fate(passed).await, ("discard".into(), Some("completed".into())));
+        assert_eq!(game.balance(BLUE, "cash").await, cash + 50);
     }
 
     #[tokio::test]

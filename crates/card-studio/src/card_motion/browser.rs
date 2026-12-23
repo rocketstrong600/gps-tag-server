@@ -949,6 +949,13 @@ impl Inspection {
 
     pub fn dismiss(&self, ev: &Event) {
         ev.prevent_default();
+        // Escape and the phone's back gesture undo the last step of a play
+        // before they close the card.
+        if ev.type_() == "cancel" {
+            if let Some(back) = query(&self.dialog, "[data-back]:enabled") {
+                return back.click();
+            }
+        }
         if self.closing.replace(true) {
             return;
         }

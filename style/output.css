@@ -3192,10 +3192,6 @@
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  .play-empty {
-    font-size: .85rem;
-    color: var(--color-amber-200);
-  }
   .play-buttons {
     display: flex;
     gap: .6rem;
@@ -3212,6 +3208,7 @@
   }
   @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
     .play-tray {
+      align-content: center;
       inset: 0 0 0 auto;
       width: min(50vw, 26rem);
       max-height: none;
@@ -3225,8 +3222,81 @@
     }
   }
   @media (prefers-reduced-motion: reduce) {
-    .play-tray {
+    .play-tray, .pass-on {
       animation: none;
+    }
+  }
+  .pass-on {
+    position: fixed;
+    inset: 0;
+    z-index: 4;
+    display: grid;
+    grid-template-columns: min(95vw, 40rem);
+    place-content: center;
+    gap: .5rem;
+    outline: none;
+    animation: pass-on-in calc(180ms * var(--card-tempo, 1)) ease-out;
+  }
+  @keyframes pass-on-in {
+    from {
+      opacity: 0;
+      transform: translateY(1.5rem);
+    }
+  }
+  .card-inspection:has(.pass-on) > .inspection-face {
+    visibility: hidden;
+  }
+  .pass-on .market-browse {
+    height: min(100dvh - 124px, 124vw, 39rem);
+  }
+  .pass-on .fan-track {
+    margin-top: -50dvh;
+    padding-top: calc(50dvh + 20px);
+  }
+  .pass-on-head {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: .5rem;
+    justify-self: center;
+    max-width: 100%;
+    padding-inline: 3rem;
+    position: relative;
+    z-index: 1;
+    min-height: 44px;
+    color: var(--color-slate-300);
+    transition: opacity calc(120ms * var(--card-tempo, 1));
+  }
+  .pass-on:has(.swipe-up:is(.dragging, .thrown)) .pass-on-head {
+    opacity: 0;
+  }
+  .pass-on-head > :is(span:first-of-type, b) {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pass-on-head b {
+    color: white;
+  }
+  .pass-on-head button {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 44px;
+    min-height: 44px;
+    font-size: 1.6rem;
+    line-height: 1;
+    color: var(--color-cyan-200);
+  }
+  @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+    .pass-on .market-browse {
+      height: 96dvh;
+    }
+    .pass-on-head {
+      position: absolute;
+      inset: .5rem auto auto .5rem;
+      max-width: 30vw;
+      padding-inline: 2.75rem 0;
     }
   }
   .intel-row {

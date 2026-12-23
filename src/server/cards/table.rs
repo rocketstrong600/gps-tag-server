@@ -5,7 +5,7 @@ use super::*;
 use card_studio::{
     card_table::{
         AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, DeckPile, InPlay, InstanceId,
-        OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
+        Missed, OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
     },
     rules::DeckEntry,
     schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     api::hand::{BackfireAlert, GameCard},
+    duration::short,
     models::GameSession,
     server::pack_snapshot::game_channel_defs,
 };
@@ -89,6 +90,7 @@ struct AttemptRow {
     status: String,
     reason: Option<String>,
     decided_by: Option<String>,
+    appeal_until: Option<i64>,
 }
 
 /// One team's table. Read it in one transaction so the piles, hand and lock
@@ -122,7 +124,7 @@ pub async fn table(
     // The latest attempt at each step of a card in the hand, ignoring
     // attempts cancelled by a Mark complete.
     let attempts: Vec<AttemptRow> = sqlx::query_as(
-        "SELECT s.id, s.instance_id, s.checkpoint_id, s.status, s.reason, s.decided_by
+        "SELECT s.id, s.instance_id, s.checkpoint_id, s.status, s.reason, s.decided_by, s.appeal_until
          FROM submissions s JOIN game_card_instances i ON i.id = s.instance_id
          WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
          AND s.id = (SELECT MAX(l.id) FROM submissions l WHERE l.instance_id = s.instance_id
@@ -134,7 +136,10 @@ pub async fn table(
     .await?;
     let effects: Vec<EffectRow> = sqlx::query_as(
         "SELECT e.card_instance_id, e.kind, e.effect_type, e.label, e.duration_secs,
-                e.remaining_secs, e.started_at, e.awaiting_notice, e.params_json
+                e.remaining_secs, e.started_at, e.awaiting_notice, e.params_json, e.source_team_id,
+                (SELECT d.definition_json FROM game_card_instances p
+                 JOIN game_card_copies c ON c.id = p.copy_id JOIN game_cards d ON d.id = c.game_card_id
+                 WHERE p.id = e.source_instance_id) AS source_json
          FROM timed_effects e JOIN game_card_instances i ON i.id = e.card_instance_id
          WHERE e.game_id = ? AND e.status = 'active' AND i.team_id = ? AND i.closed_at IS NULL
          ORDER BY e.id",
@@ -143,6 +148,7 @@ pub async fn table(
     .bind(team)
     .fetch_all(&mut *conn)
     .await?;
+    let missed = missed(conn, game.id, team).await?;
     let blocked: Vec<(String,)> = sqlx::query_as(
         "SELECT effect_type FROM timed_effects WHERE game_id = ? AND target_team_id = ?
          AND status = 'active' AND effect_type IN (?, ?)",
@@ -165,11 +171,12 @@ pub async fn table(
             held.push(card.kind);
         }
         let mine: Vec<&EffectRow> = effects.iter().filter(|e| e.instance == id).collect();
-        let seal = seal(&card, &mine);
+        let seal = seal(&card, &mine)?;
         let mut status = CardStatus::for_card(&card, seal, |checkpoint| {
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
         status.in_play = in_play(&mine)?;
+        status.missed = missed.get(&id).filter(|_| status.seal.is_none()).cloned();
         if location == "held" && card.kind != CardKind::Challenge {
             status.blocked = waits.blocked(&card);
             status.team_waits = waits.by_team(&card);
@@ -215,12 +222,11 @@ pub async fn table(
         let deadline = mine
             .iter()
             .any(|e| matches!(e.effect_type.as_str(), effect::DEADLINE | effect::ASSIGNED));
-        if deadline && all_sent {
-            if let Some(seal) = &mut status.seal {
-                if matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. }) {
-                    seal.countdown = Countdown::AwaitingVerdict;
-                }
+        if let Some(seal) = status.seal.as_mut().filter(|_| deadline) {
+            if all_sent && matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. }) {
+                seal.countdown = Countdown::AwaitingVerdict;
             }
+            seal.appeal_until = attempts.iter().filter(|a| a.instance_id == id).filter_map(|a| a.appeal_until).max();
         }
         cards.push(TableCard {
             instance_id: id,
@@ -286,6 +292,10 @@ struct EffectRow {
     started_at: Option<i64>,
     awaiting_notice: bool,
     params_json: String,
+    /// Who played it: nobody, for a backfire.
+    source_team_id: Option<i64>,
+    /// The played card's definition, when it isn't the card this sits on.
+    source_json: Option<String>,
 }
 
 impl EffectRow {
@@ -296,26 +306,75 @@ impl EffectRow {
 
 /// The seal on a card in play: its deadline if it has one, else its first
 /// effect. A charge's cooldown is the card's next press, not its seal.
-fn seal(card: &CardDef, effects: &[&EffectRow]) -> Option<Seal> {
-    let primary = effects
+fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
+    let Some(primary) = effects
         .iter()
         .filter(|e| e.effect_type != effect::CHARGE_COOLDOWN)
         .min_by_key(|e| match e.effect_type.as_str() {
             effect::ASSIGNED | effect::DEADLINE => 0,
             _ => 1,
-        })?;
+        })
+    else {
+        return Ok(None);
+    };
     let kind = match primary.effect_type.as_str() {
         effect::ASSIGNED => SealKind::Assigned {
             by: primary.label.clone(),
+            backfired: primary.source_team_id.is_none(),
+            cost: match &primary.source_json {
+                Some(json) => {
+                    let (secs, cash) = serde_json::from_str::<CardDef>(json)?.cost_of_missing();
+                    cost_text(secs, cash)
+                }
+                None => None,
+            },
         },
         effect::DEADLINE if card.kind != CardKind::Curse => SealKind::Deadline,
         _ if primary.kind == "powerup" => SealKind::Benefit,
         _ => SealKind::Curse,
     };
-    Some(Seal {
-        kind,
-        countdown: primary.countdown(),
-    })
+    Ok(Some(Seal::new(kind, primary.countdown())))
+}
+
+/// Time and cash lost, as a player reads it: "5 min", "$20", "5 min and $20".
+fn cost_text(secs: i64, cash: i64) -> Option<String> {
+    match (secs, cash) {
+        (0, 0) => None,
+        (secs, 0) => Some(short(secs)),
+        (0, cash) => Some(format!("${cash}")),
+        (secs, cash) => Some(format!("{} and ${cash}", short(secs))),
+    }
+}
+
+/// The team's challenges whose last forced deadline ran out, and what that
+/// took from the team: the penalties the curse's card wrote as it ended, which
+/// are never more than the team had.
+async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTreeMap<i64, Missed>> {
+    let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
+        "WITH last AS (
+             SELECT max(e.id) AS id FROM timed_effects e JOIN game_card_instances i ON i.id = e.card_instance_id
+             WHERE e.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND e.effect_type = ?
+             GROUP BY e.card_instance_id
+         ), lost AS (
+             SELECT e.id, l.currency, -sum(l.delta) AS amount FROM last JOIN timed_effects e ON e.id = last.id
+             JOIN team_ledger l ON l.team_id = e.target_team_id AND l.source_type IN ('curse', 'powerup')
+                 AND l.source_id = e.source_instance_id AND l.created_at = e.ended_at AND l.delta < 0
+             GROUP BY e.id, l.currency
+         )
+         SELECT e.card_instance_id, e.label,
+             coalesce((SELECT amount FROM lost WHERE lost.id = e.id AND currency = 'time_secs'), 0),
+             coalesce((SELECT amount FROM lost WHERE lost.id = e.id AND currency = 'cash'), 0)
+         FROM last JOIN timed_effects e ON e.id = last.id WHERE e.status = 'expired'",
+    )
+    .bind(game)
+    .bind(team)
+    .bind(effect::ASSIGNED)
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(card, by, secs, cash)| (card, Missed { by, lost: cost_text(secs, cash) }))
+        .collect())
 }
 
 /// What the holder can still do with a card in play.

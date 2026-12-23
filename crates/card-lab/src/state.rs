@@ -606,21 +606,24 @@ impl Lab {
             .map(|held| {
                 let card = held.visible_card(self);
                 let curse = card.kind == CardKind::Curse;
-                let seal = self.timer(held.id).map(|timer| Seal {
-                    kind: match timer.kind {
+                let seal = self.timer(held.id).map(|timer| {
+                    let kind = match timer.kind {
                         TimerKind::Assigned => SealKind::Assigned {
                             by: NotIt.card(self).title,
+                            backfired: false,
+                            cost: None,
                         },
                         TimerKind::Accepted => SealKind::Deadline,
                         TimerKind::Effect if curse => SealKind::Curse,
                         TimerKind::Effect => SealKind::Benefit,
-                    },
-                    countdown: match paused_at {
+                    };
+                    let countdown = match paused_at {
                         Some(at) => Countdown::Paused {
                             remaining_secs: timer.end - at,
                         },
                         None => Countdown::Running { ends_at: timer.end },
-                    },
+                    };
+                    Seal::new(kind, countdown)
                 });
                 let status = self
                     .progress

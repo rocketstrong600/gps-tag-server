@@ -9,7 +9,7 @@ use crate::{
     rules::{CardGrant, Payout, PayoutError},
     schema::{
         CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
-        EvidenceShareMode, PlayInputSpec, TargetKind, VerifySpec,
+        EvidenceShareMode, PlayInputSpec, PlayInputType, TargetKind, VerifySpec,
         SINGLE_STEP_CHECKPOINT,
     },
 };
@@ -75,6 +75,13 @@ pub struct PlayShape {
     pub inputs: Vec<PlayInputSpec>,
     /// The word the swipe-up cue uses, such as "Play" or "Tag".
     pub verb: String,
+}
+
+impl PlayShape {
+    /// Whether it sends one of the team's own challenges off with it.
+    pub fn hands_over(&self) -> bool {
+        self.inputs.iter().any(|i| i.input_type == PlayInputType::OwnHandCard)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

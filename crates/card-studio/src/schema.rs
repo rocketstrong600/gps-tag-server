@@ -543,6 +543,22 @@ impl CardDef {
                     .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
     }
 
+    /// The seconds and cash its target loses by letting its deadline run out.
+    pub fn cost_of_missing(&self) -> (i64, i64) {
+        let (mut secs, mut cash) = (0, 0);
+        for action in &self.on_expire {
+            let to = action
+                .recipient()
+                .unwrap_or_else(|| ActionHook::OnExpire.default_recipient(self.target()));
+            match action {
+                CardActionSpec::AddTimeSecs { delta, .. } if to == Recipient::Target => secs -= delta,
+                CardActionSpec::AddCash { delta, .. } if to == Recipient::Target => cash -= delta,
+                _ => {}
+            }
+        }
+        (secs.max(0), cash.max(0))
+    }
+
     /// Whether the team that plays this card gets it back with the proof it
     /// asks for.
     pub fn returns_with_proof(&self) -> bool {

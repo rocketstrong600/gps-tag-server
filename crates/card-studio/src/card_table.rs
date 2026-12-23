@@ -405,6 +405,89 @@ pub fn HandTable(
     .into_any()
 }
 
+/// The team's own cards that a play can hand to another team, in a fan as in
+/// the shop. Swiping one up sends it off.
+#[component]
+pub fn HandOver(
+    #[prop(into)] state: Signal<TableState>,
+    /// The cards to choose from.
+    #[prop(into)]
+    cards: Signal<Vec<InstanceId>>,
+    /// Why nothing can go now, such as "Paused".
+    #[prop(into)]
+    blocked: Signal<Option<String>>,
+    /// The chosen card is on its way.
+    #[prop(into)]
+    sending: Signal<bool>,
+    on_send: Callback<InstanceId>,
+) -> impl IntoView {
+    let chosen = RwSignal::new(None::<InstanceId>);
+    let armed = move || chosen.with(Option::is_some);
+    // One a teammate has just used can't stay chosen.
+    Effect::new(move |_| {
+        if chosen.get().is_some_and(|id| cards.with(|c| !c.contains(&id))) {
+            chosen.set(None);
+        }
+    });
+    view! {
+        // A tap beside the cards lets go of the chosen one, or is the host's.
+        <div class="market-browse" on:click=move |ev| if within(&ev, ".swipe-up, .fan-nav") {
+            ev.stop_propagation();
+        } else if chosen.with_untracked(Option::is_some) {
+            ev.stop_propagation();
+            if !sending.get_untracked() {
+                chosen.set(None);
+            }
+        }>
+            <CardFan label="Challenge to pass on" locked=Some(Signal::derive(armed))>
+                <For each=move || cards.get() key=|id| *id children=move |id| {
+                    let face = Memo::new(move |_| state.with(|s| s.card(id).map(|c| c.face.clone())));
+                    let marks = move || state.with(|s| {
+                        let card = s.card(id)?;
+                        let steps = card.face.card.checkpoints.iter();
+                        Some(steps.map(|step| card.status.mark(&step.id)).collect::<Vec<_>>()).filter(|m| !m.is_empty())
+                    });
+                    let label = move || face.with(|face| face.as_ref().map(|f| {
+                        format!("{}. {} {}", f.card.title, f.card.body, f.card.badge.as_deref().unwrap_or_default())
+                    }));
+                    let picked = Memo::new(move |_| chosen.get() == Some(id));
+                    // Any card swipes until one is chosen; then only that one.
+                    let action = Signal::derive(move || (picked.get() || !armed()).then(|| "Pass on".to_string()));
+                    let send = Callback::new(move |()| {
+                        chosen.set(Some(id));
+                        if blocked.with_untracked(Option::is_none) {
+                            on_send.run(id);
+                        }
+                    });
+                    view! {
+                        <CardSlot anchor=CardAnchor::new()>
+                            <SwipeUp action=action blocked=blocked chosen=picked
+                                thrown=Signal::derive(move || picked.get() && sending.get()) on_commit=send>
+                                <div aria-hidden="true">
+                                    <CardFaceView face=face />
+                                    {move || marks().map(|marks| view! {
+                                        <span class="card-lock">
+                                            {marks.into_iter().map(|mark| view! { <CheckMark mark=mark /> }).collect_view()}
+                                        </span>
+                                    })}
+                                </div>
+                                <button type="button" class="hand-pick" data-center-on-pick aria-label=label
+                                    aria-pressed=move || picked.get().to_string()
+                                    on:click=move |ev| {
+                                        ev.stop_propagation();
+                                        if !sending.get_untracked() {
+                                            chosen.update(|c| *c = if c.is_some() { None } else { Some(id) });
+                                        }
+                                    }></button>
+                            </SwipeUp>
+                        </CardSlot>
+                    }
+                } />
+            </CardFan>
+        </div>
+    }
+}
+
 /// Sorts the hand by type and back to the dealt order, once there is more
 /// than one card to sort. The fan slides each card to its new place.
 #[component]
@@ -569,13 +652,15 @@ fn checkpoint_ids(table: Table, id: InstanceId) -> Vec<String> {
 /// Whether a click landed on a control, or on a checkpoint row (whose button
 /// may be disabled), rather than the card around them.
 fn on_control(ev: &leptos::ev::MouseEvent) -> bool {
+    within(ev, "button, a, input, select, textarea, audio, video, [data-control], .checkpoint-list li, .rejection")
+}
+
+/// Whether a click landed inside anything `selector` matches.
+fn within(ev: &leptos::ev::MouseEvent, selector: &str) -> bool {
     use leptos::wasm_bindgen::JsCast;
     ev.target()
         .and_then(|t| t.dyn_into::<leptos::web_sys::Element>().ok())
-        .and_then(|el| {
-            el.closest("button, a, input, select, textarea, audio, video, [data-control], .checkpoint-list li, .rejection")
-                .ok()
-        })
+        .and_then(|el| el.closest(selector).ok())
         .flatten()
         .is_some()
 }
@@ -1115,10 +1200,19 @@ fn CardInspector(
                     Ask::Waiting(_) => "Proof".to_string(),
                 })
             });
+            // Past its deadline a card may still be held open for an appeal,
+            // but no new proof counts.
+            let late = Memo::new(move |_| status.with(|s| s.late(table.now.get())));
             let blocked = Signal::derive(move || match ask.get() {
                 Some(Ask::Waiting(stage)) => Some(stage.to_string()),
                 _ if table.paused.get() => Some("Paused".to_string()),
+                _ if late.get() => Some("Time's up".to_string()),
                 _ => None,
+            });
+            let appeal = Signal::derive(move || {
+                let left = status.with(|s| s.seal.as_ref()?.appeal_until)? - table.now.get();
+                (late.get() && left > 0 && !matches!(ask.get(), Some(Ask::Waiting(_))))
+                    .then(|| format!("Appeal · {}", format_duration(left)))
             });
             let commit = move |()| match ask.get_untracked() {
                 Some(Ask::Proof { key, .. }) => table.actions.checkpoint.run((id, key)),
@@ -1126,7 +1220,7 @@ fn CardInspector(
                 Some(Ask::Waiting(_)) | None => {}
             };
             view! {
-                <SwipeUp action=action blocked=blocked taps=true on_commit=Callback::new(commit)
+                <SwipeUp action=action blocked=blocked wait=appeal taps=true on_commit=Callback::new(commit)
                     icon=move || ask.get().map(|ask| match ask {
                         Ask::Proof { capture, .. } => view! { <CaptureIcon capture=capture /> }.into_any(),
                         Ask::Steps => view! { <Icon path=LIST /> }.into_any(),

@@ -749,7 +749,11 @@ impl Turn<'_, '_> {
         e.instructions = Some(&instructions);
         let id = self.start(e).await?;
         play.notices.insert(target, id);
-        play.messages.push(format!("Passed \"{}\" on. Their clock starts once they've seen it.", challenge.card.title));
+        let team: String = sqlx::query_scalar("SELECT team_name FROM teams WHERE id = ?")
+            .bind(target)
+            .fetch_one(&mut **self.tx)
+            .await?;
+        play.messages.push(format!("Passed {} to {team}. Their clock starts once they've seen it.", challenge.card.title));
         Ok(())
     }
 

@@ -5,8 +5,8 @@
 use std::collections::BTreeMap;
 
 use card_studio::{
-    card_table::{InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
-    schema::{CardKind, PlayInputSpec, PlayInputType, TargetKind},
+    card_table::{HandOver, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
+    schema::{PlayInputSpec, PlayInputType, TargetKind},
 };
 use leptos::prelude::*;
 
@@ -36,12 +36,13 @@ fn candidates(shape: &PlayShape, rivals: &[Rival]) -> Vec<Rival> {
         .collect()
 }
 
-/// The inputs a play asks for besides the team.
+/// The inputs a play asks for in the tray, besides the team. A card from the
+/// hand is swiped up instead.
 fn questions(shape: &PlayShape) -> Vec<PlayInputSpec> {
     shape
         .inputs
         .iter()
-        .filter(|i| i.input_type != PlayInputType::TargetTeam)
+        .filter(|i| !matches!(i.input_type, PlayInputType::TargetTeam | PlayInputType::OwnHandCard))
         .cloned()
         .collect()
 }
@@ -50,7 +51,7 @@ fn questions(shape: &PlayShape) -> Vec<PlayInputSpec> {
 pub fn asks_choices(card: &PlayerCard) -> bool {
     card.play
         .as_ref()
-        .is_some_and(|shape| shape.chooses_team || !questions(shape).is_empty())
+        .is_some_and(|shape| shape.chooses_team || shape.hands_over() || !questions(shape).is_empty())
 }
 
 /// The numbers a direction or distance input can take, and how the tray
@@ -155,6 +156,8 @@ const COMPASS: [(&str, u16); 8] = [
 
 /// What a swiped card is played on, asked under the raised card. With only
 /// a team to choose, tapping a team plays it; otherwise Confirm sends the lot.
+/// A play that hands over a card from the hand asks for that last, with the
+/// cards themselves: swiping one up sends it.
 #[component]
 pub fn PlayTray(
     id: InstanceId,
@@ -163,13 +166,23 @@ pub fn PlayTray(
     state: Memo<TableState>,
     rivals: Signal<Vec<Rival>>,
     now: Signal<i64>,
+    /// The game is paused or a request is out.
     busy: Signal<bool>,
+    /// This play is on its way.
+    sending: Signal<bool>,
     on_play: Callback<PlayRequest>,
     on_cancel: Callback<()>,
 ) -> impl IntoView {
     let team = RwSignal::new(None::<i64>);
     let answers = RwSignal::new(BTreeMap::<String, String>::new());
     let picks_team = shape.chooses_team;
+    let hand_keys: Vec<String> = shape
+        .inputs
+        .iter()
+        .filter(|i| i.input_type == PlayInputType::OwnHandCard)
+        .map(|i| i.key.clone())
+        .collect();
+    let hands_over = !hand_keys.is_empty();
     let asked = questions(&shape);
     let direct = asked.is_empty();
     let team_key = shape
@@ -191,11 +204,20 @@ pub fn PlayTray(
     // A team whose channel is full or cooling down has to wait its turn.
     let wait = move |team: i64| state.with(|s| s.card(id)?.status.team_wait(team, now.get()));
     let free = move |team: i64| wait(team).is_none();
+    // The swipe that hands a card over confirms the play, so the only team it
+    // could go to needs no tap of its own.
+    let only = Memo::new(move |_| {
+        teams.with(|t| match t.as_slice() {
+            [one] if hands_over && picks_team => Some(one.id),
+            _ => None,
+        })
+    });
+    let target = move || team.get().or_else(|| only.get());
     let request = {
         let team_key = team_key.clone();
         move || {
             let mut inputs = answers.get_untracked();
-            let target = team.get_untracked();
+            let target = untrack(target);
             if let (Some(key), Some(target)) = (&team_key, target) {
                 inputs.insert(key.clone(), target.to_string());
             }
@@ -210,21 +232,15 @@ pub fn PlayTray(
     let complete = {
         let asked = asked.clone();
         move || {
-            (!picks_team || team.get().is_some_and(free)) && answers.with(|a| asked.iter().all(|q| answered(q, a.get(&q.key))))
+            (!picks_team || target().is_some_and(free)) && answers.with(|a| asked.iter().all(|q| answered(q, a.get(&q.key))))
         }
     };
-    let loose = Memo::new(move |_| {
-        state.with(|s| {
-            s.cards
-                .iter()
-                .filter(|c| {
-                    c.face.card().kind == CardKind::Challenge
-                        && c.status.seal.is_none()
-                        && !s.is_claim_lock(c.instance_id)
-                })
-                .map(|c| (c.instance_id, c.face.card().title.clone()))
-                .collect::<Vec<_>>()
-        })
+    // The questions in the tray are done, and what's left is the card to hand
+    // over. If the team it's going to has to wait after all, the tray is back.
+    let confirmed = RwSignal::new(direct);
+    let handing = Memo::new({
+        let complete = complete.clone();
+        move |_| hands_over && confirmed.get() && complete()
     });
     let heading = if picks_team {
         format!("Play {} on…", card.title)
@@ -232,16 +248,43 @@ pub fn PlayTray(
         format!("Play {}", card.title)
     };
     let team_name = move || {
-        let chosen = team.get()?;
+        let chosen = target()?;
         teams.with(|t| t.iter().find(|r| r.id == chosen).map(|r| r.name.clone()))
     };
     let play = {
         let request = request.clone();
-        move || on_play.run(request())
+        move || match hands_over {
+            true => confirmed.set(true),
+            false => on_play.run(request()),
+        }
+    };
+    let title = card.title.clone();
+    let hand_over = Callback::new({
+        let request = request.clone();
+        move |given: InstanceId| {
+            let mut req = request();
+            req.inputs.extend(hand_keys.iter().map(|key| (key.clone(), given.to_string())));
+            on_play.run(req);
+        }
+    });
+    let back = move || {
+        if sending.get_untracked() {
+            return;
+        }
+        if direct && (!picks_team || only.get_untracked().is_some()) {
+            on_cancel.run(());
+        } else {
+            team.set(None);
+            confirmed.set(direct);
+        }
     };
 
     view! {
-        <div class="play-tray" role="group" aria-label=heading>
+        <Show when=move || handing.get()>
+            <PassOn title=title.clone() to=Signal::derive(team_name) state=state busy=busy sending=sending
+                on_send=hand_over on_back=Callback::new(move |()| back()) />
+        </Show>
+        <div class="play-tray" role="group" aria-label=heading hidden=move || handing.get()>
             {picks_team.then(|| view! { <p class="play-heading">"Play on…"</p> })}
             {picks_team.then(|| {
                 let request = request.clone();
@@ -265,7 +308,7 @@ pub fn PlayTray(
                                         disabled=move || busy.get() || !free(rid)
                                         on:click=move |_| {
                                             team.set(Some(rid));
-                                            if direct {
+                                            if direct && !hands_over {
                                                 on_play.run(request());
                                             }
                                         }>
@@ -278,13 +321,15 @@ pub fn PlayTray(
                     </div>
                 }
             })}
-            {asked.into_iter().map(|q| view! { <Question question=q answers=answers loose=loose /> }).collect_view()}
+            {asked.into_iter().map(|q| view! { <Question question=q answers=answers /> }).collect_view()}
             <div class="play-buttons">
-                <button type="button" on:click=move |_| on_cancel.run(())>"Cancel"</button>
+                <button type="button" data-back disabled=move || handing.get() || sending.get()
+                    on:click=move |_| on_cancel.run(())>"Cancel"</button>
                 {(!direct).then(|| view! {
                     <button type="button" class="play-go" disabled=move || busy.get() || !complete()
                         on:click=move |_| play()>
                         {move || match team_name() {
+                            _ if hands_over => "Next".into(),
                             Some(name) => format!("Confirm · {name}"),
                             None => "Confirm".into(),
                         }}
@@ -295,13 +340,55 @@ pub fn PlayTray(
     }
 }
 
+/// The last step of a play that hands a challenge over: the team's own, in a
+/// fan where the played card was. Escape, the back gesture and a tap beside
+/// the cards go back a step, as the arrow does.
+#[component]
+fn PassOn(
+    /// The card being played.
+    title: String,
+    /// The team it's going to.
+    to: Signal<Option<String>>,
+    state: Memo<TableState>,
+    busy: Signal<bool>,
+    sending: Signal<bool>,
+    on_send: Callback<InstanceId>,
+    on_back: Callback<()>,
+) -> impl IntoView {
+    let root = NodeRef::<leptos::html::Div>::new();
+    // The swipe that led here left its button disabled, and focus nowhere.
+    Effect::new(move |_| {
+        if let Some(el) = root.get() {
+            let _ = el.focus();
+        }
+    });
+    // One is thrown while its request is out, so the fan keeps still.
+    let cards = Memo::new(move |before: Option<&Vec<InstanceId>>| match (sending.get(), before) {
+        (true, Some(before)) => before.clone(),
+        _ => state.with(TableState::passable),
+    });
+    let blocked = Signal::derive(move || (busy.get() && !sending.get()).then(|| "Paused".to_string()));
+    let named = title.clone();
+    let label = move || match to.get() {
+        Some(team) => format!("{named} on {team}. Choose a challenge to pass on."),
+        None => format!("{named}. Choose a challenge to pass on."),
+    };
+    view! {
+        <div class="pass-on" role="group" aria-label=label tabindex="-1" node_ref=root
+            on:click=move |_| on_back.run(())>
+            <p class="pass-on-head" on:click=|ev| ev.stop_propagation()>
+                <button type="button" aria-label="Back" data-back disabled=sending on:click=move |_| on_back.run(())>"‹"</button>
+                <span>{title}</span>
+                {move || to.get().map(|team| view! { <span aria-hidden="true">"→"</span><b>{team}</b> })}
+            </p>
+            <HandOver state=state cards=cards blocked=blocked sending=sending on_send=on_send />
+        </div>
+    }
+}
+
 /// One of a card's play inputs.
 #[component]
-fn Question(
-    question: PlayInputSpec,
-    answers: RwSignal<BTreeMap<String, String>>,
-    loose: Memo<Vec<(InstanceId, String)>>,
-) -> impl IntoView {
+fn Question(question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>) -> impl IntoView {
     let value = {
         let key = question.key.clone();
         Memo::new(move |_| answers.with(|a| a.get(&key).cloned().unwrap_or_default()))
@@ -358,24 +445,6 @@ fn Question(
                     aria-valuetext=move || format!("{} m", value.get())
                     on:input=move |ev| set.run(event_target_value(&ev)) />
                 {exact(range, format!("{label} in metres"), "m")}
-            </div>
-        }
-        .into_any(),
-        (PlayInputType::OwnHandCard, _) => view! {
-            <div class="play-teams" role="radiogroup" aria-label=label.clone() on:keydown=radio_keys>
-                {move || {
-                    let list = loose.get();
-                    if list.is_empty() {
-                        return view! { <p class="play-empty">"You have no challenge you can pass on."</p> }.into_any();
-                    }
-                    list.into_iter().map(|(cid, title)| {
-                        let picked = move || value.with(|v| *v == cid.to_string());
-                        view! {
-                            <button type="button" role="radio" aria-checked=move || picked().to_string()
-                                on:click=move |_| set.run(cid.to_string())><span>{title}</span></button>
-                        }
-                    }).collect_view().into_any()
-                }}
             </div>
         }
         .into_any(),

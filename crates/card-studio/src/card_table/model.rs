@@ -258,6 +258,17 @@ impl TableState {
         free.then_some(self.discard_fee?)
     }
 
+    /// The team's challenges a play can hand over: none it has to do itself.
+    pub fn passable(&self) -> Vec<InstanceId> {
+        self.cards
+            .iter()
+            .filter(|c| {
+                c.face.card.kind == CardKind::Challenge && c.status.seal.is_none() && !self.is_claim_lock(c.instance_id)
+            })
+            .map(|c| c.instance_id)
+            .collect()
+    }
+
     /// Whether the held card `id` can be played from the hand at `now`:
     /// `None` for a card that isn't played (a challenge, or a card already in
     /// play), else why it can't go now. A card that came back with an answer
@@ -274,13 +285,37 @@ impl TableState {
         }
         // A standing card is played by sending its proof, one at a time.
         let judged = card.face.card.standing && card.status.attempts.values().any(|a| a.stage.in_flight());
+        let hands_over = card.face.card.play.as_ref().is_some_and(PlayShape::hands_over);
         Some(match card.status.block(now) {
             _ if judged => Err(PlayBlock::new("Waiting for a decision")),
+            _ if hands_over && self.pick_pending() => Err(PlayBlock::new("Pick your mandatory challenge first")),
+            _ if hands_over && self.passable().is_empty() => Err(PlayBlock::new("No challenge to pass on")),
             _ if kind == CardKind::Powerup && self.powerups_blocked => {
                 Err(PlayBlock::new("Lethargy: power-ups are blocked"))
             }
             Some(block) => Err(block),
             None => Ok(()),
+        })
+    }
+
+    /// What a curse has just done to a challenge the team already held, which
+    /// the card alone wouldn't make clear: put it on the clock because it
+    /// backfired, or run out. `before` is the table it's compared with.
+    pub fn news(&self, before: &Self) -> Option<(InstanceId, String)> {
+        self.cards.iter().find_map(|card| {
+            let was = &before.card(card.instance_id)?.status;
+            let title = &card.face.card.title;
+            let told = match (&card.status.missed, &card.status.seal) {
+                (Some(missed), _) if was.missed.as_ref() != Some(missed) => match &missed.lost {
+                    Some(lost) => format!("Time's up on {title}: you lost {lost}. You can still finish it."),
+                    None => format!("Time's up on {title}. You can still finish it."),
+                },
+                (_, Some(Seal { kind: SealKind::Assigned { by, backfired: true, .. }, .. })) if was.seal.is_none() => {
+                    format!("{by} backfired: {title} is on the clock.")
+                }
+                _ => return None,
+            };
+            Some((card.instance_id, told))
         })
     }
 }
@@ -422,6 +457,29 @@ pub struct CardStatus {
     /// yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_waits: Vec<(i64, Wait)>,
+    /// A curse had this challenge on the clock and the team missed it. It's
+    /// an ordinary challenge again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missed: Option<Missed>,
+}
+
+/// A curse's deadline the team missed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    /// The curse, by title.
+    pub by: String,
+    /// What it cost, if anything: "5 min".
+    pub lost: Option<String>,
+}
+
+impl Missed {
+    /// The whole story, under the card.
+    pub fn story(&self) -> String {
+        match &self.lost {
+            Some(lost) => format!("{} ran out and you lost {lost}. You can still finish this.", self.by),
+            None => format!("{} ran out. You can still finish this.", self.by),
+        }
+    }
 }
 
 /// Why a card can't be played now.
@@ -685,6 +743,7 @@ impl CardStatus {
             in_play: None,
             blocked: None,
             team_waits: Vec::new(),
+            missed: None,
         }
     }
 
@@ -694,6 +753,13 @@ impl CardStatus {
 
     pub fn attempt(&self, id: &str) -> Option<&Attempt> {
         self.attempts.get(id)
+    }
+
+    /// Whether the card's clock has run out while the server still holds it
+    /// open, for proof on its way or an appeal. No new proof counts.
+    pub fn late(&self, now: i64) -> bool {
+        let clock = self.seal.as_ref().map(|seal| seal.countdown);
+        matches!(clock, Some(Countdown::Running { ends_at }) if ends_at <= now)
     }
 
     /// Whether there's a verdict on a single proof to read: why it was turned
@@ -791,6 +857,19 @@ pub enum CheckpointState {
 pub struct Seal {
     pub kind: SealKind,
     pub countdown: Countdown,
+    /// Until when the team can appeal proof it sent in time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub appeal_until: Option<i64>,
+}
+
+impl Seal {
+    pub fn new(kind: SealKind, countdown: Countdown) -> Self {
+        Self {
+            kind,
+            countdown,
+            appeal_until: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -803,7 +882,16 @@ pub enum SealKind {
     /// A challenge the holder accepted against the clock.
     Deadline,
     /// A challenge a curse forced on the holder.
-    Assigned { by: String },
+    Assigned {
+        /// The curse, by title.
+        by: String,
+        /// The holder's own purchase did it, not another team.
+        #[serde(default)]
+        backfired: bool,
+        /// What missing it costs the holder, if anything: "5 min".
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost: Option<String>,
+    },
 }
 
 impl SealKind {
@@ -813,8 +901,24 @@ impl SealKind {
             Self::Curse => "ϟ Active".into(),
             Self::Benefit => "Active".into(),
             Self::Deadline => "Due in".into(),
-            Self::Assigned { by } => format!("ϟ {by}"),
+            Self::Assigned { by, .. } => format!("ϟ {by}"),
         }
+    }
+
+    /// Where a forced challenge came from and what missing it costs, neither
+    /// of which its own face says.
+    pub fn story(&self) -> Option<String> {
+        let Self::Assigned { by, backfired, cost } = self else {
+            return None;
+        };
+        let from = match backfired {
+            true => format!("Your {by} backfired."),
+            false => "Another team passed you this.".into(),
+        };
+        Some(match cost {
+            Some(cost) => format!("{from} Miss it and you lose {cost}."),
+            None => from,
+        })
     }
 
     /// What the seal means, for a screen reader.
@@ -823,7 +927,8 @@ impl SealKind {
             Self::Curse => "Active curse".into(),
             Self::Benefit => "Active power-up".into(),
             Self::Deadline => "Deadline".into(),
-            Self::Assigned { by } => format!("{by}. Mandatory challenge"),
+            Self::Assigned { by, backfired: true, .. } => format!("{by} backfired. Mandatory challenge"),
+            Self::Assigned { by, .. } => format!("{by}. Mandatory challenge"),
         }
     }
 
@@ -1150,6 +1255,7 @@ mod tests {
         sealed.status.seal = Some(Seal {
             kind: SealKind::Curse,
             countdown: Countdown::AwaitingVerdict,
+            appeal_until: None,
         });
         let mut state = TableState {
             cards: vec![
@@ -1192,6 +1298,7 @@ mod tests {
                 seal: Some(Seal {
                     kind: seal,
                     countdown: Countdown::Running { ends_at: 9 },
+                    appeal_until: None,
                 }),
                 ..CardStatus::default()
             },
@@ -1205,7 +1312,7 @@ mod tests {
                 card(4, "challenge"),
                 card(5, "powerup"),
                 sealed(6, "curse", SealKind::Curse),
-                sealed(7, "challenge", SealKind::Assigned { by: "Hex".into() }),
+                sealed(7, "challenge", SealKind::Assigned { by: "Hex".into(), backfired: false, cost: None }),
                 sealed(8, "challenge", SealKind::Deadline),
             ],
             ..TableState::default()
@@ -1230,7 +1337,7 @@ mod tests {
         assert_eq!(state.ordered_ids(HandOrder::Dealt), [2, 3, 4, 1]);
         assert_eq!(state.ordered_ids(HandOrder::Type), [2, 3, 1, 4]);
         // In effect on this team, it counts like any other curse.
-        state.cards[0].status.seal = Some(Seal { kind: SealKind::Curse, countdown: Countdown::Running { ends_at: 9 } });
+        state.cards[0].status.seal = Some(Seal::new(SealKind::Curse, Countdown::Running { ends_at: 9 }));
         assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4]);
         assert_eq!(state.ordered_ids(HandOrder::Type), [2, 1, 3, 4]);
     }
@@ -1322,8 +1429,11 @@ mod tests {
                 acquired_via: AcquiredVia::Backfire,
                 status: CardStatus {
                     seal: Some(Seal {
+                        appeal_until: Some(9),
                         kind: SealKind::Assigned {
                             by: "Not It".into(),
+                            backfired: false,
+                            cost: Some("5 min".into()),
                         },
                         countdown: Countdown::Running { ends_at: 9 },
                     }),
@@ -1350,6 +1460,7 @@ mod tests {
                         wait: Some(wait(WaitKind::Busy, Some(Countdown::Paused { remaining_secs: 12 }), 180)),
                     }),
                     team_waits: vec![(3, wait(WaitKind::Busy, None, 0))],
+                    missed: Some(Missed { by: "Not It".into(), lost: None }),
                 },
             }],
             powerups_blocked: true,
@@ -1405,7 +1516,7 @@ mod tests {
         assert_eq!(card(json!({"kind": "challenge"})).ask(), None);
         let mut scrying = card(json!({"kind": "powerup", "verify": photo}));
         assert_eq!(scrying.ask(), None);
-        scrying.status.seal = Some(Seal { kind: SealKind::Deadline, countdown: Countdown::AwaitingVerdict });
+        scrying.status.seal = Some(Seal::new(SealKind::Deadline, Countdown::AwaitingVerdict));
         assert_eq!(scrying.ask(), proof("default", CaptureMode::Photo, "Photo"));
 
         let steps = |mode: &str| card(json!({"kind": "challenge", "checkpoint_mode": mode, "checkpoints": [
@@ -1497,6 +1608,79 @@ mod tests {
         fn arrival_name(&self) -> &'static str {
             self.arrival().motion().0
         }
+    }
+
+    #[test]
+    fn a_curse_that_passes_a_challenge_on_needs_one_to_pass() {
+        let card = |id: i64, extra: serde_json::Value| {
+            let mut def = json!({"id": id.to_string(), "category": "x", "title": id.to_string(), "body": "", "template": "t"});
+            def.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            TableCard {
+                instance_id: id,
+                face: CardFace::new("p".into(), serde_json::from_value(def).unwrap(), BTreeMap::new()),
+                acquired_via: AcquiredVia::Draw,
+                status: CardStatus::default(),
+            }
+        };
+        let mut state = TableState {
+            cards: vec![
+                card(1, json!({"kind": "curse", "targeting": {"target": "any_team"},
+                    "play_inputs": [{"key": "c", "label": "Challenge", "type": "own_hand_card"}]})),
+                card(2, json!({"kind": "challenge"})),
+                card(3, json!({"kind": "challenge"})),
+            ],
+            ..TableState::default()
+        };
+        assert_eq!(state.passable(), [2, 3]);
+        assert_eq!(state.play_check(1, 0), Some(Ok(())));
+        let refused = |state: &TableState| state.play_check(1, 0).unwrap().unwrap_err().reason;
+
+        // Neither the team's mandatory challenge nor one on the clock can go.
+        state.claim_lock = Some(ClaimLock { instance_id: Some(2) });
+        state.cards[2].status.seal = Some(Seal::new(SealKind::Deadline, Countdown::Running { ends_at: 9 }));
+        assert_eq!(state.passable(), [] as [i64; 0]);
+        assert_eq!(refused(&state), "No challenge to pass on");
+        state.claim_lock = Some(ClaimLock { instance_id: None });
+        assert_eq!(refused(&state), "Pick your mandatory challenge first");
+    }
+
+    #[test]
+    fn a_backfire_or_a_missed_deadline_is_news() {
+        let face = CardFace::new(
+            "p".into(),
+            serde_json::from_value(json!({"id": "map", "kind": "challenge", "category": "x", "title": "Navigator",
+                "body": "", "template": "t"}))
+            .unwrap(),
+            BTreeMap::new(),
+        );
+        let table = |status: CardStatus| TableState {
+            cards: vec![TableCard { instance_id: 7, face: face.clone(), acquired_via: AcquiredVia::Draw, status }],
+            ..TableState::default()
+        };
+        let sealed = |backfired| {
+            let kind = SealKind::Assigned { by: "Not It".into(), backfired, cost: Some("5 min".into()) };
+            table(CardStatus { seal: Some(Seal::new(kind, Countdown::Running { ends_at: 9 })), ..CardStatus::default() })
+        };
+        let missed = |lost: Option<&str>| {
+            let missed = Missed { by: "Not It".into(), lost: lost.map(Into::into) };
+            table(CardStatus { missed: Some(missed), ..CardStatus::default() })
+        };
+        let loose = table(CardStatus::default());
+        let told = |now: &TableState, before: &TableState| now.news(before).map(|(_, text)| text);
+        assert_eq!(told(&sealed(true), &loose).unwrap(), "Not It backfired: Navigator is on the clock.");
+        assert_eq!(told(&sealed(false), &loose), None);
+        assert_eq!(
+            told(&missed(Some("5 min")), &sealed(true)).unwrap(),
+            "Time's up on Navigator: you lost 5 min. You can still finish it."
+        );
+        assert_eq!(told(&missed(None), &sealed(true)).unwrap(), "Time's up on Navigator. You can still finish it.");
+        // Old news, or a card that has only just arrived.
+        assert_eq!(told(&missed(None), &missed(None)), None);
+        assert_eq!(told(&missed(None), &TableState::default()), None);
+
+        let story = |state: &TableState| state.cards[0].status.seal.as_ref().unwrap().kind.story().unwrap();
+        assert_eq!(story(&sealed(false)), "Another team passed you this. Miss it and you lose 5 min.");
+        assert_eq!(story(&sealed(true)), "Your Not It backfired. Miss it and you lose 5 min.");
     }
 }
 

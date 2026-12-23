@@ -5,7 +5,7 @@
 use std::{future::Future, time::Duration};
 
 use card_studio::card_table::{
-    CardCatalog, CatalogFonts, Countdown, HandOrder, HandTable, InPlay, InstanceId, PlayRequest, SealKind,
+    CardCatalog, CatalogFonts, Countdown, HandOrder, HandTable, InPlay, InstanceId, PlayRequest, PlayShape, SealKind,
     TableActions, TableCard, TableSelection, TableState, Throw,
 };
 use card_studio::schema::{CardKind, TargetKind, SINGLE_STEP_CHECKPOINT};
@@ -360,6 +360,17 @@ fn PlayerTable(
             note.set(String::new());
         }
     });
+    // What a curse just did to a challenge in the hand, unless it's held up
+    // and says so itself.
+    Effect::new(move |before: Option<TableState>| {
+        let now = state.get();
+        if let Some((id, told)) = before.and_then(|before| now.news(&before)) {
+            if !matches!(selection.get_untracked(), Some(TableSelection::Card(open, _)) if open == id) {
+                note.set(told);
+            }
+        }
+        now
+    });
     // Once a card is back with an answer, "sent" is old news.
     let answers = Memo::new(move |_| state.with(|s| s.cards.iter().filter(|c| c.returned()).count()));
     Effect::new(move |before: Option<usize>| {
@@ -552,16 +563,34 @@ fn PlayerTable(
         let Some(TableSelection::Card(id, _)) = selection.get() else {
             return None;
         };
-        state.with(|s| s.card(id).map(|card| card_hint(s, card)))
+        state.with(|s| card_hint(s, s.card(id)?))
     };
+    let hands_over = move |id: InstanceId| {
+        state.with_untracked(|s| s.card(id)?.face.card().play.as_ref().map(PlayShape::hands_over)) == Some(true)
+    };
+    // The card being handed over flies from the tray's last step, so that
+    // stays until the server answers.
+    let aiming = Memo::new(move |before: Option<&Option<InstanceId>>| match throw.get() {
+        Some(Throw::Aiming(id)) => Some(id),
+        Some(Throw::Flying(id)) if before == Some(&Some(id)) && hands_over(id) => Some(id),
+        _ => None,
+    });
+    let sending = Signal::derive(move || matches!(throw.get(), Some(Throw::Flying(_))));
+    // The table can move on while the player chooses: a teammate finishes the
+    // last challenge there was to pass on. The card then says what's wrong.
+    Effect::new(move |_| {
+        if let Some(Throw::Aiming(id)) = throw.get() {
+            if state.with(|s| !matches!(s.play_check(id, now.get()), Some(Ok(())))) {
+                throw.set(None);
+            }
+        }
+    });
     let tray = move || {
-        let Some(Throw::Aiming(id)) = throw.get() else {
-            return None;
-        };
+        let id = aiming.get()?;
         let card = state.with_untracked(|s| s.card(id).map(|c| c.face.card().clone()))?;
         let shape = card.play.clone()?;
         Some(view! {
-            <PlayTray id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked
+            <PlayTray id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked sending=sending
                 on_play=send on_cancel=Callback::new(move |()| throw.set(None)) />
         })
     };
@@ -775,13 +804,21 @@ fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<Evidenc
 
 /// Leave the work to the card, its clock and its controls. Keep their
 /// explanation for screen readers, and show anything the face can't say.
-fn card_hint(state: &TableState, card: &TableCard) -> impl IntoView {
+fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
     let def = card.face.card();
     let seal = card.status.seal.as_ref();
     let active = seal.is_some() || card.status.in_play.is_some();
     let asks_proof = (def.proof.is_some() || !def.checkpoints.is_empty()) && !def.standing;
     let visible = "inspect-hint";
     let spoken = "sr-only";
+    let story = match (&card.status.missed, seal) {
+        (Some(missed), _) => Some(missed.story()),
+        (_, Some(seal)) if seal.countdown != Countdown::AwaitingVerdict => seal.kind.story(),
+        _ => None,
+    };
+    if let Some(story) = story {
+        return Some(view! { <p class=visible>{story}</p> }.into_any());
+    }
     let (class, text) = match (def.kind, &card.status.in_play) {
         _ if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) => {
             (spoken, "Your proof is being checked. The clock waits for the verdict.")
@@ -808,7 +845,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> impl IntoView {
         }
         (CardKind::Curse | CardKind::Powerup, _) => return None,
     };
-    Some(view! { <p class=class>{text}</p> })
+    Some(view! { <p class=class>{text}</p> }.into_any())
 }
 
 /// The team's cards that are running now, each a button that opens it: a

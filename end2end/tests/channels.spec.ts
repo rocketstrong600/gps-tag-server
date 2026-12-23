@@ -1,26 +1,38 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import path from "node:path";
 
-test("a card that has to wait says what for and how long", async ({ browser }) => {
+type Table = {
+  /** Photo challenges nobody holds, by key and title. */
+  spare: [string, string][];
+  tell: (line: string) => Promise<void>;
+  open: (team: string) => Promise<Page>;
+  held: (within: Page | Locator, title: string) => Locator;
+  inspect: (page: Page, title: string) => Promise<void>;
+  close: (page: Page) => Promise<void>;
+};
+
+/** Runs `check` against the disposable game in `channel_game.py`. */
+async function withGame(browser: Browser, check: (table: Table) => Promise<void>) {
   test.setTimeout(120000);
   const server = spawn("python3", [path.join(__dirname, "../channel_game.py")],
     { stdio: ["pipe", "pipe", "inherit"] });
   const contexts: BrowserContext[] = [];
   try {
     const lines = createInterface({input: server.stdout});
-    let done = () => {};
+    let done = () => {}, gone = (_: Error) => {};
     const fixture = await new Promise<any>((resolve, reject) => {
       lines.on("line", line => {
         if (line.startsWith("FIXTURE ")) resolve(JSON.parse(line.slice(8)));
         if (line === "DONE") done();
       });
-      server.on("exit", code => reject(new Error("Test server exited " + code)));
+      gone = reject;
+      server.on("exit", code => gone(new Error("Test server exited " + code)));
       server.on("error", reject);
     });
-    const tell = (line: string) => new Promise<void>(resolve => {
-      done = resolve;
+    const tell = (line: string) => new Promise<void>((resolve, reject) => {
+      [done, gone] = [resolve, reject];
       server.stdin!.write(line + "\n");
     });
     const open = async (team: string) => {
@@ -33,7 +45,8 @@ test("a card that has to wait says what for and how long", async ({ browser }) =
       await page.goto(fixture.url + "/", { timeout: 30000 });
       return page;
     };
-    const held = (page: Page, title: string) => page.getByRole("button", { name: new RegExp(`^${title}\\.`) });
+    const held = (within: Page | Locator, title: string) =>
+      within.getByRole("button", { name: new RegExp(`^${title.replace(/\W/g, "\\$&")}\\. `) });
     const inspect = async (page: Page, title: string) => {
       await held(page, title).press("Enter");
       await expect(page.getByRole("dialog")).toBeVisible();
@@ -42,6 +55,15 @@ test("a card that has to wait says what for and how long", async ({ browser }) =
       await page.keyboard.press("Escape");
       await expect(page.locator(".card-inspection")).toHaveCount(0);
     };
+    await check({ spare: fixture.spare, tell, open, held, inspect, close });
+  } finally {
+    for (const context of contexts) await context.close();
+    server.stdin?.end();
+  }
+}
+
+test("a card that has to wait says what for and how long", ({ browser }) =>
+  withGame(browser, async ({ spare, tell, open, held, inspect, close }) => {
     const red = await open("red");
     const [tab, swipe, pill] = [".swipe-cue", ".swipe-commit", ".card-lock.wait"].map(c => red.locator(c));
 
@@ -72,13 +94,14 @@ test("a card that has to wait says what for and how long", async ({ browser }) =
 
     // While any team can take a curse it's playable, and the tray says who
     // has to wait. Blue haven't seen theirs, so nobody can say how long.
+    await tell(`grant Red ${spare[0][0]}`);
     await inspect(red, "Not It");
     await expect(tab).toHaveText("Play");
     await swipe.press("Enter");
     const tray = red.locator(".play-teams");
-    await expect(tray.getByRole("radio", { name: "Blue" })).toBeDisabled();
-    await expect(tray.getByRole("radio", { name: "Blue" })).toHaveText("BlueBusy for now");
-    await expect(tray.getByRole("radio", { name: "Green" })).toBeEnabled();
+    await expect(tray.getByRole("button", { name: "Blue" })).toBeDisabled();
+    await expect(tray.getByRole("button", { name: "Blue" })).toHaveText("BlueBusy for now");
+    await expect(tray.getByRole("button", { name: "Green" })).toBeEnabled();
     await red.getByRole("button", { name: "Cancel" }).click();
     await close(red);
 
@@ -109,8 +132,77 @@ test("a card that has to wait says what for and how long", async ({ browser }) =
     await expect(blue.locator(".swipe-cue")).toHaveText("Your team holds The Box");
     await close(blue);
     await expect(blue.locator(".card-lock.wait")).toHaveCount(0);
-  } finally {
-    for (const context of contexts) await context.close();
-    server.stdin?.end();
-  }
-});
+  }));
+
+test("a challenge is passed on by swiping it up, and says what missing it costs", ({ browser }) =>
+  withGame(browser, async ({ spare, tell, open, held, inspect, close }) => {
+    const [[taken], [first], [second, title]] = spare;
+    const red = await open("red"), green = await open("green");
+    const tab = red.locator(".swipe-cue").filter({ visible: true });
+
+    // With nothing to pass on, the card says so before it's swiped.
+    await inspect(red, "Not It");
+    await expect(tab).toHaveText("No challenge to pass on");
+    await expect(red.locator(".swipe-commit")).toBeDisabled();
+    await tell(`grant Red ${taken}`);
+    await expect(tab).toHaveText("Play");
+
+    // It says so again if the last one goes while the player's choosing.
+    const teams = red.locator(".play-teams"), fan = red.locator(".pass-on");
+    const aim = async () => {
+      await red.locator(".swipe-commit").press("Enter");
+      await teams.getByRole("button", { name: "Green" }).click();
+    };
+    await aim();
+    await expect(fan.locator(".card-slot")).toHaveCount(1);
+    await tell(`take Red ${taken}`);
+    await expect(fan).toHaveCount(0);
+    await expect(teams).toHaveCount(0);
+    await expect(tab).toHaveText("No challenge to pass on");
+    for (const card of [first, second]) await tell(`grant Red ${card}`);
+    await expect(tab).toHaveText("Play");
+
+    // The team first, then the card itself. Escape goes back a step at a time.
+    await aim();
+    await expect(fan.locator(".pass-on-head")).toHaveText("‹Not It→Green");
+    await expect(fan.locator(".card-slot")).toHaveCount(2);
+    await red.keyboard.press("Escape");
+    await expect(fan).toHaveCount(0);
+    await expect(teams).toBeVisible();
+    await teams.getByRole("button", { name: "Green" }).click();
+    await fan.getByRole("button", { name: "Next card" }).click();
+    const front = fan.locator(".card-slot.centred");
+    await expect(held(front, title)).toBeVisible();
+    await expect(tab).toHaveText("Pass on");
+
+    const box = (await front.locator(".swipe-up").boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    await red.mouse.move(x, y);
+    await red.mouse.down();
+    await red.mouse.move(x, y - box.height / 2, { steps: 8 });
+    await red.mouse.up();
+    await expect(red.locator(".card-inspection")).toHaveCount(0);
+    await expect(red.locator(".table-note")).toHaveText(`Passed ${title} to Green. Their clock starts once they've seen it.`);
+    await expect(held(red, "Not It")).toHaveCount(0);
+    await expect(held(red, title)).toHaveCount(0);
+
+    // Green sees whose doing it is, short of a name, and the stakes.
+    const hint = green.locator(".inspect-hint"), discard = green.getByRole("button", { name: /^Discard/ });
+    await inspect(green, title);
+    await expect(green.locator(".card-inspection .active-seal")).toHaveText(/^ϟ Not It 0[23]:\d\d$/);
+    await expect(hint).toHaveText("Another team passed you this. Miss it and you lose 5 min.");
+    await expect(discard).toHaveCount(0);
+    await close(green);
+
+    // Missed, it's an ordinary challenge again and says what happened. Green
+    // had no time to lose.
+    await tell("pause");
+    await tell("leave 2");
+    await tell("resume");
+    await expect(green.locator(".table-note")).toHaveText(`Time's up on ${title}. You can still finish it.`);
+    await inspect(green, title);
+    await expect(green.locator(".card-inspection .active-seal")).toHaveCount(0);
+    await expect(hint).toHaveText("Not It ran out. You can still finish this.");
+    await expect(green.locator(".swipe-commit")).toBeEnabled();
+    await expect(discard).toHaveText("Discard · $20");
+  }));
