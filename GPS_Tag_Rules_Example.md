@@ -336,7 +336,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 ### Take-Out
 
-**Effect** — Find out the name of the nearest restaurant to The Box.
+**Effect** — Find out the name of the nearest restaurant to The Box. A pub counts as one.
 
 ## Hunted
 

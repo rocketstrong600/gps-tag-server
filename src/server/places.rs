@@ -103,9 +103,10 @@ impl OverpassElement {
 fn osm_tag(place_type: &str) -> (&'static str, Vec<String>) {
     let raw = place_type.trim().to_ascii_lowercase();
     let (key, values): (_, &[&str]) = match raw.as_str() {
-        "restaurant" | "restaurants" => ("amenity", &["restaurant"]),
+        // A pub or a hotel's bistro serves meals, but the map only calls it a pub.
+        "restaurant" | "restaurants" => ("amenity", &["restaurant", "pub"]),
         "cafe" | "cafes" | "coffee" => ("amenity", &["cafe"]),
-        "food" => ("amenity", &["restaurant", "cafe", "fast_food"]),
+        "food" => ("amenity", &["restaurant", "pub", "cafe", "fast_food"]),
         "park" => ("leisure", &["park"]),
         "supermarket" | "grocery" => ("shop", &["supermarket"]),
         "bakery" => ("shop", &["bakery"]),
