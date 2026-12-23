@@ -4389,6 +4389,44 @@
     --tw-numeric-spacing: tabular-nums;
     font-variant-numeric: var(--tw-ordinal, ) var(--tw-slashed-zero, ) var(--tw-numeric-figure, ) var(--tw-numeric-spacing, ) var(--tw-numeric-fraction, );
   }
+  .curse-steps {
+    width: 100%;
+    max-width: var(--container-md);
+    table-layout: fixed;
+    text-align: left;
+    font-size: var(--text-sm);
+    line-height: var(--tw-leading, var(--text-sm--line-height));
+    --tw-font-weight: var(--font-weight-semibold);
+    font-weight: var(--font-weight-semibold);
+    color: var(--color-slate-100);
+    --tw-numeric-spacing: tabular-nums;
+    font-variant-numeric: var(--tw-ordinal, ) var(--tw-slashed-zero, ) var(--tw-numeric-figure, ) var(--tw-numeric-spacing, ) var(--tw-numeric-fraction, );
+    th {
+      padding-bottom: var(--spacing);
+      font-size: var(--text-xs);
+      line-height: var(--tw-leading, var(--text-xs--line-height));
+      --tw-font-weight: var(--font-weight-normal);
+      font-weight: var(--font-weight-normal);
+      color: var(--color-slate-400);
+    }
+    td {
+      padding-block: var(--spacing);
+      padding-right: calc(var(--spacing) * 2);
+    }
+    :is(th, td):nth-child(4) {
+      width: calc(var(--spacing) * 11);
+      padding-right: 0px;
+    }
+    .input {
+      margin-top: 0px;
+      padding-inline: calc(var(--spacing) * 2.5);
+    }
+    .btn-ghost {
+      width: 100%;
+      justify-content: center;
+      padding-inline: 0px;
+    }
+  }
   .row-button {
     cursor: pointer;
     transition-property: color, background-color, border-color, outline-color, text-decoration-color, fill, stroke, --tw-gradient-from, --tw-gradient-via, --tw-gradient-to, opacity, box-shadow, transform, translate, scale, rotate, filter, -webkit-backdrop-filter, backdrop-filter, display, content-visibility, overlay, pointer-events;

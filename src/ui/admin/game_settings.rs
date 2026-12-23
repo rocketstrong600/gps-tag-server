@@ -1,4 +1,4 @@
-use card_studio::rules::ShopSettings;
+use card_studio::rules::{CurseStep, ShopSettings, MAX_CURSE_STEPS};
 use leptos::prelude::*;
 
 use crate::{
@@ -24,11 +24,95 @@ impl Field {
     }
 
     fn parse<T: std::str::FromStr>(self) -> Result<T, String> {
-        self.text.with_untracked(|v| {
-            v.trim()
-                .parse()
-                .map_err(|_| format!("Check {}", self.label))
+        self.text.with_untracked(|v| parse(self.label, v))
+    }
+}
+
+fn parse<T: std::str::FromStr>(label: &str, text: &str) -> Result<T, String> {
+    text.trim().parse().map_err(|_| format!("Check {label}"))
+}
+
+const STEP_COLUMNS: [&str; 3] = ["Spend ($)", "Rarity", "Backfire (%)"];
+
+/// One step of the Curse Shop's odds as the GM types it, in the order of
+/// [`STEP_COLUMNS`].
+type StepText = [String; 3];
+
+fn step_text(step: &CurseStep) -> StepText {
+    [
+        step.spend.to_string(),
+        tidy(&step.rarity.to_string()),
+        tidy(&(step.backfire * 100.0).to_string()),
+    ]
+}
+
+/// The steps as typed, cheapest first whatever order they were added in.
+fn read_steps(rows: &[StepText]) -> Result<Vec<CurseStep>, String> {
+    let mut steps = rows
+        .iter()
+        .map(|[spend, rarity, backfire]| {
+            Ok(CurseStep {
+                spend: parse(STEP_COLUMNS[0], spend)?,
+                rarity: parse(STEP_COLUMNS[1], rarity)?,
+                backfire: parse::<f64>(STEP_COLUMNS[2], backfire)? / 100.0,
+            })
         })
+        .collect::<Result<Vec<_>, String>>()?;
+    steps.sort_by_key(|s| s.spend);
+    Ok(steps)
+}
+
+/// The Curse Shop's odds as a small table: what each spend is worth.
+#[component]
+fn CurseSteps(rows: RwSignal<Vec<StepText>>, setup: bool) -> impl IntoView {
+    let count = Memo::new(move |_| rows.with(Vec::len));
+    let cell = move |row: usize, column: usize| {
+        rows.with(|rows| rows.get(row).map(|r| r[column].clone()).unwrap_or_default())
+    };
+    view! {
+        <table class="curse-steps" aria-label="Curse Shop odds">
+            <thead><tr>
+                {STEP_COLUMNS.map(|column| view! {
+                    <th scope="col">{if setup { column } else { without_unit(column) }}</th>
+                }).collect_view()}
+                {setup.then(|| view! { <td></td> })}
+            </tr></thead>
+            <tbody>
+                <For each=move || 0..count.get() key=|row| *row let:row>
+                    <tr>{if setup {
+                        view! {
+                            {STEP_COLUMNS.iter().enumerate().map(|(column, name)| view! {
+                                <td><input type="number" class="input font-mono" required
+                                    aria-label=format!("{name}, step {}", row + 1)
+                                    min=if column == 1 { 1 } else { 0 }
+                                    max=(column > 0).then_some(100)
+                                    step=if column == 0 { "1" } else { "any" }
+                                    prop:value=move || cell(row, column)
+                                    on:input=move |ev| rows.update(|rows| if let Some(r) = rows.get_mut(row) {
+                                        r[column] = event_target_value(&ev);
+                                    }) /></td>
+                            }).collect_view()}
+                            <td><button type="button" class="btn-ghost" aria-label=format!("Remove step {}", row + 1)
+                                disabled=move || count.get() == 1
+                                on:click=move |_| rows.update(|rows| { rows.remove(row); })>"✕"</button></td>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <td>{move || dollars(&cell(row, 0))}</td>
+                            <td>{move || cell(row, 1)}</td>
+                            <td>{move || percent(&cell(row, 2))}</td>
+                        }.into_any()
+                    }}</tr>
+                </For>
+            </tbody>
+        </table>
+        {setup.then(|| view! {
+            <button type="button" class="btn-ghost text-xs" disabled={move || count.get() >= MAX_CURSE_STEPS}
+                on:click=move |_| rows.update(|rows| {
+                    let [_, rarity, backfire] = rows.last().cloned().unwrap_or_default();
+                    rows.push([String::new(), rarity, backfire]);
+                })>"Add a step"</button>
+        })}
     }
 }
 
@@ -69,18 +153,20 @@ fn NumberSetting(
 /// move from the label onto the value.
 #[component]
 fn Locked(label: &'static str, value: String) -> impl IntoView {
-    let label = label.trim_end_matches(" ($)").trim_end_matches(" (%)");
     view! {
         <div class="setting-tile">
-            <span class="setting-label">{label}</span>
+            <span class="setting-label">{without_unit(label)}</span>
             <span class="setting-value">{value}</span>
         </div>
     }
 }
 
-/// A locked value without float noise: 0.07 × 100 reads 7, not
-/// 7.000000000000001. Only for display: an editable field keeps the stored
-/// value, so saving another setting can't change this one.
+/// A label for a value that shows its own unit.
+fn without_unit(label: &str) -> &str {
+    label.trim_end_matches(" ($)").trim_end_matches(" (%)")
+}
+
+/// A number without float noise: 0.07 × 100 reads 7, not 7.000000000000001.
 fn tidy(text: &str) -> String {
     match text.parse::<f64>() {
         Ok(x) if text.contains('.') => {
@@ -127,24 +213,14 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
     let starting = Field::new("Starting challenges", settings.starting_challenges);
     let fee = Field::new("Discard fee ($)", settings.challenge_discard_fee);
     let shop = settings.shop;
-    let minimum = Field::new("Minimum spend ($)", shop.min_curse_cost);
-    let scale = Field::new("Spend scale ($)", shop.curse_spend_scale);
-    let floor = Field::new("Starting rarity", shop.curse_rarity_floor);
+    let steps = RwSignal::new(shop.curse_steps.iter().map(step_text).collect::<Vec<_>>());
     let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
-    let base = Field::new("Initial backfire (%)", shop.curse_backfire_base * 100.0);
-    let cap = Field::new("Maximum backfire (%)", shop.curse_backfire_max * 100.0);
-    let growth = Field::new("Backfire growth", shop.curse_backfire_rate);
     let parse_err = RwSignal::new(None::<String>);
 
     let read = move || -> Result<GameSettings, String> {
         let shop = ShopSettings {
-            min_curse_cost: minimum.parse()?,
-            curse_spend_scale: scale.parse()?,
-            curse_rarity_floor: floor.parse()?,
+            curse_steps: steps.with_untracked(|rows| read_steps(rows))?,
             curse_rarity_sigma: spread.parse()?,
-            curse_backfire_base: base.parse::<f64>()? / 100.0,
-            curse_backfire_max: cap.parse::<f64>()? / 100.0,
-            curse_backfire_rate: growth.parse()?,
         };
         shop.validate()?;
         Ok(GameSettings {
@@ -215,17 +291,15 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                 </p>
                 <details class="space-y-3">
                     <summary class="disclosure">"Curse Shop"</summary>
+                    <CurseSteps rows=steps setup=setup />
+                    <p class="text-xs text-slate-400" hidden=!setup>
+                        "The lowest spend is the minimum. Odds change evenly between steps and stay the same after the last one."
+                    </p>
                     <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        <NumberSetting field=minimum setup=setup show=dollars />
-                        <NumberSetting field=scale setup=setup min=1 show=dollars />
-                        <NumberSetting field=floor setup=setup min=1 max=100 decimal=true />
                         <NumberSetting field=spread setup=setup decimal=true />
-                        <NumberSetting field=base setup=setup max=100 decimal=true show=percent />
-                        <NumberSetting field=cap setup=setup max=100 decimal=true show=percent />
-                        <NumberSetting field=growth setup=setup decimal=true />
                     </div>
                     <p class="text-xs text-slate-400" hidden=!setup>
-                        "A larger spend scale makes rarity and risk rise more slowly. A wider spread gives more variety. Set growth to 0 to keep backfire risk constant."
+                        "How far a draw can stray from its rarity. Higher gives more surprises."
                     </p>
                 </details>
                 {setup.then(|| view! {
@@ -241,5 +315,30 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                 })}
             </form>
         </section>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curse_steps_read_back_as_they_were_typed() {
+        let steps = ShopSettings::default().curse_steps;
+        let mut rows: Vec<_> = steps.iter().map(step_text).collect();
+        assert_eq!(rows[0], ["50", "20", "40"]);
+        assert_eq!(read_steps(&rows), Ok(steps));
+        // 0.07 × 100 has float noise, which neither shows nor sticks.
+        let odd = CurseStep {
+            spend: 75,
+            rarity: 33.5,
+            backfire: 0.07,
+        };
+        assert_eq!(step_text(&odd), ["75", "33.5", "7"]);
+        // A step added last still lands in order.
+        rows.push(step_text(&odd));
+        assert_eq!(read_steps(&rows).unwrap()[1], odd);
+        rows[2][0].clear();
+        assert_eq!(read_steps(&rows), Err("Check Spend ($)".into()));
     }
 }

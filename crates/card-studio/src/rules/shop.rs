@@ -1,55 +1,97 @@
-//! The Risky Curse Shop (`docs/CARD_PACKS.md` §6). Spending more shifts the
-//! draw toward rarer curses and raises the chance the purchase backfires.
+//! The Risky Curse Shop (`docs/CARD_PACKS.md` §6). A game sets what each spend
+//! is worth: the rarity a draw centres on, and the chance it backfires.
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::schema::{CardDef, CardKind, TeamRole};
 
-/// A game's Curse Shop numbers, fixed once the game starts.
+/// The most steps a game's odds can have.
+pub const MAX_CURSE_STEPS: usize = 10;
+
+/// What one spend is worth in the Curse Shop.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CurseStep {
+    pub spend: i64,
+    /// The rarity a draw centres on, from 1 to 100.
+    pub rarity: f64,
+    /// The chance the purchase backfires, from 0 to 1.
+    pub backfire: f64,
+}
+
+/// A game's Curse Shop numbers, fixed once the game starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ShopSettings {
-    pub min_curse_cost: i64,
-    /// How much overpay counts as one unit of `overpay`.
-    pub curse_spend_scale: i64,
-    pub curse_rarity_floor: f64,
+    /// Cheapest first; the first is the minimum spend. Between two steps the
+    /// odds move in a straight line, and after the last they stay put.
+    pub curse_steps: Vec<CurseStep>,
+    /// How far from its centre a draw strays.
     pub curse_rarity_sigma: f64,
-    pub curse_backfire_base: f64,
-    pub curse_backfire_max: f64,
-    pub curse_backfire_rate: f64,
 }
 
 impl Default for ShopSettings {
+    /// The more a team pays, the rarer the curse and the safer the draw.
     fn default() -> Self {
+        let step = |spend, rarity, backfire| CurseStep {
+            spend,
+            rarity,
+            backfire,
+        };
         Self {
-            min_curse_cost: 50,
-            curse_spend_scale: 100,
-            curse_rarity_floor: 20.0,
+            curse_steps: vec![
+                step(50, 20.0, 0.40),
+                step(100, 50.0, 0.25),
+                step(200, 80.0, 0.10),
+                step(350, 95.0, 0.05),
+            ],
             curse_rarity_sigma: 22.0,
-            curse_backfire_base: 0.08,
-            curse_backfire_max: 0.70,
-            curse_backfire_rate: 1.0,
         }
     }
 }
 
 impl ShopSettings {
-    /// Spend above the minimum, in units of `curse_spend_scale`.
-    fn overpay(&self, spend: i64) -> f64 {
-        (spend - self.min_curse_cost).max(0) as f64 / self.curse_spend_scale.max(1) as f64
+    /// The least a curse can cost.
+    pub fn min_spend(&self) -> i64 {
+        self.curse_steps.first().map_or(0, |s| s.spend)
     }
 
-    /// The rarity the draw centres on: `rarity_floor` at the minimum spend,
-    /// approaching 100 as the spend grows.
+    /// The most a curse can cost: paying more would change nothing.
+    pub fn max_spend(&self) -> i64 {
+        self.curse_steps.last().map_or(0, |s| s.spend)
+    }
+
+    /// What `spend` is worth. Below the minimum it reads like the minimum.
+    fn at(&self, spend: i64) -> CurseStep {
+        let steps = &self.curse_steps;
+        let next = steps.partition_point(|s| s.spend <= spend);
+        let last = next.checked_sub(1).map(|i| steps[i]);
+        match (last, steps.get(next).copied()) {
+            (Some(a), Some(b)) => {
+                let along = (spend - a.spend) as f64 / (b.spend - a.spend) as f64;
+                let between = |a: f64, b: f64| a + (b - a) * along;
+                CurseStep {
+                    spend,
+                    rarity: between(a.rarity, b.rarity),
+                    backfire: between(a.backfire, b.backfire),
+                }
+            }
+            (Some(step), None) | (None, Some(step)) => step,
+            // `validate` refuses a shop with no steps.
+            (None, None) => CurseStep {
+                spend,
+                rarity: 1.0,
+                backfire: 0.0,
+            },
+        }
+    }
+
+    /// The rarity a draw at `spend` centres on.
     pub fn rarity_centre(&self, spend: i64) -> f64 {
-        let floor = self.curse_rarity_floor;
-        floor + (100.0 - floor) * (1.0 - (-self.overpay(spend)).exp())
+        self.at(spend).rarity
     }
 
     /// Probability that a purchase at `spend` backfires on the buyer.
     pub fn backfire_chance(&self, spend: i64) -> f64 {
-        let (base, max) = (self.curse_backfire_base, self.curse_backfire_max);
-        let grown = 1.0 - (-self.overpay(spend) * self.curse_backfire_rate).exp();
-        (base + (max - base) * grown).clamp(0.0, 1.0)
+        self.at(spend).backfire.clamp(0.0, 1.0)
     }
 
     /// Draw weight of a curse with `copies_left` copies still in the deck.
@@ -95,15 +137,15 @@ impl ShopSettings {
     }
 
     /// The same draw with no chance of backfiring, for risk-free curse rewards.
-    pub fn risk_free(self) -> Self {
-        Self {
-            curse_backfire_base: 0.0,
-            curse_backfire_max: 0.0,
-            ..self
+    pub fn risk_free(&self) -> Self {
+        let mut shop = self.clone();
+        for step in &mut shop.curse_steps {
+            step.backfire = 0.0;
         }
+        shop
     }
 
-    /// The formula's bands for `spend` alone, before the deck is known. Use
+    /// The bands for `spend` alone, before the deck is known. Use
     /// [`Self::preview`] when it is.
     pub fn odds(&self, spend: i64) -> CurseOdds {
         CurseOdds {
@@ -122,7 +164,6 @@ impl ShopSettings {
         buyer: TeamRole,
         deck: &[DeckEntry<'_, K>],
     ) -> Option<CurseOdds> {
-        let spend = spend.max(self.min_curse_cost);
         let draw = self.distribution(spend, curses(deck));
         if draw.is_empty() {
             return None;
@@ -152,8 +193,11 @@ impl ShopSettings {
         deck: &[DeckEntry<'_, K>],
         rng: &mut impl Rng,
     ) -> Result<CurseDraw<K>, ShopError> {
-        if spend < self.min_curse_cost {
-            return Err(ShopError::BelowMinimum(self.min_curse_cost));
+        if spend < self.min_spend() {
+            return Err(ShopError::BelowMinimum(self.min_spend()));
+        }
+        if spend > self.max_spend() {
+            return Err(ShopError::AboveMaximum(self.max_spend()));
         }
         if rng.random_bool(self.backfire_chance(spend)) {
             let eligible = curses(deck).filter(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
@@ -168,34 +212,26 @@ impl ShopSettings {
 
     /// Problems that would make the shop misbehave, for Game Setup to refuse.
     pub fn validate(&self) -> Result<(), String> {
-        let floats = [
-            self.curse_rarity_floor,
-            self.curse_rarity_sigma,
-            self.curse_backfire_base,
-            self.curse_backfire_max,
-            self.curse_backfire_rate,
-        ];
-        let problem = if floats.iter().any(|v| !v.is_finite()) {
-            "Curse Shop numbers must be finite"
-        } else if self.min_curse_cost < 0 {
-            "The minimum curse cost can't be negative"
-        } else if self.curse_spend_scale <= 0 {
-            "The spend scale must be above zero"
-        } else if !(1.0..=100.0).contains(&self.curse_rarity_floor) {
-            "The rarity floor must be between 1 and 100"
-        } else if self.curse_rarity_sigma <= 0.0 {
-            "The rarity spread must be above zero"
-        } else if !(0.0 <= self.curse_backfire_base
-            && self.curse_backfire_base <= self.curse_backfire_max
-            && self.curse_backfire_max <= 1.0)
-        {
-            "Backfire chances must satisfy 0 ≤ base ≤ max ≤ 1"
-        } else if self.curse_backfire_rate < 0.0 {
-            "The backfire growth rate can't be negative"
+        let steps = &self.curse_steps;
+        let sigma = self.curse_rarity_sigma;
+        let problem = if steps.is_empty() {
+            "The Curse Shop needs at least one step".into()
+        } else if steps.len() > MAX_CURSE_STEPS {
+            format!("The Curse Shop can have at most {MAX_CURSE_STEPS} steps")
+        } else if steps[0].spend < 0 {
+            "A curse can't cost less than $0".into()
+        } else if steps.windows(2).any(|s| s[0].spend >= s[1].spend) {
+            "Each Curse Shop step needs a different spend, cheapest first".into()
+        } else if steps.iter().any(|s| !(1.0..=100.0).contains(&s.rarity)) {
+            "Curse rarities must be between 1 and 100".into()
+        } else if steps.iter().any(|s| !(0.0..=1.0).contains(&s.backfire)) {
+            "Backfire chances must be between 0% and 100%".into()
+        } else if !(sigma.is_finite() && sigma > 0.0) {
+            "The rarity spread must be above zero".into()
         } else {
             return Ok(());
         };
-        Err(problem.into())
+        Err(problem)
     }
 }
 
@@ -238,6 +274,7 @@ pub enum CurseDraw<K> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShopError {
     BelowMinimum(i64),
+    AboveMaximum(i64),
     OutOfStock,
 }
 
@@ -245,6 +282,7 @@ impl std::fmt::Display for ShopError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BelowMinimum(min) => write!(f, "The minimum spend is ${min}."),
+            Self::AboveMaximum(max) => write!(f, "The most you can spend is ${max}."),
             Self::OutOfStock => f.write_str("There are no curses left to draw."),
         }
     }
@@ -348,36 +386,69 @@ mod tests {
         }))
     }
 
+    /// A shop with the given `(spend, rarity, backfire)` steps.
+    fn shop(steps: &[(i64, f64, f64)]) -> ShopSettings {
+        ShopSettings {
+            curse_steps: steps
+                .iter()
+                .map(|&(spend, rarity, backfire)| CurseStep {
+                    spend,
+                    rarity,
+                    backfire,
+                })
+                .collect(),
+            ..ShopSettings::default()
+        }
+    }
+
     #[test]
-    fn odds_follow_the_documented_curve_and_bands() {
-        let shop = ShopSettings::default();
-        assert_eq!(shop.rarity_centre(50), 20.0);
-        assert!((shop.backfire_chance(50) - 0.08).abs() < 1e-12);
-        // One full unit of overpay: 1 - e^-1 of the way to the ceiling.
-        let shift = 1.0 - (-1.0f64).exp();
-        assert!((shop.rarity_centre(150) - (20.0 + 80.0 * shift)).abs() < 1e-9);
-        assert!(shop.backfire_chance(1_000_000) <= 0.70);
+    fn odds_run_straight_between_the_steps_and_stop_at_the_ends() {
+        let shop = shop(&[(50, 20.0, 0.4), (100, 60.0, 0.2), (300, 90.0, 0.6)]);
+        let at = |spend| (shop.rarity_centre(spend), shop.backfire_chance(spend));
+        let near = |(r, b): (f64, f64), (x, y): (f64, f64)| {
+            assert!((r - x).abs() < 1e-9 && (b - y).abs() < 1e-9, "{r} {b}");
+        };
+        near(at(50), (20.0, 0.4));
+        near(at(75), (40.0, 0.3));
+        near(at(100), (60.0, 0.2));
+        // The risk can turn round part of the way up.
+        near(at(200), (75.0, 0.4));
+        near(at(300), (90.0, 0.6));
+        near(at(1_000_000), (90.0, 0.6));
         // Spending below the minimum previews like the minimum.
-        assert_eq!(shop.odds(0), shop.odds(50));
+        near(at(0), (20.0, 0.4));
+        assert_eq!((shop.min_spend(), shop.max_spend()), (50, 300));
+    }
+
+    #[test]
+    fn by_default_paying_more_is_rarer_and_safer() {
+        let shop = ShopSettings::default();
         assert_eq!(
             shop.odds(50),
             CurseOdds {
                 rarity: RarityBand::Common,
+                risk: RiskBand::High
+            }
+        );
+        assert_eq!(
+            shop.odds(shop.max_spend()),
+            CurseOdds {
+                rarity: RarityBand::VeryRare,
                 risk: RiskBand::Low
             }
         );
-        assert_eq!(shop.odds(5_000).rarity, RarityBand::VeryRare);
-        assert_eq!(shop.odds(5_000).risk, RiskBand::VeryHigh);
-        // Bands only ever climb with spend.
-        let mut previous = shop.odds(50);
-        for spend in (50..1_000).step_by(5) {
-            let odds = shop.odds(spend);
-            assert!(
-                odds.rarity >= previous.rarity && odds.risk >= previous.risk,
-                "{spend}"
-            );
-            previous = odds;
+        for spend in shop.min_spend()..shop.max_spend() {
+            assert!(shop.rarity_centre(spend + 1) > shop.rarity_centre(spend));
+            assert!(shop.backfire_chance(spend + 1) < shop.backfire_chance(spend));
         }
+    }
+
+    #[test]
+    fn a_single_step_is_a_fixed_price() {
+        let shop = shop(&[(80, 45.0, 0.25)]);
+        assert_eq!(shop.validate(), Ok(()));
+        assert_eq!((shop.min_spend(), shop.max_spend()), (80, 80));
+        assert_eq!(shop.odds(80), shop.odds(500));
     }
 
     #[test]
@@ -420,12 +491,12 @@ mod tests {
             shop.draw_curse(49, TeamRole::Hunter, &deck, &mut rng),
             Err(ShopError::BelowMinimum(50))
         );
+        assert_eq!(
+            shop.draw_curse(351, TeamRole::Hunter, &deck, &mut rng),
+            Err(ShopError::AboveMaximum(350))
+        );
         // A certain backfire on a Hunter can only be Lethargy.
-        let always = ShopSettings {
-            curse_backfire_base: 1.0,
-            curse_backfire_max: 1.0,
-            ..shop
-        };
+        let always = self::shop(&[(50, 20.0, 1.0)]);
         for _ in 0..200 {
             assert_eq!(
                 always.draw_curse(50, TeamRole::Hunter, &deck, &mut rng),
@@ -463,11 +534,7 @@ mod tests {
 
     #[test]
     fn draws_follow_the_weights() {
-        let shop = ShopSettings {
-            curse_backfire_base: 0.0,
-            curse_backfire_max: 0.0,
-            ..ShopSettings::default()
-        };
+        let shop = ShopSettings::default().risk_free();
         let common = curse("common", 20, "any_team", true);
         let rare = curse("rare", 90, "any_team", true);
         let deck = [
@@ -499,7 +566,7 @@ mod tests {
             let (c, r) = (shop.weight(20, 1, spend), shop.weight(90, 1, spend));
             r / (c + r)
         };
-        for spend in [50, 150, 400] {
+        for spend in [50, 150, 350] {
             assert!(
                 (rare_share(spend) - expected(spend)).abs() < 0.03,
                 "{spend}"
@@ -529,8 +596,7 @@ mod tests {
                 .is_ok());
         }
         let always = ShopSettings {
-            curse_backfire_base: 1.0,
-            curse_backfire_max: 1.0,
+            curse_steps: self::shop(&[(50, 20.0, 1.0)]).curse_steps,
             ..shop
         };
         assert_eq!(
@@ -541,7 +607,7 @@ mod tests {
 
     #[test]
     fn the_preview_reflects_what_is_left_and_who_it_can_hit() {
-        let shop = ShopSettings::default();
+        let shop = shop(&[(50, 20.0, 0.1), (350, 95.0, 0.7)]);
         let common = curse("common", 20, "hunted", true);
         let deck = [DeckEntry {
             key: 0,
@@ -568,35 +634,22 @@ mod tests {
     #[test]
     fn settings_validation_refuses_broken_numbers() {
         assert_eq!(ShopSettings::default().validate(), Ok(()));
+        let spread = |curse_rarity_sigma| ShopSettings {
+            curse_rarity_sigma,
+            ..ShopSettings::default()
+        };
         let broken = [
-            ShopSettings {
-                curse_rarity_sigma: 0.0,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                curse_rarity_sigma: f64::NAN,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                curse_spend_scale: 0,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                curse_backfire_base: 0.8,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                curse_backfire_max: 1.5,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                curse_rarity_floor: 0.0,
-                ..ShopSettings::default()
-            },
-            ShopSettings {
-                min_curse_cost: -1,
-                ..ShopSettings::default()
-            },
+            spread(0.0),
+            spread(f64::NAN),
+            shop(&[]),
+            shop(&[(50, 20.0, 0.1); MAX_CURSE_STEPS + 1]),
+            shop(&[(50, 20.0, 0.1), (50, 30.0, 0.1)]),
+            shop(&[(100, 20.0, 0.1), (50, 30.0, 0.1)]),
+            shop(&[(-1, 20.0, 0.1)]),
+            shop(&[(50, 0.0, 0.1)]),
+            shop(&[(50, f64::NAN, 0.1)]),
+            shop(&[(50, 20.0, 1.5)]),
+            shop(&[(50, 20.0, -0.1)]),
         ];
         for settings in broken {
             assert!(settings.validate().is_err(), "{settings:?}");

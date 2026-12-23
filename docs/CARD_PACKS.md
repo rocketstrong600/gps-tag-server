@@ -886,43 +886,40 @@ A proof request's countdown starts on delivery, as **Deadlines** describes, and 
 
 Every curse has a numeric **`rarity`** (`1..=100`, required) instead of string tiers such as `common` / `rare` / `epic`. Low values are common and mild, high values rare and potent. Rarity drives the **Risky Curse Shop** odds below and the `rarity_min` / `rarity_max` bounds on `grant_curse_card`. Challenges and power-ups have no rarity: challenges are dealt evenly from their deck by stock (`copies`), and power-ups are bought.
 
-### Buying Curses: Spend-to-Shift Distribution + Backfire Risk
+### Buying Curses: What Each Spend Is Worth
 
-Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash `spend >= min_curse_cost`. Spending more favours higher-`rarity` curses and increases the risk of a backfire.
+Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash from the minimum up. What a spend is worth is set per game as a list of **steps**, each giving a spend, the rarity a draw centres on and the chance of a backfire.
 
 Hunters and the Hunted use the same backfire probability for a given spend. Only the absence of an eligible curse reduces the risk to zero. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
 
-Let normalized overpay be:
+The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`curse_steps_json` on `game_sessions`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
 
-```text
-overpay = max(0, spend - min_curse_cost) / curse_spend_scale
-```
+| Spend | Rarity | Backfire |
+| ---: | ---: | ---: |
+| $50 | 20 | 40% |
+| $100 | 50 | 25% |
+| $200 | 80 | 10% |
+| $350 | 95 | 5% |
 
-1. **Shifting Rarity Distribution (Gaussian Target Center):**
-   - The target rarity center `mu(spend)` shifts monotonically upward from `rarity_floor` (e.g. `20`) toward `100` as spend grows:
-     ```text
-     mu(spend) = rarity_floor + (100 - rarity_floor) * (1 - exp(-overpay))
-     ```
-   - Each curse `c` still in the game's curse deck receives draw weight, where `copies_left(c)` counts its copies not yet dealt (the discard pile is shuffled back in when the deck runs out):
-     ```text
-     weight(c) = copies_left(c) * exp(-((c.rarity - mu(spend))^2) / (2 * sigma^2))
-     ```
-   - At `spend == min_curse_cost`, `mu = rarity_floor` so common/low-rarity curses dominate; spending significantly above the minimum shifts the bell curve upward so high-rarity curses become much more likely while low-rarity curses taper off.
+- The first step is the minimum spend.
+- Between two steps, rarity and risk move in a straight line, so $150 here centres on 65 with a 17.5% risk.
+- After the last step they stay the same, so the shop's slider stops there.
+- Either number can rise, fall or stay level from step to step. Backfire chances that climb make a dearer curse the bigger gamble. The same chance on every step makes the risk constant.
+- A single step is a fixed price.
 
-2. **Escalating Self-Curse Backfire Probability:**
-   - Every Curse Shop purchase independently rolls a **backfire check** with probability:
+1. **Rarity:**
+   - Each curse `c` still in the game's curse deck receives draw weight, where `rarity(spend)` comes from the steps and `copies_left(c)` counts its copies not yet dealt (the discard pile is shuffled back in when the deck runs out):
      ```text
-     P_backfire(spend) = backfire_base + (backfire_max - backfire_base) * (1 - exp(-overpay * backfire_rate))
+     weight(c) = copies_left(c) * exp(-((c.rarity - rarity(spend))^2) / (2 * sigma^2))
      ```
-   - Example defaults (tunable per game on `game_sessions`):
-     - `min_curse_cost = 50`
-     - `curse_spend_scale = 100`
-     - `curse_rarity_floor = 20.0`, `curse_rarity_sigma = 22.0`
-     - `curse_backfire_base = 0.08` (8% at minimum spend), `curse_backfire_max = 0.70` (asymptotic cap), `curse_backfire_rate = 1.0`
+   - `sigma` is the **Rarity spread** setting (`curse_rarity_sigma = 22.0`). A higher one lets a draw stray further from the step's rarity.
+
+2. **Backfire:**
+   - Every Curse Shop purchase independently rolls a **backfire check** with the chance its spend has from the steps.
    - **A purchase uses one copy.** Roll for backfire before choosing a card. On success, draw one curse into inventory. On a backfire, charge the chosen spend and apply one curse immediately to the buyer. The buyer gets no playable card.
      - For a backfire, restrict the live draw pile to cards with `can_backfire = true`, a `target` that covers the buyer's role, choices a backfire can make at random, and no copy already in play on the buyer. Apply the same `weight(c)` at the chosen spend. A Hunter cannot be hit by a `"hunted"`-only curse such as *Fragile Box*. Discard the active copy when it ends.
      - If no eligible curse is left to draw, the purchase doesn't backfire.
-   - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop.
+   - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop. With `risk_free = false`, the curse backfires as often as one bought at the minimum spend, which by default is the riskiest.
    - **Shop preview.** As the player changes the spend, show the likely rarity and backfire risk in broad bands such as “Rare” and “High backfire risk”. Keep the price exact. The draw still uses the full probabilities above.
 
 ### Curse Channels & Per-Channel Cooldowns (Anti-Swamping)

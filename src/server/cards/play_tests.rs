@@ -722,7 +722,7 @@ async fn a_backfire_plays_the_curse_on_its_buyer() {
         &[curse("slow", 20, json!({"channel": "disruption",
             "effects": [{"type": "lethargy", "duration_secs": 60}],
             "on_play": [{"type": "add_cash", "delta": 25, "to": "self"}]}))],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
     )
     .await;
     let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
@@ -749,7 +749,7 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
             curse("note", 45, json!({"copies": 2,
                 "play_inputs": [{"key": "note", "label": "Note", "type": "text"}]})),
         ],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 1;",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 1;",
     )
     .await;
     // A curse with free text can't backfire, so only Not It can.
@@ -780,7 +780,7 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
 async fn a_backfire_never_repeats_a_curse_already_on_the_buyer() {
     let game = start(
         &[curse("slow", 20, json!({"copies": 3, "effects": [{"type": "lethargy", "duration_secs": 60}]}))],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
     )
     .await;
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
@@ -796,7 +796,7 @@ async fn a_backfired_swap_trades_with_a_random_team() {
             challenge("task", json!({"copies": 3})),
             curse("swap", 30, json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
         ],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 1;",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 1;",
     )
     .await;
     let mine = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
@@ -818,7 +818,7 @@ async fn a_backfire_never_repeats_a_not_it_already_on_the_clock() {
                 "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
                 "effects": [{"type": "assign_challenge", "input": "card"}]})),
         ],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1, starting_challenges = 2;",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 2;",
     )
     .await;
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
@@ -836,7 +836,7 @@ async fn a_backfire_s_penalty_comes_out_of_what_the_purchase_left() {
     let game = start(
         &[curse("slow", 20, json!({"effects": [{"type": "lethargy", "duration_secs": 60}],
             "on_play": [{"type": "add_cash", "delta": -20, "to": "target"}]}))],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';
          INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
          VALUES (1, 1, 'cash', -140, 'Spent', 'admin');",
     )
@@ -1636,7 +1636,7 @@ mod box_curses {
     async fn a_backfire_keeps_out_of_a_full_channel() {
         let game = start(
             &[fragile("fragile", false), fragile("brittle", false)],
-            "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;",
+            "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
         )
         .await;
         game.sql(CHANNELS).await;

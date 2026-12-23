@@ -522,7 +522,7 @@ pub static ACTIONS: &[EntryDef] = &[
             field(
                 "risk_free",
                 "Risk-free",
-                "On: the granted curse can't backfire on the team.",
+                "On: the granted curse can't backfire on the team. Off: it backfires as often as one bought at the minimum spend.",
                 FieldKind::Bool,
             ),
             optional(

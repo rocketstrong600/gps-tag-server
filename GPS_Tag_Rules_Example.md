@@ -210,11 +210,13 @@ You decide how much cash to put into the Curse Shop, starting at the minimum pri
 
 Curses have a rarity from 1 to 100. The more you spend, the more likely you are to draw a rarer, usually nastier curse. You can still get a common one. The number of copies of each curse left in the deck also affects your chances.
 
-The catch is that the more you spend, the more likely it is to **backfire**. The shop shows you the likely rarity and the chance of a backfire before you buy.
+The catch is that it can **backfire**. Cheap curses are the risky ones. The more you spend, the less likely it is. The shop shows you the likely rarity and the risk of a backfire before you buy.
 
-For example, with a $50 minimum you might have an 8% chance of a backfire at $50 and about a 47% chance at $150.
+For example, with a $50 minimum you might have a 40% chance of a backfire at $50, 25% at $100 and 10% at $200. The odds stop improving at $350, so that’s the most you can spend.
 
-If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. The more you spent, the nastier the backfire is likely to be. If there’s no curse left in the deck that could hit your team, it can’t backfire. A backfire never hits you with a curse you already have on you. If the curse needs the caster to choose something, the choice is made at random: a backfired *Not It* puts one of your own challenges on the clock.
+The Gamemaster sets the prices and the odds before the game. They might make every curse the same risk, or flip it so the expensive ones are the gamble.
+
+If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. Paying more makes a backfire less likely, but a nastier one if it happens. If there’s no curse left in the deck that could hit your team, it can’t backfire. A backfire never hits you with a curse you already have on you. If the curse needs the caster to choose something, the choice is made at random: a backfired *Not It* puts one of your own challenges on the clock.
 
 A risk-free curse from a challenge skips the backfire roll altogether.
 

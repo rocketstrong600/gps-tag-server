@@ -1,6 +1,6 @@
 use card_studio::rules::ShopSettings;
 use leptos::prelude::ServerFnError;
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{types::Json, Row, SqliteConnection, SqlitePool};
 
 use crate::{
     api::games::MAX_HAND_LIMIT,
@@ -14,8 +14,7 @@ pub(crate) async fn load(
 ) -> Result<(GameSettings, String, String), sqlx::Error> {
     let row = sqlx::query(
         "SELECT spectator_code, claim_code, starting_challenges, challenge_discard_fee,
-                min_curse_cost, curse_spend_scale, curse_rarity_floor, curse_rarity_sigma,
-                curse_backfire_base, curse_backfire_max, curse_backfire_rate
+                curse_steps_json, curse_rarity_sigma
          FROM game_sessions WHERE id = ?",
     )
     .bind(game.id)
@@ -29,13 +28,8 @@ pub(crate) async fn load(
         starting_challenges: row.try_get("starting_challenges")?,
         challenge_discard_fee: row.try_get("challenge_discard_fee")?,
         shop: ShopSettings {
-            min_curse_cost: row.try_get("min_curse_cost")?,
-            curse_spend_scale: row.try_get("curse_spend_scale")?,
-            curse_rarity_floor: row.try_get("curse_rarity_floor")?,
+            curse_steps: row.try_get::<Json<_>, _>("curse_steps_json")?.0,
             curse_rarity_sigma: row.try_get("curse_rarity_sigma")?,
-            curse_backfire_base: row.try_get("curse_backfire_base")?,
-            curse_backfire_max: row.try_get("curse_backfire_max")?,
-            curse_backfire_rate: row.try_get("curse_backfire_rate")?,
         },
     };
     Ok((
@@ -86,9 +80,7 @@ pub(crate) async fn save(
         "UPDATE game_sessions
          SET challenge_hand_limit = ?, curse_hand_limit = ?, powerup_hand_limit = ?,
              time_zone = ?, starting_challenges = ?, challenge_discard_fee = ?,
-             min_curse_cost = ?, curse_spend_scale = ?, curse_rarity_floor = ?,
-             curse_rarity_sigma = ?, curse_backfire_base = ?, curse_backfire_max = ?,
-             curse_backfire_rate = ?
+             curse_steps_json = ?, curse_rarity_sigma = ?
          WHERE id = ? AND status = 'setup' RETURNING is_active",
     )
     .bind(settings.challenge_hand_limit)
@@ -97,13 +89,8 @@ pub(crate) async fn save(
     .bind(time_zone)
     .bind(settings.starting_challenges)
     .bind(settings.challenge_discard_fee)
-    .bind(shop.min_curse_cost)
-    .bind(shop.curse_spend_scale)
-    .bind(shop.curse_rarity_floor)
+    .bind(Json(shop.curse_steps))
     .bind(shop.curse_rarity_sigma)
-    .bind(shop.curse_backfire_base)
-    .bind(shop.curse_backfire_max)
-    .bind(shop.curse_backfire_rate)
     .bind(game_id)
     .fetch_optional(pool)
     .await?
@@ -113,6 +100,7 @@ pub(crate) async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use card_studio::rules::CurseStep;
 
     async fn read(pool: &SqlitePool) -> GameSettings {
         let game = crate::server::games::game_on(pool, 1).await.unwrap().unwrap();
@@ -135,19 +123,25 @@ mod tests {
         settings.powerup_hand_limit = Some(3);
         settings.time_zone = Some("Australia/Brisbane".into());
         settings.shop = ShopSettings {
-            min_curse_cost: 65,
-            curse_spend_scale: 120,
-            curse_rarity_floor: 16.5,
+            curse_steps: vec![
+                CurseStep {
+                    spend: 65,
+                    rarity: 16.5,
+                    backfire: 0.07,
+                },
+                CurseStep {
+                    spend: 185,
+                    rarity: 70.0,
+                    backfire: 0.65,
+                },
+            ],
             curse_rarity_sigma: 18.5,
-            curse_backfire_base: 0.05,
-            curse_backfire_max: 0.65,
-            curse_backfire_rate: 1.25,
         };
         assert!(!save(&pool, 1, settings.clone(), "UTC").await.unwrap());
         assert_eq!(read(&pool).await, settings);
 
         let mut bad = settings.clone();
-        bad.shop.curse_backfire_base = 0.9;
+        bad.shop.curse_steps[0].spend = 185;
         assert!(save(&pool, 1, bad, "UTC").await.is_err());
         let mut bad = settings.clone();
         bad.starting_challenges = 3;

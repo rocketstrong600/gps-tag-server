@@ -19,7 +19,7 @@ use crate::{
     card_drawing::CardDrawing,
     card_motion::{hop, Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
-    rules::CurseOdds,
+    rules::{CurseOdds, ShopSettings},
     schema::{CaptureMode, CardKind, SINGLE_STEP_CHECKPOINT},
 };
 
@@ -289,7 +289,7 @@ pub fn HandTable(
     let catalog = expect_context::<StoredValue<CardCatalog>>();
     let order = order.unwrap_or_default();
     let spend =
-        spend.unwrap_or_else(|| RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost)));
+        spend.unwrap_or_else(|| RwSignal::new(state.with_untracked(|s| s.shop.min_spend())));
     let table = Table {
         catalog,
         state,
@@ -679,7 +679,7 @@ fn Pile(table: Table, kind: CardKind) -> impl IntoView {
             .state
             .with(|s| if curse { s.curses } else { s.challenges })
     });
-    let min = Memo::new(move |_| table.state.with(|s| s.shop.min_curse_cost));
+    let min = Memo::new(move |_| table.state.with(|s| s.shop.min_spend()));
     let left = move || pile.get().left;
     let usable = if curse {
         table.actions.buy_curse.is_some()
@@ -750,12 +750,12 @@ fn Pile(table: Table, kind: CardKind) -> impl IntoView {
 /// Only bands reach players; the draw itself uses the exact odds.
 #[component]
 fn CursePurchase(table: Table) -> impl IntoView {
-    let shop = Memo::new(move |_| table.state.with(|s| s.shop));
+    let shop = Memo::new(move |_| table.state.with(|s| s.shop.clone()));
     let spend = table.spend;
     // The odds for this spend: `None` while a quote is on its way, then the
     // odds (or `None` when no curse is left).
     let quoted = Memo::new(move |_| match table.quote {
-        None => Some(Some(shop.get().odds(spend.get()))),
+        None => Some(Some(shop.with(|s| s.odds(spend.get())))),
         Some(quote) => quote
             .get()
             .filter(|q| {
@@ -768,13 +768,19 @@ fn CursePurchase(table: Table) -> impl IntoView {
         Some(odds) => odds,
         None => last.copied().flatten(),
     });
-    let min = move || shop.get().min_curse_cost;
+    let min = move || shop.with(ShopSettings::min_spend);
+    let max = move || shop.with(ShopSettings::max_spend);
     // No quote is asked for below the minimum, so there is nothing to wait for.
     let checking = move || {
         quoted.with(Option::is_none) && table.error.with(String::is_empty) && spend.get() >= min()
     };
     let cash = move || table.balance.get().unwrap_or(0);
-    let valid = move || (min()..=cash()).contains(&spend.get());
+    let top = move || max().min(cash());
+    let valid = move || (min()..=top()).contains(&spend.get());
+    let range = move || match (min(), max()) {
+        (min, max) if min == max => format!("${min}"),
+        (min, max) => format!("${min} to ${max}"),
+    };
     let url = table.catalog.with_value(|c| c.backs.curse.clone());
     view! {
         <div class="inspection-face mystery">
@@ -793,15 +799,15 @@ fn CursePurchase(table: Table) -> impl IntoView {
                 }}
             </div>
             <label class="spend-amount">
-                <span>{move || format!("Available ${} · Min ${}", cash(), min())}</span>
-                <input aria-label="Dollar amount" type="number" inputmode="numeric" min=min max=cash step="1"
+                <span>{move || format!("Available ${} · {}", cash(), range())}</span>
+                <input aria-label="Dollar amount" type="number" inputmode="numeric" min=min max=top step="1"
                     prop:value=move || if spend.get() < 0 { String::new() } else { spend.get().to_string() }
                     on:input=move |ev| {
                         spend.set(event_target_value(&ev).parse().unwrap_or(-1));
                         table.error.set(String::new());
                     } />
             </label>
-            <input aria-label="Spend" type="range" min=min max=move || cash().max(min()) step="1" disabled=move || cash() <= min()
+            <input aria-label="Spend" type="range" min=min max=move || top().max(min()) step="1" disabled=move || top() <= min()
                 aria-valuetext=move || format!("${}", spend.get())
                 prop:value=move || spend.get().to_string()
                 on:input=move |ev| {
@@ -812,6 +818,7 @@ fn CursePurchase(table: Table) -> impl IntoView {
                     || table.state.with(|s| s.curses.state() != PileState::Ready)
                 on:click=move |_| if let Some(buy) = table.actions.buy_curse { buy.run(spend.get_untracked()); }>
                 {move || if cash() < min() { "Not enough cash".into() }
+                    else if spend.get() > max() { format!("The most is ${}", max()) }
                     else if !valid() { "Enter a valid whole-dollar amount".into() }
                     else { format!("Draw for ${}", spend.get()) }}
             </button>

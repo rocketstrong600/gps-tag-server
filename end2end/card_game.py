@@ -46,7 +46,8 @@ with server() as (url, password, db):
         players[team] = dict(team=team, name=name, cookies=cookies(player), mate=cookies(mate))
     gm.call("admin_create_team", game_id=game, team_name="Empty")
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges=0, curse_backfire_base=1, curse_backfire_max=1")
+        conn.execute("UPDATE game_sessions SET starting_challenges=0, curse_steps_json=?",
+                     (json.dumps([dict(spend=50, rarity=20, backfire=1), dict(spend=350, rarity=95, backfire=1)]),))
     holder = gm.call("admin_start_game", game_id=game)["hunted_team_id"]
     buyer, other = [team for team in players if team != holder]
     cards = gm.call("admin_list_game_cards", game_id=game)

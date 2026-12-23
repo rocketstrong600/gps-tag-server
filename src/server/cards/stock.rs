@@ -245,7 +245,7 @@ impl Turn<'_, '_> {
     /// the eligible rarity range without changing the rest of the draw pile.
     pub(super) async fn curse(
         &mut self,
-        shop: ShopSettings,
+        shop: &ShopSettings,
         role: TeamRole,
         order: CurseOrder,
     ) -> Result<Option<i64>> {
@@ -256,7 +256,7 @@ impl Turn<'_, '_> {
                 risk_free,
                 min,
                 max,
-            } => (shop.min_curse_cost, min, max, risk_free, "reward"),
+            } => (shop.min_spend(), min, max, risk_free, "reward"),
         };
         let rows: Vec<(i64, String, u32)> = sqlx::query_as(
             "SELECT d.id, d.definition_json, count(*) FROM game_card_copies c
@@ -283,8 +283,12 @@ impl Turn<'_, '_> {
                 can_hit_buyer: buyer.can_take(*id, card),
             })
             .collect::<Vec<_>>();
-        let shop = if risk_free { shop.risk_free() } else { shop };
-        let (id, card, via) = match shop.draw_curse(spend, role, &deck, self.rng) {
+        let drawn = if risk_free {
+            shop.risk_free().draw_curse(spend, role, &deck, self.rng)
+        } else {
+            shop.draw_curse(spend, role, &deck, self.rng)
+        };
+        let (id, card, via) = match drawn {
             Ok(CurseDraw::Curse((id, card))) => (id, card, source),
             Ok(CurseDraw::Backfire((id, card))) => (id, card, "backfire"),
             Err(ShopError::OutOfStock) => return Ok(None),

@@ -522,13 +522,17 @@ async fn curse_purchases_check_the_price_and_can_backfire() {
             curse("slow", 20, slow),
             curse("safe", 20, json!({ "can_backfire": false })),
         ],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]'",
     )
     .await;
     game.refused("red", RED, game.buy(RED, 40).await, "minimum")
         .await;
     game.refused("red", RED, game.buy(RED, 250).await, "Not enough cash")
         .await;
+    game.sql("UPDATE team_ledger SET delta = 400 WHERE team_id = 1 AND currency = 'cash'").await;
+    game.refused("red", RED, game.buy(RED, 301).await, "most you can spend")
+        .await;
+    game.sql("UPDATE team_ledger SET delta = 200 WHERE team_id = 1 AND currency = 'cash'").await;
 
     // Every purchase backfires, and only `slow` can hit a Hunter.
     let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
@@ -833,8 +837,7 @@ async fn a_table_shows_only_the_team_its_own_cards_without_gm_notes() {
             curse("slow", 20, slow),
             card("radar", "powerup", radar),
         ],
-        "UPDATE game_sessions SET starting_challenges = 0, curse_backfire_base = 1,
-            curse_backfire_max = 1",
+        "UPDATE game_sessions SET starting_challenges = 0, curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]'",
     )
     .await;
     let hunt = game.grant(RED, "hunt").await;
@@ -902,7 +905,7 @@ async fn the_shop_preview_reads_the_live_curse_pile() {
             curse("slow", 20, json!({ "copies": 1, "effects": [{"type": "lethargy", "duration_secs": 60}] })),
             curse("safe", 90, json!({ "can_backfire": false })),
         ],
-        "UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1",
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]'",
     )
     .await;
     use card_studio::rules::RiskBand;
@@ -1032,7 +1035,7 @@ async fn handoff_settles_box_movement_and_its_cooldown_but_not_proof_requests() 
             "effects":[{"type":"box_speed_limit","max_speed_mps":2,"duration_secs":120,"window_secs":5}]})),
         curse("proof", 30, json!({"channel":"task_prompt","verify":{"capture":"photo"},
             "targeting":{"target":"hunter","deadline_secs":90}})),
-    ],"UPDATE game_sessions SET curse_backfire_base = 1, curse_backfire_max = 1;
+    ],"UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';
        INSERT INTO game_curse_channels(game_id,channel_key,name,description,color,applies_to,max_active,cooldown_secs,clears_on_handoff)
        VALUES (1,'box_movement','Movement','','red','hunted',1,60,1);
        INSERT INTO timed_effects(game_id,kind,effect_type,label,channel_key,duration_secs,remaining_secs)

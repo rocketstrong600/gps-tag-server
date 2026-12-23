@@ -369,12 +369,12 @@ async fn execute_with_rng(
             }
             turn.capacity("curse", Some(settings.curse_hand_limit))
                 .await?;
-            if spend < settings.shop.min_curse_cost {
+            if spend < settings.shop.min_spend() {
                 return Err(ServerFnError::new("Below the minimum curse price"));
             }
             turn.require_cash(spend).await?;
             // The draw pays for the curse before a backfire's hooks run.
-            turn.curse(settings.shop, role, stock::CurseOrder::Purchase(spend))
+            turn.curse(&settings.shop, role, stock::CurseOrder::Purchase(spend))
                 .await?
                 .ok_or_else(|| ServerFnError::new("No curses left to draw"))?;
         }
@@ -423,7 +423,7 @@ async fn execute_with_rng(
                 checkpoint_option.as_deref(),
                 completion_option.as_deref(),
                 Approver::GM,
-                settings.shop,
+                &settings.shop,
                 role,
             )
             .await?;

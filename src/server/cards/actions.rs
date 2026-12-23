@@ -109,7 +109,7 @@ impl Turn<'_, '_> {
                     let session = self.session().await?;
                     let (settings, _, _) = games::settings::load(self.tx, &session).await?;
                     let role = self.role().await?;
-                    self.grant(payout.grants, settings.shop, role, hook.title).await?;
+                    self.grant(payout.grants, &settings.shop, role, hook.title).await?;
                 }
                 CardActionSpec::Custom { .. } => self.changes.deferred.push(action.clone()),
             }

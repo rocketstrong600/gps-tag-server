@@ -9,7 +9,10 @@ mod shop;
 mod vars;
 
 pub use payout::{CardGrant, Payout, PayoutError};
-pub use shop::{CurseDraw, CurseOdds, DeckEntry, RarityBand, RiskBand, ShopError, ShopSettings};
+pub use shop::{
+    CurseDraw, CurseOdds, CurseStep, DeckEntry, RarityBand, RiskBand, ShopError, ShopSettings,
+    MAX_CURSE_STEPS,
+};
 pub use vars::{roll_vars, Pattern, PatternError};
 
 /// Cards for tests, written the way packs write them.

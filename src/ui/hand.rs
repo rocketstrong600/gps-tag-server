@@ -451,7 +451,7 @@ fn PlayerTable(
     // The shop's odds come from the live deck, quoted once the spend settles
     // and again whenever the table moves on; the shop shows only a quote that
     // matches both.
-    let spend = RwSignal::new(state.with_untracked(|s| s.shop.min_curse_cost));
+    let spend = RwSignal::new(state.with_untracked(|s| s.shop.min_spend()));
     let settled = debounced(spend.into(), Duration::from_millis(250));
     let shop_open = move || matches!(selection.get(), Some(TableSelection::CurseShop(_)));
     let shop_revision = Memo::new(move |_| state.with(|s| s.shop_revision));
@@ -459,7 +459,7 @@ fn PlayerTable(
         shop_revision.track();
         let spend = shop_open()
             .then(|| settled.get())
-            .filter(|&amount| amount >= state.with_untracked(|s| s.shop.min_curse_cost));
+            .filter(|&amount| amount >= state.with_untracked(|s| s.shop.min_spend()));
         async move {
             match spend {
                 Some(spend) => Some(preview_curse_odds(spend).await),

@@ -64,6 +64,15 @@
     .setting-value {
         @apply text-base font-semibold text-slate-100 tabular-nums;
     }
+    /* The Curse Shop's odds: a row for each spend. */
+    .curse-steps {
+        @apply w-full max-w-md table-fixed text-left text-sm font-semibold tabular-nums text-slate-100;
+        th { @apply pb-1 text-xs font-normal text-slate-400; }
+        td { @apply py-1 pr-2; }
+        :is(th, td):nth-child(4) { @apply w-11 pr-0; }
+        .input { @apply mt-0 px-2.5; }
+        .btn-ghost { @apply w-full justify-center px-0; }
+    }
     /* A scoreboard row that opens its team's sheet. */
     .row-button {
         @apply cursor-pointer transition hover:border-slate-600 focus-visible:outline-2 focus-visible:outline-cyan-300;
