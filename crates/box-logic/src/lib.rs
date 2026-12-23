@@ -23,9 +23,12 @@ const GNSS_STALE_SECS: i64 = 30;
 /// How loud the buzzer is, set on load. The board can't report its volume, so
 /// this is what makes it known.
 const VOLUME_PERCENT: u8 = 100;
-/// How long the countdown keeps quiet after another sound, since a new sound
-/// cuts off the one playing. The longest lasts about a second.
+/// How long the countdown and an early end keep quiet after another sound,
+/// since a new sound cuts off the one playing. The longest lasts about a second.
 const SOUND_SECS: i64 = 2;
+/// A curse called off this soon after the Box broke it ended because of that,
+/// which is nothing to celebrate. It leaves the server time to answer.
+const BROKEN_SECS: i64 = 10;
 
 // Embedded piezo RTTTL tunes live directly inside `box_logic.wasm` (~60 bytes each)
 // so game jingles can be tweaked via WASM OTA, while voice-call WAV packs live on the server.
@@ -44,7 +47,9 @@ pub const RTTTL_MOVED: &str = "moved:d=64,o=7,b=400:g,p,g,p,g,p,g,p,d#,p,d#,p,d#
 /// Five buzzes, about a second. The board reports movement once a second, so
 /// they keep coming until the Box is still.
 const MOVED_REPEATS: u8 = 4;
-pub const RTTTL_CURSE_CLEAR: &str = "clear:d=8,o=5,b=160:c,e,g,c6";
+/// The last curse is over: a quick run up the scale, like a spell lifting. No
+/// other sound runs. An octave up is louder, but too shrill.
+pub const RTTTL_CURSE_CLEAR: &str = "clear:d=32,o=6,b=150:c,d,e,f,g,a,b,4c7";
 
 /// Imperative action builder passed through guest handlers.
 struct Ctx {
@@ -362,7 +367,6 @@ impl BoxLogic {
                 let finished = self.curses.remove(i);
                 guards_dirty = true;
                 curses_changed = true;
-                ctx.play_sound("ok", 0);
                 ctx.emit_event(BoxEvent::CurseFinished {
                     curse_id: finished.job.curse_id,
                     violation_count: finished.violation_count,
@@ -374,6 +378,10 @@ impl BoxLogic {
             } else {
                 i += 1;
             }
+        }
+
+        if curses_changed {
+            self.sound_curse_over(ctx);
         }
 
         // 2. Arm remaining curses whose warmup window has elapsed.
@@ -400,6 +408,20 @@ impl BoxLogic {
         }
     }
 
+    /// Whether the last sound may still be playing. Countdown beeps don't count.
+    fn is_sounding(&self, now_unix: i64) -> bool {
+        self.last_sound_unix.is_some_and(|last| !has_passed(last, now_unix, SOUND_SECS))
+    }
+
+    /// Says that a curse is over. The tune waits for the last one, so nobody
+    /// takes it to mean they can move while another is still on.
+    fn sound_curse_over(&self, ctx: &mut Ctx) {
+        match self.curses.is_empty() {
+            true => ctx.play_rtttl(RTTTL_CURSE_CLEAR, 0),
+            false => ctx.play_sound("ok", 0),
+        }
+    }
+
     /// Beeps on each tick towards the next curse to arm: every five seconds,
     /// then every second for the last ten.
     fn count_down(&self, ctx: &mut Ctx) {
@@ -407,7 +429,7 @@ impl BoxLogic {
         let Some(left) = waiting.map(|c| c.arm_at_unix - ctx.now_unix).min() else {
             return;
         };
-        if self.last_sound_unix.is_some_and(|last| !has_passed(last, ctx.now_unix, SOUND_SECS)) {
+        if self.is_sounding(ctx.now_unix) {
             return;
         }
         match left {
@@ -572,10 +594,13 @@ impl BoxLogic {
                 }
             }
             BoxCommand::CancelCurse { curse_id } => {
-                let before = self.curses.len();
-                self.curses.retain(|c| c.job.curse_id != curse_id);
-                if self.curses.len() != before {
-                    ctx.play_sound("ok", 0);
+                if let Some(i) = self.curses.iter().position(|c| c.job.curse_id == curse_id) {
+                    let ended = self.curses.remove(i);
+                    let broken = ended.last_violation_unix.is_some_and(|at| !has_passed(at, now_unix, BROKEN_SECS));
+                    // A claim ends curses too, and has its own sound.
+                    if !broken && !self.is_sounding(now_unix) {
+                        self.sound_curse_over(ctx);
+                    }
                     self.sync_guards(ctx, false);
                     self.sync_led(ctx, false);
                     self.emit_active_curses(ctx);
@@ -1515,7 +1540,6 @@ mod tests {
         let mut logic = BoxLogic::new();
         logic.handle(warned_curse(43, 100, 15));
         assert_eq!(sounds(&mut logic, 101, 106).len(), 2);
-        // Paused or called off.
         logic.handle(GuestInput::Command {
             now_unix: 106,
             req_id: "c".into(),
@@ -1538,6 +1562,62 @@ mod tests {
         let end: Vec<_> = sounds(&mut logic, 301, 314).into_iter().filter(|(t, _)| *t >= 309).collect();
         let end: Vec<_> = end.iter().map(|(t, name)| (*t, name.as_str())).collect();
         assert_eq!(end, [(309, "last"), (310, "armed"), (312, "last"), (313, "last"), (314, "armed")]);
+    }
+
+    /// What sounds when the server calls a curse off.
+    fn called_off(logic: &mut BoxLogic, curse_id: i64, now_unix: i64) -> Vec<String> {
+        let cmd = BoxCommand::CancelCurse { curse_id };
+        let acts = logic.handle(GuestInput::Command { now_unix, req_id: "c".into(), cmd });
+        acts.into_iter()
+            .filter_map(|a| match a {
+                HostAction::PlayRtttl { tune, .. } => Some(tune.split(':').next().unwrap().to_string()),
+                HostAction::PlaySound { name, .. } => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_last_curse_to_end_gets_the_tune() {
+        // One runs out while another is on, and then that one does too.
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(51, 100, 0));
+        logic.handle(warned_curse(52, 120, 0));
+        let heard = [(160, "ok".to_string()), (180, "clear".to_string())];
+        assert_eq!(sounds(&mut logic, 121, 200), heard);
+        // The server's own end to it comes late, and says nothing more.
+        assert!(called_off(&mut logic, 52, 201).is_empty());
+
+        // Called off early, even while it's still counting down.
+        for warmup in [0, 60] {
+            logic.handle(warned_curse(53, 300, warmup));
+            sounds(&mut logic, 301, 330);
+            assert_eq!(called_off(&mut logic, 53, 330), ["clear"]);
+        }
+    }
+
+    #[test]
+    fn a_broken_curse_or_a_claim_gets_no_tune() {
+        // It takes its pose, and then the Box is moved, which ends it.
+        let mut logic = BoxLogic::new();
+        logic.handle(warned_curse(54, 100, 0));
+        sounds(&mut logic, 101, 120);
+        let acts = logic.handle(GuestInput::ImuMoved { now_unix: 120, level: 0, accel_mg: 900, gyro_dps: 0 });
+        assert!(acts.iter().any(|a| matches!(a, HostAction::EmitEvent { event: BoxEvent::CurseViolation { .. }, .. })));
+        assert!(called_off(&mut logic, 54, 125).is_empty());
+
+        // The claim's sound plays out.
+        logic.handle(warned_curse(55, 200, 0));
+        sounds(&mut logic, 201, 220);
+        let cmd = BoxCommand::PlaySound { name: "success".into(), repeat: 0 };
+        logic.handle(GuestInput::Command { now_unix: 220, req_id: "s".into(), cmd });
+        assert!(called_off(&mut logic, 55, 220).is_empty());
+
+        // One broken a while ago ends like any other.
+        logic.handle(warned_curse(56, 300, 0));
+        sounds(&mut logic, 301, 320);
+        logic.handle(GuestInput::ImuMoved { now_unix: 320, level: 0, accel_mg: 900, gyro_dps: 0 });
+        assert_eq!(called_off(&mut logic, 56, 340), ["clear"]);
     }
 
     /// The board's `move` guard: it takes the Box's pose the moment it's armed,
