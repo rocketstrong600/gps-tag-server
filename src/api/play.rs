@@ -8,7 +8,7 @@ use card_studio::{
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::models::{BearingReading, IntelReport};
+use crate::models::{BearingReading, GooglePlace, IntelReport};
 use card_studio::card_table::PlayRequest;
 
 #[cfg(feature = "ssr")]
@@ -17,7 +17,7 @@ use crate::{
         app_state, db,
         hand::{read_table, seat, Seat},
     },
-    models::GameStatus,
+    models::{Finding, GameStatus},
     server::{
         ai::latest_box_fix,
         cards::{self, Action, BoxFix, Field},
@@ -98,10 +98,10 @@ async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -
     drop(tx);
     let state = app_state()?;
     let near = signature.position;
-    let name = places::nearest(&state.pool, &state.server_config, near, &kind)
+    let found = places::nearest(&state.pool, &state.server_config, near, &kind)
         .await
         .map_err(ServerFnError::new)?;
-    Ok(Some(cards::Place { name, near }))
+    Ok(Some(cards::Place { found, near }))
 }
 
 /// Play a curse or power-up from the calling player's hand.
@@ -110,7 +110,16 @@ pub async fn play_card(req: PlayRequest) -> Result<PlayOutcome, ServerFnError> {
     let seat = seat().await?;
     let box_fix = box_fix()?;
     let place = place_for(&seat, req.instance_id, box_fix).await?;
-    act(&seat, Action::Play(req, Field { box_fix, place })).await
+    let from_google = place.as_ref().and_then(|p| match &p.found {
+        places::Found::Google { place, .. } => Some(place.clone()),
+        places::Found::Osm(_) => None,
+    });
+    let mut outcome = act(&seat, Action::Play(req, Field { box_fix, place })).await?;
+    // The report doesn't keep Google's name for the place, so hand it over now.
+    if let Some(IntelReport { finding: Finding::GooglePlace { place }, .. }) = &mut outcome.learned {
+        *place = from_google;
+    }
+    Ok(outcome)
 }
 
 /// Use one charge of a power-up in play (*Thermometer*).
@@ -162,6 +171,22 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
     let seat = seat().await?;
     let mut conn = db()?.acquire().await?;
     cards::reports(&mut conn, seat.game, seat.team, None).await
+}
+
+/// The place one of the calling team's reports found on Google Maps, asked for
+/// again since the game can't keep its name.
+#[server]
+pub async fn get_google_place(report: i64) -> Result<GooglePlace, ServerFnError> {
+    let seat = seat().await?;
+    let mut conn = db()?.acquire().await?;
+    let id = cards::google_place_id(&mut conn, seat.game, seat.team, report)
+        .await?
+        .ok_or_else(|| ServerFnError::new("Report not found"))?;
+    drop(conn);
+    places::google::place(&app_state()?.server_config, &id).await.map_err(|e| {
+        eprintln!("Couldn't get a place's name from Google Maps: {e}");
+        ServerFnError::new("Google Maps isn't answering.")
+    })
 }
 
 /// How one curse channel stands on every other team, for choosing whom to

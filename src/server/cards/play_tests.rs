@@ -1,7 +1,10 @@
 //! Playing curses and power-ups, using them in play, and how their effects
 //! end. Blue holds The Box.
 use super::*;
-use crate::models::{Finding, IntelReport};
+use crate::{
+    models::{Finding, GooglePlace, IntelReport},
+    server::places::Found,
+};
 use card_studio::{
     card_table::{AcquiredVia, ChannelState, Countdown, InPlay, ReturnedProof, SealKind, TableCard, TableState},
     decision::CheckOutcome,
@@ -504,7 +507,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let place = |near| Field {
         box_fix: fixed(north),
         place: Some(Place {
-            name: "Coral Diner".into(),
+            found: Found::Osm("Coral Diner".into()),
             near,
         }),
     };
@@ -512,6 +515,40 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let named = game.play_with(RED, play(takeout, None), place(near)).await.unwrap();
     assert_eq!(game.learned(RED, &named).await.finding, Finding::NearestPlace { name: "Coral Diner".into() });
     assert_eq!(named.played.unwrap(), fresh("The nearest restaurant to The Box is Coral Diner."));
+}
+
+#[tokio::test]
+async fn googles_name_for_a_place_is_never_kept() {
+    let game = start(
+        &[power("takeout", "hunter", json!({"effects": [{"type": "nearest_place", "place_type": "restaurant"}]}))],
+        "",
+    )
+    .await;
+    let takeout = game.grant(RED, "takeout").await;
+    let place = GooglePlace { name: "Reef Grill".into(), providers: vec![] };
+    let field = Field {
+        box_fix: fixed(THE_BOX),
+        place: Some(Place { found: Found::Google { id: "reef-1".into(), place }, near: THE_BOX }),
+    };
+    let changes = game.play_with(RED, play(takeout, None), field).await.unwrap();
+    assert_eq!(changes.played.as_ref().unwrap(), &fresh("The nearest restaurant to The Box."));
+    let report = game.learned(RED, &changes).await;
+    assert_eq!(report.finding, Finding::GooglePlace { place: None });
+    assert_eq!(report.summary, fresh("The nearest restaurant to The Box."));
+
+    // The report has only the ID, for its own team to ask with.
+    let mut conn = game.pool.acquire().await.unwrap();
+    assert_eq!(google_place_id(&mut conn, 1, RED, report.id).await.unwrap().as_deref(), Some("reef-1"));
+    assert_eq!(google_place_id(&mut conn, 1, BLUE, report.id).await.unwrap(), None);
+    let tables: Vec<String> = sqlx::query_scalar("SELECT name FROM sqlite_master WHERE type = 'table'").fetch_all(&mut *conn).await.unwrap();
+    for table in tables {
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?)").bind(&table).fetch_all(&mut *conn).await.unwrap();
+        for column in columns {
+            let sql = format!(r#"SELECT count(*) FROM "{table}" WHERE CAST("{column}" AS TEXT) LIKE '%Reef Grill%'"#);
+            let kept: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql)).fetch_one(&mut *conn).await.unwrap();
+            assert_eq!(kept, 0, "{table}.{column}");
+        }
+    }
 }
 
 #[tokio::test]

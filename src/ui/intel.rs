@@ -17,13 +17,13 @@ use leptos::prelude::*;
 use crate::{
     api::{
         map::get_sectors,
-        play::{get_team_intel, PlayOutcome},
+        play::{get_google_place, get_team_intel, PlayOutcome},
     },
     duration::ago,
-    models::{range_label, Finding, IntelReport, Sector},
+    models::{range_label, Finding, GooglePlace, IntelReport, Sector},
     ui::{
         compass::DowsingCompass,
-        error_note,
+        error_note, error_text,
         events::{use_live_events, Feed},
         map::{SectorMap, Spot},
         photo::Photo,
@@ -161,6 +161,7 @@ fn finding(game_id: i64, report: &IntelReport) -> AnyView {
             <Reading text=summary art=move || view! { <PlaceSign name=name.clone() /> } />
         }
         .into_any(),
+        Finding::GooglePlace { place } => view! { <FromGoogle report=report.id place=place summary=summary /> }.into_any(),
         Finding::Sector { sectors, drawn } => view! {
             <Reading text=summary art=move || view! {
                 <IntelMap game_id=game_id drawn=drawn.clone() answer=sectors.clone() spots=Vec::new() />
@@ -172,6 +173,41 @@ fn finding(game_id: i64, report: &IntelReport) -> AnyView {
             view! { <Proofs game_id=game_id proofs=proofs summary=summary /> }.into_any()
         }
         Finding::Words => view! { <Reading text=summary /> }.into_any(),
+    }
+}
+
+/// A place from Google Maps, with the credit its rules ask for. One read back
+/// from the Log comes without its name, which is asked for as the card opens.
+#[component]
+fn FromGoogle(report: i64, place: Option<GooglePlace>, summary: String) -> impl IntoView {
+    let asked = place.is_none().then(|| LocalResource::new(move || get_google_place(report)));
+    let known = StoredValue::new(place);
+    let answer = Memo::new(move |_| known.get_value().map(Ok).or_else(|| asked?.get()));
+    let found = move || answer.get().and_then(Result::ok);
+    let failed = Memo::new(move |_| answer.with(|a| matches!(a, Some(Err(_)))));
+    let text = move || match answer.get() {
+        Some(Err(e)) => error_text(&e),
+        _ => summary.clone(),
+    };
+    let extra = move || match failed.get() {
+        true => view! {
+            <button type="button" class="reading-button" on:click=move |_| if let Some(asked) = asked { asked.refetch() }>
+                "Try again"
+            </button>
+        }
+        .into_any(),
+        false => view! {
+            <p class="reading-credit">
+                <span translate="no">"Google Maps"</span>
+                {move || found().map(|p| p.providers.iter().map(|by| format!(", {by}")).collect::<String>())}
+            </p>
+        }
+        .into_any(),
+    };
+    view! {
+        <Reading text=Signal::derive(text) extra=move || extra
+            // A blank name keeps the pin still until the real one comes.
+            art=move || move || view! { <PlaceSign name=found().map_or("\u{a0}".into(), |p| p.name) /> } />
     }
 }
 

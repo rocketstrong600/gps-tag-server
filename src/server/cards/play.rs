@@ -23,7 +23,10 @@ use super::{
     channels, standing,
     effect::{self, BoxCurse, Charges, Clock, NewEffect},
 };
-use crate::models::{range_label, GameSession, TimedEffectKind};
+use crate::{
+    models::{range_label, GameSession, TimedEffectKind},
+    server::places::Found,
+};
 
 /// What the server knows beyond the database when a card is played, looked up
 /// before its transaction: The Box's position and, for *Take-Out*, the
@@ -71,7 +74,7 @@ fn age_text(secs: i64) -> String {
 /// *Take-Out*'s answer, looked up from an outside service.
 #[derive(Clone, Debug)]
 pub struct Place {
-    pub name: String,
+    pub found: Found,
     /// The signature it was looked up for.
     pub near: Position,
 }
@@ -590,18 +593,27 @@ impl Turn<'_, '_> {
                     .field
                     .place
                     .as_ref()
-                    .filter(|p| !p.name.trim().is_empty())
                     .ok_or_else(|| ServerFnError::new("Couldn't find a place near The Box. Try again shortly."))?;
                 // The place must be near the signature now, not as it was.
                 let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                 if gps::distance_m(signature.position, place.near) > PLACE_DRIFT_M {
                     return Err(ServerFnError::new("The Box's signature moved while finding a place. Try again."));
                 }
-                let place = &place.name;
-                let summary = format!("The nearest {} to The Box is {place}.", place_type.replace('_', " "));
+                let nearest = format!("The nearest {} to The Box", place_type.replace('_', " "));
+                let mut payload = serde_json::json!({ "place_type": place_type, "box_fixed_at": signature.fixed_at });
+                let (kind, summary) = match &place.found {
+                    Found::Osm(name) => {
+                        payload["name"] = name.as_str().into();
+                        ("nearest_place", format!("{nearest} is {name}."))
+                    }
+                    // Google's name for it can't be kept, here or in the words.
+                    Found::Google { id, .. } => {
+                        payload["google_id"] = id.as_str().into();
+                        ("google_place", format!("{nearest}."))
+                    }
+                };
                 let summary = signature.aged(&summary, self.now);
-                let payload = serde_json::json!({ "place_type": place_type, "name": place, "box_fixed_at": signature.fixed_at });
-                self.intel(Some(play.held.id), "nearest_place", &card.title, &summary, payload).await?;
+                self.intel(Some(play.held.id), kind, &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }
             Sector {} => {

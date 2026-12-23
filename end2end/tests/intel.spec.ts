@@ -111,7 +111,7 @@ test("a power-up's answer is drawn on its card, in ink that suits it", async ({ 
 
     // The Log lists what the team has learned, and each opens its card.
     await page.locator(".drawer-handle.right").click();
-    await page.getByRole("button", { name: /^Take-Out/ }).click();
+    await page.locator(".intel-row", { hasText: "Coral Diner" }).click();
     card = page.getByRole("dialog", { name: "Take-Out" });
     await expect(card.locator(".reading-name")).toHaveText("Coral Diner");
     await card.getByRole("button", { name: "Close" }).click();
@@ -123,6 +123,29 @@ test("a power-up's answer is drawn on its card, in ink that suits it", async ({ 
     await card.getByRole("button", { name: "Close" }).click();
     await page.getByRole("button", { name: /^Farsighted/ }).click();
     await expect(page.getByRole("dialog", { name: "Farsighted" }).locator(".range")).toBeVisible();
+  });
+});
+
+test("a place from Google Maps is credited, and its name is asked for again", async ({ browser, browserName }) => {
+  await hunting(phone(browser, browserName), async page => {
+    let card = await play(page, "Take-Out");
+    await expect(card.locator(".reading-name")).toHaveText("Reef Grill");
+    await expect(card.locator(".reading-text")).toHaveText(/^The nearest restaurant to The Box\. Based on/);
+    await expect(card.locator(".reading-credit")).toHaveText("Google Maps");
+    await card.getByRole("button", { name: "Close" }).click();
+
+    // The Log doesn't have the name, and the first try at getting it fails.
+    await page.locator(".drawer-handle.right").click();
+    const row = page.locator(".intel-row", { hasText: "Take-Out" }).filter({ hasNotText: "Coral Diner" });
+    await expect(row).toHaveCount(1);
+    await expect(row).not.toContainText("Reef Grill");
+    await row.click();
+    card = page.getByRole("dialog", { name: "Take-Out" });
+    await expect(card.locator(".reading-text")).toHaveText("Google Maps isn't answering.");
+    await card.getByRole("button", { name: "Try again" }).click();
+    await expect(card.locator(".reading-name")).toHaveText("Reef Grill");
+    await expect(card.locator(".reading-credit")).toHaveText("Google Maps, Reef Guide");
+    await expect(card.getByRole("button", { name: "Try again" })).toHaveCount(0);
   });
 });
 

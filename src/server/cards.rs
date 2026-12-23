@@ -59,7 +59,7 @@ pub(crate) use standing::require_playable;
 pub(crate) use stock::{deal_standing_tx, deal_tx};
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
 pub use in_play::dowse;
-pub use intel::reports;
+pub use intel::{google_place_id, reports};
 pub use card_studio::card_table::PlayRequest;
 pub use play::{BoxFix, Field, Place};
 pub(crate) use play::signature;

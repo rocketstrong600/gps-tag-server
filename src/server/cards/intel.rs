@@ -120,6 +120,20 @@ pub async fn reports(conn: &mut SqliteConnection, game: i64, team: i64, only: Op
         .collect())
 }
 
+/// Google's ID for the place one of the team's reports found, if it has one.
+pub async fn google_place_id(conn: &mut SqliteConnection, game: i64, team: i64, report: i64) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.google_id') FROM team_intel_reports
+         WHERE game_id = ? AND team_id = ? AND id = ? AND kind = 'google_place'",
+    )
+    .bind(game)
+    .bind(team)
+    .bind(report)
+    .fetch_optional(conn)
+    .await?
+    .flatten())
+}
+
 /// The cards back in the team's hand with the proof they asked for. One played
 /// on several teams is one card with what each has sent so far.
 pub(super) async fn returned(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<Vec<TableCard>> {

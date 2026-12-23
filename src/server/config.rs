@@ -38,7 +38,14 @@ pub struct ServerConfig {
     pub decision_api_key: Option<String>,
     /// Base URL of the Gemini API. Tests point it at a stub server.
     pub decision_api_base: String,
-    /// The Photon server that *Take-Out* asks for the nearest place.
+    /// Google Maps Platform key for the Places API (New), which *Take-Out* asks
+    /// first. Without one, or while Google doesn't answer, it uses
+    /// OpenStreetMap. Keep it in the git-ignored `Config.toml`.
+    pub google_places_key: Option<String>,
+    /// Base URL of the Places API. Tests point it at a stub server.
+    pub google_places_base: String,
+    /// The Photon server that *Take-Out* asks for the nearest place on
+    /// OpenStreetMap.
     pub photon_url: String,
     /// Overpass servers to save the places around The Box from, and to ask if
     /// Photon doesn't answer, tried in order.
@@ -70,6 +77,8 @@ impl Default for ServerConfig {
             decision_model: "gemini-decision-2".to_string(),
             decision_api_key: None,
             decision_api_base: "https://generativelanguage.googleapis.com".to_string(),
+            google_places_key: None,
+            google_places_base: "https://places.googleapis.com".to_string(),
             photon_url: "https://photon.komoot.io/reverse".to_string(),
             places_api_urls: vec![
                 "https://overpass-api.de/api/interpreter".to_string(),
@@ -94,19 +103,17 @@ impl ServerConfig {
 
     /// The Decision Model's API key, if one is set.
     pub fn decision_key(&self) -> Option<&str> {
-        self.decision_api_key
-            .as_deref()
-            .map(str::trim)
-            .filter(|key| !key.is_empty())
+        set(&self.decision_api_key)
+    }
+
+    /// The Google Maps Platform key, if one is set.
+    pub fn google_places_key(&self) -> Option<&str> {
+        set(&self.google_places_key)
     }
 
     /// Base URL sent to hardware boxes for `/api/box/logic.wasm` and `/api/box/audio/{name}`.
     pub fn effective_box_base_url(&self) -> &str {
-        self.box_base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or(&self.public_base_url)
+        set(&self.box_base_url).unwrap_or(&self.public_base_url)
     }
 
     /// Enforce production security invariants when `dev_mode = false`.
@@ -149,6 +156,11 @@ impl ServerConfig {
             Err(errors)
         }
     }
+}
+
+/// A setting that counts as missing when it's blank.
+fn set(value: &Option<String>) -> Option<&str> {
+    value.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// Check that `name` is an IANA time zone in the built-in tz database.

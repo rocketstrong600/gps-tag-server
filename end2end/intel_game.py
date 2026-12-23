@@ -4,7 +4,8 @@ that team send the proof the card asks it for, and the Gamemaster approve it;
 the reply is `ANSWERED`. EOF tears down the server.
 
 A test Box reports where The Box is, over the real MQTT transport: see
-live_box.py for building it.
+live_box.py for building it. A local stub stands in for Google Maps, and the
+first time it's asked for a place's name it fails.
 """
 
 import json
@@ -12,10 +13,12 @@ import shutil
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from live_box import TestBox, eventually, public_key
-from live_game import ROOT, Session, server
+from live_game import ROOT, Session, TestServer, free_port
 from media_upload import routes as media_routes, upload
 
 # The Box waits on the Cairns Esplanade.
@@ -24,6 +27,37 @@ BOX_AT = dict(latitude=-16.9186, longitude=145.7781)
 PHOTO = (ROOT / "end2end/photo.jpg").read_bytes()
 # Where each team says it is.
 PLACES = dict(Red=(-16.9200, 145.7770), Blue=(-16.9186, 145.7781), Green=(-16.9226, 145.7741))
+
+
+class Google(BaseHTTPRequestHandler):
+    """Its Places API, with one restaurant a street from The Box."""
+    named = False
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        centre = asked["locationRestriction"]["circle"]["center"]
+        assert self.path == "/v1/places:searchNearby" and self.headers["X-Goog-Api-Key"] == "test-key", self.path
+        assert "restaurant" in asked["includedTypes"] and centre == BOX_AT, asked
+        self.reply(200, dict(places=[dict(id="reef-1", displayName=dict(text="Reef Grill"), primaryType="seafood_restaurant",
+                                          location=dict(latitude=-16.9196, longitude=145.7781))]))
+
+    def do_GET(self):
+        assert self.path == "/v1/places/reef-1" and self.headers["X-Goog-Api-Key"] == "test-key", self.path
+        if not Google.named:
+            Google.named = True
+            return self.reply(503, dict(error=dict(code=503, message="Try later.")))
+        self.reply(200, dict(displayName=dict(text="Reef Grill"), attributions=[dict(provider="Reef Guide")]))
 
 
 def cookies(session):
@@ -55,7 +89,13 @@ def outline(west, south, size=0.004):
     return json.dumps([[west, south], [west + size, south], [west + size, south + size], [west, south + size]])
 
 
-with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-box-") as keys:
+google = ThreadingHTTPServer(("127.0.0.1", free_port()), Google)
+threading.Thread(target=google.serve_forever, daemon=True).start()
+config = (f'google_places_key = "test-key"\ngoogle_places_base = "http://127.0.0.1:{google.server_port}"\n'
+          'places_api_urls = []\n')
+
+with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") as keys:
+    url, password, db = srv.url, srv.password, srv.db
     routes = media_routes()
     shutil.copytree(ROOT / "packs/cairns-city", db.parent / "packs/cairns-city")
     gm = Session(url, routes)
@@ -88,15 +128,15 @@ with server() as (url, password, db), tempfile.TemporaryDirectory(prefix="test-b
 
     cards = {(row["pack_id"], row["card"]["id"]): row["game_card_id"]
              for row in gm.call("admin_list_game_cards", game_id=game)}
-    held = {"Red": ("dowsing", "echo", "farsighted", "nearsighted", "scrying", "thermometer"),
+    held = {"Red": ("dowsing", "echo", "farsighted", "nearsighted", "scrying", "take-out", "thermometer"),
             "Blue": ("decoy", "projection", "radar")}
     for name, keys_held in held.items():
         for key in keys_held:
             gm.call("admin_grant_card", game_id=game, team_id=teams[name]["team"],
                     game_card_id=cards["cairns-city", key])
-    # Blue has already answered a Scrying and a Radar, and a place's name comes
-    # from an outside service, so Red has those reports from the start. The
-    # Scrying is the starter pack's: a dark card with no details face.
+    # Blue has already answered a Scrying and a Radar, and Red has found a place
+    # on OpenStreetMap, so Red has those reports from the start. The Scrying is
+    # the starter pack's: a dark card with no details face.
     uploads = db.parent / "uploads" / str(game)
     uploads.mkdir(parents=True, exist_ok=True)
     (uploads / "photo.jpg").write_bytes(PHOTO)

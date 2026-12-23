@@ -42,6 +42,10 @@
     .reading-headline { font-size: 1.8em; line-height: 1.05; }
     .reading-text { font-weight: 600; text-wrap: balance; }
     .reading-hint { font-size: .87em; opacity: .85; text-wrap: balance; }
+    /* Google sets the colour, size and weight of its credit. */
+    .reading-credit { color: #fff; font: 400 clamp(12px, .8em, 16px)/1.3 Roboto, Arial, sans-serif; }
+    .card-reading[data-tone="light"] .reading-credit { color: #1f1f1f; }
+    .reading-credit [translate="no"] { white-space: nowrap; }
     .reading-button {
         align-self: center;
         min-height: 44px;

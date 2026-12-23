@@ -145,7 +145,7 @@ def write_config(source, public_url, use_ai):
         "audio_dir": str(ROOT / "audio"),
         "box_wasm_path": str(ROOT / "crates/box-logic/target/wasm32-unknown-unknown/release/box_logic.wasm"),
     }
-    for key in ("time_zone", "decision_model", "decision_api_base"):
+    for key in ("time_zone", "decision_model", "decision_api_base", "google_places_key"):
         if key in source:
             config[key] = source[key]
     if use_ai and source.get("decision_api_key"):

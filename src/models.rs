@@ -729,8 +729,14 @@ pub enum Finding {
         #[serde(default)]
         outcome: Option<CheckOutcome>,
     },
-    /// *Take-Out*.
+    /// *Take-Out*, from OpenStreetMap.
     NearestPlace { name: String },
+    /// *Take-Out*, from Google Maps. The report doesn't keep the place, so it's
+    /// only here when the card has just been played.
+    GooglePlace {
+        #[serde(default)]
+        place: Option<GooglePlace>,
+    },
     /// *Echo*.
     Sector {
         /// The sectors that held the signature, as they were drawn then.
@@ -745,6 +751,14 @@ pub enum Finding {
     /// Only words.
     #[serde(other)]
     Words,
+}
+
+/// A place as Google Maps has it, to show with its credit and never keep.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GooglePlace {
+    pub name: String,
+    /// Whoever else's data it came from, to credit beside Google Maps.
+    pub providers: Vec<String>,
 }
 
 /// How a radius check came out, as its summary starts.

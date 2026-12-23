@@ -1,7 +1,9 @@
-//! *Take-Out*: the nearest named place of a kind to the signature, from
-//! OpenStreetMap. The services that search it are free and shared, and can be
-//! too busy to answer. So [`keep_saved`] saves every place around The Box while
-//! a game is on, and a play only asks when nothing saved covers it.
+//! *Take-Out*: the nearest named place of a kind to the signature, from Google
+//! Maps when there's a key for it ([`google`]), or else from OpenStreetMap.
+//!
+//! The services that search OpenStreetMap are free and shared, and can be too
+//! busy to answer. So [`keep_saved`] saves every place around The Box while a
+//! game is on, and a play only asks when nothing saved covers it.
 //!
 //! Photon (`photon_url`) finds the nearest few places and is quick, so a play
 //! asks it first. Overpass (`places_api_urls`) can list a whole area, which is
@@ -18,6 +20,9 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{ai::latest_box_fix, config::ServerConfig, state::AppState, unix_now};
+use crate::models::GooglePlace;
+
+pub mod google;
 
 /// How far from the signature a place can be.
 const REACH_M: f64 = 1500.0;
@@ -66,6 +71,15 @@ struct OverpassCenter {
 struct Tags {
     #[serde(default)]
     name: Option<String>,
+}
+
+/// The place a play names.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Found {
+    /// From OpenStreetMap, which lets the game keep the name.
+    Osm(String),
+    /// From Google Maps, which only lets it keep the ID.
+    Google { id: String, place: GooglePlace },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -124,11 +138,17 @@ fn osm_tag(place_type: &str) -> (&'static str, Vec<String>) {
     (key, values.iter().map(|v| v.to_string()).collect())
 }
 
-/// The name of the nearest `place_type` within 1.5 km of `origin`, or why not
-/// in words for the player.
-pub async fn nearest(pool: &SqlitePool, config: &ServerConfig, origin: Position, place_type: &str) -> Result<String, String> {
+/// The nearest `place_type` within 1.5 km of `origin`, or why not in words for
+/// the player.
+pub async fn nearest(pool: &SqlitePool, config: &ServerConfig, origin: Position, place_type: &str) -> Result<Found, String> {
     if !origin.is_valid() {
         return Err("The Box hasn't said where it is yet.".to_string());
+    }
+    if let Some(key) = config.google_places_key() {
+        match google::nearby(config, key, origin, place_type).await {
+            Ok(places) => return closest(origin, places, place_type),
+            Err(e) => eprintln!("Google Maps place lookup failed, so asking OpenStreetMap: {e}"),
+        }
     }
     let places = match saved(pool, origin, REACH_M, place_type, 0).await {
         Ok(Some(places)) => places,
@@ -143,16 +163,22 @@ pub async fn nearest(pool: &SqlitePool, config: &ServerConfig, origin: Position,
             })?
         }
     };
+    let places = places.into_iter().map(|place| (place.position(), Found::Osm(place.name)));
+    closest(origin, places, place_type)
+}
+
+/// Whichever of `places` is nearest `origin`, if any is in reach.
+fn closest(origin: Position, places: impl IntoIterator<Item = (Position, Found)>, place_type: &str) -> Result<Found, String> {
     places
         .into_iter()
-        .map(|place| (distance_m(origin, place.position()), place.name))
+        .map(|(at, found)| (distance_m(origin, at), found))
         .filter(|(away, _)| *away <= REACH_M)
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, name)| name)
+        .map(|(_, found)| found)
         .ok_or_else(|| format!("There's no {} within 1.5 km of The Box.", place_type.replace('_', " ")))
 }
 
-/// The places nearest `origin`, asked for there and then.
+/// The places nearest `origin` on OpenStreetMap, asked for there and then.
 async fn look_up(config: &ServerConfig, origin: Position, place_type: &str) -> Result<Vec<Place>, String> {
     let patience = Duration::from_secs(config.places_timeout_secs.max(1));
     let photon = match nearby(&config.photon_url, patience, origin, place_type).await {
@@ -404,7 +430,7 @@ mod tests {
         let gave_up = answering("200 OK", r#"{"elements": [], "remark": "runtime error: Query timed out"}"#).await;
         let good = answering("200 OK", TWO_PLACES).await;
         let config = asking(&[&busy, &page, &gave_up, &good]);
-        assert_eq!(nearest(&pool, &config, BOX, "restaurant").await.unwrap(), "Close Bistro");
+        assert_eq!(nearest(&pool, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
     }
 
     #[tokio::test]
@@ -414,7 +440,61 @@ mod tests {
             {"type": "Feature", "properties": {"name": "Photon Pizza"}, "geometry": {"type": "Point", "coordinates": [145.7781, -16.9190]}}
         ]}"#).await;
         let config = ServerConfig { photon_url: photon, ..asking(&[DOWN]) };
-        assert_eq!(nearest(&pool().await, &config, BOX, "restaurant").await.unwrap(), "Photon Pizza");
+        assert_eq!(nearest(&pool().await, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
+    }
+
+    /// With a Google key, and Photon to fall back on.
+    fn with_google(google: String, photon: String) -> ServerConfig {
+        ServerConfig {
+            google_places_key: Some("test-key".into()),
+            google_places_base: google.trim_end_matches("/api/interpreter").to_string(),
+            photon_url: photon,
+            ..asking(&[DOWN])
+        }
+    }
+
+    #[tokio::test]
+    async fn google_is_asked_before_openstreetmap() {
+        let pool = pool().await;
+        let google = answering("200 OK", r#"{"places": [
+            {"id": "shut", "displayName": {"text": "Long Gone"}, "location": {"latitude": -16.9186, "longitude": 145.7781},
+             "primaryType": "restaurant", "businessStatus": "CLOSED_PERMANENTLY"},
+            {"id": "shop", "displayName": {"text": "Corner Supermarket"}, "location": {"latitude": -16.9187, "longitude": 145.7781},
+             "primaryType": "supermarket", "businessStatus": "OPERATIONAL"},
+            {"id": "far", "displayName": {"text": "Far Thai"}, "location": {"latitude": -16.9210, "longitude": 145.7781},
+             "primaryType": "thai_restaurant", "businessStatus": "OPERATIONAL"},
+            {"id": "near", "displayName": {"text": "Reef Hotel", "languageCode": "en"}, "primaryType": "bar",
+             "location": {"latitude": -16.9189, "longitude": 145.7781}, "attributions": [{"provider": "Reef Guide"}]}
+        ]}"#).await;
+        let place = GooglePlace { name: "Reef Hotel".into(), providers: vec!["Reef Guide".into()] };
+        let found = nearest(&pool, &with_google(google, DOWN.into()), BOX, "restaurant").await.unwrap();
+        assert_eq!(found, Found::Google { id: "near".into(), place });
+
+        // Nothing there is an answer too: OpenStreetMap isn't asked for another.
+        let none = with_google(answering("200 OK", "{}").await, DOWN.into());
+        assert_eq!(nearest(&pool, &none, BOX, "restaurant").await.unwrap_err(), "There's no restaurant within 1.5 km of The Box.");
+    }
+
+    #[tokio::test]
+    async fn openstreetmap_answers_when_google_doesnt() {
+        let refused = answering("403 Forbidden", r#"{"error": {"code": 403, "message": "Not allowed."}}"#).await;
+        let photon = answering("200 OK", r#"{"features": [
+            {"properties": {"name": "Photon Pizza"}, "geometry": {"coordinates": [145.7781, -16.9190]}}
+        ]}"#).await;
+        let config = with_google(refused, photon);
+        assert_eq!(nearest(&pool().await, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
+    }
+
+    #[tokio::test]
+    async fn a_kept_id_gets_its_name_again() {
+        let ask = |body: &'static str, status: &'static str| async move {
+            google::place(&with_google(answering(status, body).await, DOWN.into()), "near").await
+        };
+        let place = ask(r#"{"displayName": {"text": "Reef Grill"}}"#, "200 OK").await.unwrap();
+        assert_eq!(place, GooglePlace { name: "Reef Grill".into(), providers: vec![] });
+        let gone = ask(r#"{"error": {"code": 404, "message": "No such place."}}"#, "404 Not Found").await;
+        assert_eq!(gone.unwrap_err(), "HTTP 404 Not Found: No such place.");
+        assert!(ask("{}", "200 OK").await.is_err());
     }
 
     #[tokio::test]
@@ -453,9 +533,9 @@ mod tests {
         // From here on nothing answers, and nothing needs to.
         let down = asking(&[DOWN]);
         save(DOWN.into(), NOW + 60).await.unwrap();
-        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), "Close Bistro");
+        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
         let south = Position { lat: -16.9211, ..BOX };
-        assert_eq!(nearest(&pool, &down, south, "restaurant").await.unwrap(), "Far Cafe");
+        assert_eq!(nearest(&pool, &down, south, "restaurant").await.unwrap(), Found::Osm("Far Cafe".into()));
         // Covered, but with nothing in reach.
         let away = Position { lat: -16.9520, ..BOX };
         assert_eq!(nearest(&pool, &down, away, "restaurant").await.unwrap_err(), "There's no restaurant within 1.5 km of The Box.");
@@ -464,6 +544,6 @@ mod tests {
         assert!(nearest(&pool, &down, beyond, "restaurant").await.unwrap_err().contains("too busy"));
         // A month on they're due again, but still answer until then.
         assert!(save(DOWN.into(), NOW + FRESH_SECS + 1).await.is_err());
-        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), "Close Bistro");
+        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
     }
 }
