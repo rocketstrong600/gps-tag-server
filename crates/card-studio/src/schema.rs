@@ -601,11 +601,12 @@ impl CardDef {
 
     /// Whether the player picks the team a play lands on: a curse or
     /// power-up aimed at one Hunter or any team, or one whose effect works
-    /// against another team (*Change of Plans*).
+    /// against another team (*Change of Plans*), unless that's the Hunted.
     pub fn chooses_team(&self) -> bool {
         matches!(self.target(), TargetKind::Hunter | TargetKind::AnyTeam)
             || self.play_inputs.iter().any(|i| i.input_type == PlayInputType::TargetTeam)
-            || self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {}))
+            || (self.target() != TargetKind::Hunted
+                && self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {})))
     }
 
     pub fn deadline_secs(&self) -> Option<u32> {

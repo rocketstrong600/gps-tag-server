@@ -1699,6 +1699,46 @@ mod prompts {
     }
 
     #[tokio::test]
+    async fn a_challenge_passed_to_the_hunted_goes_to_no_one_else() {
+        // The card says who it lands on, whatever team the request names.
+        for chosen in [None, Some(GREEN)] {
+            let game = start(
+                &[
+                    challenge("task", json!({"copies": 6})),
+                    curse("not-it", 45, json!({
+                        "targeting": {"target": "hunted", "deadline_secs": 180},
+                        "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                        "effects": [{"type": "assign_challenge", "input": "card"}]})),
+                ],
+                SEED_TIME,
+            )
+            .await;
+            let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+            let mut req = play(game.grant(RED, "not-it").await, chosen);
+            req.inputs.insert("card".into(), task.to_string());
+            game.play(RED, req).await.unwrap();
+            assert_eq!(game.active().await, [("assign_challenge".into(), Some(BLUE))]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_swap_is_with_the_hunted_or_the_team_picked() {
+        for (target, picked, with) in [("hunted", None, BLUE), ("hunted", Some(GREEN), BLUE), ("none", Some(GREEN), GREEN)] {
+            let swap = power("swap", "any", json!({"targeting": {"target": target}, "effects": [{"type": "swap_hands"}]}));
+            let game = start(&[challenge("task", json!({"copies": 6})), swap], SEED_TIME).await;
+            let swap = game.grant(RED, "swap").await;
+            game.play(RED, play(swap, picked)).await.unwrap();
+            let got: Vec<i64> = sqlx::query_scalar(
+                "SELECT DISTINCT team_id FROM game_card_instances WHERE acquired_via = 'incoming' ORDER BY team_id",
+            )
+            .fetch_all(&game.pool)
+            .await
+            .unwrap();
+            assert_eq!(got, [RED, with], "{target}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_copy_stays_in_play_until_everything_it_started_has_ended() {
         for taken in [false, true] {
             let game = start(

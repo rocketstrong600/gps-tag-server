@@ -230,6 +230,7 @@ impl Turn<'_, '_> {
             card: &card,
             held: &held,
             caster: Some(held.team),
+            rival: single(&targets).or(req.target_team_id),
             req,
             field,
             fix,
@@ -288,6 +289,7 @@ impl Turn<'_, '_> {
             card: &card,
             held,
             caster: Some(held.team),
+            rival: single(&targets).or(req.target_team_id),
             req: &req,
             field: &field,
             fix: None,
@@ -330,6 +332,7 @@ impl Turn<'_, '_> {
             card: &card,
             held: &held,
             caster: None,
+            rival: req.target_team_id,
             req: &req,
             field: &field,
             fix: None,
@@ -988,6 +991,10 @@ struct Playing<'a> {
     held: &'a Held,
     /// The team that played it. A backfire has none.
     caster: Option<i64>,
+    /// The other team it works against: the one it's played on, or the
+    /// player's pick when it isn't played on just one. A backfire's is picked
+    /// at random.
+    rival: Option<i64>,
     req: &'a PlayRequest,
     field: &'a Field,
     fix: Option<Position>,
@@ -1019,15 +1026,21 @@ impl<'a> Playing<'a> {
     }
 
     fn only_target(&self) -> Result<i64> {
-        match self.req.target_team_id {
-            Some(team) if team != self.held.team => Ok(team),
-            _ => Err(ServerFnError::new("Choose a team to play it on")),
-        }
+        self.rival
+            .filter(|&team| team != self.held.team)
+            .ok_or_else(|| ServerFnError::new("Choose a team to play it on"))
     }
 
     fn need_fix(&self) -> Result<Position> {
         self.fix
             .ok_or_else(|| ServerFnError::new("Share your location to use this power-up"))
+    }
+}
+
+fn single(targets: &[i64]) -> Option<i64> {
+    match targets {
+        &[team] => Some(team),
+        _ => None,
     }
 }
 
