@@ -24,7 +24,7 @@ use crate::{
 fn scope_label(scope: ChannelScope) -> &'static str {
     match scope {
         ChannelScope::Hunted => "Hunted only",
-        ChannelScope::All => "All teams",
+        ChannelScope::All => "Everyone",
         ChannelScope::None => "No limit",
     }
 }
@@ -508,15 +508,15 @@ fn ChannelOverrideRow(
                 >
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                         <label class="field-label">
-                            "Applies to"
+                            "Protects"
                             <select
                                 class="input"
                                 prop:value=move || scope_sig.get()
                                 on:change=move |ev| scope_sig.set(event_target_value(&ev))
                             >
+                                <option value="all">"Everyone"</option>
                                 <option value="hunted">"Hunted only"</option>
-                                <option value="all">"All teams"</option>
-                                <option value="none">"No limit"</option>
+                                <option value="none">"Nobody (no limit)"</option>
                             </select>
                         </label>
 

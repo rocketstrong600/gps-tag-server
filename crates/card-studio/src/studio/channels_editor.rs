@@ -263,10 +263,10 @@ pub fn PackMetaAndChannelsEditor(
                                                             }))
                                                         />
                                                         <label class="field-label">
-                                                            "Applies to"
+                                                            "Protects"
                                                             <select form="studio-save"
                                                                 class="input"
-                                                                prop:value=move || manifest_sig.get().channels.get(&k_scope_r).map(|c| scope_to_str(c.applies_to)).unwrap_or("hunted")
+                                                                prop:value=move || manifest_sig.get().channels.get(&k_scope_r).map(|c| scope_to_str(c.applies_to)).unwrap_or("all")
                                                                 on:change=move |ev| {
                                                                     let v = scope_from_str(&event_target_value(&ev));
                                                                     manifest_sig.update(|m| {
@@ -276,9 +276,9 @@ pub fn PackMetaAndChannelsEditor(
                                                                     });
                                                                 }
                                                             >
+                                                                <option value="all">"Everyone"</option>
                                                                 <option value="hunted">"Hunted only"</option>
-                                                                <option value="all">"All teams"</option>
-                                                                <option value="none">"Off (no cap)"</option>
+                                                                <option value="none">"Nobody (no limit)"</option>
                                                             </select>
                                                         </label>
 
@@ -383,7 +383,7 @@ pub fn PackMetaAndChannelsEditor(
                                     description: String::new(),
                                     icon: None,
                                     color,
-                                    applies_to: ChannelScope::Hunted,
+                                    applies_to: ChannelScope::All,
                                     max_active: 1,
                                     cooldown_secs: 120,
                                     clears_on_handoff: false,

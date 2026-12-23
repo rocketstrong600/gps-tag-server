@@ -68,7 +68,7 @@ name          = "Box Movement"
 description   = "Restricts how the Hunted team can move or handle The Box."
 icon          = "box"          # optional icon key for UI chips
 color         = "#ef4444"      # accent hex color for badges & status strips
-applies_to    = "hunted"       # hunted (default) | all | none (GM can override per game)
+applies_to    = "all"          # all (default) | hunted | none (GM can override per game)
 max_active    = 1              # max simultaneous active curses in this channel
 cooldown_secs = 180            # pause-aware breather after a curse in this channel ends
 clears_on_handoff = true       # end these curses and reset the cooldown when The Box changes hands
@@ -932,18 +932,18 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 | `description` | `string` | `""` | Short plain-English explanation shown in tooltips / help drawers so players understand what shares a channel. |
 | `icon` | `string?` | `None` | Optional icon identifier for the channel chip. The built-in keys are `box`, `camera` and `bolt`. An unknown or missing key shows a colour dot. |
 | `color` | `string` | `"#ef4444"` | Accent color for channel chips and status indicators. |
-| `applies_to` | `"hunted"` \| `"all"` \| `"none"` | `"hunted"` | Who the channel cap & cooldown protect. Set `"all"` for a channel whose curses can land on Hunters: with `"hunted"`, a Hunter can be hit by any number of them at once. The built-in `task_prompt` and `disruption` use `"all"`, and `box_movement` uses `"hunted"`. Set `"none"` (or lower `cooldown_secs`) for small games. Overridable per game on Game Setup. |
+| `applies_to` | `"all"` \| `"hunted"` \| `"none"` | `"all"` | Who the channel cap & cooldown protect. With `"hunted"`, a Hunter can be hit by any number of the channel's curses at once. Set `"none"` (or lower `cooldown_secs`) for small games. Overridable per game on Game Setup. |
 | `max_active` | `u8` | `1` | Max simultaneous active curses in this channel on a protected target. |
 | `cooldown_secs` | `u32` | `120` | Pause-aware breather on a protected target **after** a curse in this channel expires/ends before another curse in the same channel can be cast on them. |
 | `clears_on_handoff` | `bool` | `false` (`true` on the built-in `box_movement`) | When The Box changes hands, end this channel's curses on the old Hunted and reset its cooldown, so the new Hunted never inherit them. The validator warns when a curse with a Box effect sits in a channel without it. |
 
 - **How it plays:**
-  - **Who is protected (`applies_to`):** The built-in **Photo & Task** and **Disruption** channels protect every team, because their curses land on Hunters as well as the Hunted: one at a time on each team, then a cooldown. **Box Movement** protects only the Hunted, as its curses only work on The Box. A pack that wants Hunters to be piled onto can set `applies_to = "hunted"` on a channel.
+  - **Who is protected (`applies_to`):** Every team, unless a channel says otherwise: one curse at a time on each, then a cooldown. A pack or a game that wants Hunters to be piled onto can set `applies_to = "hunted"` on a channel.
   - **A curse that passes a challenge on:** `assign_challenge` counts toward its channel until the challenge is done, missed or called off, and its copy stays out of the draw pile until then, like any other curse's.
   - Different channels are completely independent — Hunters can still pull off high-impact cross-channel combos against the Hunted (e.g. a **Box Movement** curse + a **Photo & Task** curse at the same time).
   - Within the same channel on a protected target, once `max_active` is reached, that channel is occupied until the curse finishes and then enters its **per-channel cooldown** (`cooldown_secs`, tracked as a pause-aware `timed_effects` entry so game pauses freeze cooldowns too).
   - When The Box changes hands, curses in channels with `clears_on_handoff = true` (by default just `box_movement`) end, and their channel cooldown resets, so the new Hunted start clean.
-  - **Per-Game Tuning & Cross-Pack Merging:** On Game Setup (before snapshotting), the Gamemaster can override each channel's `applies_to` (`"hunted"` / `"all"` / `"none"`), `max_active`, and `cooldown_secs` to suit the group size, and optionally set **`merge_into`** to combine two differently named channels from separate packs into one canonical channel at snapshot time (rewriting matching cards' `channel` cleanly with cycle detection).
+  - **Per-Game Tuning & Cross-Pack Merging:** On Game Setup (before snapshotting), the Gamemaster can override each channel's `applies_to` (**Protects**: `"all"` / `"hunted"` / `"none"`), `max_active`, and `cooldown_secs` to suit the group size, and optionally set **`merge_into`** to combine two differently named channels from separate packs into one canonical channel at snapshot time (rewriting matching cards' `channel` cleanly with cycle detection).
 
 - **Clear Player UI Requirements:**
   - **On Curse Cards in Hand:** Always display the card's user-friendly channel chip (`color` + `icon` + `name`, e.g., `Box Movement`) so players immediately see which cards share a channel vs. combo together.

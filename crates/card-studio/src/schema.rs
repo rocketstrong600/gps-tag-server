@@ -87,11 +87,11 @@ fn default_font_style_str() -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ChannelScope {
-    /// Protect only the Hunted team (the default for a channel a pack adds).
-    #[default]
-    Hunted,
     /// Protect every team in the game.
+    #[default]
     All,
+    /// Protect only the Hunted team.
+    Hunted,
     /// Disable channel cap & cooldown.
     None,
 }
@@ -131,9 +131,6 @@ fn default_channel_cooldown() -> u32 {
 }
 
 /// Built-in default Curse Channels available to every pack unless overridden in `pack.toml`.
-///
-/// Box Movement only makes sense on the team holding The Box. The other two
-/// hold curses that land on Hunters as well, so they protect every team.
 pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
     let mut map = BTreeMap::new();
     map.insert(
@@ -143,7 +140,7 @@ pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
             description: "Restricts how the Hunted team can move or handle The Box.".to_string(),
             icon: Some("box".to_string()),
             color: "#ef4444".to_string(),
-            applies_to: ChannelScope::Hunted,
+            applies_to: ChannelScope::All,
             max_active: 1,
             cooldown_secs: 180,
             clears_on_handoff: true,

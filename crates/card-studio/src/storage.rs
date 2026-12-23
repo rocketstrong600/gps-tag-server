@@ -2444,6 +2444,19 @@ options = [
     }
 
     #[test]
+    fn a_channel_protects_everyone_unless_it_says_otherwise() {
+        use crate::schema::{default_curse_channels, ChannelScope, CurseChannelDef};
+        let custom: CurseChannelDef = toml::from_str("name = \"Custom\"").unwrap();
+        let hunted: CurseChannelDef = toml::from_str("name = \"Custom\"\napplies_to = \"hunted\"").unwrap();
+        assert_eq!((custom.applies_to, hunted.applies_to), (ChannelScope::All, ChannelScope::Hunted));
+        for pack in [include_str!("../../../packs/cairns-city/pack.toml"), include_str!("../../../packs/starter-pack/pack.toml")] {
+            let pack: PackManifest = toml::from_str(pack).unwrap();
+            assert!(pack.effective_channels().values().all(|c| c.applies_to == ChannelScope::All));
+        }
+        assert!(default_curse_channels().values().all(|c| c.applies_to == ChannelScope::All));
+    }
+
+    #[test]
     fn box_curses_belong_in_a_channel_that_clears_on_handoff() {
         let card = |id: &str, channel: &str| {
             format!(
