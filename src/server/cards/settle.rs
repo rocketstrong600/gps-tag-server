@@ -75,42 +75,29 @@ pub(crate) async fn settle_tx(
         }
         Settle::Reject { option, reason } => {
             require_running(tx, game).await?;
-            sqlx::query(
-                "UPDATE submissions SET status = 'rejected', decided_by = ?, decided_at = ?,
-                 option_id = ?, reason = ?, next_attempt_at = NULL WHERE id = ?",
-            )
-            .bind(by)
-            .bind(now)
-            .bind(option)
-            .bind(reason)
-            .bind(id)
-            .execute(&mut **tx)
-            .await?;
             // Proof sent in time and turned down automatically can still be
-            // appealed, so its deadline waits a little for that.
+            // appealed, so its deadline waits a little for that. A
+            // Gamemaster's word is final.
             let appealable = matches!(by, "ai" | "gps")
                 && Held::load(tx, game, team, instance)
                     .await?
                     .card
                     .verify_step(&checkpoint)
                     .is_some_and(|v| v.allow_appeal);
-            if appealable {
-                let sent: i64 = sqlx::query_scalar("SELECT created_at FROM submissions WHERE id = ?")
-                    .bind(id)
-                    .fetch_one(&mut **tx)
-                    .await?;
-                super::prompt::hold(tx, instance, sent, now + super::prompt::APPEAL_SECS).await?;
-            }
-            // A deadline that waited for this verdict may run out now.
-            changes.effects = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ?
-                 AND status = 'active' AND effect_type IN (?, ?))",
+            sqlx::query(
+                "UPDATE submissions SET status = 'rejected', decided_by = ?, decided_at = ?,
+                 option_id = ?, reason = ?, next_attempt_at = NULL, appeal_until = ? WHERE id = ?",
             )
-            .bind(instance)
-            .bind(super::effect::DEADLINE)
-            .bind(super::effect::ASSIGNED)
-            .fetch_one(&mut **tx)
+            .bind(by)
+            .bind(now)
+            .bind(option)
+            .bind(reason)
+            .bind(appealable.then_some(now + super::prompt::APPEAL_SECS))
+            .bind(id)
+            .execute(&mut **tx)
             .await?;
+            // A deadline that waited for this verdict may run out now.
+            changes.effects = super::prompt::on_the_clock(tx, instance).await?;
             reviewing
         }
         Settle::Approve { option } => {

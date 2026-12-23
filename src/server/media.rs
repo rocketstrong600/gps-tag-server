@@ -66,9 +66,16 @@ pub async fn upload_handler(
         .map_err(|e| bad(format!("Unreadable recording details: {e}")))?;
     let pool = &state.pool;
     let sent_at = unix_now();
-    let claim = submissions::claim(pool, &session, &token, &meta, sent_at)
-        .await
-        .map_err(refused)?;
+    // On a task of its own, which ends the wait it started even if the phone
+    // goes away while the claim is being saved.
+    let claiming = {
+        let (state, session, token, meta) = (state.clone(), session.clone(), token.clone(), meta.clone());
+        tokio::spawn(async move {
+            let claim = submissions::claim(&state.pool, &session, &token, &meta, sent_at).await?;
+            Ok::<_, ServerFnError>((claim, Arriving { state, token, landed: false }))
+        })
+    };
+    let (claim, mut arriving) = claiming.await.map_err(internal)?.map_err(refused)?;
 
     let mut field = form
         .next_field()
@@ -138,6 +145,7 @@ pub async fn upload_handler(
         .await
         .map_err(refused)?;
     stored.keep();
+    arriving.landed = true;
     submissions::announce(&state, recorded);
     Ok(Json(Uploaded {
         submission_id: recorded.id,
@@ -246,6 +254,30 @@ impl Drop for Stored {
         if !self.kept {
             let _ = std::fs::remove_file(&self.path);
         }
+    }
+}
+
+/// An upload under way, which its card's deadline waits for. Dropped before
+/// it lands, because it was refused or the phone went away, it stops that
+/// wait.
+struct Arriving {
+    state: AppState,
+    token: String,
+    landed: bool,
+}
+
+impl Drop for Arriving {
+    fn drop(&mut self) {
+        if self.landed {
+            return;
+        }
+        let (state, token) = (self.state.clone(), std::mem::take(&mut self.token));
+        tokio::spawn(async move {
+            match submissions::abandon(&state.pool, &token).await {
+                Ok(()) => state.effects.notify(),
+                Err(e) => eprintln!("Couldn't stop waiting for a failed upload: {e}"),
+            }
+        });
     }
 }
 

@@ -276,7 +276,7 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 ## Mixed
 
-For a timed task, get your proof approved before the countdown runs out or take the penalty on the card. A penalty can cost cash, time or both.
+For a timed task, send your proof before the countdown runs out or take the penalty on the card. It still has to be approved, but that can come later. A penalty can cost cash, time or both.
 
 ### Not It
 
@@ -320,7 +320,7 @@ When you need a direction or distance, the website uses your phone’s GPS. The 
 
 **Effect** — The Hunted have to take a live photo of a man-made object near them, and it’s sent to your team once approved. The card leaves your hand while they’re at it and comes back with the photo on it. See if you can work out where it was taken. The Hunted choose what to photograph, so expect them to pick something that gives as little away as they can. It’s a cheaper, vaguer clue than *Take-Out*. The object has to be clear enough to tell what it is: a dark, blurred or covered photo doesn’t count.
 
-**Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to get a photo approved or lose 5 minutes of time.
+**Example** — Pay $65. The Hunted get a phone call, with a text if they miss it. They have 3 minutes to send a photo that gets approved or lose 5 minutes of time.
 
 ### Farsighted
 

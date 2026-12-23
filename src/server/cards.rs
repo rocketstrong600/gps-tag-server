@@ -65,7 +65,8 @@ pub use card_studio::card_table::PlayRequest;
 pub use play::{BoxFix, Field, Place};
 pub(crate) use play::signature;
 pub(crate) use prompt::{
-    hold, notice, notice_tx, require_appeal_in_time, require_in_time, Notice, UPLOAD_GRACE_SECS,
+    UPLOAD_GRACE_SECS,
+    notice, notice_tx, require_appeal_in_time, require_in_time, Notice,
 };
 pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
 type Tx<'a> = Transaction<'a, Sqlite>;

@@ -163,23 +163,17 @@ pub(crate) const UPLOAD_GRACE_SECS: i64 = 10 * 60;
 /// time is turned down automatically.
 pub(crate) const APPEAL_SECS: i64 = 2 * 60;
 
-/// Proof for `instance` sent at `sent_at` holds each deadline it's in time
-/// for until `until`, so the deadline can't run out while the proof is still
-/// arriving or can still be appealed.
-pub(crate) async fn hold(conn: &mut sqlx::SqliteConnection, instance: i64, sent_at: i64, until: i64) -> Result<()> {
-    sqlx::query(
-        "UPDATE timed_effects SET hold_until = max(coalesce(hold_until, 0), ?)
-         WHERE card_instance_id = ? AND status = 'active' AND effect_type IN (?, ?)
-         AND (started_at IS NULL OR ? <= started_at + remaining_secs)",
+/// Whether `instance` has to be done by a deadline that hasn't ended.
+pub(super) async fn on_the_clock(conn: &mut sqlx::SqliteConnection, instance: i64) -> Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active'
+         AND effect_type IN (?, ?))",
     )
-    .bind(until)
     .bind(instance)
     .bind(effect::DEADLINE)
     .bind(effect::ASSIGNED)
-    .bind(sent_at)
-    .execute(conn)
-    .await?;
-    Ok(())
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Refuse a new attempt at `instance`'s proof once its deadline has passed.
@@ -201,15 +195,15 @@ pub(crate) async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance:
     }
 }
 
-/// Refuse an appeal once `instance`'s deadline has run out at `at`, its
-/// appeal window included, even if the sweep hasn't ended it yet.
-pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, instance: i64, at: i64) -> Result<()> {
+/// Refuse an appeal of `submission` once its card's deadline has run out at
+/// `at`, its appeal window included, even if the sweep hasn't ended it yet.
+pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, submission: i64, at: i64) -> Result<()> {
     let late: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active'
-         AND effect_type IN (?, ?) AND started_at IS NOT NULL
-         AND ? >= max(started_at + remaining_secs, coalesce(hold_until, 0)))",
+        "SELECT EXISTS(SELECT 1 FROM submissions s JOIN timed_effects e ON e.card_instance_id = s.instance_id
+         WHERE s.id = ? AND e.status = 'active' AND e.effect_type IN (?, ?) AND e.started_at IS NOT NULL
+         AND ? >= max(e.started_at + e.remaining_secs, coalesce(s.appeal_until, 0)))",
     )
-    .bind(instance)
+    .bind(submission)
     .bind(effect::DEADLINE)
     .bind(effect::ASSIGNED)
     .bind(at)

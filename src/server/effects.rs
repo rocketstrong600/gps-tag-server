@@ -126,12 +126,12 @@ pub async fn resume_game_effects_tx(
     game_id: i64,
     now: i64,
 ) -> Result<Changes, ServerFnError> {
-    // A clip's upload grace or an appeal window stopped with the game, so it
-    // gets back the time the pause took.
+    // An appeal window stopped with the game, so it gets back the time the
+    // pause took. A recording still arriving kept arriving, so it gets none.
     sqlx::query(
-        "UPDATE timed_effects SET hold_until = hold_until + ?1 - (SELECT max(ended_at) FROM box_holds
+        "UPDATE submissions SET appeal_until = appeal_until + ?1 - (SELECT max(ended_at) FROM box_holds
              WHERE game_id = ?2 AND end_reason = 'paused')
-         WHERE game_id = ?2 AND status = 'active' AND hold_until > (SELECT max(ended_at) FROM box_holds
+         WHERE game_id = ?2 AND status = 'rejected' AND appeal_until > (SELECT max(ended_at) FROM box_holds
              WHERE game_id = ?2 AND end_reason = 'paused')",
     )
     .bind(now)

@@ -140,13 +140,21 @@ macro_rules! may_run_out {
     };
 }
 
-/// SQL for when a running `timed_effects` row runs out: its deadline, or
-/// later while proof sent in time is arriving or can be appealed.
+/// SQL for when a running `timed_effects` row runs out. A deadline runs out
+/// later while proof sent in time is still arriving, for up to
+/// [`UPLOAD_GRACE_SECS`], or can still be appealed.
 macro_rules! due_at {
     () => {
-        "max(started_at + remaining_secs, coalesce(hold_until, 0))"
+        "max(started_at + remaining_secs, CASE WHEN effect_type IN ('deadline', 'assign_challenge') THEN max(
+             coalesce((SELECT max(t.sending_at) + 600 FROM capture_tokens t
+                 WHERE t.instance_id = timed_effects.card_instance_id AND t.sending > 0 AND t.used_at IS NULL), 0),
+             coalesce((SELECT max(s.appeal_until) FROM submissions s
+                 WHERE s.instance_id = timed_effects.card_instance_id AND s.status = 'rejected'
+                 AND s.created_at <= timed_effects.started_at + timed_effects.remaining_secs), 0)) ELSE 0 END)"
     };
 }
+// The SQL above spells it out.
+const _: () = assert!(super::prompt::UPLOAD_GRACE_SECS == 600);
 
 /// End every running effect in `game` whose clock ran out by `now`, with its
 /// hooks. A channel cooldown dates from the curse's own deadline, so it may

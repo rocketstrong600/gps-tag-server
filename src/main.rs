@@ -10,7 +10,7 @@ use gps_tag_server::server::{
     login::Logins,
     media,
     mqtt::BoxManager,
-    pack_snapshot, packs, places,
+    pack_snapshot, packs, places, submissions,
     state::AppState,
 };
 use std::time::Duration;
@@ -67,13 +67,7 @@ async fn main() {
             {
                 eprintln!("Session cleanup failed: {e}");
             }
-            // Spent tokens have done their job; expired ones never will.
-            if let Err(e) = sqlx::query(
-                "DELETE FROM capture_tokens WHERE used_at IS NOT NULL OR expires_at < unixepoch()",
-            )
-            .execute(&cleanup_pool)
-            .await
-            {
+            if let Err(e) = submissions::clear_tokens(&cleanup_pool).await {
                 eprintln!("Capture token cleanup failed: {e}");
             }
         }
@@ -111,6 +105,7 @@ async fn main() {
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());
     app_state.decisions.start(app_state.clone());
+    submissions::abandon_all(&app_state.pool).await.expect("failed to clear cut-off uploads");
     app_state.effects.start(app_state.clone());
     places::keep_saved(app_state.clone());
 

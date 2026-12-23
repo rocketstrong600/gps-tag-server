@@ -102,7 +102,8 @@ pub struct Answer {
 }
 
 /// Open the camera for one checkpoint: a single-use token and the settings to
-/// record with. Opening it again replaces the player's earlier token.
+/// record with. Opening it again replaces the player's earlier token, unless
+/// a recording is on its way with it.
 pub async fn issue_token(
     pool: &SqlitePool,
     session: &str,
@@ -125,7 +126,7 @@ pub async fn issue_token(
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
         "DELETE FROM capture_tokens WHERE player_id = ? AND instance_id = ? AND checkpoint_id = ?
-         AND used_at IS NULL",
+         AND used_at IS NULL AND sending = 0",
     )
     .bind(player)
     .bind(instance)
@@ -174,16 +175,51 @@ pub async fn claim(
     profile.check(&meta.capture).map_err(ServerFnError::new)?;
     check_fix(&spec, meta.gps)?;
     check_label(&spec, meta.label.as_deref())?;
-    // The clip counts from now, so its card's deadline waits for it.
+    // The clip counts from now, so its card's deadline waits for it to land
+    // or fail.
     cards::require_in_time(&mut tx, row.instance, now).await?;
     cards::require_playable(&mut tx, row.game, row.team, row.instance, now).await?;
-    cards::hold(&mut tx, row.instance, now, now + cards::UPLOAD_GRACE_SECS).await?;
+    sqlx::query("UPDATE capture_tokens SET sending = sending + 1, sending_at = ? WHERE token = ?")
+        .bind(now)
+        .bind(token)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Claim {
         game: row.game,
         team: row.team,
         profile,
     })
+}
+
+/// An upload that was claimed won't land, so its card's deadline stops waiting
+/// for it. The token is still good for another try, and the deadline still
+/// waits for any other under way.
+pub async fn abandon(pool: &SqlitePool, token: &str) -> Result<()> {
+    sqlx::query("UPDATE capture_tokens SET sending = max(0, sending - 1) WHERE token = ?")
+        .bind(token)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Delete the tokens that have done their job or never will. One that ran out
+/// while its recording was being sent is kept until that has had time to land.
+pub async fn clear_tokens(pool: &SqlitePool) -> Result<()> {
+    sqlx::query("DELETE FROM capture_tokens WHERE used_at IS NOT NULL OR expires_at < ?")
+        .bind(crate::server::unix_now() - cards::UPLOAD_GRACE_SECS)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// Uploads don't outlive the server, so no deadline waits for one that a
+/// restart cut off. Call before the clocks start.
+pub async fn abandon_all(pool: &SqlitePool) -> Result<()> {
+    sqlx::query("UPDATE capture_tokens SET sending = 0 WHERE sending > 0")
+        .execute(pool)
+        .await?;
+    Ok(())
 }
 
 /// Spend the token on a stored file and queue it for a decision.
@@ -336,11 +372,11 @@ pub async fn record_appeal(
     if later {
         return Err(ServerFnError::new("Only the latest attempt can be appealed"));
     }
-    cards::require_appeal_in_time(&mut tx, instance, now).await?;
+    cards::require_appeal_in_time(&mut tx, submission, now).await?;
     // An appeal reopens the decision, so nobody has made it yet.
     sqlx::query(
         "UPDATE submissions SET status = 'appealed', appealed_at = ?, decided_by = NULL,
-         decided_at = NULL WHERE id = ?",
+         decided_at = NULL, appeal_until = NULL WHERE id = ?",
     )
     .bind(now)
     .bind(submission)
@@ -583,6 +619,15 @@ async fn insert(
     .bind(located_at)
     .bind(next_attempt)
     .fetch_one(&mut *conn)
+    .await?;
+    // Only a step's latest attempt can be appealed.
+    sqlx::query(
+        "UPDATE submissions SET appeal_until = NULL WHERE instance_id = ? AND checkpoint_id = ? AND id < ?",
+    )
+    .bind(row.instance)
+    .bind(&row.checkpoint)
+    .bind(id)
+    .execute(&mut *conn)
     .await?;
     bump(conn, row.game).await?;
     Ok(id)

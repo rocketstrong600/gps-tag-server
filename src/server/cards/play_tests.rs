@@ -120,15 +120,12 @@ impl Game {
     /// Run every clock `secs` further on, then expire what's due, as the
     /// scheduler would.
     async fn run_clock(&self, secs: i64) -> Changes {
-        sqlx::query(
-            "UPDATE timed_effects SET started_at = started_at - ?, hold_until = hold_until - ?
-             WHERE status = 'active' AND started_at IS NOT NULL",
-        )
-        .bind(secs)
-        .bind(secs)
-        .execute(&self.pool)
-        .await
-        .unwrap();
+        self.run_sql(&format!(
+            "UPDATE timed_effects SET started_at = started_at - {secs} WHERE status = 'active' AND started_at IS NOT NULL;
+             UPDATE capture_tokens SET sending_at = sending_at - {secs};
+             UPDATE submissions SET created_at = created_at - {secs}, appeal_until = appeal_until - {secs};"
+        ))
+        .await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let changes = expire_due(&mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now())
             .await
@@ -1039,10 +1036,10 @@ mod prompts {
     //! challenge's.
     use super::*;
     use crate::server::{
-        cards::prompt::{hold, notice_tx, require_in_time, Notice, APPEAL_SECS, UPLOAD_GRACE_SECS},
-        submissions::media_for,
+        cards::prompt::{notice_tx, require_in_time, Notice, APPEAL_SECS, UPLOAD_GRACE_SECS},
+        submissions::{self, media_for, Media, Step, UploadMeta},
     };
-    use card_studio::schema::SINGLE_STEP_CHECKPOINT;
+    use card_studio::{capture::CaptureMeta, schema::SINGLE_STEP_CHECKPOINT};
 
     const SCRYING: &str = r#"{"targeting": {"target": "hunted", "deadline_secs": 180},
         "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"},
@@ -1050,6 +1047,17 @@ mod prompts {
 
     const SEED_TIME: &str = "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
         SELECT 1, id, 'time_secs', 300, 'Seed', 'admin' FROM teams;";
+
+    fn photo_meta() -> UploadMeta {
+        UploadMeta {
+            capture: CaptureMeta {
+                width: Some(1600),
+                height: Some(1200),
+                ..CaptureMeta::default()
+            },
+            ..UploadMeta::default()
+        }
+    }
 
     impl Game {
         /// The card another team played on `team`.
@@ -1093,6 +1101,31 @@ mod prompts {
             .fetch_one(&self.pool)
             .await
             .unwrap()
+        }
+
+        /// Blue begins sending a photo for `instance` at `at`, and gets its token.
+        async fn begins_sending(&self, instance: i64, at: i64) -> Result<String> {
+            let step = Step {
+                game: 1,
+                team: BLUE,
+                instance,
+                checkpoint: SINGLE_STEP_CHECKPOINT,
+            };
+            let token = submissions::issue_token(&self.pool, "blue", step, at).await?.token;
+            submissions::claim(&self.pool, "blue", &token, &photo_meta(), at).await?;
+            Ok(token)
+        }
+
+        /// The photo Blue began sending at `sent_at` arrives.
+        async fn lands(&self, token: &str, sent_at: i64) -> i64 {
+            let media = Media {
+                path: format!("1/{token}.jpg"),
+                mime: "image/jpeg",
+                bytes: 600_000,
+                meta: photo_meta(),
+                sent_at,
+            };
+            submissions::record_upload(&self.pool, "blue", token, &media, sent_at + 1).await.unwrap().id
         }
 
         async fn settle(&self, submission: i64, by: &'static str, settle: Settle) -> Changes {
@@ -1299,7 +1332,6 @@ mod prompts {
             .await
             .unwrap();
         // The appeal holds it as long as the Gamemaster takes.
-        game.run_sql(&format!("UPDATE submissions SET created_at = created_at - {}", APPEAL_SECS + 60)).await;
         game.run_clock(APPEAL_SECS + 60).await;
         assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
 
@@ -1312,17 +1344,21 @@ mod prompts {
     }
 
     #[tokio::test]
-    async fn a_pause_doesnt_use_up_a_clip_s_upload_grace() {
-        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+    async fn a_pause_doesnt_use_up_the_time_to_appeal() {
+        let game = start(
+            &[curse("scrying", 30, json!({"targeting": {"target": "hunted", "deadline_secs": 180},
+                "verify": {"capture": "photo", "reviewer": "ai_with_gm_fallback", "allow_appeal": true}}))],
+            SEED_TIME,
+        )
+        .await;
         let scrying = game.grant(RED, "scrying").await;
         game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
         let prompt = game.incoming(BLUE).await;
         game.started(prompt, 181).await;
+        // Turned down now; the game pauses a minute later, for an hour.
+        let sent = game.sent(BLUE, prompt, 60).await;
         let now = unix_now();
-        // A clip began 5 s before the end; the game pauses a minute later, for an hour.
-        let mut conn = game.pool.acquire().await.unwrap();
-        hold(&mut conn, prompt, now - 5, now - 5 + UPLOAD_GRACE_SECS).await.unwrap();
-        drop(conn);
+        game.settle(sent, "ai", Settle::Reject { option: None, reason: "Blurry".into() }).await;
         let (paused, resumed) = (now + 60, now + 3660);
         game.run_sql(&format!(
             "DELETE FROM box_holds;
@@ -1334,8 +1370,8 @@ mod prompts {
         let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         crate::server::effects::pause_game_effects_tx(&mut tx, 1, paused).await.unwrap();
         crate::server::effects::resume_game_effects_tx(&mut tx, 1, resumed).await.unwrap();
-        // It still has the 535 s it had left.
-        let left = UPLOAD_GRACE_SECS - 5 - 60;
+        // It still has the minute it had left.
+        let left = APPEAL_SECS - 60;
         assert!(expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left - 1).await.unwrap().teams.is_empty());
         assert!(!expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left).await.unwrap().teams.is_empty());
         tx.commit().await.unwrap();
@@ -1436,18 +1472,129 @@ mod prompts {
         let prompt = game.incoming(BLUE).await;
         game.started(prompt, 181).await;
         let now = unix_now();
-        let mut conn = game.pool.acquire().await.unwrap();
-        // Begun after the end, it holds nothing; begun before, it does.
-        hold(&mut conn, prompt, now, now + UPLOAD_GRACE_SECS).await.unwrap();
+        // Begun after the end, it's refused; begun before, it counts.
+        assert!(game.begins_sending(prompt, now).await.is_err());
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
-        hold(&mut conn, prompt, now - 5, now + UPLOAD_GRACE_SECS).await.unwrap();
-        drop(conn);
+        game.begins_sending(prompt, now - 5).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 5 + UPLOAD_GRACE_SECS));
         game.run_clock(0).await;
         assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
         // An upload that never lands lets it run out in the end.
         game.run_clock(UPLOAD_GRACE_SECS).await;
         assert!(game.active().await.is_empty());
         assert_eq!(game.balance(BLUE, "time_secs").await, 180);
+    }
+
+    #[tokio::test]
+    async fn a_deadline_waits_no_longer_than_the_clip_or_the_verdict() {
+        let game = start(&[curse("scrying", 30, serde_json::from_str(SCRYING).unwrap())], SEED_TIME).await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        let now = unix_now();
+        // Sent twice, it waits until neither is on its way, whichever fails.
+        let token = game.begins_sending(prompt, now - 5).await.unwrap();
+        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        submissions::abandon(&game.pool, &token).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 5 + UPLOAD_GRACE_SECS));
+        submissions::abandon(&game.pool, &token).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1), "nothing is on its way");
+        // Opening the camera again, or the hourly tidy-up, leaves it be.
+        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        game.run_sql("UPDATE capture_tokens SET expires_at = unixepoch() - 1").await;
+        let step = Step { game: 1, team: BLUE, instance: prompt, checkpoint: SINGLE_STEP_CHECKPOINT };
+        submissions::issue_token(&game.pool, "blue", step, now - 4).await.unwrap();
+        submissions::clear_tokens(&game.pool).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 5 + UPLOAD_GRACE_SECS));
+        game.run_sql("UPDATE capture_tokens SET expires_at = unixepoch() + 900").await;
+        submissions::abandon(&game.pool, &token).await.unwrap();
+        // Nor is anything after a restart.
+        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        submissions::abandon_all(&game.pool).await.unwrap();
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
+
+        // One that lands waits for the Gamemaster, and only for them: turned
+        // down, the card is over the moment they say so.
+        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 4).await.unwrap();
+        let proof = game.lands(&token, now - 4).await;
+        game.run_clock(0).await;
+        assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
+        let rejected = game.settle(proof, "gm", Settle::Reject { option: None, reason: "Not it".into() }).await;
+        assert!(rejected.effects, "the scheduler is woken");
+        game.run_clock(0).await;
+        assert!(game.active().await.is_empty());
+        assert_eq!(game.balance(BLUE, "time_secs").await, 180);
+    }
+
+    #[tokio::test]
+    async fn a_step_approved_late_lets_the_deadline_run_out() {
+        let step = |id| json!({"id": id, "label": id, "verify": {"capture": "photo", "reviewer": "gm_only"}});
+        let game = start(
+            &[
+                challenge("task", json!({"copies": 6, "checkpoint_mode": "sequential", "checkpoints": [step("red"), step("blue")]})),
+                curse("not-it", 45, json!({
+                    "targeting": {"target": "any_team", "deadline_secs": 180},
+                    "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
+                    "effects": [{"type": "assign_challenge", "input": "card"}]})),
+            ],
+            SEED_TIME,
+        )
+        .await;
+        let task = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
+        let not_it = game.grant(RED, "not-it").await;
+        let mut req = play(not_it, Some(BLUE));
+        req.inputs.insert("card".into(), task.to_string());
+        game.play(RED, req).await.unwrap();
+        let passed: i64 = sqlx::query_scalar("SELECT card_instance_id FROM timed_effects WHERE status = 'active'")
+            .fetch_one(&game.pool)
+            .await
+            .unwrap();
+        game.started(passed, 181).await;
+        // Two of the team send the first step, and one of them stalls.
+        let step = Step { game: 1, team: BLUE, instance: passed, checkpoint: "red" };
+        let now = unix_now();
+        let token = submissions::issue_token(&game.pool, "blue", step, now - 5).await.unwrap().token;
+        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        let first = game.sent(BLUE, passed, 5).await;
+        game.run_sql("UPDATE submissions SET checkpoint_id = 'red'").await;
+        assert_eq!(next_due(&game.pool).await.unwrap(), None, "it waits for the verdict");
+        // The other step never came, so nothing is left to wait for, and the
+        // scheduler has to hear so.
+        assert!(game.settle(first, "gm", Settle::Approve { option: None }).await.effects);
+        game.run_clock(0).await;
+        assert!(game.active().await.is_empty());
+        assert_eq!(game.table_of(BLUE).await.card(passed).unwrap().status.seal, None);
+    }
+
+    #[tokio::test]
+    async fn an_appeal_or_another_try_ends_the_wait_for_an_appeal() {
+        let game = start(
+            &[curse("scrying", 30, json!({"targeting": {"target": "hunted", "deadline_secs": 180},
+                "verify": {"capture": "photo", "reviewer": "ai_with_gm_fallback", "allow_appeal": true}}))],
+            SEED_TIME,
+        )
+        .await;
+        let scrying = game.grant(RED, "scrying").await;
+        game.play(RED, play(scrying, Some(BLUE))).await.unwrap();
+        let prompt = game.incoming(BLUE).await;
+        game.started(prompt, 181).await;
+        let now = unix_now();
+        let blurry = || Settle::Reject { option: None, reason: "Blurry".into() };
+        let first = game.sent(BLUE, prompt, 60).await;
+        game.settle(first, "ai", blurry()).await;
+        assert!(next_due(&game.pool).await.unwrap().unwrap() >= now + APPEAL_SECS);
+        // Sent again in time, only the new try can be appealed.
+        let token = game.begins_sending(prompt, now - 5).await.unwrap();
+        let second = game.lands(&token, now - 5).await;
+        game.settle(second, "gm", blurry()).await;
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
+
+        // A Gamemaster upholding a rejection leaves nothing to appeal.
+        game.run_sql(&format!("UPDATE submissions SET decided_by = 'ai', appeal_until = {} WHERE id = {second}", now + 90)).await;
+        submissions::record_appeal(&game.pool, "blue", 1, BLUE, second, now).await.unwrap();
+        game.settle(second, "gm", blurry()).await;
+        assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
     }
 
     #[tokio::test]
