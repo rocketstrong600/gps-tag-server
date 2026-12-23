@@ -242,7 +242,7 @@ Say Box Movement allows one curse at a time and has a 3 minute cooldown.
 - **Busy** — Someone has already played a movement curse. Your card counts down to when you can play it, which is what’s left of the curse plus the 3 minutes after it. It could be sooner if the curse ends early. If the Hunted haven’t seen the curse yet, nobody can say how long, so it just says it’s busy. You could still play *Paparazzi* if Photo & Task is free.
 - **Cooldown** — The movement curse has finished. Everyone has to wait another 3 minutes before playing a movement curse on that team, and your card counts them down.
 
-By default only the Hunted get this protection. Several teams can curse the same Hunter at once. The Gamemaster can protect everyone, protect just the Hunted or turn the limit off for a channel. They can also combine channels from different card packs so the same limit covers both.
+Photo & Task and Disruption protect every team, Hunters too, so nobody gets buried under the same kind of curse. Box Movement only matters to whoever holds The Box, so it protects the Hunted. The Gamemaster can change who each channel protects or turn its limit off. They can also combine channels from different card packs so the same limit covers both.
 
 When The Box changes hands, any Box Movement curse and its cooldown are cleared. The new Hunted don’t inherit the old team’s movement restrictions.
 

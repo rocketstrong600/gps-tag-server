@@ -25,7 +25,7 @@ name = "Disruption"
 description = "Interferes with power-ups, cards, or team actions."
 icon = "bolt"
 color = "#a855f7"
-applies_to = "hunted"
+applies_to = "all"
 max_active = 1
 cooldown_secs = 90
 
@@ -34,7 +34,7 @@ name = "Photo & Task"
 description = "Requires the target to complete a timed photo, video, or location prompt."
 icon = "camera"
 color = "#f59e0b"
-applies_to = "hunted"
+applies_to = "all"
 max_active = 1
 cooldown_secs = 120
 

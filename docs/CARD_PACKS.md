@@ -78,7 +78,7 @@ name          = "Photo & Task"
 description   = "Requires the target to complete a timed photo, video, or location prompt."
 icon          = "camera"
 color         = "#f59e0b"
-applies_to    = "hunted"
+applies_to    = "all"
 max_active    = 1
 cooldown_secs = 120
 
@@ -87,7 +87,7 @@ name          = "Disruption"
 description   = "Interferes with power-ups, cards, or team actions."
 icon          = "bolt"
 color         = "#a855f7"
-applies_to    = "hunted"
+applies_to    = "all"
 max_active    = 1
 cooldown_secs = 90
 
@@ -932,13 +932,14 @@ To prevent frustrating dogpiles and physically contradictory curses (like *Don't
 | `description` | `string` | `""` | Short plain-English explanation shown in tooltips / help drawers so players understand what shares a channel. |
 | `icon` | `string?` | `None` | Optional icon identifier for the channel chip. The built-in keys are `box`, `camera` and `bolt`. An unknown or missing key shows a colour dot. |
 | `color` | `string` | `"#ef4444"` | Accent color for channel chips and status indicators. |
-| `applies_to` | `"hunted"` \| `"all"` \| `"none"` | `"hunted"` | Who the channel cap & cooldown protect. Defaults to **`"hunted"`** so the lone Hunted team isn't dogpiled in larger games while Hunters can still be stacked freely; set `"none"` (or lower `cooldown_secs`) for small games, or `"all"` to protect Hunters too. Overridable per game on Game Setup. |
+| `applies_to` | `"hunted"` \| `"all"` \| `"none"` | `"hunted"` | Who the channel cap & cooldown protect. Set `"all"` for a channel whose curses can land on Hunters: with `"hunted"`, a Hunter can be hit by any number of them at once. The built-in `task_prompt` and `disruption` use `"all"`, and `box_movement` uses `"hunted"`. Set `"none"` (or lower `cooldown_secs`) for small games. Overridable per game on Game Setup. |
 | `max_active` | `u8` | `1` | Max simultaneous active curses in this channel on a protected target. |
 | `cooldown_secs` | `u32` | `120` | Pause-aware breather on a protected target **after** a curse in this channel expires/ends before another curse in the same channel can be cast on them. |
 | `clears_on_handoff` | `bool` | `false` (`true` on the built-in `box_movement`) | When The Box changes hands, end this channel's curses on the old Hunted and reset its cooldown, so the new Hunted never inherit them. The validator warns when a curse with a Box effect sits in a channel without it. |
 
 - **How it plays:**
-  - **Asymmetric protection (`applies_to = "hunted"` by default):** Because there is only 1 Hunted team against multiple Hunter teams, channel limits & cooldowns protect the **Hunted** by default while **Hunters have no channel cap or cooldown** (so the Hunted can unload multiple curses onto a dangerous closing Hunter, or rival Hunters can pile onto a leader). Pack authors can set `applies_to = "all"` on any specific channel if they ever want it capped on Hunters too.
+  - **Who is protected (`applies_to`):** The built-in **Photo & Task** and **Disruption** channels protect every team, because their curses land on Hunters as well as the Hunted: one at a time on each team, then a cooldown. **Box Movement** protects only the Hunted, as its curses only work on The Box. A pack that wants Hunters to be piled onto can set `applies_to = "hunted"` on a channel.
+  - **A curse that passes a challenge on:** `assign_challenge` counts toward its channel until the challenge is done, missed or called off, and its copy stays out of the draw pile until then, like any other curse's.
   - Different channels are completely independent — Hunters can still pull off high-impact cross-channel combos against the Hunted (e.g. a **Box Movement** curse + a **Photo & Task** curse at the same time).
   - Within the same channel on a protected target, once `max_active` is reached, that channel is occupied until the curse finishes and then enters its **per-channel cooldown** (`cooldown_secs`, tracked as a pause-aware `timed_effects` entry so game pauses freeze cooldowns too).
   - When The Box changes hands, curses in channels with `clears_on_handoff = true` (by default just `box_movement`) end, and their channel cooldown resets, so the new Hunted start clean.
