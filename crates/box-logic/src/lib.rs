@@ -440,12 +440,20 @@ impl BoxLogic {
         }
     }
 
+    /// Whether the ribbon is out and holding the Box where it is. The Hunters
+    /// pulled it, so whatever happens to the Box then breaks no curse. The
+    /// ribbon's own alarm still sounds.
+    fn ribbon_lock_on(&self) -> bool {
+        self.ribbon_pulled && self.ribbon_cfg.enabled
+    }
+
     fn on_imu_moved(&mut self, now_unix: i64, accel_mg: u16, gyro_dps: u16, ctx: &mut Ctx) {
         let mut alarm = false;
         let really_moved = self.move_pose.shows_movement(now_unix);
         self.move_pose = self.move_pose.tripped(now_unix);
 
-        if self.ribbon_pulled && self.ribbon_cfg.enabled {
+        let ribbon_lock = self.ribbon_lock_on();
+        if ribbon_lock {
             let tripped = (self.ribbon_cfg.accel_mg > 0 && accel_mg >= self.ribbon_cfg.accel_mg)
                 || (self.ribbon_cfg.gyro_dps > 0 && gyro_dps >= self.ribbon_cfg.gyro_dps);
             if tripped {
@@ -471,7 +479,7 @@ impl BoxLogic {
             {
                 let tripped =
                     (max_a > 0 && accel_mg >= max_a) || (max_g > 0 && gyro_dps >= max_g);
-                if tripped && really_moved && curse.past_holdoff(now_unix) {
+                if tripped && really_moved && !ribbon_lock && curse.past_holdoff(now_unix) {
                     alarm = true;
                     curse.violation_count += 1;
                     curse.last_violation_unix = Some(now_unix);
@@ -491,6 +499,9 @@ impl BoxLogic {
     }
 
     fn on_imu_shock(&mut self, now_unix: i64, accel_mg: u16, gyro_dps: u16, ctx: &mut Ctx) {
+        if self.ribbon_lock_on() {
+            return;
+        }
         let mut alarm = false;
 
         for curse in &mut self.curses {
@@ -524,6 +535,9 @@ impl BoxLogic {
     }
 
     fn on_speed_sample(&mut self, now_unix: i64, speed_mps: f32, ctx: &mut Ctx) {
+        if self.ribbon_lock_on() {
+            return;
+        }
         // Ignore backward clock jump samples relative to the newest recorded sample.
         if self
             .speed_samples
@@ -1443,6 +1457,63 @@ mod tests {
 
         // A clock set back doesn't hold violations off until it catches up.
         assert_eq!(violations(&shock(&mut logic, 5000)), 1);
+    }
+
+    #[test]
+    fn nothing_breaks_a_curse_while_the_ribbon_is_out() {
+        let mut logic = BoxLogic::new();
+        logic.handle(GuestInput::Init {
+            now_unix: 9000,
+            ribbon_pulled: false,
+            stm32_link_up: true,
+            mqtt_connected: true,
+        });
+        for (curse_id, kind) in [
+            (31, BoxCurseKind::FragileBox { max_accel_mg: 1200, max_gyro_dps: 0 }),
+            (32, BoxCurseKind::DontMove { accel_mg: 250, gyro_dps: 0 }),
+            (33, BoxCurseKind::SpeedLimit { max_speed_mps: 2.0, window_secs: 5 }),
+        ] {
+            logic.handle(GuestInput::Command {
+                now_unix: 9000,
+                req_id: format!("r{curse_id}"),
+                cmd: BoxCommand::StartCurse(CurseJob {
+                    curse_id,
+                    kind,
+                    warmup_secs: 0,
+                    duration_secs: 120,
+                    expires_at_unix: 9120,
+                }),
+            });
+        }
+        // Bumped, moved and carried off at a run, for long enough to count.
+        let handled = |logic: &mut BoxLogic, from: i64| -> usize {
+            (from..from + 8)
+                .flat_map(|now_unix| {
+                    let fix = BoxGnssFix {
+                        latitude: 0.0,
+                        longitude: 0.0,
+                        accuracy_m: None,
+                        altitude_m: None,
+                        speed_mps: Some(5.0),
+                        heading_deg: None,
+                        satellites_used: None,
+                        utc_ms: None,
+                    };
+                    [
+                        logic.handle(GuestInput::ImuShock { now_unix, level: 0, accel_mg: 2000, gyro_dps: 0 }),
+                        logic.handle(GuestInput::ImuMoved { now_unix, level: 0, accel_mg: 400, gyro_dps: 0 }),
+                        logic.handle(GuestInput::GnssFix { now_unix, fix }),
+                    ]
+                })
+                .map(|acts| violations(&acts))
+                .sum()
+        };
+        logic.handle(GuestInput::Pin3Changed { now_unix: 9010, pulled: true });
+        assert_eq!(handled(&mut logic, 9011), 0);
+        logic.handle(GuestInput::Pin3Changed { now_unix: 9030, pulled: false });
+        assert!(handled(&mut logic, 9031) >= 3);
+        let counts: Vec<_> = logic.curses.iter().map(|c| c.violation_count > 0).collect();
+        assert_eq!(counts, [true, true, true]);
     }
 
     #[test]

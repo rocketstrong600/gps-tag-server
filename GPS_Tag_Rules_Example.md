@@ -46,6 +46,8 @@ Pulling the ribbon stops the Hunted moving off. The Hunted keep earning time unt
 
 The ribbon works even with no phone reception. Putting the pin back in releases the ribbon lock. If a *Don’t Move* curse is still running you have to wait that out as well.
 
+While the ribbon is out, nothing that happens to The Box breaks a curse, so the Hunted don’t lose time for a Hunter knocking it. The alarm still sounds if it’s moved.
+
 ## Tag immunity
 
 The Hunted get X seconds of immunity when they first get The Box, including at the start of the game. During that time nobody can claim it off them.
