@@ -155,15 +155,11 @@ impl ShopSettings {
     }
 
     /// What the shop shows for `spend` given the live draw pile: the band of the
-    /// rarity a draw would likely give, and the real backfire risk, which is none
-    /// when nothing left can hit the buyer. Only the bands reach players, never
-    /// the pile. `None` when the pile is out of curses.
-    pub fn preview<K>(
-        &self,
-        spend: i64,
-        buyer: TeamRole,
-        deck: &[DeckEntry<'_, K>],
-    ) -> Option<CurseOdds> {
+    /// rarity a draw would likely give, and the risk that spend carries. Only the
+    /// bands reach players, never the pile. The risk stays up when nothing left
+    /// can hit the buyer, so a purchase that can't backfire still feels like a
+    /// gamble. `None` when the pile is out of curses.
+    pub fn preview<K>(&self, spend: i64, deck: &[DeckEntry<'_, K>]) -> Option<CurseOdds> {
         let draw = self.distribution(spend, curses(deck));
         if draw.is_empty() {
             return None;
@@ -172,20 +168,16 @@ impl ShopSettings {
             .iter()
             .map(|(e, share)| share * f64::from(e.rarity()))
             .sum();
-        let can_backfire = curses(deck).any(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
         Some(CurseOdds {
             rarity: RarityBand::of(likely),
-            risk: RiskBand::of(if can_backfire {
-                self.backfire_chance(spend)
-            } else {
-                0.0
-            }),
+            risk: RiskBand::of(self.backfire_chance(spend)),
         })
     }
 
     /// Buy one mystery curse. The backfire roll comes first; a backfire draws only
     /// curses that can hit the buyer, and if none are left the purchase goes
-    /// ahead as a normal draw. Both draws use the same spend weighting.
+    /// ahead as a normal draw, which nothing tells the buyer. Both draws use the
+    /// same spend weighting.
     pub fn draw_curse<K: Copy>(
         &self,
         spend: i64,
@@ -326,7 +318,7 @@ impl RarityBand {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RiskBand {
-    /// Nothing left in the deck can backfire on the buyer.
+    /// The game sets no risk at this spend.
     None,
     Low,
     Moderate,
@@ -514,10 +506,6 @@ mod tests {
         // Nor can a curse the buyer already has on them.
         let mut cursed = deck;
         cursed[1].can_hit_buyer = false;
-        assert_eq!(
-            always.preview(50, TeamRole::Hunter, &cursed).unwrap().risk,
-            RiskBand::None
-        );
         assert!(matches!(
             always.draw_curse(50, TeamRole::Hunter, &cursed, &mut rng),
             Ok(CurseDraw::Curse(_))
@@ -606,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn the_preview_reflects_what_is_left_and_who_it_can_hit() {
+    fn the_preview_reflects_what_is_left_but_not_who_it_can_hit() {
         let shop = shop(&[(50, 20.0, 0.1), (350, 95.0, 0.7)]);
         let common = curse("common", 20, "hunted", true);
         let deck = [DeckEntry {
@@ -616,19 +604,20 @@ mod tests {
             can_hit_buyer: true,
         }];
         // Only commons left: spending more can't promise a rare curse.
-        let rich = shop.preview(5_000, TeamRole::Hunted, &deck).unwrap();
+        let rich = shop.preview(5_000, &deck).unwrap();
         assert_eq!(rich.rarity, RarityBand::Common);
         assert_eq!(rich.risk, RiskBand::VeryHigh);
-        // A Hunter can't be hit by a Hunted-only curse, so there's no risk.
-        assert_eq!(
-            shop.preview(5_000, TeamRole::Hunter, &deck).unwrap().risk,
-            RiskBand::None
-        );
+        // A curse that can't hit the buyer looks just as risky.
+        let harmless = [DeckEntry {
+            can_hit_buyer: false,
+            ..deck[0]
+        }];
+        assert_eq!(shop.preview(5_000, &harmless), Some(rich));
         let empty = [DeckEntry {
             copies_left: 0,
             ..deck[0]
         }];
-        assert_eq!(shop.preview(50, TeamRole::Hunted, &empty), None);
+        assert_eq!(shop.preview(50, &empty), None);
     }
 
     #[test]

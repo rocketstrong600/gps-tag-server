@@ -1058,16 +1058,18 @@ async fn the_shop_preview_reads_the_live_curse_pile() {
     )
     .await;
     use card_studio::rules::RiskBand;
-    // Only `slow` can backfire, and only on a Hunter.
+    // Only `slow` can backfire, and only on a Hunter. Blue isn't told.
     assert_eq!(game.preview(RED).await.unwrap().risk, RiskBand::VeryHigh);
-    assert_eq!(game.preview(BLUE).await.unwrap().risk, RiskBand::None);
+    assert_eq!(game.preview(BLUE).await, game.preview(RED).await);
 
-    // Once `slow` is out of the deck, Red has nothing left to backfire with.
-    game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
-    assert_eq!(game.preview(RED).await.unwrap().risk, RiskBand::None);
-    game.act("blue", BLUE, game.buy(BLUE, 60).await)
-        .await
-        .unwrap();
+    // Once `slow` is out of the deck, nothing left can backfire on anyone. The
+    // shop still says it might, and the draw gives a card as usual.
+    let first = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
+    assert_eq!(first.backfires.len(), 1);
+    assert_eq!(game.preview(BLUE).await.unwrap().risk, RiskBand::VeryHigh);
+    let last = game.act("blue", BLUE, game.buy(BLUE, 60).await).await.unwrap();
+    assert!(last.backfires.is_empty());
+    assert_eq!(game.keys(BLUE).await, ["safe"]);
     assert_eq!(game.preview(GREEN).await, None, "no curse left to draw");
 }
 

@@ -890,7 +890,7 @@ Every curse has a numeric **`rarity`** (`1..=100`, required) instead of string t
 
 Instead of picking a specific curse for a fixed price, a team buys a **mystery curse draw** by spending any amount of cash from the minimum up. What a spend is worth is set per game as a list of **steps**, each giving a spend, the rarity a draw centres on and the chance of a backfire.
 
-Hunters and the Hunted use the same backfire probability for a given spend. Only the absence of an eligible curse reduces the risk to zero. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
+Hunters and the Hunted use the same backfire probability for a given spend. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
 
 The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`curse_steps_json` on `game_sessions`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
 
@@ -918,7 +918,7 @@ The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of
    - Every Curse Shop purchase independently rolls a **backfire check** with the chance its spend has from the steps.
    - **A purchase uses one copy.** Roll for backfire before choosing a card. On success, draw one curse into inventory. On a backfire, charge the chosen spend and apply one curse immediately to the buyer. The buyer gets no playable card.
      - For a backfire, restrict the live draw pile to cards with `can_backfire = true`, a `target` that covers the buyer's role, choices a backfire can make at random, and no copy already in play on the buyer. Apply the same `weight(c)` at the chosen spend. A Hunter cannot be hit by a `"hunted"`-only curse such as *Fragile Box*. Discard the active copy when it ends.
-     - If no eligible curse is left to draw, the purchase doesn't backfire.
+     - If no curse in the draw pile could hit the buyer right now, the purchase doesn't backfire and gives a curse as usual. The shop doesn't say so: before the purchase it shows the risk that spend carries, whatever is left.
    - **Risk-Free Curse Rewards:** Tough challenges (such as *Tourist* cards in [`GPS_Tag_Rules_Example.md`](../GPS_Tag_Rules_Example.md)) can grant curses via `[[cards.on_complete]]` with `type = "grant_curse_card"` and `risk_free = true`, bypassing the backfire roll completely and giving players a strategic alternative to gambling in the Curse Shop. With `risk_free = false`, the curse backfires as often as one bought at the minimum spend, which by default is the riskiest.
    - **Shop preview.** As the player changes the spend, show the likely rarity and backfire risk in broad bands such as “Rare” and “High backfire risk”. Keep the price exact. The draw still uses the full probabilities above.
 

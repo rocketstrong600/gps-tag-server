@@ -16,8 +16,8 @@ with server() as (url, password, db):
     routes = client_routes()
     packs = db.parent / "packs"
     shutil.copytree(ROOT / "packs/cairns-city", packs / "cairns-city")
-    # Only the Hunted can backfire in this fixture. A role change takes
-    # the quoted risk from zero to certain without relying on random draws.
+    # Every purchase rolls a backfire in this fixture, and only the Hunted can
+    # be hit, so the outcome doesn't rely on random draws.
     starter = packs / "starter-pack/cards.toml"
     starter.write_text(starter.read_text().replace("can_backfire = false", "can_backfire = true"))
     cairns = packs / "cairns-city/cards.toml"

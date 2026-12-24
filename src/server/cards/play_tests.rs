@@ -875,10 +875,7 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
 
     // Red's only challenge is on the clock, and Not It is already on Red,
     // so nothing else can backfire on Red.
-    use card_studio::rules::RiskBand;
     let quote = game.buy(RED, 60).await;
-    let Action::BuyCurse(ref odds) = quote else { unreachable!() };
-    assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
     let changes = game.act("red", RED, quote).await.unwrap();
     assert!(changes.backfires.is_empty());
 }
@@ -931,10 +928,7 @@ async fn a_backfire_never_repeats_a_not_it_already_on_the_clock() {
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
     // Nobody holds Not It's own card, but its clock is on Red's challenge,
     // so the other copy can't backfire on Red's spare one.
-    use card_studio::rules::RiskBand;
     let quote = game.buy(RED, 60).await;
-    let Action::BuyCurse(ref odds) = quote else { unreachable!() };
-    assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
     assert!(game.act("red", RED, quote).await.unwrap().backfires.is_empty());
 }
 
@@ -2033,10 +2027,7 @@ mod box_curses {
         let fragile = game.grant(RED, "fragile").await;
         game.play(RED, play(fragile, Some(BLUE))).await.unwrap();
         // Blue's Box Movement channel is full, so neither curse can backfire.
-        use card_studio::rules::RiskBand;
         let quote = game.buy(BLUE, 60).await;
-        let Action::BuyCurse(ref odds) = quote else { unreachable!() };
-        assert_eq!(odds.odds.unwrap().risk, RiskBand::None);
         assert!(game.act("blue", BLUE, quote).await.unwrap().backfires.is_empty());
         assert_eq!(game.active().await, [("box_fragile".into(), Some(BLUE))]);
     }

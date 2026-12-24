@@ -115,7 +115,8 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await red.getByLabel("Dollar amount").fill("253");
     await expect(draw).toHaveText("Draw for $253");
     await expect(draw).toBeEnabled();
-    await expect(red.locator(".odds")).toContainText("No backfire risk");
+    // Nothing in this deck can hit a Hunter, and the shop doesn't let on.
+    await expect(red.locator(".odds")).toContainText("Very high backfire risk");
 
     // Hold the submitted request until the new role has committed.
     let release!: () => void;
@@ -128,7 +129,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     release();
     await expect(red.locator(".wager [role=alert]")).toContainText("shop changed");
     await expect(red.locator(".hud-cash")).toContainText("$900");
-    await expect(red.locator(".odds")).not.toContainText("No backfire risk");
+    await expect(red.locator(".odds")).toContainText("Very high backfire risk");
     await expect(draw).toBeEnabled();
     await draw.tap();
     await expect(red.locator(".hud-cash")).toContainText("$647");

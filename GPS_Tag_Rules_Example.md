@@ -218,7 +218,7 @@ For example, with a $50 minimum you might have a 40% chance of a backfire at $50
 
 The Gamemaster sets the prices and the odds before the game. They might make every curse the same risk, or flip it so the expensive ones are the gamble.
 
-If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. Paying more makes a backfire less likely, but a nastier one if it happens. If there’s no curse left in the deck that could hit your team, it can’t backfire. A backfire never hits you with a curse you already have on you. If the curse needs the caster to choose something, the choice is made at random: a backfired *Not It* puts one of your own challenges on the clock.
+If the purchase backfires, you pay the amount you chose and a curse immediately affects your team. You get no curse to play later. For example, a Hunter might be hit with *Lethargy*. Paying more makes a backfire less likely, but a nastier one if it happens. A backfire never hits you with a curse you already have on you. If the curse needs the caster to choose something, the choice is made at random: a backfired *Not It* puts one of your own challenges on the clock.
 
 A risk-free curse from a challenge skips the backfire roll altogether.
 
