@@ -5892,7 +5892,7 @@
     --tw-numeric-spacing: tabular-nums;
     font-variant-numeric: var(--tw-ordinal, ) var(--tw-slashed-zero, ) var(--tw-numeric-figure, ) var(--tw-numeric-spacing, ) var(--tw-numeric-fraction, );
   }
-  .confirm {
+  dialog.confirm {
     margin: auto;
     width: min(92vw, 26rem);
     border-radius: var(--radius-2xl);
@@ -5910,14 +5910,14 @@
       --tw-shadow-color: color-mix(in oklab, color-mix(in oklab, var(--color-black) 60%, transparent) var(--tw-shadow-alpha), transparent);
     }
   }
-  .confirm[open] {
+  dialog.confirm[open] {
     display: grid;
     gap: calc(var(--spacing) * 3);
   }
-  .confirm::backdrop {
+  dialog.confirm::backdrop {
     background: rgb(2 6 23 / 80%);
   }
-  .confirm .form-actions {
+  dialog.confirm .form-actions {
     margin-top: var(--spacing);
   }
   .studio {

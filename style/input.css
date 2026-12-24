@@ -365,16 +365,16 @@
      * Modals
      * ===================================================================== */
     /* Asks before something happens (`Confirm`). */
-    .confirm {
+    dialog.confirm {
         @apply m-auto w-[min(92vw,26rem)] rounded-2xl border border-slate-700 bg-slate-900 p-5 text-left text-slate-100 shadow-2xl shadow-black/60;
     }
-    .confirm[open] {
+    dialog.confirm[open] {
         @apply grid gap-3;
     }
-    .confirm::backdrop {
+    dialog.confirm::backdrop {
         background: rgb(2 6 23 / 80%);
     }
-    .confirm .form-actions {
+    dialog.confirm .form-actions {
         @apply mt-1;
     }
 
