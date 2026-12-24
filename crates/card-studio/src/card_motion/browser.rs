@@ -1,7 +1,9 @@
 //! Browser side of the card motion. Nothing here runs per frame. Each path is
 //! measured once and handed to the CSS keyframes in `style/card-motion.css` as
 //! custom properties. The browser plays the motion and this module tidies up
-//! when it finishes, or as soon as the player touches the screen.
+//! when it finishes, or as soon as the player touches the screen. If the page
+//! scrolls or is laid out again meanwhile, an arriving card's path is measured
+//! once more.
 use std::{cell::RefCell, f64::consts::PI, rc::Rc};
 
 use leptos::{prelude::*, task::spawn_local};
@@ -164,6 +166,9 @@ struct State {
     /// Last scroll position seen, before any removal shortened the track.
     scroll: i32,
     pending: Vec<Settle>,
+    /// The cards on their way in, and the slot the fan glides to for them.
+    flights: Vec<Flight>,
+    landing: usize,
 }
 
 impl State {
@@ -249,6 +254,20 @@ impl State {
         });
     }
 
+    /// How far the fan still has to scroll to bring the newest card to the centre.
+    fn glide_left(&self) -> f64 {
+        self.landing as f64 * self.step - f64::from(self.track.scroll_left())
+    }
+
+    /// Point the cards still on their way at where their slots are now.
+    fn aim(&mut self) {
+        self.flights.retain(Flight::airborne);
+        let shift = self.glide_left();
+        for flight in &self.flights {
+            flight.aim(shift);
+        }
+    }
+
     fn move_to(&mut self, index: usize) {
         if self.step == 0. {
             self.measure();
@@ -273,10 +292,30 @@ impl State {
 }
 
 fn settle(state: &Rc<RefCell<State>>) {
-    let pending = std::mem::take(&mut state.borrow_mut().pending);
+    let (pending, flights) = {
+        let mut s = state.borrow_mut();
+        (std::mem::take(&mut s.pending), std::mem::take(&mut s.flights))
+    };
     for done in pending {
         done();
     }
+    for flight in flights {
+        (flight.land)();
+    }
+}
+
+/// The fan was laid out again, as when the phone turns, or its keyboard closes
+/// on the shop a curse was just bought from. Cards on their way in carry on to
+/// where the fan is now; anything else settles.
+fn relayout(state: &Rc<RefCell<State>>) {
+    let flying = state.borrow().flights.iter().any(Flight::airborne);
+    if !flying {
+        settle(state);
+    }
+    let mut s = state.borrow_mut();
+    let index = if flying { s.landing } else { s.current };
+    s.align(index);
+    s.aim();
 }
 
 /// React to slots being added or removed by the caller's keyed list.
@@ -316,8 +355,8 @@ fn refresh(state: &Rc<RefCell<State>>) {
         // Keep what's on screen still, then glide the fan to the newest card
         // with native smooth scrolling. The pose follows the scroll.
         s.align(retained.unwrap_or(previous.min(len - 1)));
-        let from = f64::from(s.track.scroll_left());
-        let shift = target as f64 * s.step - from;
+        s.landing = target;
+        let shift = s.glide_left();
         if speed > 0. {
             s.move_to(target);
         } else {
@@ -327,8 +366,8 @@ fn refresh(state: &Rc<RefCell<State>>) {
         let mut delay = 0.;
         for (i, slot) in added {
             let distance = (i as f64 - target as f64).clamp(-CLAMP, CLAMP);
-            if let Some(done) = fly(&slot, distance, shift, delay, speed) {
-                s.pending.push(done);
+            if let Some(flight) = Flight::start(slot, distance, shift, delay, speed) {
+                s.flights.push(flight);
             }
             delay += 80. * speed;
         }
@@ -446,137 +485,130 @@ fn close_gap(
     s.paint();
 }
 
-/// The real card already sits in its slot. An inert copy crosses the scroll
-/// boundary in a fixed layer. Large reveals pause at the centre at reading size
-/// before settling into the fan. `shift` is how far the fan still has to scroll
-/// to bring the newest card to the centre.
-fn fly(slot: &HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) -> Option<Settle> {
-    let kind = slot.dataset().get("arrival").unwrap_or_default();
-    // From off the screen rather than from a pile.
-    let sent = kind == "incoming" || kind == "returned";
-    let lottery = kind == "lottery" || kind == "backfire";
-    let reveal = lottery || sent || kind == "reveal";
-    let document = window().document()?;
-    let source = slot
-        .dataset()
-        .get("source")
-        .filter(|id| !id.is_empty())
-        .and_then(|id| document.get_element_by_id(&id));
-    if source.is_none() && !sent {
-        return None;
+/// How a card makes its entrance, from its slot's `data-arrival`.
+struct Entrance {
+    kind: String,
+    /// From off the screen rather than from a pile.
+    sent: bool,
+    lottery: bool,
+    /// Pauses at the centre at reading size before settling into the fan.
+    reveal: bool,
+    /// The pile it comes from.
+    source: Option<Element>,
+}
+
+impl Entrance {
+    fn of(slot: &HtmlElement) -> Option<Self> {
+        let kind = slot.dataset().get("arrival").unwrap_or_default();
+        let sent = kind == "incoming" || kind == "returned";
+        let lottery = kind == "lottery" || kind == "backfire";
+        let source = slot
+            .dataset()
+            .get("source")
+            .filter(|id| !id.is_empty())
+            .and_then(|id| window().document()?.get_element_by_id(&id));
+        (source.is_some() || sent).then(|| Self {
+            sent,
+            lottery,
+            reveal: lottery || sent || kind == "reveal",
+            source,
+            kind,
+        })
     }
-    let leaf: HtmlElement = slot.first_element_child()?.dyn_into().ok()?;
-    let stage = query(slot, ".game-card-stage")?;
-    let (width, height) = (
-        f64::from(stage.offset_width()),
-        f64::from(stage.offset_height()),
-    );
-    if width == 0. {
-        return None;
-    }
-    // Lay out against the untransformed slot, where the card will rest once the
-    // fan has finished scrolling.
-    let mut left = Rect::of(slot).left + f64::from(leaf.offset_left()) - shift;
-    let mut top = Rect::of(slot).top + f64::from(leaf.offset_top());
-    let mut el = stage.clone();
-    while el != leaf {
-        left += f64::from(el.offset_left());
-        top += f64::from(el.offset_top());
-        let Some(parent) = el
-            .offset_parent()
-            .and_then(|p| p.dyn_into::<HtmlElement>().ok())
-        else {
-            break;
+}
+
+/// The path of a flight, as the CSS keyframes take it.
+struct Course {
+    /// Where the copy is laid out: over the slot, at the size it's drawn.
+    end: Rect,
+    from: String,
+    /// A bend in the path of a card that doesn't pause.
+    mid: Option<String>,
+    centre: String,
+    to: String,
+}
+
+impl Course {
+    /// `distance` is how many steps from the centre the card lands. `shift` is
+    /// how far the fan still has to scroll to bring the newest card there.
+    fn plot(slot: &HtmlElement, entrance: &Entrance, distance: f64, shift: f64) -> Option<Self> {
+        let leaf: HtmlElement = slot.first_element_child()?.dyn_into().ok()?;
+        let stage = query(slot, ".game-card-stage")?;
+        let (width, height) = (
+            f64::from(stage.offset_width()),
+            f64::from(stage.offset_height()),
+        );
+        if width == 0. {
+            return None;
+        }
+        // Lay out against the untransformed slot, where the card will rest once
+        // the fan has finished scrolling.
+        let mut left = Rect::of(slot).left + f64::from(leaf.offset_left()) - shift;
+        let mut top = Rect::of(slot).top + f64::from(leaf.offset_top());
+        let mut el = stage;
+        while el != leaf {
+            left += f64::from(el.offset_left());
+            top += f64::from(el.offset_top());
+            let Some(parent) = el
+                .offset_parent()
+                .and_then(|p| p.dyn_into::<HtmlElement>().ok())
+            else {
+                break;
+            };
+            el = parent;
+        }
+        let (vw, vh) = (
+            window().inner_width().ok()?.as_f64()?,
+            window().inner_height().ok()?.as_f64()?,
+        );
+        // Draw the copy at reading size so its text is crisp during the hold.
+        let lift = if entrance.reveal {
+            (vw * 0.91 / width)
+                .min(vh * 0.82 / height)
+                .min(460. / width)
+        } else {
+            1.
         };
-        el = parent;
-    }
-    let (vw, vh) = (
-        window().inner_width().ok()?.as_f64()?,
-        window().inner_height().ok()?.as_f64()?,
-    );
-    // Draw the copy at reading size so its text is crisp during the hold.
-    let lift = if reveal {
-        (vw * 0.91 / width)
-            .min(vh * 0.82 / height)
-            .min(460. / width)
-    } else {
-        1.
-    };
-    let (w, h) = (width * lift, height * lift);
-    let end = Rect {
-        left: left + (width - w) / 2.,
-        top: top + (height - h) / 2.,
-        width: w,
-        height: h,
-    };
-    let centre = offset(
-        Rect {
-            left: (vw - w) / 2.,
-            top: (vh - h) / 2.,
+        let (w, h) = (width * lift, height * lift);
+        let end = Rect {
+            left: left + (width - w) / 2.,
+            top: top + (height - h) / 2.,
             width: w,
             height: h,
-        },
-        end,
-        0.,
-        w,
-    );
-    let from = match &source {
-        _ if lottery => format!("{centre} translateX(90%) rotate(12deg) scale(.8)"),
-        _ if sent => offset(
+        };
+        let centre = offset(
             Rect {
-                left: vw,
-                top: -h / 2.,
+                left: (vw - w) / 2.,
+                top: (vh - h) / 2.,
                 width: w,
                 height: h,
             },
             end,
-            26.,
-            w * 0.75,
-        ),
-        Some(source) => {
-            let rect = Rect::of(source);
-            offset(rect, end, 0., rect.width)
-        }
-        None => return None,
-    };
-    let copy: HtmlElement = stage.clone_node_with_deep(true).ok()?.dyn_into().ok()?;
-    copy.set_inert(true);
-    let _ = copy.set_attribute("aria-hidden", "true");
-    let classes = copy.class_list();
-    let _ = classes.add_1("card-flight");
-    if reveal {
-        let _ = classes.add_1("reveal");
-    }
-    if lottery {
-        let _ = classes.add_1("lottery");
-    }
-    if kind != "face-up" {
-        let _ = classes.add_1("turn");
-    }
-    // The red of a curse.
-    if kind == "incoming" || kind == "backfire" {
-        let _ = classes.add_1("incoming");
-    }
-    let backs = match (&source, lottery) {
-        (Some(source), true) => shuffle(source, end, &centre, delay, speed),
-        _ => Vec::new(),
-    };
-    let delay = if lottery { delay + 580. * speed } else { delay };
-    let mut vars = vec![
-        ("top", format!("{}px", end.top)),
-        ("left", format!("{}px", end.left)),
-        ("width", format!("{w}px")),
-        ("--card-tempo", speed.to_string()),
-        ("--delay", format!("{delay}ms")),
-        ("--from", from),
-        ("--centre", centre),
-        ("--to", pose(distance, width, height, lift)),
-    ];
-    if let (Some(source), false) = (&source, reveal) {
+            0.,
+            w,
+        );
+        let from = match &entrance.source {
+            _ if entrance.lottery => format!("{centre} translateX(90%) rotate(12deg) scale(.8)"),
+            _ if entrance.sent => offset(
+                Rect {
+                    left: vw,
+                    top: -h / 2.,
+                    width: w,
+                    height: h,
+                },
+                end,
+                26.,
+                w * 0.75,
+            ),
+            Some(source) => {
+                let rect = Rect::of(source);
+                offset(rect, end, 0., rect.width)
+            }
+            None => return None,
+        };
         // Bend the path upwards without braking halfway.
-        let rect = Rect::of(source);
-        vars.push((
-            "--mid",
+        let mid = entrance.source.as_ref().filter(|_| !entrance.reveal).map(|source| {
+            let rect = Rect::of(source);
             offset(
                 Rect {
                     left: (rect.left + end.left) / 2.,
@@ -587,29 +619,139 @@ fn fly(slot: &HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) ->
                 end,
                 -4.,
                 w * 0.89,
-            ),
-        ));
+            )
+        });
+        Some(Self {
+            end,
+            from,
+            mid,
+            centre,
+            to: pose(distance, width, height, lift),
+        })
     }
-    set_vars(&copy, &vars);
-    document.body()?.append_with_node_1(&copy).ok()?;
-    let _ = slot.class_list().add_1("in-flight");
-    let done = once({
-        let (copy, slot) = (copy.clone(), slot.clone());
-        move || {
-            for back in &backs {
-                back.remove();
-            }
-            copy.remove();
-            let _ = slot.class_list().remove_1("in-flight");
+
+    fn set_card(&self, copy: &HtmlElement) {
+        let mut vars = vec![
+            ("top", format!("{}px", self.end.top)),
+            ("left", format!("{}px", self.end.left)),
+            ("width", format!("{}px", self.end.width)),
+            ("--from", self.from.clone()),
+            ("--centre", self.centre.clone()),
+            ("--to", self.to.clone()),
+        ];
+        vars.extend(self.mid.clone().map(|mid| ("--mid", mid)));
+        set_vars(copy, &vars);
+    }
+
+    fn set_back(&self, back: &HtmlElement) {
+        set_vars(
+            back,
+            &[
+                ("left", format!("{}px", self.end.left)),
+                ("top", format!("{}px", self.end.top)),
+                ("width", format!("{}px", self.end.width)),
+                ("height", format!("{}px", self.end.height)),
+                ("--centre", self.centre.clone()),
+            ],
+        );
+    }
+}
+
+/// A card on its way in. The real card already sits in its slot. An inert copy
+/// crosses the scroll boundary in a fixed layer.
+struct Flight {
+    slot: HtmlElement,
+    copy: HtmlElement,
+    /// The shuffled backs that hide a curse until it's drawn.
+    backs: Vec<HtmlElement>,
+    distance: f64,
+    /// Put the real card in its place at once.
+    land: Settle,
+}
+
+impl Flight {
+    fn start(slot: HtmlElement, distance: f64, shift: f64, delay: f64, speed: f64) -> Option<Self> {
+        let entrance = Entrance::of(&slot)?;
+        let course = Course::plot(&slot, &entrance, distance, shift)?;
+        let copy: HtmlElement = query(&slot, ".game-card-stage")?
+            .clone_node_with_deep(true)
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        copy.set_inert(true);
+        let _ = copy.set_attribute("aria-hidden", "true");
+        let classes = copy.class_list();
+        let _ = classes.add_1("card-flight");
+        if entrance.reveal {
+            let _ = classes.add_1("reveal");
         }
-    });
-    settle_after(copy.into(), done.clone());
-    Some(done)
+        if entrance.lottery {
+            let _ = classes.add_1("lottery");
+        }
+        if entrance.kind != "face-up" {
+            let _ = classes.add_1("turn");
+        }
+        // The red of a curse.
+        if entrance.kind == "incoming" || entrance.kind == "backfire" {
+            let _ = classes.add_1("incoming");
+        }
+        let backs = match &entrance.source {
+            Some(source) if entrance.lottery => shuffle(source, &course, delay, speed),
+            _ => Vec::new(),
+        };
+        let delay = if entrance.lottery { delay + 580. * speed } else { delay };
+        course.set_card(&copy);
+        set_vars(
+            &copy,
+            &[
+                ("--card-tempo", speed.to_string()),
+                ("--delay", format!("{delay}ms")),
+            ],
+        );
+        window().document()?.body()?.append_with_node_1(&copy).ok()?;
+        let _ = slot.class_list().add_1("in-flight");
+        let land = once({
+            let (slot, copy, backs) = (slot.clone(), copy.clone(), backs.clone());
+            move || {
+                for back in &backs {
+                    back.remove();
+                }
+                copy.remove();
+                let _ = slot.class_list().remove_1("in-flight");
+            }
+        });
+        settle_after(copy.clone().into(), land.clone());
+        Some(Self {
+            slot,
+            copy,
+            backs,
+            distance,
+            land,
+        })
+    }
+
+    fn airborne(&self) -> bool {
+        self.copy.is_connected()
+    }
+
+    /// Carry on from where the motion has got to, on a path to where the slot
+    /// is now. The keyframes read the new course as they run.
+    fn aim(&self, shift: f64) {
+        let course = Entrance::of(&self.slot)
+            .and_then(|entrance| Course::plot(&self.slot, &entrance, self.distance, shift));
+        let Some(course) = course else {
+            return (self.land)();
+        };
+        course.set_card(&self.copy);
+        for back in &self.backs {
+            course.set_back(back);
+        }
+    }
 }
 
 /// A decelerating run of backs keeps the draw hidden until the last turn. These
 /// are copies of the public deck image, never other cards from the hand.
-fn shuffle(source: &Element, end: Rect, centre: &str, delay: f64, speed: f64) -> Vec<HtmlElement> {
+fn shuffle(source: &Element, course: &Course, delay: f64, speed: f64) -> Vec<HtmlElement> {
     let Some(back) = query(source, ".pile-back") else {
         return Vec::new();
     };
@@ -622,16 +764,12 @@ fn shuffle(source: &Element, end: Rect, centre: &str, delay: f64, speed: f64) ->
             let copy: HtmlElement = back.clone_node().ok()?.dyn_into().ok()?;
             copy.set_class_name("lottery-back");
             let _ = copy.set_attribute("aria-hidden", "true");
+            course.set_back(&copy);
             set_vars(
                 &copy,
                 &[
-                    ("left", format!("{}px", end.left)),
-                    ("top", format!("{}px", end.top)),
-                    ("width", format!("{}px", end.width)),
-                    ("height", format!("{}px", end.height)),
                     ("--card-tempo", speed.to_string()),
                     ("--delay", format!("{}ms", delay + beat * speed)),
-                    ("--centre", centre.to_string()),
                 ],
             );
             body.append_with_node_1(&copy).ok()?;
@@ -668,6 +806,8 @@ impl Fan {
             current: initial,
             scroll: 0,
             pending: Vec::new(),
+            flights: Vec::new(),
+            landing: 0,
         }));
         // The fan scrolls and poses before the app loads. Keep a card the player
         // already swiped to; otherwise open on the requested card.
@@ -796,7 +936,7 @@ impl Fan {
         }
         // Direct manipulation always wins, even halfway through a backfire.
         let win: web_sys::EventTarget = window().into();
-        for name in ["pagehide", "pointerdown", "keydown", "scroll"] {
+        for name in ["pagehide", "pointerdown", "keydown"] {
             let s = state.clone();
             listen(
                 &win,
@@ -805,19 +945,12 @@ impl Fan {
                 Box::new(move |_| settle(&s)),
             );
         }
+        // The page itself scrolling, as it can when the shop closes.
+        let s = state.clone();
+        listen(&win, "scroll", false, Box::new(move |_| s.borrow_mut().aim()));
         // Preserve focus if rotation delivers a scroll before the resize observer.
         let s = state.clone();
-        listen(
-            &win,
-            "resize",
-            false,
-            Box::new(move |_| {
-                settle(&s);
-                let mut s = s.borrow_mut();
-                let current = s.current;
-                s.align(current);
-            }),
-        );
+        listen(&win, "resize", false, Box::new(move |_| relayout(&s)));
 
         let s = state.clone();
         let on_mutation = Closure::wrap(Box::new(move |_| refresh(&s)) as Box<dyn FnMut(JsValue)>);
@@ -832,10 +965,10 @@ impl Fan {
         let on_resize = Closure::wrap(Box::new(move |_| {
             let width = s.borrow().slot_width();
             if width != s.borrow().step {
-                settle(&s);
-                let mut s = s.borrow_mut();
-                let current = s.current;
-                s.align(current);
+                relayout(&s);
+            } else {
+                // Something above the fan moved it, such as a backfire's row.
+                s.borrow_mut().aim();
             }
         }) as Box<dyn FnMut(JsValue)>);
         let resize =

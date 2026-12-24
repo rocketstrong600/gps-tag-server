@@ -117,6 +117,11 @@ pub struct LiveTable<T: 'static> {
     pub busy: RwSignal<bool>,
     /// Bumped to fetch the table again after a failure.
     reload: RwSignal<u64>,
+    /// A purchase is waiting for its reply, which brings the new card and
+    /// closes the shop. A refetch with the card that lands first waits in
+    /// `held`, or the card would make its entrance behind the shop.
+    buying: StoredValue<bool>,
+    held: StoredValue<Option<(u64, T)>>,
     live: LiveEvents,
 }
 
@@ -140,6 +145,8 @@ impl<T: TableView> LiveTable<T> {
             error: RwSignal::new(String::new()),
             busy: RwSignal::new(false),
             reload: RwSignal::new(0),
+            buying: StoredValue::new(false),
+            held: StoredValue::new(None),
             live,
         };
         let fetched = LocalResource::new(move || {
@@ -153,6 +160,9 @@ impl<T: TableView> LiveTable<T> {
             async move { (generation, request.await) }
         });
         Effect::new(move |_| match fetched.get() {
+            Some((generation, Ok(Some(next)))) if this.buying.get_value() && this.is_news(&next) => {
+                this.held.set_value(Some((generation, next)));
+            }
             Some((generation, Ok(next))) => this.show(generation, next),
             Some((_, Err(e))) => this.error.set(error_text(&e)),
             None => {}
@@ -164,13 +174,24 @@ impl<T: TableView> LiveTable<T> {
         let Some(next) = next else {
             return self.view.set(None);
         };
-        if self.view.with_untracked(Option::is_none) || self.baseline.get_untracked() != generation
-        {
+        if self.baseline.get_untracked() != generation {
             self.baseline.set(generation);
-            self.view.set(Some(next));
-        } else {
-            self.accept(next);
         }
+        self.accept(next);
+    }
+
+    /// Stop holding news back for a purchase, and show what waited.
+    fn release(self) {
+        self.buying.set_value(false);
+        if let Some((generation, next)) = self.held.try_update_value(Option::take).flatten() {
+            self.show(generation, Some(next));
+        }
+    }
+
+    fn is_news(self, next: &T) -> bool {
+        self.view.with_untracked(|view| {
+            view.as_ref().is_some_and(|current| !current.table().supersedes(next.table()))
+        })
     }
 
     /// Keep `next` unless a newer state has already arrived.
@@ -258,7 +279,24 @@ impl<T: TableView> LiveTable<T> {
                     self.reload.update(|n| *n += 1);
                 }
             }
+            // Once the bought card is on the table, so that a new generation
+            // doesn't take it as already in hand.
+            leptos::task::tick().await;
+            if !self.view.is_disposed() {
+                self.release();
+            }
         });
+    }
+
+    /// Send a purchase from an open shop, as [`Self::run`] does.
+    pub fn buy(
+        self,
+        request: impl Future<Output = Result<T, ServerFnError>> + 'static,
+        reply: impl FnOnce(T) -> T + 'static,
+        events: Vec<ServerEvent>,
+    ) {
+        self.buying.set_value(true);
+        self.run(request, reply, events);
     }
 }
 
@@ -344,6 +382,15 @@ fn PlayerTable(
             }
         }
     });
+    // Whoever leaves the shop before the reply has nothing in the way.
+    let shopping = |s: &Option<TableSelection>| {
+        matches!(s, Some(TableSelection::CurseShop(_) | TableSelection::PowerShop(_)))
+    };
+    Effect::new(move |_| {
+        if !selection.with(shopping) && table.busy.get_untracked() {
+            table.release();
+        }
+    });
     let choice_front = RwSignal::new(None::<InstanceId>);
     acknowledge_on_screen(state, selection, choice_front, Signal::derive(move || revealed.with(Option::is_some)));
     refocus_notice(selection);
@@ -353,6 +400,13 @@ fn PlayerTable(
     let scores = ServerEvent::ScoresChanged { game_id };
     let close = move |table: TableState| {
         selection.set(None);
+        table
+    };
+    // They may have a card open by the time it comes.
+    let leave_shop = move |table: TableState| {
+        if selection.with_untracked(shopping) {
+            selection.set(None);
+        }
         table
     };
     let quote = RwSignal::new(None::<card_studio::card_table::OddsQuote>);
@@ -453,13 +507,13 @@ fn PlayerTable(
             let events = vec![hand.clone(), decks.clone(), scores.clone()];
             move |spend| {
                 if let Some(current) = quote.get_untracked().filter(|q| q.spend == spend) {
-                    table.run(buy_curse(current), close, events.clone());
+                    table.buy(buy_curse(current), leave_shop, events.clone());
                 }
             }
         })),
         buy_power: Some(Callback::new({
             let events = vec![hand.clone(), scores.clone()];
-            move |card_id| table.run(buy_power_up(card_id), close, events.clone())
+            move |card_id| table.buy(buy_power_up(card_id), leave_shop, events.clone())
         })),
         checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {
             match state.with_untracked(|s| evidence_for(s, id, &key)) {

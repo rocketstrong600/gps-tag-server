@@ -132,3 +132,73 @@ test("the Gamemaster sets what each spend is worth and a team sees the risk fall
     server.stdin?.end();
   }
 });
+
+test("whoever buys a curse sees it drawn, on a slow line and as the keyboard closes", async ({ browser }) => {
+  test.setTimeout(90000);
+  const server = spawn("python3", [path.join(__dirname, "../card_game.py")],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  let context: BrowserContext | undefined;
+  try {
+    const lines = createInterface({input: server.stdout});
+    const { url, routes, buyer } = await new Promise<any>((resolve, reject) => {
+      lines.on("line", line => {
+        if (line.startsWith("FIXTURE ")) resolve(JSON.parse(line.slice(8)));
+      });
+      server.on("exit", code => reject(new Error("Test server exited " + code)));
+      server.on("error", reject);
+    });
+    context = await browser.newContext({ viewport: { width: 412, height: 840 }, reducedMotion: "no-preference" });
+    await context.addCookies(buyer.cookies);
+    // Note whether the shop is still over the table when the card sets off.
+    await context.addInitScript(() => {
+      const flights: string[] = (window as any).flights = [];
+      new MutationObserver(records => {
+        for (const node of records.flatMap(r => [...r.addedNodes]))
+          if (node instanceof Element && node.classList.contains("card-flight"))
+            flights.push(document.querySelector("dialog[open]") ? "behind the shop" : "in view");
+      }).observe(document, { childList: true, subtree: true });
+    });
+    const phone = await context.newPage();
+    phone.on("pageerror", error => console.error(error.message));
+    phone.setDefaultTimeout(15000);
+    await phone.goto(url + "/", { timeout: 30000 });
+    await phone.locator(".pile-action").nth(1).click();
+    const amount = phone.getByLabel("Dollar amount");
+    await amount.click();
+    // The keyboard takes the bottom of the screen until the draw.
+    await phone.setViewportSize({ width: 412, height: 540 });
+    await amount.fill("120");
+    const draw = phone.getByRole("button", { name: "Draw for $120" });
+    await expect(draw).toBeEnabled();
+    // The news of the purchase gets here well before its reply.
+    await phone.route("**" + routes.buy_curse, async route => {
+      const response = await route.fetch();
+      await new Promise(resolve => setTimeout(resolve, 700));
+      await route.fulfill({ response });
+    });
+    await draw.click();
+    const flight = phone.locator(".card-flight");
+    await expect(flight).toHaveCount(1);
+    expect(await phone.evaluate(() => (window as any).flights)).toEqual(["in view"]);
+    await phone.setViewportSize({ width: 412, height: 840 });
+    // It carries on, pauses in the middle of the taller screen, and lands on
+    // the card's own place in the hand.
+    const off = (from: "screen" | "slot") => phone.evaluate(from => {
+      const middle = (r: DOMRect) => [r.x + r.width / 2, r.y + r.height / 2];
+      const card = document.querySelector(".card-flight");
+      const slot = document.querySelector(".card-slot.in-flight .game-card-stage");
+      if (!card || !slot) return null;
+      const [x, y] = middle(card.getBoundingClientRect());
+      const [tx, ty] = from === "slot" ? middle(slot.getBoundingClientRect()) : [innerWidth / 2, innerHeight / 2];
+      return Math.round(Math.hypot(x - tx, y - ty));
+    }, from);
+    await expect.poll(() => off("screen"), { intervals: [50] }).toBeLessThan(3);
+    await expect(phone.locator("dialog[open]")).toHaveCount(0);
+    await expect.poll(() => off("slot"), { intervals: [16] }).toBeLessThan(12);
+    await expect(flight).toHaveCount(0);
+    await expect(phone.locator(".card-slot.centred")).toHaveAttribute("data-arrival", "lottery");
+  } finally {
+    await context?.close();
+    server.stdin?.end();
+  }
+});
