@@ -230,6 +230,12 @@ impl Game {
             .unwrap()
     }
 
+    /// Lock in `instance_id` for the lock the team has open now.
+    async fn pick(&self, team: i64, instance_id: i64) -> Action {
+        let lock_id = self.table(team).await.claim_lock.map_or(0, |lock| lock.id);
+        Action::PickMandatory { instance_id, lock_id }
+    }
+
     async fn handoff(&self, holder: i64) {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         handoff_tx(
@@ -670,14 +676,14 @@ async fn a_lock_survives_until_its_challenge_is_done() {
         "Pick a mandatory challenge",
     )
     .await;
-    game.act("red", RED, Action::PickMandatory { instance_id: b })
+    game.act("red", RED, game.pick(RED, b).await)
         .await
         .unwrap();
     game.refused(
         "red",
         RED,
-        Action::PickMandatory { instance_id: a },
-        "No mandatory pick",
+        game.pick(RED, a).await,
+        "already locked one in",
     )
     .await;
     game.refused(
@@ -694,10 +700,68 @@ async fn a_lock_survives_until_its_challenge_is_done() {
         .unwrap();
     assert_eq!(game.lock(RED).await, Some(Lock::Pending));
 
-    // Finishing a challenge while the pick is open counts as picking it.
+    // Any other challenge still pays, but leaves the pick open.
+    game.approve(RED, a, None).await.unwrap();
+    assert_eq!(game.lock(RED).await, Some(Lock::Pending));
+    assert_eq!(game.keys(RED).await, ["c"]);
+    let c = game.hand(RED).await[0].0;
+    game.act("red", RED, game.pick(RED, c).await)
+        .await
+        .unwrap();
+    game.approve(RED, c, None).await.unwrap();
+    assert_eq!(game.lock(RED).await, None);
+    let kept: Option<i64> = sqlx::query_scalar("SELECT instance_id FROM team_challenge_locks WHERE team_id = 1")
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+    assert_eq!(kept, Some(c), "a finished lock still says what was done");
+    let d = game.grant(RED, "a").await;
+    game.refused("red", RED, game.pick(RED, d).await, "doesn't owe")
+        .await;
+}
+
+#[tokio::test]
+async fn a_pick_held_up_on_its_way_never_answers_a_later_handoff() {
+    let game = start(
+        &[challenge("a", json!({})), challenge("b", json!({}))],
+        "UPDATE game_sessions SET starting_challenges = 0",
+    )
+    .await;
+    let a = game.grant(RED, "a").await;
+    let b = game.grant(RED, "b").await;
+    game.handoff(BLUE).await;
+    let held_up = game.pick(RED, a).await;
+    game.act("red", RED, game.pick(RED, b).await).await.unwrap();
+    game.approve(RED, b, None).await.unwrap();
+    game.handoff(GREEN).await;
+    game.refused("red", RED, held_up, "changed hands since").await;
+    assert_eq!(game.lock(RED).await, Some(Lock::Pending));
+}
+
+#[tokio::test]
+async fn a_team_that_finishes_its_last_challenge_before_picking_draws_another_or_is_let_off() {
+    const NO_DEAL: &str = "UPDATE game_sessions SET starting_challenges = 0";
+    let game = start(&[challenge("a", json!({})), challenge("b", json!({}))], NO_DEAL).await;
+    let a = game.grant(RED, "a").await;
+    game.handoff(BLUE).await;
+    // Green, with nothing to pick from, drew the other one.
+    let b = game.hand(GREEN).await[0].0;
+    game.approve(GREEN, b, None).await.unwrap();
+    assert_eq!(game.lock(GREEN).await, None);
+
+    // Red's last one goes. The one it draws is its mandatory challenge, and
+    // never the one it has just finished.
+    game.approve(RED, a, None).await.unwrap();
+    let hand = game.hand(RED).await;
+    assert_eq!((hand.len(), hand[0].1.as_str()), (1, "b"));
+    assert_eq!(game.lock(RED).await, Some(Lock::Picked(hand[0].0)));
+
+    // With nothing to draw but the card it has finished, it's let off.
+    let game = start(&[challenge("a", json!({}))], NO_DEAL).await;
+    let a = game.grant(RED, "a").await;
+    game.handoff(BLUE).await;
     game.approve(RED, a, None).await.unwrap();
     assert_eq!(game.lock(RED).await, None);
-    assert_eq!(game.keys(RED).await, ["c"]);
 }
 
 #[tokio::test]
@@ -822,7 +886,7 @@ impl Game {
 
 #[tokio::test]
 async fn a_table_shows_only_the_team_its_own_cards_without_gm_notes() {
-    use card_studio::card_table::{AcquiredVia, CheckpointState, ClaimLock, Countdown, SealKind};
+    use card_studio::card_table::{AcquiredVia, CheckpointState, Countdown, SealKind};
     let secret = |id: &str| json!({ "id": id, "label": id, "verify": { "capture": "photo", "gm_notes": "secret" } });
     let hunt = json!({
         "verify": { "gm_notes": "secret" },
@@ -890,10 +954,8 @@ async fn a_table_shows_only_the_team_its_own_cards_without_gm_notes() {
     let green = game.table(GREEN).await;
     let picked = green.cards[0].instance_id;
     assert_eq!(
-        green.claim_lock,
-        Some(ClaimLock {
-            instance_id: Some(picked)
-        })
+        green.claim_lock.and_then(|lock| lock.instance_id),
+        Some(picked)
     );
     assert!(game.table(RED).await.power_offers.is_empty());
 }

@@ -206,3 +206,59 @@ test("a challenge is passed on by swiping it up, and says what missing it costs"
     await expect(green.locator(".swipe-commit")).toBeEnabled();
     await expect(discard).toHaveText("Discard · $20");
   }));
+
+test("a choice of mandatory challenge is for one handoff, and starts no clock out of sight", ({ browser }) =>
+  withGame(browser, async ({ spare, tell, open, held }) => {
+    const [[first, title], [second], [passed, incoming]] = spare;
+    for (const card of [first, second]) await tell(`grant Red ${card}`);
+    // Green gets the only Not It, and a challenge to pass on with it.
+    await tell("take Red not-it");
+    for (const card of ["not-it", passed]) await tell(`grant Green ${card}`);
+    await tell("owe Red");
+
+    const red = await open("red");
+    const choice = red.getByRole("dialog", { name: "Mandatory challenge" });
+    const notice = red.locator(".claim-lock-notice");
+    const slots = choice.locator(".card-slot"), chosen = choice.locator(".swipe-up.chosen");
+    let seen = 0;
+    red.on("request", req => { if (req.url().includes("acknowledge_card")) seen++; });
+    await notice.getByRole("button").click();
+    await expect(slots).toHaveCount(2);
+    await held(choice, title).click();
+    await expect(chosen).toHaveCount(1);
+
+    // One passed to the team lands off the side of the card it has chosen, so
+    // its clock waits until it's brought to the front.
+    await tell(`play Green not-it Red ${passed}`);
+    await expect(slots).toHaveCount(3);
+    await red.waitForTimeout(2500);
+    await expect(held(choice, incoming)).toHaveAccessibleName(/03:00 remaining$/);
+    expect(seen).toBe(0);
+    await held(choice, title).click();
+    await expect(chosen).toHaveCount(0);
+    await choice.getByRole("button", { name: "Next card" }).click();
+    await choice.getByRole("button", { name: "Next card" }).click();
+    await expect(held(choice, incoming)).toHaveAccessibleName(/02:5\d remaining$/);
+    expect(seen).toBe(1);
+
+    // While this phone hears nothing, a teammate answers with another card,
+    // finishes it, and The Box changes hands again.
+    await choice.getByRole("button", { name: "Previous card" }).click();
+    await choice.getByRole("button", { name: "Previous card" }).click();
+    await held(choice, title).click();
+    await expect(chosen).toHaveCount(1);
+    let hear = () => {};
+    const quiet = new Promise<void>(resolve => { hear = resolve; });
+    await red.route(/get_team_table/, async route => { await quiet; await route.continue(); });
+    await tell(`pick Red ${second}`);
+    await tell(`finish Red ${second}`);
+    await tell("box Green");
+    await expect(chosen).toHaveCount(1);
+    hear();
+    // It asks again, with nothing carried over.
+    await expect(choice).toHaveCount(0);
+    await expect(notice).toContainText("Choose the challenge that unlocks claims");
+    await notice.getByRole("button").click();
+    await expect(slots).toHaveCount(2);
+    await expect(chosen).toHaveCount(0);
+  }));

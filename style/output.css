@@ -1656,6 +1656,36 @@
   .market-browse .fan-track {
     --leaf: min(71cqw, calc((100cqh - 66px) / 1.68));
   }
+  .mandatory-pick .fan-track {
+    margin-top: -50dvh;
+    padding-top: calc(50dvh + 20px);
+  }
+  .card-inspection:has(.mandatory-pick) form[method="dialog"] {
+    z-index: 1;
+  }
+  .choose-first .swipe-up:not(.chosen) .swipe-cue {
+    display: none;
+  }
+  .fan-head {
+    position: absolute;
+    bottom: 100%;
+    inset-inline: .5rem 3.5rem;
+    min-height: 2.75rem;
+    align-content: center;
+    color: var(--color-slate-300);
+    font-size: .95rem;
+    line-height: 1.25;
+    transition: opacity calc(120ms * var(--card-tempo, 1));
+  }
+  .fan-head:is([hidden], :empty) {
+    display: none;
+  }
+  .fan-head.refused {
+    color: var(--color-rose-300);
+  }
+  .mandatory-pick:has(.swipe-up.dragging) .fan-head {
+    opacity: 0;
+  }
   .too-dear {
     filter: grayscale(.7) brightness(.5);
   }
@@ -2284,6 +2314,10 @@
     }
     .market-browse {
       height: 96dvh;
+    }
+    .fan-head {
+      inset: .75rem calc(100% + .5rem) auto auto;
+      width: 12vw;
     }
     .swipe-cue {
       transform: translate(-50%, -.5rem);

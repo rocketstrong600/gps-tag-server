@@ -157,6 +157,8 @@ pub(crate) struct Timer {
 #[derive(Clone)]
 pub(crate) struct TeamProgress {
     pub mandatory: Option<InstanceId>,
+    /// The team still has to choose its mandatory challenge.
+    pub owes_pick: bool,
     pub approved: BTreeMap<InstanceId, BTreeSet<String>>,
     pub timers: BTreeMap<InstanceId, Timer>,
 }
@@ -165,6 +167,7 @@ impl TeamProgress {
     fn example() -> Self {
         Self {
             mandatory: Some(CITY),
+            owes_pick: false,
             approved: BTreeMap::from([(CITY, BTreeSet::from(["clock".into(), "library".into()]))]),
             timers: BTreeMap::new(),
         }
@@ -328,6 +331,15 @@ impl Lab {
             self.close();
         }
         Some(item)
+    }
+
+    /// Someone else claims The Box, and the team has to choose a challenge.
+    pub fn tagged(self) {
+        self.progress.update(|p| {
+            p.mandatory = None;
+            p.owes_pick = true;
+        });
+        self.selected.set(Some(TableSelection::Mandatory));
     }
 
     pub fn draw(self, number: usize, reward: bool) {
@@ -670,9 +682,9 @@ impl Lab {
             shop: ShopSettings::default(),
             power_offers,
             power_limit: None,
-            claim_lock: self.progress.with(|p| p.mandatory).map(|id| ClaimLock {
-                instance_id: Some(id),
-            }),
+            claim_lock: self
+                .progress
+                .with(|p| (p.owes_pick || p.mandatory.is_some()).then_some(ClaimLock { id: 1, instance_id: p.mandatory })),
             discard_fee: None,
             powerups_blocked: false,
         }
@@ -694,6 +706,12 @@ impl Lab {
             }),
             appeal: None,
             play: Some(Callback::new(move |id| self.play(id))),
+            lock_in: Some(Callback::new(move |(id, _)| {
+                self.progress.update(|p| {
+                    p.mandatory = Some(id);
+                    p.owes_pick = false;
+                });
+            })),
         }
     }
 }

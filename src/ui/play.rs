@@ -281,7 +281,7 @@ pub fn PlayTray(
 
     view! {
         <Show when=move || handing.get()>
-            <PassOn title=title.clone() to=Signal::derive(team_name) state=state busy=busy sending=sending
+            <PassOn title=title.clone() to=Signal::derive(team_name) state=state busy=busy sending=sending now=now
                 on_send=hand_over on_back=Callback::new(move |()| back()) />
         </Show>
         <div class="play-tray" role="group" aria-label=heading hidden=move || handing.get()>
@@ -352,6 +352,7 @@ fn PassOn(
     state: Memo<TableState>,
     busy: Signal<bool>,
     sending: Signal<bool>,
+    now: Signal<i64>,
     on_send: Callback<InstanceId>,
     on_back: Callback<()>,
 ) -> impl IntoView {
@@ -381,7 +382,7 @@ fn PassOn(
                 <span>{title}</span>
                 {move || to.get().map(|team| view! { <span aria-hidden="true">"→"</span><b>{team}</b> })}
             </p>
-            <HandOver state=state cards=cards blocked=blocked sending=sending on_send=on_send />
+            <HandOver state=state cards=cards blocked=blocked sending=sending now=now on_send=on_send />
         </div>
     }
 }

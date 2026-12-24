@@ -12,10 +12,19 @@ pub(crate) async fn open_lock(
     game: i64,
     team: i64,
 ) -> Result<Option<Lock>> {
-    let row: Option<Option<i64>> = sqlx::query_scalar(
-        "SELECT instance_id FROM team_challenge_locks WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL"
+    Ok(open_lock_row(conn, game, team).await?.map(|(_, lock)| lock))
+}
+
+/// The team's open lock with its ID, which tells one handoff's from the next.
+pub(super) async fn open_lock_row(
+    conn: &mut sqlx::SqliteConnection,
+    game: i64,
+    team: i64,
+) -> Result<Option<(i64, Lock)>> {
+    let row: Option<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT id, instance_id FROM team_challenge_locks WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL"
     ).bind(game).bind(team).fetch_optional(conn).await?;
-    Ok(row.map(|picked| picked.map_or(Lock::Pending, Lock::Picked)))
+    Ok(row.map(|(id, picked)| (id, picked.map_or(Lock::Pending, Lock::Picked))))
 }
 
 /// Run after the claim or override, before committing the new holder.
@@ -84,18 +93,21 @@ impl Turn<'_, '_> {
         Ok(self.draw("challenge", "draw").await?.map(Lock::Picked))
     }
 
-    /// Move the team's open lock on to `next`, or clear it.
+    /// Move the team's open lock on to `next`, or clear it. A cleared one
+    /// keeps the challenge it was on.
     async fn set_lock(&mut self, next: Option<Lock>) -> Result<()> {
-        let picked = match next {
-            Some(Lock::Picked(id)) => Some(id),
-            _ => None,
+        let (cleared, picked) = match next {
+            None => (Some(self.now), None),
+            Some(Lock::Pending) => (None, None),
+            Some(Lock::Picked(id)) => (None, Some(id)),
         };
         sqlx::query(
-            "UPDATE team_challenge_locks SET instance_id = ?, cleared_at = ?
-            WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL",
+            "UPDATE team_challenge_locks SET
+                instance_id = CASE WHEN ?1 IS NULL THEN ?2 ELSE instance_id END, cleared_at = ?1
+            WHERE game_id = ?3 AND team_id = ?4 AND cleared_at IS NULL",
         )
+        .bind(cleared)
         .bind(picked)
-        .bind(next.is_none().then_some(self.now))
         .bind(self.game)
         .bind(self.team)
         .execute(&mut **self.tx)
@@ -121,22 +133,17 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    pub(super) async fn pick(&mut self, id: i64) -> Result<()> {
+    /// Lock in the challenge that lets the team claim again. The first
+    /// teammate's choice stands, and one that was held up on its way never
+    /// answers a later handoff.
+    pub(super) async fn pick(&mut self, id: i64, lock_id: i64) -> Result<()> {
         self.held(id).await?.require_challenge()?;
-        let update = sqlx::query(
-            "UPDATE team_challenge_locks SET instance_id = ?
-            WHERE game_id = ? AND team_id = ? AND cleared_at IS NULL AND instance_id IS NULL",
-        )
-        .bind(id)
-        .bind(self.game)
-        .bind(self.team)
-        .execute(&mut **self.tx)
-        .await?;
-        if update.rows_affected() == 0 {
-            return Err(ServerFnError::new("No mandatory pick pending"));
+        match open_lock_row(self.tx, self.game, self.team).await? {
+            Some((open, Lock::Pending)) if open == lock_id => self.set_lock(Some(Lock::Picked(id))).await,
+            Some((_, Lock::Pending)) => Err(ServerFnError::new("The Box has changed hands since. Choose again")),
+            Some((_, Lock::Picked(_))) => Err(ServerFnError::new("Your team has already locked one in")),
+            None => Err(ServerFnError::new("Your team doesn't owe a mandatory challenge")),
         }
-        self.changes.changed = true;
-        Ok(())
     }
 
     pub(super) async fn discard(&mut self, id: i64, fee: i64) -> Result<()> {
@@ -196,19 +203,19 @@ impl Turn<'_, '_> {
         self.end(&effects, Ending::Cancelled).await
     }
 
-    /// Finishing the mandatory challenge clears the lock. While the pick is still
-    /// open, finishing any challenge counts as picking it.
-    pub(super) async fn complete_lock(&mut self, id: i64) -> Result<()> {
-        sqlx::query(
-            "UPDATE team_challenge_locks SET cleared_at = ? WHERE game_id = ? AND team_id = ?
-            AND cleared_at IS NULL AND (instance_id = ? OR instance_id IS NULL)",
-        )
-        .bind(self.now)
-        .bind(self.game)
-        .bind(self.team)
-        .bind(id)
-        .execute(&mut **self.tx)
-        .await?;
-        Ok(())
+    /// Before a finished challenge leaves the hand. The mandatory one clears the
+    /// lock, and any other leaves it. A team that still owes a pick and has
+    /// just finished its last challenge gets a new one to do, or is let off
+    /// when there's nothing to draw: the finished card isn't back in the deck
+    /// yet, so it can't be the one drawn.
+    pub(super) async fn finish_lock(&mut self, id: i64) -> Result<()> {
+        match open_lock(self.tx, self.game, self.team).await? {
+            Some(Lock::Picked(picked)) if picked == id => self.set_lock(None).await,
+            Some(Lock::Pending) => {
+                let next = self.next_lock(Some(id)).await?;
+                self.set_lock(next).await
+            }
+            _ => Ok(()),
+        }
     }
 }

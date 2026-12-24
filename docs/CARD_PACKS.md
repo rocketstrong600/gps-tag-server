@@ -878,7 +878,7 @@ A proof request's countdown starts on delivery, as **Deadlines** describes, and 
 - Single-step `[cards.verify]` is treated internally as a 1-checkpoint card (`checkpoint_id = "default"`), so the submission, AI Decision Model, and GM review tables stay completely uniform.
 - The pack provides each checkpoint’s ID, label and verification requirements. The team’s game state identifies the mandatory hand instance and its approved checkpoint IDs. Show the claim unlock instruction only on that instance.
 - Multi-checkpoint cards track per-team progress per `checkpoint_id` (displaying a live checklist like `2 / 3 done`). If `checkpoint_mode = "sequential"`, checkpoint `N + 1` unlocks as soon as checkpoint `N` is `Approved`.
-- When a team is under a **Tag-Triggered Mandatory Challenge Lock** (from `PLAN.md` M4), they choose a challenge card from their hand and lock it as their active mandatory challenge. Once **all** checkpoints on that card reach `Approved` (via AI Decision Model, deterministic GPS, or Gamemaster), the server atomically credits `team_ledger`, clears the team's claim lock, and emits `EventAudience::Team` SSE so they can immediately claim The Box again.
+- When a team is under a **Tag-Triggered Mandatory Challenge Lock** (from `PLAN.md` M4), they choose a challenge card from their hand and lock it in as their mandatory challenge. Finishing any other one pays but leaves the lock. Once **all** checkpoints on that card reach `Approved` (via AI Decision Model, deterministic GPS, or Gamemaster), the server atomically credits `team_ledger`, clears the team's claim lock, and emits `EventAudience::Team` SSE so they can immediately claim The Box again.
 
 ---
 

@@ -2,7 +2,10 @@
 The Box. Lines on stdin: `play <team> <card> <target team> [<challenge>]` has a
 team play a curse, handing over a challenge if it asks for one, `grant <team>
 <card>` and `take <team> <card>` have the Gamemaster give a card or take it
-away, `end <card>` has the Gamemaster end one,
+away, `end <card>` has the Gamemaster end one, `box <team>` hands The Box over,
+`owe <team>` takes away the team's mandatory challenge so it has to choose from
+the rest, `pick <team> <card>` locks one in and `finish <team> <card>` approves
+one,
 `pause` and `resume` hold the game, and `leave <secs>` cuts a paused game's
 clocks to that long; each is answered with `DONE`. EOF tears down the server.
 
@@ -41,8 +44,10 @@ with server() as (url, password, db):
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE game_sessions SET starting_challenges = 0, curse_hand_limit = 9")
     blue = teams["Blue"]["team"]
-    if gm.call("admin_start_game", game_id=game)["hunted_team_id"] != blue:
-        gm.call("admin_set_hunted", game_id=game, team_id=blue)
+    # Whoever starts with it, Red and Green end up owing a challenge.
+    if gm.call("admin_start_game", game_id=game)["hunted_team_id"] == blue:
+        gm.call("admin_set_hunted", game_id=game, team_id=teams["Red"]["team"])
+    gm.call("admin_set_hunted", game_id=game, team_id=blue)
     cards = {row["card"]["id"]: row for row in gm.call("admin_list_game_cards", game_id=game)
              if row["pack_id"] == "cairns-city"}
     for name, keys in HELD.items():
@@ -75,10 +80,26 @@ with server() as (url, password, db):
                 instance_id=instance, target_team_id=teams[target]["team"],
                 inputs={"challenge": str(i) for i in passed}, fix=None))
         elif verb == "grant":
+            # A card taken from another team is in the discard pile.
+            with sqlite3.connect(db) as conn:
+                conn.execute("UPDATE game_card_copies SET location = 'deck' WHERE location = 'discard'")
             gm.call("admin_grant_card", game_id=game, team_id=teams[rest[0]]["team"],
                     game_card_id=cards[rest[1]]["game_card_id"])
         elif verb == "take":
             gm.call("admin_remove_card", game_id=game, team_id=teams[rest[0]]["team"],
+                    instance_id=held(*rest)[0])
+        elif verb == "box":
+            gm.call("admin_set_hunted", game_id=game, team_id=teams[rest[0]]["team"])
+        elif verb == "owe":
+            team = teams[rest[0]]
+            lock = team["session"].call("get_team_table")["claim_lock"]
+            gm.call("admin_remove_card", game_id=game, team_id=team["team"], instance_id=lock["instance_id"])
+        elif verb == "pick":
+            session = teams[rest[0]]["session"]
+            lock = session.call("get_team_table")["claim_lock"]
+            session.call("pick_mandatory_challenge", instance_id=held(*rest)[0], lock_id=lock["id"])
+        elif verb == "finish":
+            gm.call("admin_approve_card", game_id=game, team_id=teams[rest[0]]["team"],
                     instance_id=held(*rest)[0])
         elif verb == "end":
             with sqlite3.connect(db) as conn:

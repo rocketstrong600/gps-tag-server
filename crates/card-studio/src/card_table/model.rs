@@ -229,6 +229,44 @@ impl TableState {
         cards.into_iter().map(|c| c.instance_id).collect()
     }
 
+    /// A held card for a screen reader: what it says, and everything the table
+    /// marks on it.
+    pub fn spoken(&self, id: InstanceId, now: i64) -> String {
+        let Some(held) = self.card(id) else {
+            return String::new();
+        };
+        let (card, status) = (&held.face.card, &held.status);
+        let mut text = format!("{}. {} {}", card.title, card.body, card.badge.as_deref().unwrap_or_default());
+        let mut add = |part: String| {
+            text.push_str(". ");
+            text.push_str(&part);
+        };
+        if let Some(seal) = &status.seal {
+            add(seal.kind.spoken());
+            add(match seal.countdown.remaining(now) {
+                Some(secs) => format!("{} remaining", format_duration(secs)),
+                None => seal.countdown.text(now),
+            });
+        }
+        if held.returned() {
+            add("Back with an answer".into());
+        }
+        if self.is_claim_lock(id) {
+            add("Mandatory".into());
+        }
+        for attempt in status.attempts.values().filter(|a| !matches!(a.stage, AttemptStage::Approved { .. })) {
+            add(attempt.stage.label().into());
+        }
+        if let Some(block) = status.block(now) {
+            add(block.message(now));
+        }
+        if !card.checkpoints.is_empty() {
+            let done = status.checkpoints.values().filter(|&&state| state == CheckpointState::Approved).count();
+            add(format!("{done} of {} checkpoints", card.checkpoints.len()));
+        }
+        text
+    }
+
     /// Whether this card is the one the team has to finish before claiming.
     pub fn is_claim_lock(&self, id: InstanceId) -> bool {
         self.claim_lock
@@ -238,7 +276,7 @@ impl TableState {
 
     /// The team must choose a mandatory challenge before it can claim again.
     pub fn pick_pending(&self) -> bool {
-        matches!(self.claim_lock, Some(ClaimLock { instance_id: None }))
+        matches!(self.claim_lock, Some(ClaimLock { instance_id: None, .. }))
     }
 
     /// What throwing this card away costs now, or `None` if it can't go: only
@@ -256,6 +294,16 @@ impl TableState {
             && !self.is_claim_lock(id)
             && !self.pick_pending();
         free.then_some(self.discard_fee?)
+    }
+
+    /// The team's challenges it can choose its mandatory one from: any it
+    /// holds, even one on the clock.
+    pub fn pickable(&self) -> Vec<InstanceId> {
+        self.cards
+            .iter()
+            .filter(|c| c.face.card.kind == CardKind::Challenge)
+            .map(|c| c.instance_id)
+            .collect()
     }
 
     /// The team's challenges a play can hand over: none it has to do itself.
@@ -927,8 +975,8 @@ impl SealKind {
             Self::Curse => "Active curse".into(),
             Self::Benefit => "Active power-up".into(),
             Self::Deadline => "Deadline".into(),
-            Self::Assigned { by, backfired: true, .. } => format!("{by} backfired. Mandatory challenge"),
-            Self::Assigned { by, .. } => format!("{by}. Mandatory challenge"),
+            Self::Assigned { by, backfired: true, .. } => format!("{by} backfired. Assigned challenge"),
+            Self::Assigned { by, .. } => format!("{by}. Assigned challenge"),
         }
     }
 
@@ -1048,6 +1096,9 @@ pub struct PowerOffer {
 /// A team that has to finish a challenge before it can claim The Box.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimLock {
+    /// Tells this lock from the ones before and after it.
+    #[serde(default)]
+    pub id: i64,
     /// `None` until the team picks the challenge.
     pub instance_id: Option<InstanceId>,
 }
@@ -1465,6 +1516,7 @@ mod tests {
             }],
             powerups_blocked: true,
             claim_lock: Some(ClaimLock {
+                id: 3,
                 instance_id: Some(7),
             }),
             ..TableState::default()
@@ -1636,11 +1688,11 @@ mod tests {
         let refused = |state: &TableState| state.play_check(1, 0).unwrap().unwrap_err().reason;
 
         // Neither the team's mandatory challenge nor one on the clock can go.
-        state.claim_lock = Some(ClaimLock { instance_id: Some(2) });
+        state.claim_lock = Some(ClaimLock { id: 1, instance_id: Some(2) });
         state.cards[2].status.seal = Some(Seal::new(SealKind::Deadline, Countdown::Running { ends_at: 9 }));
         assert_eq!(state.passable(), [] as [i64; 0]);
         assert_eq!(refused(&state), "No challenge to pass on");
-        state.claim_lock = Some(ClaimLock { instance_id: None });
+        state.claim_lock = Some(ClaimLock { id: 1, instance_id: None });
         assert_eq!(refused(&state), "Pick your mandatory challenge first");
     }
 

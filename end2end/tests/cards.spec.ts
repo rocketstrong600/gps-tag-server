@@ -87,10 +87,29 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(red.locator(".claim-lock-notice")).toBeVisible();
     await changeHolder(holder);
     await expect(red.locator(".hud-claim")).toHaveText("Not immune");
-    await green.getByRole("button", {name: /^Choose\. /}).tap();
-    await expect(green.getByRole("dialog", {name: "Good Boy"})).toBeVisible();
-    await green.getByText("Make mandatory").tap();
-    await expect(green.locator(".claim-lock-notice")).toContainText("Good Boy");
+    // The notice opens the team's challenges with none chosen, and one has to
+    // be tapped before it can be locked in.
+    const choice = (page: Page) => page.getByRole("dialog", {name: "Mandatory challenge"});
+    const lockIn = async (page: Page, title: string) => {
+      await page.locator(".claim-lock-notice button").tap();
+      const card = choice(page).getByRole("button", {name: new RegExp("^" + title)});
+      await expect(card).toHaveAttribute("aria-pressed", "false");
+      await expect(choice(page).getByRole("button", {name: "Lock in"})).toHaveCount(0);
+      await expect(choice(page).locator(".swipe-cue")).toBeHidden();
+      await card.tap();
+      await expect(choice(page).locator(".swipe-cue")).toBeVisible();
+      await choice(page).getByRole("button", {name: "Lock in"}).press("Enter");
+      // It stays up, now as the team's mandatory challenge.
+      await expect(page.getByRole("dialog", {name: title}).locator(".card-lock")).toBeVisible();
+      await expect(page.locator(".claim-lock-notice")).toContainText(title);
+    };
+    await expect(green.locator(".claim-lock-notice")).toContainText("Choose the challenge that unlocks claims");
+    // Until then, a challenge held up says it won't count.
+    await green.locator(".hand-pick").first().tap();
+    await expect(green.getByText("won't unlock claims unless you lock it in")).toBeVisible();
+    await green.keyboard.press("Escape");
+    await expect(green.getByRole("dialog")).toHaveCount(0);
+    await lockIn(green, "Good Boy");
     await shop.tap();
     await expect(draw).toBeEnabled();
     await red.getByLabel("Dollar amount").fill("253");
@@ -124,8 +143,24 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(red.locator(".fan-nav")).toBeInViewport({ ratio: 0.95 });
     await expect.poll(() => red.locator(".card-leaf").first().evaluate(el => el.clientWidth)).toBeGreaterThan(145);
     await red.setViewportSize({width: 375, height: 667});
-    await red.getByRole("button", {name: /^Choose\. /}).tap();
-    await red.getByText("Make mandatory").tap();
+    // A teammate choosing at the same time is taken back to the hand.
+    await mate.locator(".claim-lock-notice button").tap();
+    await expect(choice(mate)).toBeVisible();
+    // A refusal is on screen however the phone is held, and the card can go again.
+    await red.setViewportSize({width: 568, height: 320});
+    await red.route(/pick_mandatory_challenge/, route => route.abort(), { times: 1 });
+    await red.locator(".claim-lock-notice button").tap();
+    await choice(red).getByRole("button", {name: /^Rainbows/}).tap();
+    await choice(red).getByRole("button", {name: "Lock in"}).press("Enter");
+    await expect(choice(red).getByRole("alert")).not.toBeEmpty();
+    await expect(choice(red).getByRole("alert")).toBeInViewport({ ratio: 1 });
+    if (process.env.SHOTS) await red.screenshot({ path: `${process.env.SHOTS}/refused.png` });
+    await expect(choice(red).getByRole("button", {name: "Lock in"})).toBeEnabled();
+    await red.keyboard.press("Escape");
+    await red.setViewportSize({width: 375, height: 667});
+    await lockIn(red, "Rainbows");
+    await expect(choice(mate)).toHaveCount(0);
+    await expect(mate.locator(".claim-lock-notice button")).toBeFocused();
     await red.locator(".inspect-actions").getByText("Checkpoints").tap();
     const rows = red.locator(".checkpoint-list button");
     await expect(rows).toHaveCount(6);

@@ -99,6 +99,7 @@ impl Turn<'_, '_> {
         let payout = card.completion_payout(completion_option)?;
         if challenge {
             self.pay(id, &card.title, payout, shop, role).await?;
+            self.finish_lock(id).await?;
         }
         // Close the card before its deadline ends, so it leaves play as done.
         self.close(&held, "completed").await?;
@@ -106,11 +107,7 @@ impl Turn<'_, '_> {
             Some(key) => card.verify_step(key),
             None => card.verify.as_ref(),
         };
-        self.fulfil(&held, step, approver.submission).await?;
-        match challenge {
-            true => self.complete_lock(id).await,
-            false => Ok(()),
-        }
+        self.fulfil(&held, step, approver.submission).await
     }
 
     async fn pay(

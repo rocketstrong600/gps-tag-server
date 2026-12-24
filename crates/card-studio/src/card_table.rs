@@ -17,7 +17,7 @@ use std::collections::BTreeSet;
 
 use crate::{
     card_drawing::CardDrawing,
-    card_motion::{hop, Arrival, CardAnchor, CardFan, CardInspection, CardSlot, SwipeUp},
+    card_motion::{centre, hop, Arrival, CardAnchor, CardFan, CardInspection, CardSlot, FanDots, SwipeUp},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
     rules::{CurseOdds, ShopSettings},
     schema::{CaptureMode, CardKind, SINGLE_STEP_CHECKPOINT},
@@ -29,6 +29,8 @@ pub enum TableSelection {
     Card(InstanceId, CardAnchor),
     CurseShop(CardAnchor),
     PowerShop(CardAnchor),
+    /// The team's challenges, to lock in the one that lets it claim again.
+    Mandatory,
 }
 
 /// What the table's viewer can ask for. The caller runs each request and
@@ -54,6 +56,11 @@ pub struct TableActions {
     /// the table's `throw`. A card that came back with an answer
     /// ([`TableCard::returned`]) is swiped up to trash it.
     pub play: Option<Callback<InstanceId>>,
+    /// Lock in a challenge as the one that lets the team claim again, for the
+    /// [`ClaimLock::id`] the choice opened for. The host opens the choice with
+    /// [`TableSelection::Mandatory`]. Once the team has made it, that gives way
+    /// to the card, or closes if a teammate did.
+    pub lock_in: Option<Callback<(InstanceId, i64)>>,
 }
 
 /// Renders a card face from the catalog, or nothing while `face` is `None`.
@@ -151,6 +158,10 @@ struct Table {
     side: RwSignal<Side>,
     reading: Option<Callback<InstanceId, AnyView>>,
     throw: Signal<Option<Throw>>,
+    choice_front: RwSignal<Option<InstanceId>>,
+    /// Never mounted, so a card opened from it is simply there, without
+    /// travelling from the hand and back.
+    in_place: CardAnchor,
 }
 
 impl Table {
@@ -285,6 +296,10 @@ pub fn HandTable(
     /// The card being played, from the swipe until the server answers.
     #[prop(optional, into)]
     throw: Signal<Option<Throw>>,
+    /// Follows the card in front in the choice of mandatory challenge, for a
+    /// host that needs to know when the team has seen one.
+    #[prop(optional)]
+    choice_front: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
     let order = order.unwrap_or_default();
@@ -307,6 +322,8 @@ pub fn HandTable(
         side: RwSignal::new(Side::Front),
         reading,
         throw,
+        choice_front,
+        in_place: CardAnchor::new(),
     };
     // Cards on the first render, or in the first state of a new baseline, are
     // already in hand; only later ones arrive.
@@ -400,6 +417,12 @@ pub fn HandTable(
                     <PowerShop table=table />
                 </CardInspection>
             }.into_any(),
+            TableSelection::Mandatory => view! {
+                <CardInspection label="Mandatory challenge".to_string()
+                    on_close=Callback::new(move |()| table.close())>
+                    <MandatoryPick table=table />
+                </CardInspection>
+            }.into_any(),
         })}
     }
     .into_any()
@@ -419,8 +442,115 @@ pub fn HandOver(
     /// The chosen card is on its way.
     #[prop(into)]
     sending: Signal<bool>,
+    #[prop(into)] now: Signal<i64>,
     on_send: Callback<InstanceId>,
 ) -> impl IntoView {
+    let marks = Callback::new(move |id: InstanceId| {
+        let marks = move || state.with(|s| {
+            let card = s.card(id)?;
+            let steps = card.face.card.checkpoints.iter();
+            Some(steps.map(|step| card.status.mark(&step.id)).collect::<Vec<_>>()).filter(|m| !m.is_empty())
+        });
+        (move || marks().map(|marks| view! {
+            <span class="card-lock">
+                {marks.into_iter().map(|mark| view! { <CheckMark mark=mark /> }).collect_view()}
+            </span>
+        })).into_any()
+    });
+    view! {
+        <ChallengeFan label="Challenge to pass on" verb="Pass on" state=state cards=cards blocked=blocked
+            sending=sending thrown=sending now=now marks=marks on_send=on_send />
+    }
+}
+
+/// The team's challenges, to lock in the one that lets it claim again. It's
+/// for good and binds the whole team, so no card is chosen to start with, and
+/// one swipe is never enough.
+#[component]
+fn MandatoryPick(table: Table) -> impl IntoView {
+    let cards = Memo::new(move |_| table.state.with(TableState::pickable));
+    let sent = RwSignal::new(None::<InstanceId>);
+    let sending = Signal::derive(move || sent.with(Option::is_some));
+    let asked = move |s: &TableState| s.pick_pending().then_some(s.claim_lock?.id);
+    // The Box changing hands again asks anew, even if the team has answered in
+    // between, so what was chosen here never carries over.
+    let lock = table.state.with_untracked(asked);
+    Effect::new(move |_| {
+        if lock.is_some() && table.state.with(asked) == lock {
+            // Refused: the card can go again.
+            if !table.paused.get() {
+                sent.set(None);
+            }
+            return;
+        }
+        match sent.get_untracked().filter(|&id| table.state.with_untracked(|s| s.is_claim_lock(id))) {
+            // It stays up, now with its padlock and the tab for its proof.
+            Some(id) => table.open(TableSelection::Card(id, table.in_place)),
+            // A teammate chose first, or the choice is no longer this one.
+            None => table.close(),
+        }
+    });
+    let blocked = Signal::derive(move || match (sending.get(), table.paused.get()) {
+        (true, _) => Some("Locking in…".to_string()),
+        (false, true) => Some("Paused".to_string()),
+        (false, false) => None,
+    });
+    let lock_in = Callback::new(move |id: InstanceId| {
+        if let (Some(lock_in), Some(lock)) = (table.actions.lock_in, lock) {
+            sent.set(Some(id));
+            lock_in.run((id, lock));
+        }
+    });
+    let marks = Callback::new(move |id: InstanceId| {
+        view! { <Markers table=table id=id front=Signal::stored(true) fan=true /> }.into_any()
+    });
+    view! {
+        <div class="inspection-face power-market mandatory-pick">
+            // A refusal takes the heading's place: it's on screen however the phone is held.
+            <p class="fan-head" hidden=move || table.error.with(|e| !e.is_empty())>"Only the one you lock in unlocks claims."</p>
+            <p class="fan-head refused" role="alert">{move || table.error.get()}</p>
+            <ChallengeFan label="Mandatory challenge" verb="Lock in" choose_first=true state=table.state cards=cards
+                blocked=blocked sending=sending now=table.now marks=marks on_send=lock_in front=table.choice_front />
+        </div>
+    }
+}
+
+/// Some of the team's challenges in a fan as in the shop, to swipe one up.
+#[component]
+fn ChallengeFan(
+    label: &'static str,
+    /// What swiping one up does, as its tab says it.
+    verb: &'static str,
+    /// For a choice that can't be taken back: only the chosen card names what
+    /// a swipe does, and a swipe on any other chooses it, as a tap would.
+    #[prop(optional)]
+    choose_first: bool,
+    state: Signal<TableState>,
+    #[prop(into)] cards: Signal<Vec<InstanceId>>,
+    /// Why nothing can go now, such as "Paused".
+    blocked: Signal<Option<String>>,
+    /// The chosen card's request is on its way.
+    #[prop(into)]
+    sending: Signal<bool>,
+    /// Throw the chosen card off the top, as it leaves the hand.
+    #[prop(optional, into)]
+    thrown: Signal<bool>,
+    now: Signal<i64>,
+    /// What's marked on a card, over its art.
+    marks: Callback<InstanceId, AnyView>,
+    on_send: Callback<InstanceId>,
+    /// Follows the card in front.
+    #[prop(optional)]
+    front: RwSignal<Option<InstanceId>>,
+) -> impl IntoView {
+    let dots = RwSignal::new(FanDots::default());
+    Effect::new(move |_| {
+        // The dots lag the cards for a moment when one comes or goes.
+        front.set(dots.with(|d| cards.with(|c| c.get(d.current).filter(|_| c.len() == d.count).copied())));
+    });
+    on_cleanup(move || {
+        front.try_set(None);
+    });
     let chosen = RwSignal::new(None::<InstanceId>);
     let armed = move || chosen.with(Option::is_some);
     // One a teammate has just used can't stay chosen.
@@ -431,7 +561,7 @@ pub fn HandOver(
     });
     view! {
         // A tap beside the cards lets go of the chosen one, or is the host's.
-        <div class="market-browse" on:click=move |ev| if within(&ev, ".swipe-up, .fan-nav") {
+        <div class="market-browse" class:choose-first=choose_first data-disarm=move || armed().then_some("") on:click=move |ev| if within(&ev, ".swipe-up, .fan-nav") {
             ev.stop_propagation();
         } else if chosen.with_untracked(Option::is_some) {
             ev.stop_propagation();
@@ -439,40 +569,39 @@ pub fn HandOver(
                 chosen.set(None);
             }
         }>
-            <CardFan label="Challenge to pass on" locked=Some(Signal::derive(armed))>
+            <CardFan label=label locked=Some(Signal::derive(armed)) dots=dots>
                 <For each=move || cards.get() key=|id| *id children=move |id| {
                     let face = Memo::new(move |_| state.with(|s| s.card(id).map(|c| c.face.clone())));
-                    let marks = move || state.with(|s| {
-                        let card = s.card(id)?;
-                        let steps = card.face.card.checkpoints.iter();
-                        Some(steps.map(|step| card.status.mark(&step.id)).collect::<Vec<_>>()).filter(|m| !m.is_empty())
-                    });
-                    let label = move || face.with(|face| face.as_ref().map(|f| {
-                        format!("{}. {} {}", f.card.title, f.card.body, f.card.badge.as_deref().unwrap_or_default())
-                    }));
+                    let anchor = CardAnchor::new();
                     let picked = Memo::new(move |_| chosen.get() == Some(id));
+                    // Focus on another would scroll the chosen one away.
+                    let skipped = move || (armed() && !picked.get()).then_some("-1");
                     // Any card swipes until one is chosen; then only that one.
-                    let action = Signal::derive(move || (picked.get() || !armed()).then(|| "Pass on".to_string()));
+                    let action = Signal::derive(move || (picked.get() || !armed()).then(|| verb.to_string()));
                     let send = Callback::new(move |()| {
+                        if choose_first && !picked.get_untracked() {
+                            // One beside the centre may be mostly off the screen.
+                            centre(anchor);
+                            chosen.set(Some(id));
+                            return;
+                        }
                         chosen.set(Some(id));
-                        if blocked.with_untracked(Option::is_none) {
+                        if blocked.with_untracked(Option::is_none) && !sending.get_untracked() {
                             on_send.run(id);
                         }
                     });
                     view! {
-                        <CardSlot anchor=CardAnchor::new()>
+                        <CardSlot anchor=anchor>
                             <SwipeUp action=action blocked=blocked chosen=picked
-                                thrown=Signal::derive(move || picked.get() && sending.get()) on_commit=send>
+                                thrown=Signal::derive(move || picked.get() && thrown.get()) on_commit=send>
                                 <div aria-hidden="true">
                                     <CardFaceView face=face />
-                                    {move || marks().map(|marks| view! {
-                                        <span class="card-lock">
-                                            {marks.into_iter().map(|mark| view! { <CheckMark mark=mark /> }).collect_view()}
-                                        </span>
-                                    })}
+                                    {marks.run(id)}
                                 </div>
-                                <button type="button" class="hand-pick" data-center-on-pick aria-label=label
+                                <button type="button" class="hand-pick" data-center-on-pick
+                                    aria-label=move || state.with(|s| s.spoken(id, now.get()))
                                     aria-pressed=move || picked.get().to_string()
+                                    tabindex=skipped
                                     on:click=move |ev| {
                                         ev.stop_propagation();
                                         if !sending.get_untracked() {
@@ -682,7 +811,6 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     }
     let face = table.face(id);
     let status = table.status(id);
-    let locked = table.claim_lock(id);
     // A photo that came back is on the card in the fan as well.
     let photo = table
         .reading
@@ -692,8 +820,6 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
             content: ViewFn::from(move || read.run(id)),
         });
     let drawn = photo.is_some();
-    let returned = table.returned(id);
-    let total = checkpoint_ids(table, id).len();
     // A player whose step is refused is shown the card at its checkpoints,
     // or verdict, which says why. Refusals already there on arrival aren't news.
     if !table.gm {
@@ -715,51 +841,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
             }
         });
     }
-    let label = Memo::new(move |_| {
-        face.with(|face| {
-            face.as_ref().map_or_else(String::new, |f| {
-                format!(
-                    "{}. {} {}",
-                    f.card.title,
-                    f.card.body,
-                    f.card.badge.clone().unwrap_or_default()
-                )
-            })
-        })
-    });
-    let spoken = move || {
-        let mut text = label.get();
-        status.with(|s| {
-            if let Some(seal) = &s.seal {
-                let left = match seal.countdown.remaining(table.now.get()) {
-                    Some(secs) => format!("{} remaining", format_duration(secs)),
-                    None => seal.countdown.text(table.now.get()),
-                };
-                text.push_str(&format!(". {}. {left}", seal.kind.spoken()));
-            }
-            if returned {
-                text.push_str(". Back with an answer");
-            }
-            if locked.get() {
-                text.push_str(". Mandatory");
-            }
-            for attempt in s.attempts.values().filter(|a| !matches!(a.stage, AttemptStage::Approved { .. })) {
-                text.push_str(&format!(". {}", attempt.stage.label()));
-            }
-            if let Some(block) = s.block(table.now.get()) {
-                text.push_str(&format!(". {}", block.message(table.now.get())));
-            }
-            if total > 0 {
-                let done = s
-                    .checkpoints
-                    .values()
-                    .filter(|&&state| state == CheckpointState::Approved)
-                    .count();
-                text.push_str(&format!(". {done} of {total} checkpoints"));
-            }
-        });
-        text
-    };
+    let spoken = move || table.state.with(|s| s.spoken(id, table.now.get()));
     view! {
         <CardSlot anchor=anchor arrival=arrival>
             <div aria-hidden="true" inert=drawn class:active-curse=is_curse(status)>
@@ -1010,6 +1092,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                                     <button class="hand-pick" data-center-on-pick
                                         aria-label=move || if too_dear.get() { format!("{label}. Not enough cash") } else { label.clone() }
                                         aria-pressed=move || picked.get().to_string()
+                                        tabindex=move || (chosen.with(Option::is_some) && !picked.get()).then_some("-1")
                                         on:click=move |ev| {
                                             ev.stop_propagation();
                                             if chosen.with_untracked(Option::is_some) { cancel(); }

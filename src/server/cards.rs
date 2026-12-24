@@ -55,6 +55,7 @@ use crate::models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
 
 pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
+use locks::open_lock_row;
 pub(crate) use locks::{handoff_tx, open_lock, Lock};
 pub(crate) use standing::require_playable;
 pub(crate) use stock::{deal_standing_tx, deal_tx};
@@ -86,6 +87,8 @@ pub enum Action {
     },
     PickMandatory {
         instance_id: i64,
+        /// The lock the choice was made for.
+        lock_id: i64,
     },
     Grant {
         game_card_id: i64,
@@ -398,7 +401,7 @@ async fn execute_with_rng(
             turn.charge(id, price, "Power-up", LedgerSourceType::Shop)
                 .await?;
         }
-        PickMandatory { instance_id } => turn.pick(instance_id).await?,
+        PickMandatory { instance_id, lock_id } => turn.pick(instance_id, lock_id).await?,
         Discard { instance_id } => {
             turn.discard(instance_id, settings.challenge_discard_fee)
                 .await?

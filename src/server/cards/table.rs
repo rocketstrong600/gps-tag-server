@@ -267,7 +267,8 @@ pub async fn table(
         shop: settings.shop,
         power_offers: power_offers(conn, game.id, role).await?,
         power_limit: game.powerup_hand_limit.and_then(limit),
-        claim_lock: open_lock(conn, game.id, team).await?.map(|lock| ClaimLock {
+        claim_lock: open_lock_row(conn, game.id, team).await?.map(|(id, lock)| ClaimLock {
+            id,
             instance_id: match lock {
                 Lock::Pending => None,
                 Lock::Picked(id) => Some(id),

@@ -83,6 +83,7 @@ fn Tools(lab: Lab, #[prop(optional)] inspecting: bool) -> impl IntoView {
                     <button on:click=move |_| { hide(); lab.reset(); }>"Reset"</button>
                     <button on:click=move |_| { hide(); lab.timed_challenge(); }>"Timed challenge"</button>
                     <button on:click=move |_| { hide(); lab.assign(); }>"Not It curse"</button>
+                    <button on:click=move |_| { hide(); lab.tagged(); }>"Box claimed"</button>
                 })}
                 <button disabled=move || !lab.has_city() on:click=move |_| {
                     hide();

@@ -46,7 +46,7 @@ The [lab adapter](../crates/card-lab/src/state.rs) uses local fixtures, a simula
 | Inspect a card | Tap to lift the card from its slot into a large, front-facing view. Close to return it to the same place. Give flipping a separate control. | Full instructions, proof requirements, rewards, checkpoint progress and available actions in readable text. |
 | Buy a mystery curse | Choose a spend below the face-down card. A run of card backs slows to a stop. The selected card turns over and joins the fan. | The updated balance and the card in the team's inventory. |
 | Receive a curse | A curse back enters from off screen, turns over and pauses face up. A backfire ends the shop shuffle with a glowing reveal and awards no playable card. | The curse lands in the same hand with a glow and Active seal. The player can reopen the details. |
-| Lock a mandatory challenge | Bring the selected card forward briefly and mark it as mandatory. | Show the lock and remaining steps on the card, with a direct route from the notice above the table and from the claim page. Keep immunity and the challenge lock distinct. |
+| Lock in a mandatory challenge | The notice opens the team’s challenges in a fan with none chosen. Tap one, then swipe it up. It stays up and gains its padlock. | Show the lock and remaining steps on the card, with a direct route from the notice above the table and from the claim page. Keep immunity and the challenge lock distinct. |
 
 M4 can exercise the incoming curse sequence with shop backfires. M6 can reuse it for player-cast curses. If another task is open, show a compact alert with a **View curse** action. Don't take over the screen or open a drawer or another card on the player's behalf.
 

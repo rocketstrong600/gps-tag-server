@@ -32,7 +32,8 @@ use crate::{
     },
 };
 
-/// The page a link to a team's hand opens: the Hand tab, and the card if given.
+/// The page a link to a team's hand opens: the card if given, or else the
+/// choice of mandatory challenge the team owes.
 pub fn hand_link(card: Option<InstanceId>) -> String {
     match card {
         Some(id) => format!("/?hand={id}"),
@@ -282,10 +283,10 @@ pub fn player_table(game_id: i64, team_id: i64) -> LiveTable<TableState> {
     LiveTable::new(game_id, team_id, get_team_table)
 }
 
-/// The player's Hand pane: piles, fan and shops, with discards and the
-/// mandatory pick as card buttons. A challenge's checkpoints, or its single
-/// proof, open the [camera](crate::ui::camera); a curse or power-up is
-/// swiped up to [play](crate::ui::play).
+/// The player's Hand pane: piles, fan and shops, with discards as card
+/// buttons. A challenge's checkpoints, or its single proof, open the
+/// [camera](crate::ui::camera); a curse or power-up is swiped up to
+/// [play](crate::ui::play).
 #[component]
 pub fn PlayerHand(
     game_id: i64,
@@ -300,6 +301,8 @@ pub fn PlayerHand(
     #[prop(into)] now: Signal<i64>,
     /// Set to open a held card, as the claim page's link does.
     reveal: RwSignal<Option<InstanceId>>,
+    /// Set to open the choice of mandatory challenge, if the team owes one.
+    choose: RwSignal<bool>,
     /// A report whose card is held up with its answer on it.
     revealed: RwSignal<Option<IntelReport>>,
 ) -> impl IntoView {
@@ -309,7 +312,7 @@ pub fn PlayerHand(
             <CatalogScope game_id=game_id>
                 <Show when=ready fallback=move || table.placeholder("Dealing…")>
                     <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now balance=balance hunted=hunted
-                        rivals=rivals reveal=reveal revealed=revealed />
+                        rivals=rivals reveal=reveal choose=choose revealed=revealed />
                 </Show>
             </CatalogScope>
         </div>
@@ -327,11 +330,23 @@ fn PlayerTable(
     paused: Signal<bool>,
     now: Signal<i64>,
     reveal: RwSignal<Option<InstanceId>>,
+    choose: RwSignal<bool>,
     revealed: RwSignal<Option<IntelReport>>,
 ) -> impl IntoView {
     let state = table.state();
     let selection = RwSignal::new(None::<TableSelection>);
-    acknowledge_on_screen(state, selection, Signal::derive(move || revealed.with(Option::is_some)));
+    Effect::new(move |_| {
+        if choose.get() {
+            choose.set(false);
+            if state.with_untracked(TableState::pick_pending) {
+                table.error.set(String::new());
+                selection.set(Some(TableSelection::Mandatory));
+            }
+        }
+    });
+    let choice_front = RwSignal::new(None::<InstanceId>);
+    acknowledge_on_screen(state, selection, choice_front, Signal::derive(move || revealed.with(Option::is_some)));
+    refocus_notice(selection);
     let order = remembered_order();
     let hand = ServerEvent::HandChanged { game_id, team_id };
     let decks = ServerEvent::DecksChanged { game_id };
@@ -459,6 +474,10 @@ fn PlayerTable(
             move |submission| table.run(appeal_submission(submission), |t| t, events.clone())
         })),
         play: Some(play),
+        lock_in: Some(Callback::new({
+            let events = vec![hand.clone()];
+            move |(id, lock)| table.run(pick_mandatory_challenge(id, lock), |t| t, events.clone())
+        })),
     };
 
     // The shop's odds come from the live deck, quoted once the spend settles
@@ -513,13 +532,6 @@ fn PlayerTable(
                 }
             })
         };
-        let pick = move || {
-            state.with(|s| {
-                s.pick_pending()
-                    && s.card(id)
-                        .is_some_and(|c| c.face.card().kind == CardKind::Challenge)
-            })
-        };
         let price = move || state.with(|s| s.discard_price(id));
         let events = vec![
             ServerEvent::HandChanged { game_id, team_id },
@@ -528,12 +540,6 @@ fn PlayerTable(
         ];
         view! {
             {in_play}
-            <Show when=pick>
-                <button disabled=move || paused.get() || table.busy.get() on:click=move |_| {
-                    table.run(pick_mandatory_challenge(id), |t| t,
-                        vec![ServerEvent::HandChanged { game_id, team_id }]);
-                }>"Make mandatory"</button>
-            </Show>
             {move || price().map(|fee| {
                 let events = events.clone();
                 let confirming = move || confirm_discard.get() == Some(id);
@@ -604,11 +610,15 @@ fn PlayerTable(
     };
 
     view! {
-        <ClaimLockNotice hunted=hunted state=state on_show=Callback::new(move |card| reveal.set(Some(card))) />
+        <ClaimLockNotice hunted=hunted state=state on_show=Callback::new(move |card| match card {
+            Some(_) => reveal.set(card),
+            None => choose.set(true),
+        }) />
         <HandTable balance=balance state=state actions=actions selection=selection error=table.error
             paused=Signal::derive(move || paused.get() || table.busy.get())
             now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
             card_actions=card_actions reading=reading inspector_extra=inspector_extra order=order throw=throw
+            choice_front=choice_front
             on_close=Callback::new(move |()| {
                 confirm_discard.set(None);
                 if matches!(throw.get_untracked(), Some(Throw::Aiming(_))) {
@@ -630,12 +640,14 @@ fn PlayerTable(
 
 /// A card played on the team may wait for the team to see it before its
 /// clock starts. Tell the server when such a card is on screen: the page is
-/// visible, nothing modal covers the hand (a drawer, the camera sheet, the
-/// shop, another card held up), or the card is the one held up. A failed
-/// call is tried again the next time any of that changes.
+/// visible, and nothing modal covers the hand (a drawer, the camera sheet, the
+/// shop, another card held up), or the card is the one held up or in front in
+/// the choice of mandatory challenge. A failed call is tried again the next
+/// time any of that changes.
 fn acknowledge_on_screen(
     state: Memo<TableState>,
     selection: RwSignal<Option<TableSelection>>,
+    choice_front: RwSignal<Option<InstanceId>>,
     // A card that has left the hand is held up over it.
     revealed: Signal<bool>,
 ) {
@@ -729,14 +741,15 @@ fn acknowledge_on_screen(
             if !visible.get() || modal.get() || revealed.get() {
                 return;
             }
-            let held = selection.with(|s| match s {
-                None => Some(None),
-                Some(TableSelection::Card(id, _)) => Some(Some(*id)),
-                Some(_) => None,
-            });
-            let Some(held) = held else { return };
             for id in unseen() {
-                if held.is_some_and(|held| held != id) {
+                let on_screen = selection.with(|s| match s {
+                    None => true,
+                    Some(TableSelection::Card(held, _)) => *held == id,
+                    // One dealt while the team chooses may be off the side.
+                    Some(TableSelection::Mandatory) => choice_front.get() == Some(id),
+                    Some(TableSelection::CurseShop(_) | TableSelection::PowerShop(_)) => false,
+                });
+                if !on_screen {
                     continue;
                 }
                 if !sent.try_update_value(|s| s.insert(id)).unwrap_or(false) {
@@ -753,7 +766,37 @@ fn acknowledge_on_screen(
         });
     }
     #[cfg(not(feature = "hydrate"))]
-    let _ = (state, selection, revealed);
+    let _ = (state, selection, choice_front, revealed);
+}
+
+/// The choice of mandatory challenge goes as soon as the team has made it, and
+/// takes with it whatever had focus. Once it's closed, and the card it may lead
+/// to, focus goes to the notice, which says how the team stands now.
+fn refocus_notice(selection: RwSignal<Option<TableSelection>>) {
+    #[cfg(feature = "hydrate")]
+    {
+        use wasm_bindgen::JsCast;
+        let chose = StoredValue::new(false);
+        Effect::new(move |_| match selection.get() {
+            Some(TableSelection::Mandatory) => chose.set_value(true),
+            None if chose.get_value() => {
+                chose.set_value(false);
+                request_animation_frame(|| {
+                    let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
+                        return;
+                    };
+                    let lost = doc.active_element().is_none_or(|el| el.tag_name() == "BODY");
+                    let notice = doc.query_selector(".claim-lock-notice button").ok().flatten();
+                    if let Some(button) = notice.filter(|_| lost).and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok()) {
+                        let _ = button.focus();
+                    }
+                });
+            }
+            _ => {}
+        });
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = selection;
 }
 
 /// How the player sorts their hand, kept on this device so the fan opens the
@@ -811,13 +854,15 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
     let asks_proof = (def.proof.is_some() || !def.checkpoints.is_empty()) && !def.standing;
     let visible = "inspect-hint";
     let spoken = "sr-only";
+    let uncounted = (def.kind == CardKind::Challenge && state.pick_pending())
+        .then(|| view! { <p class=visible>"This won't unlock claims unless you lock it in."</p> });
     let story = match (&card.status.missed, seal) {
         (Some(missed), _) => Some(missed.story()),
         (_, Some(seal)) if seal.countdown != Countdown::AwaitingVerdict => seal.kind.story(),
         _ => None,
     };
     if let Some(story) = story {
-        return Some(view! { <p class=visible>{story}</p> }.into_any());
+        return Some(view! { <p class=visible>{story}</p>{uncounted} }.into_any());
     }
     let (class, text) = match (def.kind, &card.status.in_play) {
         _ if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) => {
@@ -828,9 +873,6 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
         (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => return None,
         (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {
             (spoken, "Send your proof before the clock runs out.")
-        }
-        (CardKind::Challenge, _) if state.pick_pending() => {
-            (visible, "Your next claim depends on the challenge you choose.")
         }
         (CardKind::Challenge, _) if !def.checkpoints.is_empty() => (spoken, "Send each checkpoint's proof as you finish it."),
         (CardKind::Challenge, _) if def.proof.is_some() => (spoken, "Send your proof when it's done to collect the reward."),
@@ -845,7 +887,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
         }
         (CardKind::Curse | CardKind::Powerup, _) => return None,
     };
-    Some(view! { <p class=class>{text}</p> }.into_any())
+    Some(view! { <p class=class>{text}</p>{uncounted} }.into_any())
 }
 
 /// The team's cards that are running now, each a button that opens it: a
@@ -891,52 +933,36 @@ pub fn ActiveCards(
 }
 
 /// Why the team can't claim The Box, with a button to the card that unlocks
-/// it, or to the first challenge while the team still has to choose one.
-/// Shown above the table.
+/// it, or to choose one. Shown above the table.
 #[component]
 fn ClaimLockNotice(
     hunted: Signal<bool>,
     #[prop(into)] state: Signal<TableState>,
-    /// Opens a held card.
-    on_show: Callback<InstanceId>,
+    /// Opens the locked-in card, or without one the choice.
+    on_show: Callback<Option<InstanceId>>,
 ) -> impl IntoView {
     let lock = Memo::new(move |_| {
         state.with(|s| {
             let lock = s.claim_lock.as_ref()?;
             let locked = lock.instance_id.and_then(|id| s.card(id));
-            let first = s
-                .cards
-                .iter()
-                .find(|c| c.face.card().kind == CardKind::Challenge);
-            let text = match locked {
-                Some(card) if hunted.get() => {
-                    format!("Mandatory for your next claim · {}", card.face.card().title)
-                }
-                None if hunted.get() => "Choose a mandatory challenge for your next claim.".into(),
-                Some(card) => format!("Finish {} to claim The Box again.", card.face.card().title),
-                None => "Choose a challenge to finish before you can claim The Box.".into(),
+            let text = match (locked, hunted.get()) {
+                (Some(card), true) => format!("Mandatory for your next claim · {}", card.face.card().title),
+                (Some(card), false) => format!("Finish {} to claim The Box again.", card.face.card().title),
+                (None, true) => "Choose the challenge that unlocks your next claim.".into(),
+                (None, false) => "Choose the challenge that unlocks claims.".into(),
             };
-            Some((
-                text,
-                locked.is_some(),
-                locked.or(first).map(|c| c.instance_id),
-            ))
+            Some((text, locked.map(|c| c.instance_id)))
         })
     });
     move || {
-        lock.get().map(|(text, picked, card)| {
+        lock.get().map(|(text, card)| {
             view! {
                 <div class="claim-lock-notice" role="status">
-                    {match card {
-                        Some(id) => view! {
-                            <button type="button" on:click=move |_| on_show.run(id)>
-                                <span class="sr-only">{if picked { "Show card. " } else { "Choose. " }}</span>
-                                {text}
-                                <span aria-hidden="true">"›"</span>
-                            </button>
-                        }.into_any(),
-                        None => view! { <p>{text}</p> }.into_any(),
-                    }}
+                    <button type="button" on:click=move |_| on_show.run(card)>
+                        {card.is_some().then(|| view! { <span class="sr-only">"Show card. "</span> })}
+                        {text}
+                        <span aria-hidden="true">"›"</span>
+                    </button>
                 </div>
             }
         })

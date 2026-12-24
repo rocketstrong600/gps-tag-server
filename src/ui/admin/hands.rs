@@ -244,6 +244,7 @@ fn GmHand(
         checkpoint: Callback::new(move |(id, key)| approve(id, Some(key))),
         appeal: None,
         play: None,
+        lock_in: None,
     };
     let card_actions = Callback::new(move |id: InstanceId| {
         // A challenge, or a card played on the team that asks it for proof,

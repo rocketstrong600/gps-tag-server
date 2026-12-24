@@ -394,6 +394,66 @@ test("the wager clears the art and the draw shuffles only backs", async ({ page 
   await expect(page.locator(".lottery-back, .card-flight")).toHaveCount(0);
 });
 
+test("a mandatory challenge is chosen first, then swiped up to lock it in", async ({ page }) => {
+  await controls(page, "Box claimed");
+  const choice = page.getByRole("dialog", { name: "Mandatory challenge" });
+  const first = choice.locator(".card-slot").first();
+  const chosen = choice.locator(".swipe-up.chosen");
+  await expect(choice.locator(".card-slot")).toHaveCount(3);
+  await expect(choice.locator(".swipe-cue").first()).toBeHidden();
+  // One stray swipe only chooses the card; it can't bind the team to it.
+  await swipeUp(page, first.locator(".swipe-up"));
+  await expect(chosen.locator(".swipe-cue")).toHaveText("Lock in");
+  await expect(choice).toBeVisible();
+  // A tap beside the cards lets go of it, and the next one closes.
+  await page.touchscreen.tap(8, 790);
+  await expect(chosen).toHaveCount(0);
+  await expect(choice).toBeVisible();
+  await first.locator(".hand-pick").tap();
+  await swipeUp(page, chosen);
+  // It stays up, now with its padlock.
+  await expect(choice).toHaveCount(0);
+  await expect(page.getByRole("dialog").locator(".card-lock:not([hidden]) > svg")).toHaveCount(1);
+});
+
+test("a swipe beside the centre brings the card there before it can be locked in", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await controls(page, "Box claimed");
+  const choice = page.getByRole("dialog", { name: "Mandatory challenge" });
+  const next = choice.locator(".card-slot").nth(1);
+  await expect(choice.locator(".card-slot").first()).toHaveClass(/centred/);
+  const box = (await next.boundingBox())!;
+  // The strip of it that shows past the card in front.
+  const [x, y] = [300, box.y + box.height * 0.5];
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (let step = 1; step <= 8; step++) await page.mouse.move(x, y - step * 24);
+  await page.mouse.up();
+  await expect(next).toHaveClass(/centred/);
+  await expect(next.locator(".swipe-up")).toHaveClass(/chosen/);
+  await expect(next.locator(".swipe-cue")).toBeInViewport({ ratio: 1 });
+  await expect(choice.locator(".swipe-up.chosen")).toHaveCount(1);
+});
+
+test("the Tab key can't scroll the chosen card out of its row", async ({ page }) => {
+  for (const open of [() => controls(page, "Box claimed"), () => page.getByLabel("Shop for power-ups").tap()]) {
+    await open();
+    const dialog = page.getByRole("dialog");
+    const first = dialog.locator(".card-slot").first();
+    await first.locator(".hand-pick").press("Enter");
+    await expect(first.locator(".swipe-up")).toHaveClass(/chosen/);
+    for (let press = 0; press < 5; press++) await page.keyboard.press("Tab");
+    await page.waitForTimeout(300);
+    await expect(first).toHaveClass(/centred/);
+    expect(await dialog.locator(".fan-track").evaluate(el => el.scrollLeft)).toBe(0);
+    // Once nothing is chosen, every card can be reached again.
+    await first.locator(".hand-pick").press("Enter");
+    await expect(dialog.locator('.hand-pick[tabindex="-1"]')).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+  }
+});
+
 test("animated shop follows each snap and shows a bottom swipe cue until cancelled", async ({ page }) => {
   await page.getByLabel("Shop for power-ups").tap();
   const dialog = page.getByRole("dialog");

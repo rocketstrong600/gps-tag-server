@@ -61,6 +61,9 @@ pub fn CardFan(
     #[prop(optional)] initial: usize,
     #[prop(default = None)] locked: Option<Signal<bool>>,
     #[prop(default = "Hand")] label: &'static str,
+    /// The host's, to follow which card is in front.
+    #[prop(optional)]
+    dots: RwSignal<FanDots>,
     /// A control for the row of dots under the cards.
     #[prop(optional, into)]
     tools: ViewFn,
@@ -68,7 +71,6 @@ pub fn CardFan(
 ) -> impl IntoView {
     let root = CardAnchor::new();
     let locked = move || locked.is_some_and(|value| value.get());
-    let dots = RwSignal::new(FanDots::default());
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
         if let Some(el) = root.get() {
@@ -165,6 +167,16 @@ pub fn CardInspection(
             {children()}
         </dialog>
     }
+}
+
+/// Bring a card to the centre of its fan, as tapping one there does.
+pub fn centre(card: CardAnchor) {
+    #[cfg(feature = "hydrate")]
+    if let Some(el) = card.get_untracked() {
+        browser::centre(&el);
+    }
+    #[cfg(not(feature = "hydrate"))]
+    let _ = card;
 }
 
 /// Have the swipeable card in a clicked element hop up, to show the way to go.

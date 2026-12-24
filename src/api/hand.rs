@@ -222,12 +222,14 @@ pub async fn put_away_card(instance_id: InstanceId) -> Result<TableState, Server
     act(Action::PutAway { instance_id }).await
 }
 
-/// Choose the challenge that unlocks claiming The Box.
+/// Lock in the challenge that unlocks claiming The Box, for the claim lock
+/// (`ClaimLock::id`) it was chosen for.
 #[server]
 pub async fn pick_mandatory_challenge(
     instance_id: InstanceId,
+    lock_id: i64,
 ) -> Result<TableState, ServerFnError> {
-    act(Action::PickMandatory { instance_id }).await
+    act(Action::PickMandatory { instance_id, lock_id }).await
 }
 
 /// The Curse Shop's rarity and backfire bands for `spend` against the live

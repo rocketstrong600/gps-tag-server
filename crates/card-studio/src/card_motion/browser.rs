@@ -46,6 +46,12 @@ fn query(el: &Element, selector: &str) -> Option<HtmlElement> {
     el.query_selector(selector).ok().flatten()?.dyn_into().ok()
 }
 
+/// The nearest match for `selector` around what `ev` landed on.
+fn target_within(ev: &JsValue, selector: &str) -> Option<Element> {
+    let target = ev.unchecked_ref::<Event>().target()?;
+    target.dyn_into::<Element>().ok()?.closest(selector).ok().flatten()
+}
+
 fn set_vars(el: &HtmlElement, vars: &[(&str, String)]) {
     let style = el.style();
     for (name, value) in vars {
@@ -185,6 +191,17 @@ impl State {
         } else {
             0.
         };
+    }
+
+    /// Bring the slot holding `el` to the centre, unless the row is locked.
+    fn centre(&mut self, el: &Element) {
+        if self.root.class_list().contains("locked") {
+            return;
+        }
+        let slot = el.closest(".card-slot").ok().flatten();
+        if let Some(index) = self.slots.iter().position(|s| Some(s.unchecked_ref::<Element>()) == slot.as_ref()) {
+            self.align(index);
+        }
     }
 
     fn align(&mut self, index: usize) {
@@ -698,25 +715,20 @@ impl Fan {
             "click",
             true,
             Box::new(move |ev| {
-                let Some(pick) = ev
-                    .unchecked_into::<Event>()
-                    .target()
-                    .and_then(|t| t.dyn_into::<Element>().ok())
-                    .and_then(|t| t.closest("[data-center-on-pick]").ok().flatten())
-                else {
-                    return;
-                };
-                let mut s = s.borrow_mut();
-                if pick.has_attribute("disabled") || s.root.class_list().contains("locked") {
-                    return;
+                let pick = target_within(&ev, "[data-center-on-pick]").filter(|pick| !pick.has_attribute("disabled"));
+                if let Some(pick) = pick {
+                    s.borrow_mut().centre(&pick);
                 }
-                let slot = pick.closest(".card-slot").ok().flatten();
-                if let Some(index) = s
-                    .slots
-                    .iter()
-                    .position(|el| Some(el.unchecked_ref::<Element>()) == slot.as_ref())
-                {
-                    s.align(index);
+            }),
+        );
+        let s = state.clone();
+        listen(
+            &track,
+            CENTRE,
+            true,
+            Box::new(move |ev| {
+                if let Some(slot) = target_within(&ev, ".card-slot") {
+                    s.borrow_mut().centre(&slot);
                 }
             }),
         );
@@ -1023,6 +1035,16 @@ impl Drag {
         }
         self.last = (up, ev.time_stamp());
         up
+    }
+}
+
+/// Asks a card's row to bring it to the centre.
+const CENTRE: &str = "centre-card";
+
+/// [`super::centre`].
+pub fn centre(card: &Element) {
+    if let Ok(ask) = Event::new(CENTRE) {
+        let _ = card.dispatch_event(&ask);
     }
 }
 

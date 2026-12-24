@@ -68,6 +68,8 @@ The tag has to be approved within 2 minutes of the photo, not counting time paus
 
 When a Hunter claims The Box, the other Hunters have to pick a challenge from their hand and lock it in. Until their chosen challenge is verified complete, they can’t claim The Box, even if they’re standing right next to it.
 
+To pick, tap the notice above your hand, tap the challenge you want, then swipe it up. That locks it in for your whole team and you can’t change it, so talk about it first.
+
 Say Red have The Box. Blue and Green both catch up to them at the same intersection. Blue get the claim in first.
 
 Green now have to pick a challenge. They’ve got *Take a photo of a postbox* and *Take a photo of a pelican*. Fortunately there’s a postbox across the road.
@@ -76,7 +78,7 @@ If Green get their photo approved straight away, they still have to wait for Blu
 
 It might be worth hanging onto an easy challenge even if you could do it now for the cash.
 
-Every Hunter except the team that made the claim gets a mandatory challenge. That includes the team that just lost The Box. If your hand is empty, you draw a challenge and it becomes your mandatory one. If there’s nothing left to draw, you aren’t locked. If The Box changes hands again before you finish, you keep the challenge you already picked. You don’t get a second one. If you finish a challenge before you’ve picked one, that challenge counts as your pick.
+Every Hunter except the team that made the claim gets a mandatory challenge. That includes the team that just lost The Box. If your hand is empty, you draw a challenge and it becomes your mandatory one. If there’s nothing left to draw, you aren’t locked. If The Box changes hands again before you finish, you keep the challenge you already picked. You don’t get a second one. Only the challenge you locked in counts. Finishing a different one still pays, but you still can’t claim The Box. If you finish your last challenge before you’ve picked one, it’s the same as having an empty hand.
 
 # Challenges
 

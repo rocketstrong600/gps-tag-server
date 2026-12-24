@@ -187,15 +187,20 @@ fn GameRunningUI(
     let table = my_team_id.map(|team| player_table(game.id, team));
     let reveal = RwSignal::new(None::<InstanceId>);
     let revealed = RwSignal::new(None::<IntelReport>);
-    // A link to the hand (`/?hand` or `/?hand=<card>`) opens that card once,
-    // then leaves the address clean so a reload doesn't reopen it.
+    let choose = RwSignal::new(false);
+    // A link to the hand opens that card (`/?hand=<card>`) or the choice of
+    // mandatory challenge (`/?hand`) once, then leaves the address clean so a
+    // reload doesn't reopen it.
     let query = use_query_map();
     let navigate = use_navigate();
     Effect::new(move |_| {
         let Some(link) = query.with(|q| q.get("hand")) else {
             return;
         };
-        reveal.set(link.parse().ok());
+        match link.parse() {
+            Ok(card) => reveal.set(Some(card)),
+            Err(_) => choose.set(true),
+        }
         navigate(
             "/",
             NavigateOptions {
@@ -255,7 +260,7 @@ fn GameRunningUI(
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
             <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
-                rivals=rivals now=live.now reveal=reveal revealed=revealed />
+                rivals=rivals now=live.now reveal=reveal choose=choose revealed=revealed />
         }
     });
     let game_id = game.id;
