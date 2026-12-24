@@ -222,6 +222,8 @@ If the purchase backfires, you pay the amount you chose and a curse immediately 
 
 A risk-free curse from a challenge skips the backfire roll altogether.
 
+You can only hold so many curses at once, and some only work on Hunters or only on the Hunted. If The Box changes hands and you’re stuck with ones you can’t use, throw one away for a fee to make room and buy another. For the test game that’s $20. The Gamemaster sets the fee and can turn it off. You can’t throw away a curse that’s been played on you.
+
 ## Playing a curse
 
 Pick a curse from your inventory and a team it can be played on. The headings below tell you who can be cursed. Mixed curses can be played on either Hunters or the Hunted.

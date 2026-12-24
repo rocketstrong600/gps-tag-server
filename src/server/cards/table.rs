@@ -248,6 +248,7 @@ pub async fn table(
     let left = |kind: &str| stock.iter().find(|s| s.0 == kind).map_or(0, |s| s.1 as u32);
     let held = |kind| held.iter().filter(|&&k| k == kind).count() as u32;
     let limit = |n: i64| Some(n.max(0) as u32);
+    let fee = |fee: i64| (fee >= 0).then_some(fee);
 
     Ok(TableState {
         revision,
@@ -274,8 +275,8 @@ pub async fn table(
                 Lock::Picked(id) => Some(id),
             },
         }),
-        discard_fee: (settings.challenge_discard_fee >= 0)
-            .then_some(settings.challenge_discard_fee),
+        discard_fee: fee(settings.challenge_discard_fee),
+        curse_discard_fee: fee(settings.curse_discard_fee),
         powerups_blocked: blocked.iter().any(|(t,)| t == effect::LETHARGY),
     })
 }

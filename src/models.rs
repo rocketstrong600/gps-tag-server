@@ -130,6 +130,7 @@ pub struct GameSettings {
     pub time_zone: Option<String>,
     pub starting_challenges: i64,
     pub challenge_discard_fee: i64,
+    pub curse_discard_fee: i64,
     pub shop: card_studio::rules::ShopSettings,
 }
 

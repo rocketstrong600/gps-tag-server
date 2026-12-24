@@ -405,7 +405,7 @@ async fn execute_with_rng(
         }
         PickMandatory { instance_id, lock_id } => turn.pick(instance_id, lock_id).await?,
         Discard { instance_id } => {
-            turn.discard(instance_id, settings.challenge_discard_fee)
+            turn.discard(instance_id, settings.challenge_discard_fee, settings.curse_discard_fee)
                 .await?
         }
         Grant { game_card_id } => turn.grant_specific(game_card_id).await?,
@@ -649,6 +649,15 @@ impl Held {
         if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Challenge
         {
             return Err(ServerFnError::new("Expected a held challenge"));
+        }
+        Ok(())
+    }
+
+    /// A curse the team could still play. One in play on the team isn't its to
+    /// throw away, nor is one that every team holds all game.
+    fn require_unplayed_curse(&self) -> Result<()> {
+        if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Curse || self.card.standing {
+            return Err(ServerFnError::new("Expected a curse to play"));
         }
         Ok(())
     }

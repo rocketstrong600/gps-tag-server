@@ -146,30 +146,42 @@ impl Turn<'_, '_> {
         }
     }
 
-    pub(super) async fn discard(&mut self, id: i64, fee: i64) -> Result<()> {
+    /// Throw away a challenge or an unplayed curse, for what that kind costs.
+    pub(super) async fn discard(&mut self, id: i64, challenge_fee: i64, curse_fee: i64) -> Result<()> {
+        let held = self.held(id).await?;
+        let (fee, reason) = if held.card.kind == CardKind::Curse {
+            held.require_unplayed_curse()?;
+            (curse_fee, "Discard curse")
+        } else {
+            self.may_discard_challenge(&held).await?;
+            (challenge_fee, "Discard challenge")
+        };
         if fee < 0 {
             return Err(ServerFnError::new("Discarding is disabled"));
         }
-        let held = self.held(id).await?;
+        self.require_cash(fee).await?;
+        self.charge(id, fee, reason, LedgerSourceType::Discard).await?;
+        self.close(&held, "discarded").await
+    }
+
+    /// Refuse a challenge the team has to do.
+    async fn may_discard_challenge(&mut self, held: &Held) -> Result<()> {
         held.require_challenge()?;
         match open_lock(self.tx, self.game, self.team).await? {
             Some(Lock::Pending) => {
                 return Err(ServerFnError::new("Pick a mandatory challenge first"))
             }
-            Some(Lock::Picked(picked)) if picked == id => {
+            Some(Lock::Picked(picked)) if picked == held.id => {
                 return Err(ServerFnError::new("Mandatory challenge"))
             }
             _ => {}
         }
         let assigned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active')")
-            .bind(id).fetch_one(&mut **self.tx).await?;
+            .bind(held.id).fetch_one(&mut **self.tx).await?;
         if assigned {
             return Err(ServerFnError::new("Assigned challenge"));
         }
-        self.require_cash(fee).await?;
-        self.charge(id, fee, "Discard challenge", LedgerSourceType::Discard)
-            .await?;
-        self.close(&held, "discarded").await
+        Ok(())
     }
 
     pub(super) async fn remove(&mut self, id: i64) -> Result<()> {

@@ -877,6 +877,55 @@ async fn discards_cost_the_fee_unless_turned_off() {
 }
 
 #[tokio::test]
+async fn a_hand_full_of_curses_it_cant_play_can_be_thrown_away_for_a_fee() {
+    // Blue holds The Box, so a curse for the Hunted is no use to it.
+    let game = start(
+        &[curse("fragile", 50, json!({"copies": 3, "targeting": {"target": "hunted"}}))],
+        "UPDATE game_sessions SET curse_hand_limit = 1, curse_discard_fee = 30,
+         curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":0}]'",
+    )
+    .await;
+    game.act("blue", BLUE, game.buy(BLUE, 50).await).await.unwrap();
+    let stuck = game.hand(BLUE).await[0].0;
+    game.refused("blue", BLUE, game.buy(BLUE, 50).await, "limit").await;
+    assert_eq!(game.table(BLUE).await.discard_price(stuck), Some(30));
+
+    game.act("blue", BLUE, Action::Discard { instance_id: stuck }).await.unwrap();
+    assert_eq!(game.cash(BLUE).await, 120);
+    assert_eq!(game.stock("curse").await, ["deck:2", "discard:1"]);
+    game.act("blue", BLUE, game.buy(BLUE, 50).await).await.unwrap();
+
+    // With $70 left it can pay again, but not once the game turns it off.
+    game.sql("UPDATE game_sessions SET curse_discard_fee = -1").await;
+    let next = game.hand(BLUE).await[0].0;
+    assert_eq!(game.table(BLUE).await.discard_price(next), None);
+    game.refused("blue", BLUE, Action::Discard { instance_id: next }, "disabled").await;
+    game.sql("UPDATE game_sessions SET curse_discard_fee = 71").await;
+    game.refused("blue", BLUE, Action::Discard { instance_id: next }, "cash").await;
+}
+
+#[tokio::test]
+async fn a_curse_on_the_team_or_one_it_always_holds_cant_be_thrown_away() {
+    let game = start(
+        &[
+            curse("slow", 20, json!({"effects": [{"type": "lethargy", "duration_secs": 60}]})),
+            card("tag", "curse", json!({"standing": true})),
+        ],
+        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1}]'",
+    )
+    .await;
+    let changes = game.act("red", RED, game.buy(RED, 50).await).await.unwrap();
+    assert_eq!(changes.backfires.len(), 1);
+    let table = game.table(RED).await;
+    for card in &table.cards {
+        let id = card.instance_id;
+        assert_eq!(table.discard_price(id), None, "{}", card.face.card().title);
+        game.refused("red", RED, Action::Discard { instance_id: id }, "Expected a curse to play").await;
+    }
+    assert_eq!(table.cards.len(), 2);
+}
+
+#[tokio::test]
 async fn every_action_checks_the_game_the_caller_and_the_card() {
     let game = start(
         &[challenge("a", json!({ "copies": 3 }))],

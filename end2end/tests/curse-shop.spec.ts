@@ -79,6 +79,7 @@ test("the Gamemaster sets what each spend is worth and a team sees the risk fall
     await expect(table.getByRole("row")).toHaveText(["SpendRarityBackfire", "$602045%", "$150607%", "$350955%"]);
     await table.scrollIntoViewIfNeeded();
     await shot(gm, "locked");
+    await expect(gm.locator(".setting-tile", { hasText: "Curse discard fee" })).toContainText("$20");
 
     const phone = await open(red.cookies, "/");
     await phone.locator(".pile-action").nth(1).click();
@@ -127,6 +128,29 @@ test("the Gamemaster sets what each spend is worth and a team sees the risk fall
     await pay(500);
     await expect(phone.getByRole("button", { name: "Draw for $60" })).toBeEnabled();
     await expect(slider).toBeEnabled();
+    await phone.keyboard.press("Escape");
+
+    // A hand full of curses shuts the shop, until one is thrown away.
+    const catalog = await (await gm.request.post(url + routes.admin_list_game_cards, { form: { game_id: game } })).json();
+    for (const key of ["fragile-box", "stranded", "speed-limit"]) {
+      const { game_card_id } = catalog.find((row: any) => row.card.id === key);
+      const granted = await gm.request.post(url + routes.admin_grant_card,
+        { form: { game_id: game, team_id: red.team, game_card_id } });
+      expect(granted.ok(), await granted.text()).toBeTruthy();
+    }
+    const pile = phone.locator(".pile-action").nth(1);
+    await expect(pile).toContainText("Full");
+    await expect(pile).toBeDisabled();
+    await phone.getByRole("button", { name: /^Fragile Box/ }).click();
+    const card = phone.getByRole("dialog", { name: "Fragile Box" });
+    await card.getByRole("button", { name: "Discard · $20" }).click();
+    await shot(phone, "discard-curse");
+    await card.getByRole("button", { name: "Pay $20 to discard" }).click();
+    await expect(card).toHaveCount(0);
+    await expect(phone.locator(".hud-cash")).toContainText("$530");
+    await expect(phone.getByRole("button", { name: /^Fragile Box/ })).toHaveCount(0);
+    await expect(pile).toContainText("Curse");
+    await expect(pile).toBeEnabled();
   } finally {
     for (const context of contexts) await context.close();
     server.stdin?.end();

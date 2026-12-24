@@ -14,7 +14,7 @@ pub(crate) async fn load(
 ) -> Result<(GameSettings, String, String), sqlx::Error> {
     let row = sqlx::query(
         "SELECT spectator_code, claim_code, starting_challenges, challenge_discard_fee,
-                curse_steps_json, curse_rarity_sigma
+                curse_discard_fee, curse_steps_json, curse_rarity_sigma
          FROM game_sessions WHERE id = ?",
     )
     .bind(game.id)
@@ -27,6 +27,7 @@ pub(crate) async fn load(
         time_zone: game.time_zone.clone(),
         starting_challenges: row.try_get("starting_challenges")?,
         challenge_discard_fee: row.try_get("challenge_discard_fee")?,
+        curse_discard_fee: row.try_get("curse_discard_fee")?,
         shop: ShopSettings {
             curse_steps: row.try_get::<Json<_>, _>("curse_steps_json")?.0,
             curse_rarity_sigma: row.try_get("curse_rarity_sigma")?,
@@ -59,7 +60,7 @@ pub(crate) async fn save(
             "Starting challenges must be between zero and the challenge hand limit",
         ));
     }
-    if settings.challenge_discard_fee < -1 {
+    if settings.challenge_discard_fee.min(settings.curse_discard_fee) < -1 {
         return Err(ServerFnError::new(
             "Enter a non-negative discard fee or -1 to disable discarding",
         ));
@@ -80,7 +81,7 @@ pub(crate) async fn save(
         "UPDATE game_sessions
          SET challenge_hand_limit = ?, curse_hand_limit = ?, powerup_hand_limit = ?,
              time_zone = ?, starting_challenges = ?, challenge_discard_fee = ?,
-             curse_steps_json = ?, curse_rarity_sigma = ?
+             curse_discard_fee = ?, curse_steps_json = ?, curse_rarity_sigma = ?
          WHERE id = ? AND status = 'setup' RETURNING is_active",
     )
     .bind(settings.challenge_hand_limit)
@@ -89,6 +90,7 @@ pub(crate) async fn save(
     .bind(time_zone)
     .bind(settings.starting_challenges)
     .bind(settings.challenge_discard_fee)
+    .bind(settings.curse_discard_fee)
     .bind(Json(shop.curse_steps))
     .bind(shop.curse_rarity_sigma)
     .bind(game_id)
@@ -115,10 +117,11 @@ mod tests {
             .execute(&pool).await.unwrap();
         let mut settings = read(&pool).await;
         assert_eq!(settings.starting_challenges, 3);
-        assert_eq!(settings.challenge_discard_fee, 20);
+        assert_eq!((settings.challenge_discard_fee, settings.curse_discard_fee), (20, 20));
         assert_eq!(settings.shop, ShopSettings::default());
         settings.starting_challenges = 0;
         settings.challenge_discard_fee = -1;
+        settings.curse_discard_fee = 35;
         settings.challenge_hand_limit = 2;
         settings.powerup_hand_limit = Some(3);
         settings.time_zone = Some("Australia/Brisbane".into());
@@ -148,6 +151,9 @@ mod tests {
         assert!(save(&pool, 1, bad, "UTC").await.is_err());
         let mut bad = settings.clone();
         bad.challenge_discard_fee = -2;
+        assert!(save(&pool, 1, bad, "UTC").await.is_err());
+        let mut bad = settings.clone();
+        bad.curse_discard_fee = -2;
         assert!(save(&pool, 1, bad, "UTC").await.is_err());
 
         for status in ["running", "paused", "completed"] {

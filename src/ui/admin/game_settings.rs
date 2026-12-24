@@ -211,7 +211,8 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
     );
     let time_zone = RwSignal::new(settings.time_zone.unwrap_or_default());
     let starting = Field::new("Starting challenges", settings.starting_challenges);
-    let fee = Field::new("Discard fee ($)", settings.challenge_discard_fee);
+    let fee = Field::new("Challenge discard fee ($)", settings.challenge_discard_fee);
+    let curse_fee = Field::new("Curse discard fee ($)", settings.curse_discard_fee);
     let shop = settings.shop;
     let steps = RwSignal::new(shop.curse_steps.iter().map(step_text).collect::<Vec<_>>());
     let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
@@ -234,6 +235,7 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
             time_zone: Some(time_zone.get_untracked()),
             starting_challenges: starting.parse()?,
             challenge_discard_fee: fee.parse()?,
+            curse_discard_fee: curse_fee.parse()?,
             shop,
         })
     };
@@ -281,10 +283,11 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                     }}
                     <NumberSetting field=starting setup=setup max=MAX_HAND_LIMIT />
                     <NumberSetting field=fee setup=setup min=-1 show=fee_text />
+                    <NumberSetting field=curse_fee setup=setup min=-1 show=fee_text />
                 </div>
                 <p class="text-xs text-slate-400">
                     {if setup {
-                        "Rewards can exceed hand limits. Set the discard fee to 0 for free discards or −1 to disable them."
+                        "Rewards can exceed hand limits. Set a discard fee to 0 for free discards or −1 to disable them."
                     } else {
                         "Rewards can exceed hand limits."
                     }}

@@ -14,7 +14,7 @@ use leptos::{context::Provider, prelude::*};
 use crate::{
     api::{
         hand::{
-            buy_curse, buy_power_up, discard_challenge, draw_challenge, get_card_catalog,
+            buy_curse, buy_power_up, discard_card, draw_challenge, get_card_catalog,
             get_team_table, pick_mandatory_challenge, preview_curse_odds, put_away_card, GmTable,
         },
         play::play_card,
@@ -587,6 +587,7 @@ fn PlayerTable(
             })
         };
         let price = move || state.with(|s| s.discard_price(id));
+        let short = move |fee: i64| fee > 0 && balance.get().is_none_or(|cash| cash < fee);
         let events = vec![
             ServerEvent::HandChanged { game_id, team_id },
             ServerEvent::DecksChanged { game_id },
@@ -599,10 +600,10 @@ fn PlayerTable(
                 let confirming = move || confirm_discard.get() == Some(id);
                 view! {
                     <button class:confirm=confirming
-                        disabled=move || paused.get() || table.busy.get() || balance.get().is_none_or(|cash| cash < fee)
+                        disabled=move || paused.get() || table.busy.get() || short(fee)
                         on:click=move |_| if confirming() {
                             confirm_discard.set(None);
-                            table.run(discard_challenge(id), close, events.clone());
+                            table.run(discard_card(id), close, events.clone());
                         } else {
                             confirm_discard.set(Some(id));
                         }>

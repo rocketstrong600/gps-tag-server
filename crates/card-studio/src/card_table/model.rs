@@ -177,6 +177,9 @@ pub struct TableState {
     /// turns discarding off.
     #[serde(default)]
     pub discard_fee: Option<i64>,
+    /// The same for a curse the team hasn't played.
+    #[serde(default)]
+    pub curse_discard_fee: Option<i64>,
     /// A curse (*Lethargy*) stops the team using power-ups.
     #[serde(default)]
     pub powerups_blocked: bool,
@@ -280,10 +283,14 @@ impl TableState {
     }
 
     /// What throwing this card away costs now, or `None` if it can't go: only
-    /// a held challenge the team doesn't have to do, and never while a
-    /// mandatory pick is pending.
+    /// a curse the team hasn't played, or a held challenge it doesn't have to
+    /// do, and that never while a mandatory pick is pending.
     pub fn discard_price(&self, id: InstanceId) -> Option<i64> {
         let card = self.card(id)?;
+        if card.face.card.kind == CardKind::Curse {
+            let unplayed = !card.face.card.standing && card.status.seal.is_none() && card.status.in_play.is_none();
+            return self.curse_discard_fee.filter(|_| unplayed);
+        }
         let assigned = card
             .status
             .seal

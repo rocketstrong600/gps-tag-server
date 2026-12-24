@@ -209,9 +209,10 @@ pub async fn buy_power_up(card_id: String) -> Result<TableState, ServerFnError> 
     act(Action::BuyPower { game_card_id }).await
 }
 
-/// Throw a challenge away for the game's discard fee.
+/// Throw away a challenge, or a curse the team hasn't played, for the game's
+/// fee for that kind.
 #[server]
-pub async fn discard_challenge(instance_id: InstanceId) -> Result<TableState, ServerFnError> {
+pub async fn discard_card(instance_id: InstanceId) -> Result<TableState, ServerFnError> {
     act(Action::Discard { instance_id }).await
 }
 

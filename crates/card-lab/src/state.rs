@@ -686,6 +686,7 @@ impl Lab {
                 .progress
                 .with(|p| (p.owes_pick || p.mandatory.is_some()).then_some(ClaimLock { id: 1, instance_id: p.mandatory })),
             discard_fee: None,
+            curse_discard_fee: None,
             powerups_blocked: false,
         }
     }

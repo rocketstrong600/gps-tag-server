@@ -299,7 +299,7 @@ Each card type uses some fields and not others. The validator warns about a fiel
 | `[cards.targeting]` | not allowed | **required** | optional |
 | `[[cards.effects]]` | not allowed | yes | yes |
 
-**Stock and the discard pile.** Challenges and curses are dealt from per-game decks that hold `copies` of each card. A used card goes to that deck's discard pile, and the discard pile is shuffled back in when the deck runs out. Power-ups are bought, not drawn, so `copies` has no effect on them.
+**Stock and the discard pile.** Challenges and curses are dealt from per-game decks that hold `copies` of each card. A used card goes to that deck's discard pile, and the discard pile is shuffled back in when the deck runs out. A team can also throw away a challenge it doesn't have to do, or a curse it hasn't played, for that kind's discard fee in Setup. Power-ups are bought, not drawn, so `copies` has no effect on them.
 
 **Badges.** `badge` is an optional override for the template's `badge` region. When a card leaves it out, the card shows:
 
