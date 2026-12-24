@@ -14,7 +14,7 @@ use crate::{
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
-        admin::controls::plural,
+        admin::{controls::plural, unsaved::{Edit, SaveButton, Unsaved}},
         buttons::{Confirm, Switch},
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, Feed},
@@ -161,8 +161,12 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
         move |_| admin_get_game_packs_setup(game_id),
     );
 
-    let channels = Memo::new(move |_| {
-        setup.with(|s| s.as_ref().and_then(|s| s.as_ref().ok()).map(|s| s.channels.clone()).unwrap_or_default())
+    let channels = Memo::new(move |last: Option<&Vec<GameChannelConfig>>| {
+        setup.with(|setup| match setup {
+            Some(Ok(setup)) => setup.channels.clone(),
+            // A failed refetch leaves what's being edited.
+            _ => last.cloned().unwrap_or_default(),
+        })
     });
 
     view! {
@@ -335,8 +339,6 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                         {failure(save_channel.value())}
                         {failure(reset_channel.value())}
                         <div class="space-y-2.5">
-                            // Keyed by its settings, so saving one leaves another
-                            // that's half edited as it was.
                             <For each=move || channels.get() key=channel_key let:channel>
                                 <ChannelOverrideRow game_id=game_id channel=channel all_channels=channels
                                     save_channel=save_channel reset_channel=reset_channel />
@@ -349,12 +351,10 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     }
 }
 
-/// A row for each version of a channel: a saved change replaces the row.
+/// A row for each channel as its packs describe it. A row follows its own
+/// limits, so a save leaves the rest of what's being edited as it was.
 fn channel_key(c: &GameChannelConfig) -> String {
-    format!(
-        "{} {} {:?} {:?} {} {} {:?} {}",
-        c.channel_key, c.name, c.source_packs, c.applies_to, c.max_active, c.cooldown_secs, c.merge_into, c.is_overridden
-    )
+    format!("{} {} {:?}", c.channel_key, c.name, c.source_packs)
 }
 
 /// A channel's rule in force, along the chain of channels it's merged into.
@@ -405,19 +405,47 @@ fn ChannelOverrideRow(
 ) -> impl IntoView {
     let key = channel.channel_key.clone();
     let key_reset = channel.channel_key.clone();
-    let is_overridden = channel.is_overridden;
     let source_packs = channel.source_packs.clone();
-    let rule = {
-        let channel = channel.clone();
-        move || all_channels.with(|all| describe_effective_channel(&channel, all))
+    let current = {
+        let first = channel.clone();
+        Memo::new(move |_| {
+            all_channels
+                .with(|all| all.iter().find(|c| c.channel_key == first.channel_key).cloned())
+                .unwrap_or_else(|| first.clone())
+        })
     };
+    let is_overridden = move || current.with(|c| c.is_overridden);
+    let rule = move || all_channels.with(|all| current.with(|c| describe_effective_channel(c, all)));
     let safe_dot_color = safe_css_color(&channel.color, "#ef4444");
 
-    let scope_sig = RwSignal::new(scope_to_value(channel.applies_to).to_string());
-    let max_sig = RwSignal::new(channel.max_active.to_string());
-    let cd_sig = RwSignal::new(duration::minutes_field(channel.cooldown_secs.into()));
-    let merge_sig = RwSignal::new(channel.merge_into.clone().unwrap_or_default());
+    let field = |text: fn(&GameChannelConfig) -> String| Edit::new(move || current.with(text));
+    let scope = field(|c| scope_to_value(c.applies_to).to_string());
+    let max = field(|c| c.max_active.to_string());
+    let cooldown = field(|c| duration::minutes_field(c.cooldown_secs.into()));
+    let merge = field(|c| c.merge_into.clone().unwrap_or_default());
+    let (scope_sig, max_sig, cd_sig, merge_sig) = (scope.value, max.value, cooldown.value, merge.value);
+    let fields = [scope, max, cooldown, merge];
+    let sent = move || fields.into_iter().for_each(Edit::sent);
+    for result in [save_channel.value(), reset_channel.value()] {
+        Effect::new(move |_| {
+            if matches!(result.get(), Some(Err(_))) {
+                fields.into_iter().for_each(Edit::refused);
+            }
+        });
+    }
     let parse_err = RwSignal::new(Option::<String>::None);
+
+    // A merged channel's own limits don't count.
+    let changed = Memo::new(move |_| {
+        current.with(|c| {
+            merge_sig.with(|merge| *merge != c.merge_into.as_deref().unwrap_or_default())
+                || c.merge_into.is_none()
+                    && (scope_sig.with(|scope| scope != scope_to_value(c.applies_to))
+                        || max_sig.with(|max| max.trim().parse() != Ok(c.max_active))
+                        || cd_sig.with(|cd| duration::parse_minutes(cd) != Some(c.cooldown_secs.into())))
+        })
+    });
+    Unsaved::track(channel.name.clone(), changed);
 
     let own_key = channel.channel_key.clone();
     let others = Memo::new(move |_| {
@@ -428,15 +456,15 @@ fn ChannelOverrideRow(
                 .collect::<Vec<_>>()
         })
     });
-    let merged = channel.merge_into.is_some();
+    let merged = move || current.with(|c| c.merge_into.is_some());
 
     view! {
         <details class="card-subtle">
             <summary class="disclosure">
                 <span class="inline-block h-2.5 w-2.5 rounded-full" style=format!("background-color: {safe_dot_color};")></span>
                 " "{channel.name}" "
-                {is_overridden.then(|| view! {
-                    <span class="badge-cyan">{if merged { "Merged" } else { "Changed" }}</span>
+                {move || is_overridden().then(|| view! {
+                    <span class="badge-cyan">{if merged() { "Merged" } else { "Changed" }}</span>
                 })}
                 <span class="mt-0.5 block meta-text">{rule}</span>
             </summary>
@@ -465,6 +493,7 @@ fn ChannelOverrideRow(
                         };
                         (ma, cd)
                     };
+                    sent();
                     save_channel.dispatch(AdminSaveGameChannelOverride {
                         game_id,
                         channel_key: key.clone(),
@@ -550,29 +579,23 @@ fn ChannelOverrideRow(
                 {move || parse_err.get().map(alert)}
 
                 <div class="form-actions pt-1">
-                    {is_overridden.then(|| view! {
-                        <button
-                            type="button"
-                            disabled=reset_channel.pending()
-                            class="btn-ghost py-1.5 text-xs"
-                            on:click=move |_| {
-                                parse_err.set(None);
-                                reset_channel.dispatch(AdminResetGameChannelOverride {
-                                    game_id,
-                                    channel_key: key_reset.clone(),
-                                });
-                            }
-                        >
-                            "Reset to pack default"
-                        </button>
-                    })}
                     <button
-                        type="submit"
-                        disabled=save_channel.pending()
-                        class="btn-secondary py-1.5 text-xs"
+                        type="button"
+                        hidden=move || !is_overridden()
+                        disabled=reset_channel.pending()
+                        class="btn-ghost py-1.5 text-xs"
+                        on:click=move |_| {
+                            parse_err.set(None);
+                            sent();
+                            reset_channel.dispatch(AdminResetGameChannelOverride {
+                                game_id,
+                                channel_key: key_reset.clone(),
+                            });
+                        }
                     >
-                        "Save"
+                        "Reset to pack default"
                     </button>
+                    <SaveButton label="Save" changed=changed pending=save_channel.pending() />
                 </div>
             </form>
         </details>

@@ -1,10 +1,14 @@
 use card_studio::rules::{CurseStep, ShopSettings, MAX_CURSE_STEPS};
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 
 use crate::{
     api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
     models::{GameSettings, ServerEvent},
-    ui::{alert, error_text, events::use_live_events},
+    ui::{
+        admin::unsaved::{Edit, SaveButton, Unsaved},
+        alert, error_text,
+        events::use_live_events,
+    },
 };
 
 /// A numeric setting keeps its input text while the GM edits it, including a
@@ -12,19 +16,19 @@ use crate::{
 #[derive(Clone, Copy)]
 struct Field {
     label: &'static str,
-    text: RwSignal<String>,
+    text: Edit<String>,
 }
 
 impl Field {
-    fn new(label: &'static str, value: impl ToString) -> Self {
+    fn new(label: &'static str, settings: Memo<GameSettings>, text: fn(&GameSettings) -> String) -> Self {
         Self {
             label,
-            text: RwSignal::new(value.to_string()),
+            text: Edit::new(move || settings.with(text)),
         }
     }
 
     fn parse<T: std::str::FromStr>(self) -> Result<T, String> {
-        self.text.with_untracked(|v| parse(self.label, v))
+        self.text.value.with(|v| parse(self.label, v))
     }
 }
 
@@ -128,7 +132,7 @@ fn NumberSetting(
     #[prop(optional)]
     show: Option<fn(&str) -> String>,
 ) -> impl IntoView {
-    let text = field.text;
+    let text = field.text.value;
     if !setup {
         let value = text.get_untracked();
         let value = match (tidy(value.trim()).as_str(), show) {
@@ -195,61 +199,97 @@ fn fee_text(v: &str) -> String {
 }
 
 #[component]
-pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings) -> impl IntoView {
+pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSettings>) -> impl IntoView {
     let live = use_live_events();
     let save = ServerAction::<AdminUpdateGameSettings>::new();
     live.after_write(save.value(), ServerEvent::GameChanged { game_id });
 
-    let challenge = Field::new("Challenge hand limit", settings.challenge_hand_limit);
-    let curse = Field::new("Curse hand limit", settings.curse_hand_limit);
-    let powerup = Field::new(
-        "Power-up limit",
-        settings
-            .powerup_hand_limit
-            .map(|n| n.to_string())
-            .unwrap_or_default(),
-    );
-    let time_zone = RwSignal::new(settings.time_zone.unwrap_or_default());
-    let starting = Field::new("Starting challenges", settings.starting_challenges);
-    let fee = Field::new("Challenge discard fee ($)", settings.challenge_discard_fee);
-    let curse_fee = Field::new("Curse discard fee ($)", settings.curse_discard_fee);
-    let shop = settings.shop;
-    let steps = RwSignal::new(shop.curse_steps.iter().map(step_text).collect::<Vec<_>>());
-    let spread = Field::new("Rarity spread", shop.curse_rarity_sigma);
+    let field = |label, text| Field::new(label, settings, text);
+    let challenge = field("Challenge hand limit", |s| s.challenge_hand_limit.to_string());
+    let curse = field("Curse hand limit", |s| s.curse_hand_limit.to_string());
+    let powerup = field("Power-up limit", |s| s.powerup_hand_limit.map(|n| n.to_string()).unwrap_or_default());
+    let zone = field("Time zone", |s| s.time_zone.clone().unwrap_or_default());
+    let time_zone = zone.text.value;
+    let starting = field("Starting challenges", |s| s.starting_challenges.to_string());
+    let fee = field("Challenge discard fee ($)", |s| s.challenge_discard_fee.to_string());
+    let curse_fee = field("Curse discard fee ($)", |s| s.curse_discard_fee.to_string());
+    let spread = field("Rarity spread", |s| s.shop.curse_rarity_sigma.to_string());
+    let steps = Edit::new(move || settings.with(|s| s.shop.curse_steps.iter().map(step_text).collect::<Vec<_>>()));
     let parse_err = RwSignal::new(None::<String>);
 
     let read = move || -> Result<GameSettings, String> {
         let shop = ShopSettings {
-            curse_steps: steps.with_untracked(|rows| read_steps(rows))?,
+            curse_steps: steps.value.with(|rows| read_steps(rows))?,
             curse_rarity_sigma: spread.parse()?,
         };
         shop.validate()?;
         Ok(GameSettings {
             challenge_hand_limit: challenge.parse()?,
             curse_hand_limit: curse.parse()?,
-            powerup_hand_limit: if powerup.text.get_untracked().is_empty() {
+            powerup_hand_limit: if powerup.text.value.get().is_empty() {
                 None
             } else {
                 Some(powerup.parse()?)
             },
-            time_zone: Some(time_zone.get_untracked()),
+            time_zone: Some(time_zone.get().trim().to_string()).filter(|zone| !zone.is_empty()),
             starting_challenges: starting.parse()?,
             challenge_discard_fee: fee.parse()?,
             curse_discard_fee: curse_fee.parse()?,
             shop,
         })
     };
+    let draft = Memo::new(move |_| read());
+    // What was sent counts as saved from the server's yes until the settings
+    // come back, unless they beat it here.
+    let saved = RwSignal::new(settings.get_untracked());
+    let sent = StoredValue::new(None::<GameSettings>);
+    Effect::new(move |_| {
+        sent.set_value(None);
+        saved.set(settings.get());
+    });
+    let fields = [challenge, curse, powerup, zone, starting, fee, curse_fee, spread];
+    Effect::new(move |_| match save.value().get() {
+        Some(Ok(())) => {
+            if let Some(sent) = sent.try_update_value(Option::take).flatten() {
+                saved.set(sent);
+            }
+        }
+        Some(Err(_)) => {
+            fields.into_iter().for_each(|field| field.text.refused());
+            steps.refused();
+        }
+        None => {}
+    });
+    let changed = Memo::new(move |_| draft.with(|draft| saved.with(|saved| draft.as_ref() != Ok(saved))));
+    if setup {
+        Unsaved::track("Game settings".into(), changed);
+    }
     let on_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         if !setup || save.pending().get_untracked() {
             return;
         }
-        match read() {
+        match draft.get_untracked() {
             Ok(settings) => {
                 parse_err.set(None);
+                sent.set_value(Some(settings.clone()));
+                fields.into_iter().for_each(|field| field.text.sent());
+                steps.sent();
                 save.dispatch(AdminUpdateGameSettings { game_id, settings });
             }
             Err(e) => parse_err.set(Some(e)),
+        }
+    };
+
+    // A browser can't point at a bad field in a closed section: it would
+    // refuse to save and say nothing.
+    let shop_section = NodeRef::<html::Details>::new();
+    let show_bad_field = move |_| {
+        #[cfg(feature = "hydrate")]
+        if let Some(section) = shop_section.get_untracked() {
+            if matches!(section.query_selector(":invalid"), Ok(Some(_))) {
+                section.set_open(true);
+            }
         }
     };
 
@@ -292,9 +332,9 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                         "Rewards can exceed hand limits."
                     }}
                 </p>
-                <details class="space-y-3">
+                <details class="space-y-3" node_ref=shop_section>
                     <summary class="disclosure">"Curse Shop"</summary>
-                    <CurseSteps rows=steps setup=setup />
+                    <CurseSteps rows=steps.value setup=setup />
                     <p class="text-xs text-slate-400" hidden=!setup>
                         "The lowest spend is the minimum. Odds change evenly between steps and stay the same after the last one."
                     </p>
@@ -311,9 +351,8 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: GameSettings)
                         error.map(alert)
                     }}
                     <div class="form-actions">
-                        <button type="submit" disabled=save.pending() class="btn-secondary py-1.5 text-xs">
-                            {move || if save.pending().get() { "Saving…" } else { "Save settings" }}
-                        </button>
+                        <SaveButton label="Save settings" changed=changed pending=save.pending()
+                            on:click=show_bad_field />
                     </div>
                 })}
             </form>

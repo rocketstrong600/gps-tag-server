@@ -23,7 +23,7 @@ use crate::{
             dev::AdminDevDiagnosticsPanel, game_packs::AdminGamePacksPanel,
             game_settings::AdminGameSettingsPanel,
             hands::AdminHandsPanel, review::AdminReviewPanel, team_sheet::TeamSheet,
-            teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
+            teams::AdminTeamAllocationUI, unsaved::Unsaved, AdminHeader, AdminLoginCard,
         },
         buttons::Confirm,
         events::{use_live_events, Feed},
@@ -97,6 +97,7 @@ const SETUP_SECTIONS: [(&str, &str); 7] = [
 
 #[component]
 pub fn AdminGamePage() -> impl IntoView {
+    Unsaved::provide();
     let params = use_params_map();
     let game_id = move || params.read().get("id").and_then(|s| s.parse::<i64>().ok());
 
@@ -482,11 +483,12 @@ pub fn AdminGamePage() -> impl IntoView {
 #[component]
 fn StartCheck(game_id: i64) -> impl IntoView {
     let check = LocalResource::new(move || admin_start_check(game_id));
-    move || match check.get() {
+    let checked = move || match check.get() {
         None => view! { <p class="loading-text">"Checking teams, players and The Box…"</p> }.into_any(),
-        Some(Ok(problems)) if problems.is_empty() => {
-            view! { <p class="alert-success">"Everything looks ready."</p> }.into_any()
-        }
+        Some(Ok(problems)) if problems.is_empty() => Unsaved::warning()
+            .is_none()
+            .then(|| view! { <p class="alert-success">"Everything looks ready."</p> })
+            .into_any(),
         Some(Ok(problems)) => view! {
             <ul class="alert-warning list-disc space-y-1 pl-8">
                 {problems.into_iter().map(|problem| view! { <li>{problem}</li> }).collect_view()}
@@ -494,6 +496,11 @@ fn StartCheck(game_id: i64) -> impl IntoView {
         }
         .into_any(),
         Some(Err(e)) => error_note(&e),
+    };
+    // The page knows this one itself, so it doesn't wait for the server.
+    view! {
+        {move || Unsaved::warning().map(|text| view! { <p class="alert-warning">{text}</p> })}
+        {checked}
     }
 }
 
@@ -506,8 +513,9 @@ fn AdminGamePanels(
 ) -> impl IntoView {
     let games = LiveGames::for_page();
     // Rolling codes and box ownership change during play. Only replace the
-    // panels when their game, setup mode or team settings actually change.
-    let panels = Memo::new(move |_| {
+    // panels when their game, setup mode or team settings actually change. A
+    // failed refetch leaves what's being edited in setup.
+    let panels = Memo::new(move |last: Option<&Option<(i64, bool, _, _)>>| {
         state.with(|result| match result {
             Some(Ok(AdminGameState::Authorized { game, .. })) => Some((
                 game.id,
@@ -515,6 +523,7 @@ fn AdminGamePanels(
                 game.team_alloc_rule,
                 game.max_teams_rule,
             )),
+            Some(Err(_)) => last.copied().flatten().filter(|(_, setup, ..)| *setup),
             _ => None,
         })
     });
@@ -530,20 +539,21 @@ fn AdminGamePanels(
             matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status == GameStatus::Completed)
         })
     });
-    // Separate, so saving settings doesn't rebuild the packs and teams panels.
-    let settings = Memo::new(move |_| {
+    // Separate, so saving settings doesn't rebuild any panel.
+    let latest = Memo::new(move |last: Option<&Option<_>>| {
         state.with(|result| match result {
-            Some(Ok(AdminGameState::Authorized { game, settings, .. })) => {
-                Some((game.id, game.status == GameStatus::Setup, settings.clone()))
-            }
+            Some(Ok(AdminGameState::Authorized { settings, .. })) => Some(settings.clone()),
+            Some(Err(_)) => last.cloned().flatten(),
             _ => None,
         })
     });
 
     view! {
-        {move || panels.get().map(|(id, setup, rule, limit)| {
+        {move || panels.get().and_then(|(id, setup, rule, limit)| {
+            let first = latest.get_untracked()?;
+            let settings = Memo::new(move |_| latest.get().unwrap_or_else(|| first.clone()));
             let shown = move |t: GmTab| move || tab.get() != Some(t);
-            view! {
+            Some(view! {
                 {(!setup).then(|| {
                     let game = games.get(id, Viewer::Admin);
                     let sheet = RwSignal::new(None::<i64>);
@@ -563,16 +573,14 @@ fn AdminGamePanels(
                     }
                 })}
                 <div class="space-y-6" hidden=shown(GmTab::Setup)>
-                    {move || settings.get().map(|(id, setup, settings)| view! {
-                        <AdminGameSettingsPanel game_id=id setup=setup settings=settings />
-                    })}
+                    <AdminGameSettingsPanel game_id=id setup=setup settings=settings />
                     <ClientOnly>
                         <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
                         <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
                     </ClientOnly>
                     <SectorEditor game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Setup)) locked=finished />
                 </div>
-            }
+            })
         })}
     }
 }
