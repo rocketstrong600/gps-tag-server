@@ -544,7 +544,7 @@ required = true
 id = "map"
 kind = "challenge"
 category = "Tourist"
-template = "challenge_bridge_troll"
+template = "challenge_tourist"
 title = "Navigator"
 body = "Take a photo of a map."
 checkpoint_mode = "any_order"
@@ -1380,7 +1380,7 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Speed Limit"
-body = "Keep The Box below 2 m/s averaged over 5 seconds."
+body = "Keep The Box below 2 m/s for 10 minutes. Every 5 seconds over costs 2 minutes."
 rarity = 25
 checkpoint_mode = "any_order"
 
@@ -1398,6 +1398,11 @@ duration_secs = 600
 max_speed_mps = 2.0
 window_secs = 5
 ends_on_violation = false
+
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Broke Speed Limit"
 
 [[cards]]
 id = "stranded"

@@ -23,8 +23,8 @@ description = "Restricts how the Hunted team can move or handle The Box."
 icon = "box"
 color = "#ef4444"
 applies_to = "all"
-max_active = 1
-cooldown_secs = 180
+max_active = 2
+cooldown_secs = 30
 clears_on_handoff = true
 
 [channels.disruption]
@@ -34,7 +34,7 @@ icon = "bolt"
 color = "#a855f7"
 applies_to = "all"
 max_active = 1
-cooldown_secs = 90
+cooldown_secs = 15
 
 [channels.task_prompt]
 name = "Photo & Task"
@@ -43,7 +43,7 @@ icon = "camera"
 color = "#f59e0b"
 applies_to = "all"
 max_active = 1
-cooldown_secs = 120
+cooldown_secs = 30
 
 # Each challenge category has a selectable front and the same face-down deck.
 [templates.challenge_tourist]

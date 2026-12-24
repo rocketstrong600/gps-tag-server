@@ -266,7 +266,9 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 ### 40 Minute Mile
 
-**Effect** — Stay below X speed for X time. The Box averages your GPS speed over the last X seconds so one bad GPS reading is less likely to cost you time.
+**Effect** — Stay below X speed for X time. The Box averages your GPS speed over the last X seconds so one bad GPS reading is less likely to cost you time. It keeps counting while you’re over, so slow down as soon as The Box beeps.
+
+**Example** — You have 15 seconds to slow down, then 10 minutes below 2 metres a second, which is a quick walk. Every 5 seconds you’re over costs your team 2 minutes of time.
 
 ### Stranded
 

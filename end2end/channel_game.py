@@ -34,6 +34,10 @@ with server() as (url, password, db):
     game = gm.call("create_game", game_name="Channel test", team_alloc_rule="user")["id"]
     gm.call("set_active_game", game_id=game)
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
+    # Set here, so balancing the pack doesn't change what the tests wait for.
+    for key, cooldown in (("box_movement", 180), ("disruption", 90), ("task_prompt", 120)):
+        gm.call("admin_save_game_channel_override", game_id=game, channel_key=key, applies_to="all",
+                max_active=1, cooldown_secs=cooldown)
     teams = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
         player = Session(url, routes)
