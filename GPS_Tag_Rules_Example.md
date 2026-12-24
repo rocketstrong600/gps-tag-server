@@ -54,7 +54,7 @@ If the game is paused with 30 seconds of immunity left, they still have 30 secon
 
 ## Photo tags (optional)
 
-When the Gamemaster turns photo tags on, every team holds a *Photo Tag* card for the whole game. Swipe it up and take a live photo of the Hunted holding The Box. Your location goes with it. Once the photo is approved, the Hunted get *Don’t Move* for X seconds, with the usual countdown to put The Box down. The card stays in your hand for next time.
+When the Gamemaster turns photo tags on, every team holds a *Photo Tag* card for the whole game. Swipe it up and take a live photo of the Hunted holding The Box. Your location goes with it. Once the photo is approved, the Hunted get *Don’t Move* for X seconds, with the usual countdown to put The Box down. Moving it early costs them time, like any *Don’t Move*. The card stays in your hand for next time.
 
 This gives you a chance to walk over and claim The Box without having to race them down the street. You still have to make a valid claim. Taking the photo doesn’t reserve The Box for your team.
 
@@ -262,7 +262,9 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 ### Don’t Move
 
-**Effect** — Put The Box on the ground before the countdown finishes. Leave it there for X time. Once armed, The Box detects if it’s moved.
+**Effect** — Put The Box on the ground before the countdown finishes. Leave it there for X time. Once armed, The Box detects if it’s moved. Moving it costs you time and ends the curse.
+
+**Example** — You have 15 seconds to put The Box down, then a minute without moving it. Pick it up early and your team loses 2 minutes of time.
 
 ### 40 Minute Mile
 
@@ -292,11 +294,11 @@ Pick the team, then swipe up the challenge you’re giving them. You can’t pas
 
 ### Paparazzi
 
-**Effect** — Take a photo of another Hunter within X time.
+**Effect** — Take a photo of another Hunter within X time, or take the penalty.
 
 ### Floor is Lava
 
-**Effect** — Take a photo of your team standing off the ground within X time.
+**Effect** — Take a photo of your team standing off the ground within X time, or take the penalty.
 
 ### Blocked Hand Slot
 

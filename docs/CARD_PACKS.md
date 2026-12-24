@@ -368,7 +368,7 @@ category = "Hunted"
 channel  = "box_movement"   # shares the movement curses' limit and cooldown
 template = "curse"
 title    = "Photo Tag"
-body     = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
+body     = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down. If it moves in the next minute, they lose 2 minutes."
 standing  = true            # in every hand all game: no rarity, copies or shop
 play_verb = "Tag"           # the word on the swipe cue
 
@@ -394,6 +394,11 @@ type          = "box_dont_move"
 warmup_secs   = 15
 duration_secs = 60          # the freeze
 max_accel_mg  = 250
+
+[[cards.on_violation]]      # moving The Box early ends the freeze, so it costs something
+type   = "add_time_secs"
+delta  = -120
+reason = "Moved after a Photo Tag"
 ```
 
 With `gps_rule = within_box_m`, an AI approval goes to the Gamemaster instead when the player's location and The Box's fix are close enough in time to compare (as for `auto_gps`) and clearly put them more than `radius_m` apart.

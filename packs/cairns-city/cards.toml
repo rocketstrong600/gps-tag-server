@@ -1301,7 +1301,7 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Don't Move"
-body = "Put The Box down within 15 seconds. Leave it still for 1 minute."
+body = "Put The Box down within 15 seconds. Leave it still for 1 minute, or lose 2 minutes."
 rarity = 75
 checkpoint_mode = "any_order"
 
@@ -1320,6 +1320,11 @@ max_accel_mg = 250
 max_gyro_dps = 0
 ends_on_violation = true
 
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Broke Don't Move"
+
 [[cards]]
 id = "photo-tag"
 kind = "curse"
@@ -1327,7 +1332,7 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Photo Tag"
-body = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down, then leave it still for 1 minute."
+body = "Photograph the Hunted with The Box. Once it's approved, they have 15 seconds to put it down. If it moves in the next minute, they lose 2 minutes."
 standing = true
 play_verb = "Tag"
 checkpoint_mode = "any_order"
@@ -1372,6 +1377,11 @@ duration_secs = 60
 max_accel_mg = 250
 max_gyro_dps = 0
 ends_on_violation = true
+
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Moved after a Photo Tag"
 
 [[cards]]
 id = "speed-limit"
@@ -1488,7 +1498,7 @@ category = "Mixed"
 channel = "task_prompt"
 template = "curse"
 title = "Paparazzi"
-body = "Take a photo of another Hunter."
+body = "Take a photo of another Hunter within 5 minutes or lose 5 minutes."
 rarity = 60
 checkpoint_mode = "any_order"
 
@@ -1509,6 +1519,11 @@ gm_notes = "Is a Hunter from another team clearly in the photo? Not someone from
 [cards.targeting]
 target = "any_team"
 deadline_secs = 300
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -300
+reason = "Missed Paparazzi"
 
 [[cards]]
 id = "floor-is-lava"
