@@ -93,7 +93,7 @@ fn RefreshPacks(game_id: i64) -> impl IntoView {
         <div class="space-y-2">
             <Confirm label=Signal::derive(move || if refresh.pending().get() { "Refreshing…" } else { "Refresh from Card Studio" }.to_string())
                 class="btn-secondary" safe=true title="Refresh this game's cards?".to_string()
-                text="Every card, in the decks and in hands, takes its pack's wording and artwork as they are now in Card Studio."
+                text="Every card, in the decks and in hands, takes its pack's wording and artwork as they are now in Card Studio. Curse limits and cooldowns stay as the game started."
                 action="Refresh cards" disabled=refresh.pending()
                 on_confirm=move |()| { refresh.dispatch(AdminRefreshGamePacks { game_id }); } />
             {move || refresh.value().get().map(|result| match result {
