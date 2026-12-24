@@ -7,7 +7,7 @@ type Table = {
   /** Photo challenges nobody holds, by key and title. */
   spare: [string, string][];
   tell: (line: string) => Promise<void>;
-  open: (team: string) => Promise<Page>;
+  open: (team: string, tab?: string) => Promise<Page>;
   held: (within: Page | Locator, title: string) => Locator;
   inspect: (page: Page, title: string) => Promise<void>;
   close: (page: Page) => Promise<void>;
@@ -35,14 +35,15 @@ async function withGame(browser: Browser, check: (table: Table) => Promise<void>
       [done, gone] = [resolve, reject];
       server.stdin!.write(line + "\n");
     });
-    const open = async (team: string) => {
+    /** The team's page, or a tab of the Gamemaster's for `admin`. */
+    const open = async (team: string, tab?: string) => {
       const context = await browser.newContext({ viewport: { width: 375, height: 667 }, reducedMotion: "reduce" });
       contexts.push(context);
       await context.addCookies(fixture[team].cookies);
       const page = await context.newPage();
       page.on("pageerror", error => console.error(error.message));
       page.setDefaultTimeout(15000);
-      await page.goto(fixture.url + "/", { timeout: 30000 });
+      await page.goto(fixture.url + (tab ? `/admin/game/${fixture.game}?tab=${tab}` : "/"), { timeout: 30000 });
       return page;
     };
     const held = (within: Page | Locator, title: string) =>
@@ -132,6 +133,28 @@ test("a card that has to wait says what for and how long", ({ browser }) =>
     await expect(blue.locator(".swipe-cue")).toHaveText("Your team holds The Box");
     await close(blue);
     await expect(blue.locator(".card-lock.wait")).toHaveCount(0);
+  }));
+
+test("the Gamemaster can say a curse was broken, which runs its penalty", ({ browser }) =>
+  withGame(browser, async ({ tell, open }) => {
+    await tell("take Blue stranded");
+    await tell("grant Red stranded");
+    await tell("play Red stranded Blue");
+    const gm = await open("admin", "log");
+    const effect = gm.locator(".panel-row", { hasText: "Stranded" });
+    await effect.getByRole("button", { name: "Broken" }).click();
+    const dialog = gm.getByRole("dialog", { name: "Did Blue break Stranded?" });
+    if (process.env.SHOTS) await gm.screenshot({ path: `${process.env.SHOTS}/broken-dialog.png` });
+    await dialog.getByRole("button", { name: "They broke it" }).click();
+    await expect(effect.getByRole("button", { name: "Broken" })).toHaveCount(0);
+    await expect(gm.getByText("Crossed a road while Stranded")).toBeVisible();
+    if (process.env.SHOTS) await gm.screenshot({ path: `${process.env.SHOTS}/broken.png`, fullPage: true });
+
+    // Not It sets no rule to break.
+    await tell("grant Red gym");
+    await tell("play Red not-it Blue gym");
+    await expect(gm.locator(".panel-row", { hasText: "Not It" }).getByRole("button", { name: "End now" }).first()).toBeVisible();
+    await expect(gm.getByRole("button", { name: "Broken" })).toHaveCount(0);
   }));
 
 test("a challenge is passed on by swiping it up, and says what missing it costs", ({ browser }) =>

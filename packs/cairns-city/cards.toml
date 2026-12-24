@@ -1421,7 +1421,7 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Stranded"
-body = "Do not cross a road for 5 minutes."
+body = "Don't cross a road for 5 minutes, or lose 2 minutes. If you do, tell the Gamemaster."
 rarity = 50
 checkpoint_mode = "any_order"
 
@@ -1435,6 +1435,11 @@ target = "hunted"
 [[cards.effects]]
 type = "stranded"
 duration_secs = 300
+
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Crossed a road while Stranded"
 
 [[cards]]
 id = "lethargy"

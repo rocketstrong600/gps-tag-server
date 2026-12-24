@@ -65,7 +65,7 @@ with server() as (url, password, db):
             " AND json_array_length(d.definition_json, '$.checkpoints') IS NULL"
             " AND NOT EXISTS (SELECT 1 FROM game_card_copies c WHERE c.game_card_id = d.id AND c.location <> 'deck')"
             " ORDER BY d.id").fetchall()
-    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=cookies(gm), spare=spare,
+    print("FIXTURE " + json.dumps(dict(url=url, game=game, routes=routes, admin=dict(cookies=cookies(gm)), spare=spare,
                                        **{name.lower(): dict(team=t["team"], cookies=cookies(t["session"]))
                                           for name, t in teams.items()})), flush=True)
 

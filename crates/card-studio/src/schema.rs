@@ -1264,7 +1264,16 @@ pub enum NumberOrInput {
     Input { input: String },
 }
 
+/// The effects that set a rule the target can break, which runs the card's
+/// `on_violation`. The Box reports it for its own curses. For the rest, and
+/// for anything The Box missed, the Gamemaster says so.
+pub const BREAKABLE: [&str; 4] = ["box_fragile", "box_dont_move", "box_speed_limit", "stranded"];
+
 impl CardEffectSpec {
+    pub fn can_be_broken(&self) -> bool {
+        BREAKABLE.contains(&self.type_name())
+    }
+
     /// Box curse effects: tied to whoever holds The Box.
     pub fn is_box_curse(&self) -> bool {
         matches!(
@@ -2385,9 +2394,9 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' on_expire only runs when a deadline passes, but the card has no targeting.deadline_secs"
         ));
     }
-    if !card.on_violation.is_empty() && !card.effects.iter().any(CardEffectSpec::is_box_curse) {
+    if !card.on_violation.is_empty() && !card.effects.iter().any(CardEffectSpec::can_be_broken) {
         report.warnings.push(format!(
-            "Card '{id}' on_violation only runs for Box curse effects, but the card has none"
+            "Card '{id}' on_violation only runs for a Box curse or stranded, but the card has neither"
         ));
     }
 

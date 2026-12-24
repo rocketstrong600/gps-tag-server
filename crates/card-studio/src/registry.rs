@@ -412,7 +412,7 @@ pub static EFFECTS: &[EntryDef] = &[
     EntryDef {
         type_name: "stranded",
         label: "Stranded",
-        summary: "The target can't cross a road (honour system or Gamemaster).",
+        summary: "The target can't cross a road. The Gamemaster says if they do.",
         kinds: PLAYED,
         fields: &[DURATION],
         default: || json(CardEffectSpec::Stranded { duration_secs: 300 }),

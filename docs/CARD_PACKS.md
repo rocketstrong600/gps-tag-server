@@ -440,7 +440,7 @@ delta  = -120
 reason = "Fragile Box shock violation"
 ```
 
-The three Box curses are `box_fragile`, `box_dont_move` and `box_speed_limit`. They need a curse aimed at `"hunted"`, and they belong in a channel with `clears_on_handoff = true` so a new Hunted never inherits them (the built-in `box_movement` channel has it). `[[cards.on_violation]]` only runs on cards with a Box curse.
+The three Box curses are `box_fragile`, `box_dont_move` and `box_speed_limit`. They need a curse aimed at `"hunted"`, and they belong in a channel with `clears_on_handoff = true` so a new Hunted never inherits them (the built-in `box_movement` channel has it). `[[cards.on_violation]]` runs when one is broken. The Box reports that itself. The Gamemaster can also call it with **Broken** beside the curse in the Log, which ends the curse. That's the only way a `stranded` curse is broken.
 
 ### Example: Video + Audio Challenge (`Traffic Light Beeping`)
 
@@ -705,7 +705,7 @@ Only curses and power-ups have effects. Every `duration_secs` must be above 0 an
 | `swap_hands` | — | *Change of Plans*: swap challenge hands with the target team |
 | `assign_challenge` | `input` (an `own_hand_card` play input) | *Not It*: the target must complete the chosen challenge before `deadline_secs` |
 | `lethargy` | `duration_secs` | *Lethargy*: the target can't use power-ups |
-| `stranded` | `duration_secs` | *Stranded*: the target can't cross a road (honour system or Gamemaster) |
+| `stranded` | `duration_secs` | *Stranded*: the target can't cross a road (honour system; the Gamemaster says if they did) |
 | `replace_hand_card_blocker` | `remove_cost_cash` | A curse that clogs a hand slot until paid off |
 | `custom` | `handler`, `params` | [WASM escape hatch](#7-custom-logic-escape-hatch-optional-wasm) |
 

@@ -274,7 +274,7 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 ### Stranded
 
-**Effect** — You can’t cross a road for X time. This one works on the honour system or can be checked by the Gamemaster.
+**Effect** — You can’t cross a road for X time. The Box can’t check this one, so it works on the honour system. If you do cross, tell the Gamemaster. It costs you time and ends the curse.
 
 ## Hunter
 

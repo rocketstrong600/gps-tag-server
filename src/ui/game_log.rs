@@ -1,3 +1,4 @@
+use card_studio::schema::BREAKABLE;
 use leptos::prelude::*;
 
 use crate::{
@@ -145,6 +146,7 @@ pub fn GameLogUI(
                                                         .into_iter()
                                                         .map(|eff| {
                                                             let eff_id = eff.id;
+                                                            let can_be_broken = BREAKABLE.contains(&eff.effect_type.as_str());
                                                             let label = eff.label.clone();
                                                             let rem_base = eff.remaining_secs;
                                                             let started_at = eff.started_at;
@@ -195,6 +197,11 @@ pub fn GameLogUI(
                                                                                 })
                                                                             };
                                                                             view! {
+                                                                                {can_be_broken.then(|| view! {
+                                                                                    <Confirm label="Broken" class="btn-ghost" title=format!("Did {target} break {label}?")
+                                                                                        text="It ends, and they take the penalty on the card."
+                                                                                        action="They broke it" disabled=end_pending on_confirm=end(TimedEffectStatus::Violated) />
+                                                                                })}
                                                                                 <Confirm label="End now" class="btn-ghost" title=format!("End {label} now?")
                                                                                     text="It ends as if its time ran out, with any penalty that brings."
                                                                                     action="End now" disabled=end_pending on_confirm=end(TimedEffectStatus::Expired) />

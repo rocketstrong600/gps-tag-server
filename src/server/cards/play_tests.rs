@@ -2017,6 +2017,23 @@ mod box_curses {
     }
 
     #[tokio::test]
+    async fn a_curse_the_box_cant_check_costs_time_once_the_gamemaster_calls_it() {
+        let stranded = json!({"channel": "box_movement", "targeting": {"target": "hunted"},
+            "effects": [{"type": "stranded", "duration_secs": 300}],
+            "on_violation": [{"type": "add_time_secs", "delta": -120}]});
+        for (ending, left) in [(Ending::Violated, 180), (Ending::Expired, 300), (Ending::Cancelled, 300)] {
+            let game = start(&[curse("stranded", 50, stranded.clone())], SEED_TIME).await;
+            let card = game.grant(RED, "stranded").await;
+            game.play(RED, play(card, Some(BLUE))).await.unwrap();
+            let effect = game.effect_id("stranded", BLUE).await;
+            let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[effect], ending).await.unwrap();
+            tx.commit().await.unwrap();
+            assert_eq!(game.balance(BLUE, "time_secs").await, left, "{ending:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_backfire_keeps_out_of_a_full_channel() {
         let game = start(
             &[fragile("fragile", false), fragile("brittle", false)],

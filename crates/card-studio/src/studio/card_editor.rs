@@ -1660,7 +1660,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
     let kind = card.kind;
     let played = kind != CardKind::Challenge;
     let target = card.target();
-    let has_box_curse = card.effects.iter().any(CardEffectSpec::is_box_curse);
+    let can_be_broken = card.effects.iter().any(CardEffectSpec::can_be_broken);
     let asks_proof = card.asks_target_for_proof();
 
     let play_inputs = Memo::new(move |_| {
@@ -1707,8 +1707,8 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         (
             ActionHook::OnViolation,
             "On each violation",
-            "Runs every time the target breaks a curse on The Box.",
-            has_box_curse || !card.on_violation.is_empty(),
+            "Runs when the target breaks the curse, as reported by The Box or the Gamemaster.",
+            can_be_broken || !card.on_violation.is_empty(),
         ),
         (
             ActionHook::OnExpire,
