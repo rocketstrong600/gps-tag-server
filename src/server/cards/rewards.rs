@@ -40,6 +40,7 @@ impl Turn<'_, '_> {
         .await?
         .into_iter()
         .collect();
+        let mut earned = None;
         if let Some(key) = checkpoint {
             let status = CardStatus::for_card(card, None, |key| approved.contains(key));
             match status.checkpoint(key) {
@@ -75,18 +76,25 @@ impl Turn<'_, '_> {
                 .bind(id).bind(key).execute(&mut **self.tx).await?;
             approved.insert(key.to_owned());
             self.changes.changed = true;
-            if challenge {
-                self.pay(id, &format!("{} · {label}", card.title), payout, shop, role)
-                    .await?;
-            }
+            earned = Some((format!("{} · {label}", card.title), payout));
         } else if checkpoint_option.is_some() {
             return Err(ServerFnError::new("Missing checkpoint"));
         }
-        if !card
+        let done = card
             .checkpoints
             .iter()
-            .all(|step| approved.contains(&step.id))
-        {
+            .all(|step| approved.contains(&step.id));
+        // The final checkpoint and the card reward commit together. The
+        // completing copy is out of the hand by then, so a curse that backfires
+        // among the rewards can't take it, but not in the discard pile, or the
+        // rewards could draw it again.
+        if challenge && done {
+            self.set_location(held.copy, "active").await?;
+        }
+        if let Some((reason, payout)) = earned.filter(|_| challenge) {
+            self.pay(id, &reason, payout, shop, role).await?;
+        }
+        if !done {
             if checkpoint.is_none() || completion_option.is_some() {
                 return Err(ServerFnError::new("Finish all checkpoints first"));
             }
@@ -94,8 +102,6 @@ impl Turn<'_, '_> {
             self.changes.effects |= prompt::on_the_clock(self.tx, id).await?;
             return Ok(());
         }
-        // The final checkpoint and the card reward commit together. Keep the
-        // completing copy out of circulation until grants have been drawn.
         let payout = card.completion_payout(completion_option)?;
         if challenge {
             self.pay(id, &card.title, payout, shop, role).await?;

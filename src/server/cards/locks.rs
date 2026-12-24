@@ -116,7 +116,7 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// After a card took challenges out of `team`'s hand: if the team still
+    /// After a turn took challenges out of `team`'s hand: if the team still
     /// owed a pick and has nothing left to pick from, it draws its mandatory
     /// challenge, or is let off when there's nothing to draw.
     pub(super) async fn repick(&mut self, team: i64) -> Result<()> {

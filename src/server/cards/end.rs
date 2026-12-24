@@ -367,6 +367,6 @@ pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooke
     let mut as_player = Turn::new(tx, rng, game, context, hooked.at);
     as_player.run_actions(&hook, actions).await?;
     let mut changes = Changes::default();
-    changes.absorb(Some(context), std::mem::take(&mut as_player.changes));
+    changes.absorb(Some(context), as_player.finish().await?);
     Ok(changes)
 }

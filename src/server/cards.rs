@@ -182,6 +182,8 @@ struct Turn<'a, 'db> {
     team: i64,
     now: i64,
     changes: Changes,
+    /// Teams a card has taken challenges from, settled by `finish`.
+    robbed: BTreeSet<i64>,
 }
 
 struct Held {
@@ -434,7 +436,7 @@ async fn execute_with_rng(
             .await?;
         }
     }
-    let changes = turn.changes;
+    let changes = turn.finish().await?;
     if changes.changed {
         bump(&mut tx, game).await?;
     }
@@ -461,7 +463,17 @@ impl<'a, 'db> Turn<'a, 'db> {
             team,
             now,
             changes: Changes::default(),
+            robbed: BTreeSet::new(),
         }
+    }
+
+    /// What the turn changed, once each team it took challenges from has one
+    /// to do. That waits until now because the turn may yet deal them more.
+    async fn finish(mut self) -> Result<Changes> {
+        for team in std::mem::take(&mut self.robbed) {
+            self.repick(team).await?;
+        }
+        Ok(self.changes)
     }
 
     async fn held(&mut self, id: i64) -> Result<Held> {

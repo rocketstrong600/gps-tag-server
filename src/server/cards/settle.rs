@@ -130,7 +130,7 @@ pub(crate) async fn settle_tx(
                     .fetch_one(&mut **turn.tx)
                     .await?;
                 let note = turn.play_proved(&held, sent).await?;
-                changes = turn.changes;
+                changes = turn.finish().await?;
                 changes.changed = true;
                 sqlx::query("UPDATE submissions SET reason = ? WHERE id = ?")
                     .bind(note)
@@ -165,7 +165,7 @@ pub(crate) async fn settle_tx(
                 role,
             )
             .await?;
-            changes = turn.changes;
+            changes = turn.finish().await?;
             changes.changed = true;
             reviewing
         }

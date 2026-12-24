@@ -872,7 +872,7 @@ impl Turn<'_, '_> {
         .await?)
     }
 
-    async fn set_location(&mut self, copy: i64, location: &str) -> Result<()> {
+    pub(super) async fn set_location(&mut self, copy: i64, location: &str) -> Result<()> {
         sqlx::query("UPDATE game_card_copies SET location = ? WHERE id = ?")
             .bind(location)
             .bind(copy)
@@ -902,8 +902,9 @@ impl Turn<'_, '_> {
         if let Some(&id) = loose.choose(self.rng) {
             let held = Held::load(self.tx, self.game, team, id).await?;
             self.close(&held, "discarded").await?;
+            self.robbed.insert(team);
         }
-        self.repick(team).await
+        Ok(())
     }
 
     /// *Change of Plans*: the two teams trade their loose challenges.
@@ -916,8 +917,8 @@ impl Turn<'_, '_> {
                 self.move_card(&held, to).await?;
             }
         }
-        self.repick(self.team).await?;
-        self.repick(other).await
+        self.robbed.extend([self.team, other]);
+        Ok(())
     }
 
     /// Start the wait before a power-up's next press.

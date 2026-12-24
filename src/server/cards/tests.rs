@@ -720,6 +720,93 @@ async fn a_lock_survives_until_its_challenge_is_done() {
         .await;
 }
 
+/// Every curse a reward draws backfires, and is a blocker that takes the place
+/// of a challenge.
+const ALL_BACKFIRE: &str = "UPDATE game_sessions SET starting_challenges = 0,
+    curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]'";
+
+fn blocker(id: &str) -> Value {
+    curse(
+        id,
+        40,
+        json!({"targeting": {"target": "any_team"},
+            "effects": [{"type": "replace_hand_card_blocker", "remove_cost_cash": 50}]}),
+    )
+}
+
+#[tokio::test]
+async fn a_backfired_reward_never_takes_the_challenge_that_earned_it() {
+    let reward = json!([{"type": "grant_curse_card", "risk_free": false}]);
+    let steps = json!({"checkpoints": [
+        {"id": "first", "label": "First", "verify": {"capture": "photo"}},
+        {"id": "last", "label": "Last", "verify": {"capture": "photo", "choice": {"prompt": "Which?", "options": [
+            {"id": "risk", "label": "Took the risk", "criteria": "", "on_choose": reward},
+            {"id": "safe", "label": "Played safe", "criteria": ""}]}}},
+    ]});
+    let whole = json!({ "on_complete": reward });
+    // Paid for the whole card, or for its last step.
+    for (risky, checkpoints) in [(whole, vec![None]), (steps, vec![Some("first"), Some("last")])] {
+        let game = start(
+            &[challenge("risky", risky), challenge("spare", json!({})), blocker("take-this")],
+            ALL_BACKFIRE,
+        )
+        .await;
+        let risky = game.grant(RED, "risky").await;
+        game.handoff(BLUE).await;
+        let green = game.hand(GREEN).await[0].0;
+        game.act("gm", GREEN, Action::Remove { instance_id: green }).await.unwrap();
+
+        // The curse takes a challenge slot, but not the card just finished. Red
+        // still owed a pick, so it draws what it has to do instead.
+        for checkpoint in checkpoints {
+            let option = (checkpoint == Some("last")).then_some("risk");
+            let approve = Action::Approve {
+                instance_id: risky,
+                checkpoint: checkpoint.map(Into::into),
+                checkpoint_option: option.map(Into::into),
+                completion_option: None,
+            };
+            game.act("gm", RED, approve).await.unwrap();
+        }
+        assert_eq!(game.closed(risky).await.as_deref(), Some("completed"));
+        let mut hand = game.hand(RED).await;
+        hand.sort_by(|a, b| a.1.cmp(&b.1));
+        assert_eq!(hand.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), ["spare", "take-this"]);
+        assert_eq!(game.lock(RED).await, Some(Lock::Picked(hand[0].0)));
+    }
+}
+
+#[tokio::test]
+async fn a_team_that_loses_its_last_challenge_to_a_reward_picks_from_what_else_it_pays() {
+    let risky = json!({"on_complete": [
+        {"type": "grant_curse_card", "risk_free": false},
+        {"type": "draw_cards", "deck": "challenge", "count": 1},
+    ]});
+    // With another in hand for the blocker to take, and without.
+    for other in [false, true] {
+        let game = start(
+            &[
+                challenge("risky", risky.clone()),
+                challenge("other", json!({})),
+                challenge("spare", json!({"copies": 4})),
+                blocker("take-this"),
+            ],
+            ALL_BACKFIRE,
+        )
+        .await;
+        let risky = game.grant(RED, "risky").await;
+        if other {
+            game.grant(RED, "other").await;
+        }
+        game.handoff(BLUE).await;
+        game.approve(RED, risky, None).await.unwrap();
+        // One challenge, the reward, and Red still chooses.
+        let challenges = game.hand(RED).await.into_iter().filter(|c| c.1 != "take-this");
+        assert_eq!(challenges.count(), 1);
+        assert_eq!(game.lock(RED).await, Some(Lock::Pending));
+    }
+}
+
 #[tokio::test]
 async fn a_pick_held_up_on_its_way_never_answers_a_later_handoff() {
     let game = start(
