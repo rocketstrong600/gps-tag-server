@@ -141,8 +141,9 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await expect(area.getByRole("button", { name: /Blue · Radar/ })).toBeVisible();
     await expect(area.getByText("Lagoon")).toHaveCount(0);
     await area.getByRole("button", { name: /^Decoy/ }).click();
+    // Sector shortcuts live behind the Sectors control so active indicators stay first.
+    await area.getByRole("button", { name: /^Sectors/ }).click();
     await area.getByRole("button", { name: "Harbour" }).click();
-    await area.getByRole("button", { name: "All sectors" }).click();
     expect(await tracking()).toBe(0);
     if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-area.png` });
     await area.getByRole("button", { name: "Find my location" }).click();
@@ -152,6 +153,7 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await chips.filter({ hasText: "Harbour" }).click();
     await gm.getByLabel("Sector name").fill("Pier");
     await gm.getByRole("button", { name: "Rename" }).click();
+    await area.getByRole("button", { name: /^Sectors/ }).click();
     await expect(area.getByRole("button", { name: "Pier" })).toBeEnabled();
     await expect(area.locator(".maplibregl-ctrl-geolocate-active")).toBeVisible();
     if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-gps.png` });
@@ -165,6 +167,7 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await expect(phone.locator(".player-map canvas")).toHaveCount(0);
     await expect.poll(tracking).toBe(0);
     await show.click();
+    await area.getByRole("button", { name: /^Sectors/ }).click();
     await expect(area.getByRole("button", { name: "Pier" })).toBeEnabled();
     expect(await tracking()).toBe(0);
     await phone.keyboard.press("Escape");

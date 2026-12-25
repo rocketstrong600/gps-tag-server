@@ -241,11 +241,11 @@ def exercise(url, password, database):
     hunter, hunter_pid = players[target]
     assert "GameRunning" in hunter.call("get_session_state")
     hunter_page = hunter.get("/")
-    assert "holds The Box" in hunter_page and "NFC tag" in hunter_page
+    assert "holds" in hunter_page and "The Box" in hunter_page and "NFC tag" in hunter_page
     assert "Open to claims" in hunter_page and "Your time" in hunter_page
     assert "Coming in M" not in hunter_page and 'class="game-hud"' in hunter_page
     assert 'name="code"' not in hunter_page and "manual-claim-code" not in hunter_page
-    assert "You hold The Box" in players[initial][0].get("/")
+    assert "You hold" in players[initial][0].get("/")
     snapshot = gm.call("admin_get_game_pack_snapshot", game_id=gid)
     assert snapshot["cards"]
     guest.call("get_scoreboard", game_id=gid, viewer_mode="player", reject="Unauthorized")

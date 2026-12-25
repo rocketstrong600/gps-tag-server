@@ -1,6 +1,8 @@
-//! A private street map for the player: Echo sectors plus only the indicators
+//! A private street map for the player: map sectors plus only the indicators
 //! this team is allowed to see (The Box and active spoofs while Hunted, plus
-//! the team's own Radar and intel indicators). Phone GPS stays on the device.
+//! the team's own Radar, target spots and intel indicators). Phone GPS stays on
+//! the device.
+use card_studio::gps::Heat;
 use leptos::{html, prelude::*};
 
 use crate::{
@@ -58,10 +60,7 @@ pub fn PlayerMap(
                 focus_indicator.set(None);
             }>
             <header>
-                <div>
-                    <h2 class="font-semibold">"Map"</h2>
-                    <p class="meta-text">"Your location stays on this phone."</p>
-                </div>
+                <h2 class="font-semibold">"Map"</h2>
                 <form method="dialog">
                     <button class="btn-ghost" aria-label="Close map">"Close"</button>
                 </form>
@@ -70,6 +69,21 @@ pub fn PlayerMap(
                 <MapBody game_id=game_id team_id=team_id focus_indicator=focus_indicator />
             </Show>
         </dialog>
+    }
+}
+
+/// Active objectives come first so compulsory spots are never pushed off-screen
+/// by secondary intel chips.
+pub(super) fn indicator_priority(kind: IndicatorKind) -> u8 {
+    match kind {
+        IndicatorKind::TargetSpot => 0,
+        IndicatorKind::Box => 1,
+        IndicatorKind::Spoof => 2,
+        IndicatorKind::Bearing => 3,
+        IndicatorKind::TeamPin => 4,
+        IndicatorKind::Echo => 5,
+        IndicatorKind::RadiusIn | IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure => 6,
+        IndicatorKind::Heat(_) => 7,
     }
 }
 
@@ -83,8 +97,17 @@ pub(super) fn indicator_dot_class(kind: IndicatorKind) -> &'static str {
         IndicatorKind::RadiusOut => "ind-dot ind-out",
         IndicatorKind::RadiusUnsure => "ind-dot ind-echo",
         IndicatorKind::Bearing => "ind-dot ind-bearing",
-        IndicatorKind::Heat(_) => "ind-dot ind-heat",
         IndicatorKind::TargetSpot => "ind-dot ind-target",
+        IndicatorKind::Heat(heat) => match heat {
+            Heat::ReallyCold => "ind-dot ind-heat-really-cold",
+            Heat::Cold => "ind-dot ind-heat-cold",
+            Heat::Lukewarm => "ind-dot ind-heat-lukewarm",
+            Heat::Warm => "ind-dot ind-heat-warm",
+            Heat::Hot => "ind-dot ind-heat-hot",
+            Heat::ReallyHot => "ind-dot ind-heat-really-hot",
+            Heat::Burning => "ind-dot ind-heat-burning",
+            Heat::OnFire => "ind-dot ind-heat-on-fire",
+        },
     }
 }
 
@@ -106,57 +129,52 @@ pub(super) fn indicator_stale(ind: &MapIndicator, server_now: i64) -> bool {
         && ind.at_unix.is_some_and(|at| server_now - at >= BOX_STALE_SECS)
 }
 
+/// Concise primary metadata shown on the chip for quick outdoor scanning.
 pub(super) fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
     let age = ind.at_unix.map(|at| (server_now - at).max(0));
-    let mut parts = Vec::new();
     match ind.kind {
-        IndicatorKind::Box => {
-            if let Some(secs) = age {
-                if secs >= BOX_STALE_SECS {
-                    parts.push(format!("stale · {}", format_age(secs)));
-                } else {
-                    parts.push(format_age(secs));
-                }
+        IndicatorKind::Box => age.map(|secs| {
+            if secs >= BOX_STALE_SECS {
+                format!("stale · {}", format_age(secs))
+            } else {
+                format_age(secs)
             }
-            if !ind.detail.is_empty() {
-                parts.push(ind.detail.clone());
-            }
+        }),
+        IndicatorKind::TeamPin => age.map(format_age).or_else(|| {
+            ind.expires_at
+                .map(|exp| format_duration((exp - server_now).max(0)))
+        }),
+        IndicatorKind::TargetSpot => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0)))
+            .or_else(|| (!ind.detail.is_empty()).then(|| ind.detail.clone())),
+        IndicatorKind::Spoof => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0))),
+        _ => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0)))
+            .or_else(|| age.map(format_age)),
+    }
+}
+
+/// Full secondary metadata (accuracy and remaining time) exposed on hover/focus
+/// and for assistive tech without crowding every chip.
+pub(super) fn indicator_detail_title(ind: &MapIndicator, server_now: i64) -> Option<String> {
+    let age = ind.at_unix.map(|at| (server_now - at).max(0));
+    let mut parts = Vec::new();
+    if let Some(secs) = age {
+        if indicator_stale(ind, server_now) {
+            parts.push(format!("stale ({})", format_age(secs)));
+        } else {
+            parts.push(format_age(secs));
         }
-        IndicatorKind::TeamPin => {
-            if let Some(secs) = age {
-                parts.push(format_age(secs));
-            }
-            if let Some(exp) = ind.expires_at {
-                parts.push(format!("{} left", format_duration((exp - server_now).max(0))));
-            } else if !ind.detail.is_empty() {
-                parts.push(ind.detail.clone());
-            }
-        }
-        IndicatorKind::TargetSpot => {
-            if let Some(exp) = ind.expires_at {
-                parts.push(format_duration((exp - server_now).max(0)));
-            }
-            if !ind.detail.is_empty() {
-                parts.push(ind.detail.clone());
-            }
-        }
-        IndicatorKind::Spoof => {
-            if let Some(exp) = ind.expires_at {
-                parts.push(format_duration((exp - server_now).max(0)));
-            } else if !ind.detail.is_empty() {
-                parts.push(ind.detail.clone());
-            }
-        }
-        _ => {
-            if let Some(exp) = ind.expires_at {
-                parts.push(format_duration((exp - server_now).max(0)));
-            } else if !ind.detail.is_empty() {
-                parts.push(ind.detail.clone());
-            }
-            if let Some(secs) = age {
-                parts.push(format_age(secs));
-            }
-        }
+    }
+    if let Some(exp) = ind.expires_at {
+        parts.push(format!("{} left", format_duration((exp - server_now).max(0))));
+    }
+    if !ind.detail.is_empty() {
+        parts.push(ind.detail.clone());
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
@@ -175,6 +193,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let poll = RwSignal::new(0u64);
+    let sectors_open = RwSignal::new(false);
     let live = use_live_events();
     let role_gen = Memo::new(move |_| (live.version(Feed::Holder(game_id)), live.version(Feed::Session)));
     let feeds = Memo::new(move |_| {
@@ -271,13 +290,13 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                             if let Some(ref target_id) = target {
                                 consume_focus = true;
                                 if let Some(ind) = view_data.indicators.iter().find(|i| i.id == *target_id) {
-                                    view.show_live(&view_data.sectors, &view_data.indicators, false);
+                                    view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, false);
                                     view.frame_indicator(ind);
                                     did_frame = true;
                                     return;
                                 }
                             }
-                            if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
+                            if view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, !framed) {
                                 did_frame = true;
                             }
                         }
@@ -337,6 +356,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
         });
     }
     let frame_sector = move |id: Option<i64>| {
+        sectors_open.set(false);
         #[cfg(feature = "hydrate")]
         shown.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
@@ -358,6 +378,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
         let _ = id;
     };
     let frame_indicator = move |id: String| {
+        sectors_open.set(false);
         #[cfg(feature = "hydrate")]
         shown.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
@@ -376,50 +397,85 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
             <div class="sector-map" node_ref=host role="region" aria-label="Street map"></div>
             {move || if let Some(reason) = problem.get() {
                 Some(view! { <p class="sector-map-note" role="alert">{format!("The map couldn't open: {reason}")}</p> }.into_any())
-            } else if !ready.get() {
-                Some(view! { <p class="sector-map-note" role="status">"Opening map…"</p> }.into_any())
+            } else if !ready.get() || shown.with(Option::is_none) {
+                Some(view! { <p class="sector-map-note" role="status">"Loading map…"</p> }.into_any())
+            } else if shown.with(|r| matches!(r, Some(Err(())))) {
+                Some(view! { <p class="sector-map-note" role="status">"Retrying…"</p> }.into_any())
             } else { None }}
         </div>
-        {move || shown.with(|result| match result {
-            None => view! { <p class="meta-text">"Loading map…"</p> }.into_any(),
-            Some(Err(())) => view! { <p class="meta-text">"Couldn't load the map. Reopen it to retry."</p> }.into_any(),
-            Some(Ok(view_data)) if view_data.sectors.is_empty() && view_data.indicators.is_empty() => {
-                view! { <p class="meta-text">"No sectors drawn yet."</p> }.into_any()
+        {move || shown.with(|result| {
+            let Some(Ok(view_data)) = result else { return None };
+            if view_data.sectors.is_empty() && view_data.indicators.is_empty() {
+                return None;
             }
-            Some(Ok(view_data)) => {
-                let now = view_data.server_now;
-                let has_sectors = !view_data.sectors.is_empty();
-                view! {
-                    <nav aria-label="Jump to an indicator or sector">
-                        {has_sectors.then(|| view! {
-                            <button type="button" class="sector-chip primary-chip" disabled=move || !ready.get()
-                                on:click=move |_| frame_sector(None)>"All sectors"</button>
-                        })}
-                        {view_data.indicators.iter().map(|ind| {
-                            let id = ind.id.clone();
-                            let dot = indicator_dot_class(ind.kind);
-                            let meta = indicator_meta(ind, now);
-                            let stale = indicator_stale(ind, now);
-                            view! {
-                                <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
-                                    disabled=move || !ready.get()
-                                    on:click=move |_| frame_indicator(id.clone())>
-                                    <span class=dot aria-hidden="true"></span>
-                                    <span>{ind.label.clone()}</span>
-                                    {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
-                                </button>
-                            }
-                        }).collect_view()}
-                        {view_data.sectors.iter().map(|sector| {
-                            let id = sector.id;
-                            view! {
+            let now = view_data.server_now;
+            let mut sorted: Vec<&MapIndicator> = view_data.indicators.iter().collect();
+            sorted.sort_by_key(|ind| indicator_priority(ind.kind));
+            let has_sectors = !view_data.sectors.is_empty();
+            let single_sector_only = sorted.is_empty() && view_data.sectors.len() == 1;
+            let multiple_sectors = view_data.sectors.len() > 1;
+            let sector_items: Vec<(i64, String)> = view_data
+                .sectors
+                .iter()
+                .map(|s| (s.id, s.name.clone()))
+                .collect();
+            Some(view! {
+                {move || (has_sectors && !single_sector_only && sectors_open.get()).then(|| {
+                    let items = sector_items.clone();
+                    view! {
+                        <div class="sectors-menu" role="group" aria-label="Map sectors">
+                            {multiple_sectors.then(|| view! {
                                 <button type="button" class="sector-chip" disabled=move || !ready.get()
-                                    on:click=move |_| frame_sector(Some(id))>{sector.name.clone()}</button>
-                            }
-                        }).collect_view()}
-                    </nav>
-                }.into_any()
-            }
+                                    on:click=move |_| frame_sector(None)>"All sectors"</button>
+                            })}
+                            {items.into_iter().map(|(id, name)| view! {
+                                <button type="button" class="sector-chip" disabled=move || !ready.get()
+                                    on:click=move |_| frame_sector(Some(id))>{name}</button>
+                            }).collect_view()}
+                        </div>
+                    }
+                })}
+                <nav aria-label="Jump to an indicator or sector">
+                    {sorted.into_iter().map(|ind| {
+                        let id = ind.id.clone();
+                        let dot = indicator_dot_class(ind.kind);
+                        let meta = indicator_meta(ind, now);
+                        let title = indicator_detail_title(ind, now);
+                        let stale = indicator_stale(ind, now);
+                        view! {
+                            <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
+                                title=title
+                                disabled=move || !ready.get()
+                                on:click=move |_| frame_indicator(id.clone())>
+                                <span class=dot aria-hidden="true"></span>
+                                <span>{ind.label.clone()}</span>
+                                {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
+                            </button>
+                        }
+                    }).collect_view()}
+                    {if single_sector_only {
+                        let sector = &view_data.sectors[0];
+                        let id = sector.id;
+                        let name = sector.name.clone();
+                        Some(view! {
+                            <button type="button" class="sector-chip" disabled=move || !ready.get()
+                                on:click=move |_| frame_sector(Some(id))>{name}</button>
+                        }.into_any())
+                    } else if has_sectors {
+                        Some(view! {
+                            <button type="button" class="sector-chip sectors-toggle"
+                                aria-expanded=move || sectors_open.get().to_string()
+                                disabled=move || !ready.get()
+                                on:click=move |_| sectors_open.update(|v| *v = !*v)>
+                                "Sectors"
+                                <span aria-hidden="true">{move || if sectors_open.get() { " ▴" } else { " ▾" }}</span>
+                            </button>
+                        }.into_any())
+                    } else {
+                        None
+                    }}
+                </nav>
+            })
         })}
     }
 }
@@ -449,16 +505,21 @@ mod tests {
     fn indicator_meta_reports_fix_age_and_stale_box() {
         let fresh_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
         assert!(!indicator_stale(&fresh_box, 1015));
-        assert_eq!(indicator_meta(&fresh_box, 1015).as_deref(), Some("15s ago · ±8 m"));
+        assert_eq!(indicator_meta(&fresh_box, 1015).as_deref(), Some("15s ago"));
+        assert_eq!(indicator_detail_title(&fresh_box, 1015).as_deref(), Some("15s ago · ±8 m"));
 
         let stale_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
         assert!(indicator_stale(&stale_box, 1250));
-        assert_eq!(indicator_meta(&stale_box, 1250).as_deref(), Some("stale · 4m ago · ±8 m"));
+        assert_eq!(indicator_meta(&stale_box, 1250).as_deref(), Some("stale · 4m ago"));
 
         let radar = sample(IndicatorKind::TeamPin, "±10 m", Some(1300), Some(1000));
-        assert_eq!(indicator_meta(&radar, 1070).as_deref(), Some("1m ago · 03:50 left"));
+        assert_eq!(indicator_meta(&radar, 1070).as_deref(), Some("1m ago"));
+        assert_eq!(indicator_detail_title(&radar, 1070).as_deref(), Some("1m ago · 03:50 left · ±10 m"));
 
         let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
         assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
+        assert!(indicator_priority(IndicatorKind::TargetSpot) < indicator_priority(IndicatorKind::Echo));
+        assert_eq!(indicator_dot_class(IndicatorKind::Heat(Heat::ReallyCold)), "ind-dot ind-heat-really-cold");
+        assert_eq!(indicator_dot_class(IndicatorKind::Heat(Heat::OnFire)), "ind-dot ind-heat-on-fire");
     }
 }

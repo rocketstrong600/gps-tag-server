@@ -85,7 +85,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
                     let mut did_frame = framed;
                     map.with_value(|view| {
                         if let Some(view) = view {
-                            if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
+                            if view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, !framed) {
                                 did_frame = true;
                             }
                         }

@@ -119,10 +119,10 @@ fn TeamSummary(
         0 => ClaimState::Open,
         secs => ClaimState::Immune(secs),
     };
-    let title = match (hunted, holder) {
-        (true, _) => "You hold The Box".to_string(),
-        (false, Some(name)) => format!("{name} holds The Box"),
-        (false, None) => "Track down The Box".to_string(),
+    let (title, title_sr) = match (hunted, holder) {
+        (true, _) => ("You hold".to_string(), " The Box"),
+        (false, Some(name)) => (format!("{name} holds"), " The Box"),
+        (false, None) => ("Find The Box".to_string(), ""),
     };
     let how = if paused {
         "Time, claims and plays resume with the game."
@@ -154,7 +154,7 @@ fn TeamSummary(
                 <svg aria-hidden="true" class="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
                     <path d="M12 2 2.5 7v10L12 22l9.5-5V7L12 2Zm0 10L2.5 7m9.5 5 9.5-5M12 12v10M7.25 4.5l9.5 5" />
                 </svg>
-                <span class="hud-holder">{title}</span>
+                <span class="hud-holder">{title}{(!title_sr.is_empty()).then(|| view! { <span class="sr-only">{title_sr}</span> })}</span>
                 <span class=move || match state() {
                     ClaimState::Open if !hunted && locked.get() => "hud-claim",
                     ClaimState::Open => "hud-claim open",

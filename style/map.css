@@ -32,12 +32,24 @@
         display: flex;
         align-items: center;
         gap: .5rem;
-        padding: .5rem .75rem;
+        padding: .45rem .75rem calc(.45rem + env(safe-area-inset-bottom));
         overflow-x: auto;
         overscroll-behavior-x: contain;
     }
+    .sectors-menu {
+        display: flex;
+        flex-wrap: wrap;
+        gap: .4rem;
+        padding: .45rem .75rem;
+        border-top: 1px solid rgb(30 41 59 / .9);
+        background: var(--color-slate-900);
+    }
     .player-map .sector-chip { flex: none; min-height: 2.75rem; white-space: nowrap; }
-    .sector-chip.primary-chip { background: var(--color-cyan-300); color: var(--color-slate-950); font-weight: 600; }
+    .sector-chip.sectors-toggle {
+        border-color: rgb(148 163 184 / .4);
+        background: rgb(15 23 42 / .85);
+        color: var(--color-slate-200);
+    }
     .sector-chip.indicator-chip {
         display: inline-flex;
         align-items: center;
@@ -59,15 +71,23 @@
     .ind-in { background: #22c55e; }
     .ind-out { background: #f43f5e; }
     .ind-bearing { background: #38bdf8; }
-    .ind-heat { background: #fb923c; }
+    .ind-heat-really-cold { background: #60a5fa; }
+    .ind-heat-cold { background: #38bdf8; }
+    .ind-heat-lukewarm { background: #2dd4bf; }
+    .ind-heat-warm { background: #facc15; }
+    .ind-heat-hot { background: #fb923c; }
+    .ind-heat-really-hot { background: #f97316; }
+    .ind-heat-burning { background: #ef4444; }
+    .ind-heat-on-fire { background: #dc2626; }
     .ind-target { background: #f97316; }
     .ind-meta {
         font-family: var(--font-mono);
-        font-size: .72rem;
-        color: var(--color-slate-400);
+        font-size: .78rem;
+        color: var(--color-slate-300);
         font-variant-numeric: tabular-nums;
     }
     .sector-chip.indicator-chip.ind-stale { border-color: rgb(251 191 36 / .55); }
+    .ind-stale .ind-box { background: #f59e0b; }
     .ind-stale .ind-meta { color: var(--color-amber-300); }
     .gm-live-map .sector-map { height: min(68dvh, 38rem); }
     .location-picker .maplibregl-canvas { cursor: crosshair; }
@@ -84,13 +104,10 @@
     .picker-status.picker-invalid { color: var(--color-rose-300); font-weight: 600; }
     .picker-footer .picker-confirm { flex: none; width: auto; min-height: 2.75rem; padding-inline: 1.1rem; }
     @media (orientation: landscape) and (max-height: 460px) {
-        .player-map > header { padding: .25rem .75rem; }
-        .player-map > header .meta-text { display: none; }
-        .player-map .btn-ghost { min-height: 2.2rem; }
-        .player-map > nav { padding: .25rem .6rem; gap: .35rem; }
-        .player-map .sector-chip { min-height: 2.15rem; padding: .2rem .6rem; }
-        .picker-footer { padding: .3rem .75rem calc(.3rem + env(safe-area-inset-bottom)); }
-        .picker-footer .picker-confirm { min-height: 2.2rem; padding-block: .25rem; }
+        .player-map > header { padding: .2rem .65rem; }
+        .player-map > nav { padding: .2rem .6rem; gap: .35rem; }
+        .sectors-menu { padding: .25rem .6rem; gap: .35rem; }
+        .picker-footer { padding: .25rem .65rem calc(.25rem + env(safe-area-inset-bottom)); }
     }
     .player-map > p { padding: .8rem 1rem; }
     .sector-map-frame { position: relative; }
