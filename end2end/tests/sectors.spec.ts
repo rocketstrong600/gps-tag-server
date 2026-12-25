@@ -17,7 +17,7 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
       server.on("exit", code => reject(new Error("Test server exited " + code)));
       server.on("error", reject);
     });
-    const { url, game, admin, red, blue } = fixture;
+    const { url, game, routes, admin, red, blue } = fixture;
     type Cookies = Parameters<BrowserContext["addCookies"]>[0];
     const open = async (cookies: Cookies, route: string, width: number, height: number) => {
       const context = await browser.newContext({ viewport: { width, height } });
@@ -189,6 +189,70 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await expect(card.locator(".sector-map canvas")).toBeVisible();
     await card.getByRole("button", { name: "Close" }).click();
     await expect(hunter.locator(".sector-map")).toHaveCount(0);
+
+    // Reassigning a Hunted player off their team strips Box/Spoof immediately
+    // from both chips and MapLibre layers while session/map reloads wait, and a
+    // delayed pre-reassignment response cannot restore them.
+    await show.click();
+    await expect(area.getByRole("button", { name: /^Decoy/ })).toBeVisible();
+    await expect(area.locator(".sector-map")).toHaveAttribute("data-indicators", "2");
+
+    let holdSession = true;
+    const heldSession: (() => void)[] = [];
+    await phone.context().route(`**${routes.get_session_state}*`, async route => {
+      if (holdSession) {
+        await new Promise<void>(resolve => heldSession.push(resolve));
+      }
+      await route.continue();
+    });
+
+    // Catch one pre-reassignment get_player_map poll (still carrying Decoy) and
+    // hold its fulfilled response until after reassignment arrives via SSE.
+    let staleCaught!: () => void;
+    const staleReady = new Promise<void>(resolve => { staleCaught = resolve; });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>(resolve => { releaseStale = resolve; });
+    let holdPostMap = true;
+    const heldPostMap: (() => void)[] = [];
+    let mapCalls = 0;
+    await phone.context().route(`**${routes.get_player_map}*`, async route => {
+      const n = ++mapCalls;
+      if (n === 1) {
+        const resp = await route.fetch();
+        staleCaught();
+        await staleGate;
+        await route.fulfill({ response: resp });
+        return;
+      }
+      if (holdPostMap) {
+        await new Promise<void>(resolve => heldPostMap.push(resolve));
+      }
+      await route.continue();
+    });
+
+    await staleReady;
+    const reassign = await gm.request.post(url + routes.admin_assign_player, {
+      form: { game_id: String(game), player_id: String(red.player), team_id: String(blue.team) },
+    });
+    expect(reassign.ok(), await reassign.text()).toBe(true);
+
+    // Immediately clears all old team indicators (Decoy and Radar) while both
+    // session reload and post-reassignment map fetch wait.
+    await expect(area.getByRole("button", { name: /^Decoy/ })).toHaveCount(0);
+    await expect(area.getByRole("button", { name: /Blue · Radar/ })).toHaveCount(0);
+    await expect(area.locator(".sector-map")).toHaveAttribute("data-indicators", "0");
+
+    // Releasing the stale pre-reassignment response must not restore either indicator.
+    releaseStale();
+    await phone.waitForTimeout(300);
+    await expect(area.getByRole("button", { name: /^Decoy/ })).toHaveCount(0);
+    await expect(area.getByRole("button", { name: /Blue · Radar/ })).toHaveCount(0);
+    await expect(area.locator(".sector-map")).toHaveAttribute("data-indicators", "0");
+
+    holdPostMap = false;
+    heldPostMap.splice(0).forEach(fn => fn());
+    holdSession = false;
+    heldSession.splice(0).forEach(fn => fn());
   } finally {
     for (const context of contexts) await context.close();
     server.stdin?.end();

@@ -121,7 +121,7 @@ impl Changes {
                 "teams_changed"
             }
             ServerEvent::RosterChanged { game_id } => {
-                changed(&[Roster(game_id)]);
+                changed(&[Roster(game_id), Holder(game_id)]);
                 "roster_changed"
             }
             ServerEvent::ScoresChanged { game_id } => {

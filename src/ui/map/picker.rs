@@ -94,15 +94,19 @@ fn PickerBody(
     let problem = RwSignal::new(None::<String>);
     let draft = RwSignal::new(initial);
     let live = use_live_events();
+    let sector_gen = Memo::new(move |_| live.version(Feed::Sectors(game_id)));
     let sectors = LocalResource::new(move || {
-        live.version(Feed::Sectors(game_id));
-        get_sectors()
+        let gen = sector_gen.get();
+        async move { (gen, get_sectors().await) }
+    });
+    let sectors_fresh = Memo::new(move |_| {
+        sectors.with(|res| matches!(res, Some((gen, Ok(_))) if *gen == sector_gen.get()))
     });
 
     let sector_state = Memo::new(move |_| {
         let pos = draft.get()?;
         sectors.with(|res| match res {
-            Some(Ok(list)) => match top_sector(list, pos) {
+            Some((_, Ok(list))) => match top_sector(list, pos) {
                 Some(sec) => Some((pos, true, Some(sec.name.clone()))),
                 None => Some((pos, false, None)),
             },
@@ -144,7 +148,7 @@ fn PickerBody(
                 return framed;
             }
             sectors.with(|result| match result {
-                Some(Ok(list)) => {
+                Some((gen, Ok(list))) if *gen == sector_gen.get_untracked() => {
                     let mut did_frame = framed;
                     map.with_value(|view| {
                         if let Some(view) = view {
@@ -183,7 +187,7 @@ fn PickerBody(
     let frame_sector = move |id: Option<i64>| {
         #[cfg(feature = "hydrate")]
         sectors.with_untracked(|result| {
-            let Some(Ok(list)) = result else { return };
+            let Some((_, Ok(list))) = result else { return };
             map.with_value(|view| {
                 let Some(view) = view else { return };
                 match id {
@@ -212,7 +216,7 @@ fn PickerBody(
             } else { None }}
         </div>
         {move || sectors.with(|res| match res {
-            Some(Ok(list)) if !list.is_empty() => Some(view! {
+            Some((_, Ok(list))) if !list.is_empty() => Some(view! {
                 <nav aria-label="Jump to a sector">
                     <button type="button" class="sector-chip primary-chip" disabled=move || !ready.get()
                         on:click=move |_| frame_sector(None)>"All sectors"</button>
@@ -230,25 +234,32 @@ fn PickerBody(
         <div class="picker-footer">
             <p class="picker-status" role="status"
                 class:picker-invalid=move || {
-                    sectors.with(|r| matches!(r, Some(Ok(list)) if list.is_empty()))
-                        || sector_state.get().is_some_and(|(_, ok, _)| !ok)
+                    sectors_fresh.get()
+                        && (sectors.with(|r| matches!(r, Some((_, Ok(list))) if list.is_empty()))
+                            || sector_state.get().is_some_and(|(_, ok, _)| !ok))
                 }>
-                {move || match (sectors.get(), sector_state.get()) {
-                    (None, _) => "Loading sectors…".to_string(),
-                    (Some(Err(_)), _) => "Couldn't load sectors. Reopen to retry.".to_string(),
-                    (Some(Ok(list)), _) if list.is_empty() => {
+                {move || match (sectors.get(), sectors_fresh.get(), sector_state.get()) {
+                    (None, _, _) => "Loading sectors…".to_string(),
+                    (Some((gen, Err(_))), _, _) if gen == sector_gen.get() => {
+                        "Couldn't load sectors. Reopen to retry.".to_string()
+                    }
+                    (Some(_), false, _) => "Updating sectors…".to_string(),
+                    (Some((_, Ok(list))), true, _) if list.is_empty() => {
                         "No sectors drawn yet — ask the Gamemaster to draw one.".to_string()
                     }
-                    (Some(Ok(_)), None) => "Tap the map to drop a pin.".to_string(),
-                    (Some(Ok(_)), Some((_, true, Some(name)))) => format!("Inside {name}."),
-                    (Some(Ok(_)), Some((_, _, _))) => "Outside the sectors — tap inside a sector.".to_string(),
+                    (Some((_, Ok(_))), true, None) => "Tap the map to drop a pin.".to_string(),
+                    (Some((_, Ok(_))), true, Some((_, true, Some(name)))) => format!("Inside {name}."),
+                    (Some((_, Ok(_))), true, Some((_, _, _))) => "Outside the sectors — tap inside a sector.".to_string(),
+                    (Some((_, Err(_))), true, _) => "Couldn't load sectors. Reopen to retry.".to_string(),
                 }}
             </p>
             <button type="button" class="btn-primary w-auto picker-confirm"
-                disabled=move || !sector_state.get().is_some_and(|(_, ok, _)| ok)
+                disabled=move || !sectors_fresh.get() || !sector_state.get().is_some_and(|(_, ok, _)| ok)
                 on:click=move |_| {
-                    if let Some((pos, true, name)) = sector_state.get_untracked() {
-                        on_confirm.run((pos, name));
+                    if sectors_fresh.get_untracked() {
+                        if let Some((pos, true, name)) = sector_state.get_untracked() {
+                            on_confirm.run((pos, name));
+                        }
                     }
                 }>
                 "Confirm spot"

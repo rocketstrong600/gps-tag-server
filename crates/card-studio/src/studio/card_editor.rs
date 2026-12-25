@@ -2126,12 +2126,14 @@ fn VerifyEditor(
                                         aria-pressed=is_chosen.to_string()
                                         class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                         on:click=move |_| {
-                                            update_selected.run(Box::new(|v| {
-                                                v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
-                                                    input: "spot".to_string(),
-                                                    radius_m: 30.0,
-                                                });
-                                            }));
+                                            if !is_chosen {
+                                                update_selected.run(Box::new(|v| {
+                                                    v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
+                                                        input: "spot".to_string(),
+                                                        radius_m: 30.0,
+                                                    });
+                                                }));
+                                            }
                                         }
                                     >
                                         "Chosen on map"

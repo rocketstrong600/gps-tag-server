@@ -29,6 +29,12 @@ with server() as (url, password, db):
             team=player.call("create_team", team_name=name)["id"],
             cookies=cookies(player),
         )
+    # Give Red a teammate so the GM can reassign Red off the Hunted team mid-game.
+    red2 = Session(url, routes)
+    red2_id = red2.call("create_player", game_id=game, player_name="Red 2",
+                        phone_contact="0400000003", pin="1234")["id"]
+    gm.call("admin_verify_player", player_id=red2_id)
+    gm.call("admin_assign_player", game_id=game, player_id=red2_id, team_id=players["Red"]["team"])
     started = gm.call("admin_start_game", game_id=game)
     # Put Red in possession of The Box so Red is Hunted and Blue is Hunter.
     if started["hunted_team_id"] != players["Red"]["team"]:

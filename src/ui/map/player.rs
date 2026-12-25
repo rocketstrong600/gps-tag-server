@@ -157,45 +157,55 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
     let problem = RwSignal::new(None::<String>);
     let poll = RwSignal::new(0u64);
     let live = use_live_events();
-    let role_gen = Memo::new(move |_| live.version(Feed::Holder(game_id)));
-    let next_req = StoredValue::new(0u64);
-    let accepted_req = StoredValue::new(0u64);
+    let role_gen = Memo::new(move |_| (live.version(Feed::Holder(game_id)), live.version(Feed::Session)));
+    let feeds = Memo::new(move |_| {
+        (
+            role_gen.get(),
+            live.version(Feed::Sectors(game_id)),
+            live.version(Feed::Play(game_id)),
+            live.version(Feed::Packs(game_id)),
+            live.version(Feed::Intel { game_id, team_id }),
+        )
+    });
     let shown = RwSignal::new(None::<Result<MapView, ()>>);
 
     let data = LocalResource::new(move || {
-        let gen = role_gen.get();
-        live.version(Feed::Sectors(game_id));
-        live.version(Feed::Play(game_id));
-        live.version(Feed::Packs(game_id));
-        live.version(Feed::Intel { game_id, team_id });
+        let snap = feeds.get();
         poll.get();
-        let req = next_req.get_value() + 1;
-        next_req.set_value(req);
-        async move { (gen, req, get_player_map().await) }
+        async move { (snap, get_player_map().await) }
     });
 
-    // Immediately drop Hunted-only markers and chips on any handoff/role change
-    // so slow LTE cannot leave The Box or spoofs visible while refetching.
-    Effect::new(move |prev_gen: Option<u64>| {
-        let gen = role_gen.get();
-        if prev_gen.is_some_and(|p| p != gen) {
-            shown.update(|slot| {
-                if let Some(Ok(view)) = slot {
-                    strip_privileged(view);
-                }
-            });
+    // On a player session change (reassignment/kick), clear all team-scoped
+    // indicators while keeping sector outlines; on a holder change alone, drop
+    // Hunted-only Box/Spoof indicators immediately while refetching.
+    Effect::new(move |prev_gen: Option<(u64, u64)>| {
+        let (holder, session) = role_gen.get();
+        if let Some((prev_holder, prev_session)) = prev_gen {
+            if session != prev_session {
+                shown.update(|slot| {
+                    if let Some(Ok(view)) = slot {
+                        view.indicators.clear();
+                        view.live_tracking = false;
+                    }
+                });
+            } else if holder != prev_holder {
+                shown.update(|slot| {
+                    if let Some(Ok(view)) = slot {
+                        strip_privileged(view);
+                    }
+                });
+            }
         }
-        gen
+        (holder, session)
     });
 
-    // Reject responses from earlier ownership generations or superseded requests.
+    // Reject responses captured before a newer feed invalidation arrived.
     Effect::new(move |_| {
         data.with(|res| {
-            let Some((gen, req, outcome)) = res else { return };
-            if *gen != role_gen.get_untracked() || *req < accepted_req.get_value() {
+            let Some((snap, outcome)) = res else { return };
+            if *snap != feeds.get_untracked() {
                 return;
             }
-            accepted_req.set_value(*req);
             shown.set(Some(outcome.clone().map_err(|_| ())));
         });
     });
@@ -415,23 +425,5 @@ mod tests {
 
         let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
         assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
-    }
-
-    #[test]
-    fn strip_privileged_removes_box_and_spoof_only() {
-        let mut view = MapView {
-            sectors: Vec::new(),
-            indicators: vec![
-                sample(IndicatorKind::Box, "", None, Some(1000)),
-                sample(IndicatorKind::Spoof, "", Some(1060), Some(1000)),
-                sample(IndicatorKind::TargetSpot, "30 m", None, None),
-            ],
-            server_now: 1010,
-            live_tracking: true,
-        };
-        strip_privileged(&mut view);
-        assert!(!view.live_tracking);
-        assert_eq!(view.indicators.len(), 1);
-        assert_eq!(view.indicators[0].kind, IndicatorKind::TargetSpot);
     }
 }

@@ -730,6 +730,7 @@ impl SectorView {
         geojson_source(&self.map, "indicator-areas").set_data(&areas);
         geojson_source(&self.map, "indicator-lines").set_data(&lines);
         geojson_source(&self.map, "indicator-points").set_data(&points);
+        let _ = self.map.container().set_attribute("data-indicators", &indicators.len().to_string());
         if first {
             if !sectors.is_empty() {
                 return self.frame(sectors);
@@ -757,6 +758,7 @@ impl SectorView {
         geojson_source(&self.map, "indicator-areas").set_data(&empty);
         geojson_source(&self.map, "indicator-lines").set_data(&empty);
         geojson_source(&self.map, "indicator-points").set_data(&empty);
+        let _ = self.map.container().set_attribute("data-indicators", "0");
     }
 
     /// Listen for map taps/clicks and report their `[lat, lon]` coordinates.
@@ -804,9 +806,9 @@ impl SectorView {
         place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding(&self.map))
     }
 
-    pub fn frame_indicator(&self, indicator: &MapIndicator) -> bool {
+    pub fn frame_indicator(&self, indicator: &MapIndicator) {
         let outline = indicator_bounds_outline(indicator);
-        place(&self.map, [outline.as_slice()], live_padding(&self.map))
+        let _ = place(&self.map, [outline.as_slice()], live_padding(&self.map));
     }
 
     /// Whether all of `outlines` is on the part of the map that's showing.
