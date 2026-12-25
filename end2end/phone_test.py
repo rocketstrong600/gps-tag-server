@@ -125,7 +125,7 @@ def toml_value(value):
     return json.dumps(value) if isinstance(value, str) else str(value).lower()
 
 
-def write_config(source, public_url, use_ai):
+def write_config(source, public_url, use_ai, packs_dir):
     password = source.get("admin_password")
     made_up = password is None
     if made_up:
@@ -140,7 +140,7 @@ def write_config(source, public_url, use_ai):
         "secure_cookies": True,
         # Nothing reaches a phone by SMS without a Box, so new sign-ups need these.
         "dev_log_conf_codes": True,
-        "packs_dir": str(STATE / "packs"),
+        "packs_dir": str(packs_dir),
         "uploads_dir": str(STATE / "uploads"),
         "audio_dir": str(ROOT / "audio"),
         "box_wasm_path": str(ROOT / "crates/box-logic/target/wasm32-unknown-unknown/release/box_logic.wasm"),
@@ -156,11 +156,25 @@ def write_config(source, public_url, use_ai):
     return password, made_up, "decision_api_key" in config
 
 
-def copy_packs():
-    packs = STATE / "packs"
+def clear_game_state(keep_packs):
+    if not STATE.exists():
+        return
+    for entry in STATE.iterdir():
+        if keep_packs and entry.name == "packs":
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry, ignore_errors=True)
+        else:
+            entry.unlink(missing_ok=True)
+
+
+def ensure_packs(packs_dir):
+    packs_dir.mkdir(parents=True, exist_ok=True)
+    if any(packs_dir.iterdir()):
+        return
     for pack in ("starter-pack", "cairns-city"):
-        shutil.copytree(ROOT / "packs" / pack, packs / pack)
-    cards = packs / "cairns-city/cards.toml"
+        shutil.copytree(ROOT / "packs" / pack, packs_dir / pack)
+    cards = packs_dir / "cairns-city/cards.toml"
     cards.write_text(cards.read_text() + CHECK_IN)
 
 
@@ -255,8 +269,12 @@ def main():
     signal.signal(signal.SIGTERM, stop_on_signal)
     signal.signal(signal.SIGHUP, stop_on_signal)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--reset", action="store_true", help="throw the game away and seed a new one")
+    parser.add_argument("--reset", action="store_true", help="throw the game away and seed a new one (keeps card packs)")
+    parser.add_argument("--reset-packs", action="store_true",
+                        help="replace card packs from the repo on a reset (discards Card Studio edits)")
     parser.add_argument("--config", type=Path, help="Config.toml to take the GM password and AI settings from")
+    parser.add_argument("--packs-dir", type=Path,
+                        help="persistent card packs directory (defaults to Config.toml's packs_dir or target/phone-test/packs)")
     parser.add_argument("--no-ai", action="store_true", help="leave the Decision Model key out")
     parser.add_argument("--public-url", default="https://widegame.alcorlabs.com")
     parser.add_argument("--http-port", type=int, default=ADDR[1])
@@ -270,15 +288,25 @@ def main():
     binary = find_binary(profile)
     check_site(binary, profile)
     check_ports_free()
+    source = source_config(args.config)
+    if args.packs_dir:
+        packs_dir = args.packs_dir.expanduser().resolve()
+    elif source.get("packs_dir"):
+        cfg_dir = (args.config.parent if args.config else ROOT).resolve()
+        packs_dir = (cfg_dir / Path(source["packs_dir"]).expanduser()).resolve()
+    else:
+        packs_dir = (STATE / "packs").resolve()
     if args.reset:
-        shutil.rmtree(STATE, ignore_errors=True)
+        clear_game_state(keep_packs=not args.reset_packs)
+        if args.reset_packs and packs_dir != STATE / "packs":
+            shutil.rmtree(packs_dir, ignore_errors=True)
     # seed.json is written last, so a run that stopped part-way seeds again from scratch.
     fresh = not (STATE / "seed.json").exists()
     if fresh:
-        shutil.rmtree(STATE, ignore_errors=True)
-        STATE.mkdir(parents=True)
-        copy_packs()
-    password, made_up, ai = write_config(source_config(args.config), args.public_url, not args.no_ai)
+        clear_game_state(keep_packs=True)
+        STATE.mkdir(parents=True, exist_ok=True)
+    ensure_packs(packs_dir)
+    password, made_up, ai = write_config(source, args.public_url, not args.no_ai, packs_dir)
 
     proc = start_server(binary)
     try:
@@ -293,6 +321,7 @@ def main():
         print(f"  Gamemaster: {url}/admin with "
               + (f"the test password {password}" if made_up else "the password from your Config.toml"))
         print(f"  Spectators: {url}/spectate/{summary['spectator_code']}")
+        print(f"  Card packs: {packs_dir}")
         print(f"  Decision Model: {'on' if ai else 'off, AI-reviewed evidence goes to the Gamemaster'}")
         print("Ctrl-C stops the server.\n", flush=True)
         proc.wait()
