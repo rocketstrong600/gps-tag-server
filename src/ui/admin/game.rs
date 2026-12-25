@@ -482,7 +482,11 @@ pub fn AdminGamePage() -> impl IntoView {
 /// What isn't ready yet, in the start dialog.
 #[component]
 fn StartCheck(game_id: i64) -> impl IntoView {
-    let check = LocalResource::new(move || admin_start_check(game_id));
+    let live = use_live_events();
+    let check = LocalResource::new(move || {
+        live.version(Feed::Roster(game_id));
+        admin_start_check(game_id)
+    });
     let checked = move || match check.get() {
         None => view! { <p class="loading-text">"Checking teams, players and The Box…"</p> }.into_any(),
         Some(Ok(problems)) if problems.is_empty() => Unsaved::warning()
@@ -551,6 +555,12 @@ fn AdminGamePanels(
     view! {
         {move || panels.get().and_then(|(id, setup, rule, limit)| {
             let first = latest.get_untracked()?;
+            // One client-side roster for Setup, team sheets and proof review.
+            let live = use_live_events();
+            provide_context(LocalResource::new(move || {
+                live.version(Feed::Roster(id));
+                crate::api::teams::get_admin_roster(id)
+            }));
             let settings = Memo::new(move |_| latest.get().unwrap_or_else(|| first.clone()));
             let shown = move |t: GmTab| move || tab.get() != Some(t);
             Some(view! {

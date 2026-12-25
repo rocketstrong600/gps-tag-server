@@ -32,6 +32,11 @@ pub async fn problems(pool: &SqlitePool, game_id: i64, box_online: bool) -> Resu
     let unverified =
         names("SELECT player_name FROM players WHERE game_id = ? AND number_confirmed = 0 ORDER BY player_name")
             .await?;
+    let missing_photos = names(
+        "SELECT team_name FROM teams t WHERE game_id = ? AND photo_jpeg IS NULL
+         AND EXISTS(SELECT 1 FROM players p WHERE p.team_id = t.id AND p.number_confirmed)
+         ORDER BY team_name",
+    ).await?;
     let packs: i64 = sqlx::query_scalar("SELECT count(*) FROM game_enabled_packs WHERE game_id = ?")
         .bind(game_id)
         .fetch_one(pool)
@@ -53,6 +58,12 @@ pub async fn problems(pool: &SqlitePool, game_id: i64, box_online: bool) -> Resu
             let verb = if loose.len() == 1 { "isn't" } else { "aren't" };
             problems.push(format!("{} {verb} on a team.", list(&loose)));
         }
+    }
+    if rule == TeamAllocRule::Auto && !loose.is_empty() {
+        problems.push("Shuffle teams before taking photos. Placing players at the start can clear team photos.".into());
+    }
+    if !missing_photos.is_empty() {
+        problems.push(format!("Missing team photos for {}.", list(&missing_photos)));
     }
     if !unverified.is_empty() {
         let verb = if unverified.len() == 1 { "hasn't" } else { "haven't" };
@@ -94,6 +105,7 @@ mod tests {
                 "No card pack is switched on, so nobody will have cards.",
                 "Nobody is on Blue.",
                 "Robin isn't on a team.",
+                "Missing team photos for Red.",
                 "Robin hasn't verified a phone number.",
             ]
         );
@@ -105,6 +117,11 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
+        let warnings = problems(&pool, 1, true).await.unwrap();
+        assert!(warnings[0].starts_with("Shuffle teams"));
+        assert_eq!(warnings[1], "Missing team photos for Red.");
+        sqlx::raw_sql("UPDATE players SET team_id = 1; UPDATE teams SET photo_jpeg = x'01' WHERE id = 1;")
+            .execute(&pool).await.unwrap();
         assert!(problems(&pool, 1, true).await.unwrap().is_empty());
     }
 }

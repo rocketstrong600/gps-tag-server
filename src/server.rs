@@ -23,6 +23,7 @@ pub mod sectors;
 pub mod start_check;
 pub mod state;
 pub mod submissions;
+pub mod team_photos;
 pub mod teams;
 
 /// The time now, in Unix seconds, as every ledger and clock stores it.

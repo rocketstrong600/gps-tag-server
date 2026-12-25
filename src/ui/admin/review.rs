@@ -205,6 +205,9 @@ fn ReviewEntry(
                         </div>
                         <div class="review-proof">
                             <Evidence item=item.clone() open=open />
+                            {matches!(item.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
+                                <super::teams::ReviewPhotos team_id=team_id hunted=item.hunted_team_id />
+                            })}
                         </div>
                     </div>
                     {has_details.then(|| view! {

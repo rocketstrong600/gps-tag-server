@@ -83,10 +83,24 @@ pub struct Team {
 pub struct LobbyRoster {
     pub teams: Vec<Team>,
     pub players: Vec<PublicPlayer>,
+    /// Only the signed-in player's own team, never the photo itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub photo: Option<TeamPhotoStatus>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct TeamPhotoStatus {
+    pub game_id: i64,
+    pub team_id: i64,
+    pub version: i64,
+    pub ready: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AdminGameRoster {
+    /// Team ID to the version the Gamemaster can open.
+    pub photos: BTreeMap<i64, i64>,
     pub teams: Vec<Team>,
     pub players: Vec<Player>,
 }

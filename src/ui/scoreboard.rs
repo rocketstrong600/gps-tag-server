@@ -144,14 +144,15 @@ pub fn ScoreboardUI(
                                                                     }>
                                                                     <div class="min-w-0 space-y-1">
                                                                         <div class="flex flex-wrap items-center gap-2">
-                                                                            <span class="flex min-w-0 items-baseline gap-2">
+                                                                            <span class="flex min-w-0 items-center gap-2">
                                                                                 <span class="meta-text shrink-0">
                                                                                     {move || {
                                                                                         let rank = rankings.with(|rows| rows.iter().find(|(id, _)| *id == tid).map_or(1, |(_, rank)| *rank));
                                                                                         format!("#{rank}")
                                                                                     }}
                                                                                 </span>
-                                                                                <span class="font-semibold text-slate-100">
+                                                                                <crate::ui::teams::TeamBubble team_id=tid />
+                                                                                <span class="font-semibold text-slate-100 wrap-anywhere">
                                                                                     {team.team_name}
                                                                                 </span>
                                                                             </span>

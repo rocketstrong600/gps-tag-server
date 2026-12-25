@@ -36,6 +36,7 @@ struct QueueRow {
     id: i64,
     team_id: i64,
     team_name: String,
+    hunted_team_id: Option<i64>,
     player_name: Option<String>,
     checkpoint_id: String,
     status: String,
@@ -74,7 +75,11 @@ pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
         "SELECT s.id, s.team_id, t.team_name, p.player_name, s.checkpoint_id,
             s.status, s.created_at, s.mime_type, s.text_answer, s.label, s.lat, s.lon,
             s.accuracy_m, s.last_error, s.reason, i.vars_json, d.pack_id, d.definition_json,
-            g.time_zone
+            g.time_zone,
+            (SELECT h.team_id FROM box_holds h
+             WHERE h.game_id = s.game_id AND h.started_at <= s.created_at
+               AND (h.ended_at IS NULL OR h.ended_at > s.created_at)
+             ORDER BY h.started_at DESC, h.id DESC LIMIT 1) AS hunted_team_id
          FROM submissions s
          JOIN game_sessions g ON g.id = s.game_id
          JOIN teams t ON t.id = s.team_id
@@ -149,6 +154,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         id: row.id,
         team_id: row.team_id,
         team_name: row.team_name,
+        hunted_team_id: row.hunted_team_id,
         player_name: row.player_name,
         face: CardFace::new(row.pack_id, card.clone(), vars),
         card_title: fill(&card.title),

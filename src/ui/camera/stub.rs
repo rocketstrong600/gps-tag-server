@@ -69,3 +69,11 @@ pub async fn upload(
 ) -> Result<i64, Refused> {
     Err(Refused::other(BROWSER_ONLY.into()))
 }
+
+pub async fn upload_team_photo(
+    _: crate::models::TeamPhotoStatus,
+    _: Evidence,
+    _: impl Fn(f64) + 'static,
+) -> Result<(), Refused> {
+    Err(Refused::other(BROWSER_ONLY.into()))
+}

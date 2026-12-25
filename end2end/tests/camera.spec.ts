@@ -202,6 +202,11 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       await expect(photo).toContainText("Which monument is it? The Cenotaph");
       await expect.poll(() => photo.locator(".review-photo img")
         .evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      await expect(photo.locator(".team-reference")).toHaveCount(2);
+      if (process.env.SHOTS) await photo.screenshot({ path: `${process.env.SHOTS}/review.png` });
+      await expect(photo.locator(".team-reference").first()).toContainText("Red");
+      await expect(photo.locator(".team-reference").last()).toContainText("Blue");
+      await expect(photo.locator(".team-reference").filter({ hasText: "Hunted" })).toHaveCount(1);
       await expect((await entry("Pedestrian")).locator("video.review-media")).toHaveCount(1);
     }
     const riddle = await entry("The Holy Mouth");
@@ -265,6 +270,76 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
       await expect(rings.first()).toHaveClass(/done/);
       await expect(rings.nth(2)).toHaveClass(/locked/);
     }
+  } finally {
+    await Promise.all(contexts.map(context => context.close()));
+    server.stdin.end();
+  }
+});
+
+test("a team takes a lobby photo and the Gamemaster sees it through the start", async ({ browser, browserName }) => {
+  test.skip(browserName === "webkit", "No working camera in Linux WebKit");
+  test.setTimeout(60000);
+  const server = spawn("python3", [path.join(__dirname, "../curse_shop_game.py")],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  const contexts: BrowserContext[] = [];
+  try {
+    const lines = createInterface({ input: server.stdout });
+    const { url, game, admin, red } = await new Promise<any>((resolve, reject) => {
+      lines.on("line", line => {
+        if (line.startsWith("FIXTURE ")) resolve(JSON.parse(line.slice(8)));
+      });
+      server.on("exit", code => reject(new Error("Test server exited " + code)));
+      server.on("error", reject);
+    });
+    const open = async (cookies: Parameters<BrowserContext["addCookies"]>[0], route: string) => {
+      const context = await browser.newContext({
+        viewport: { width: 375, height: 667 }, reducedMotion: "reduce",
+        permissions: browserName === "chromium" ? ["camera"] : [],
+      });
+      contexts.push(context);
+      await context.addCookies(cookies);
+      const page = await context.newPage();
+      page.on("pageerror", error => console.error(error.message));
+      page.setDefaultTimeout(12000);
+      await page.goto(url + route, { timeout: 30000 });
+      return page;
+    };
+    const gm = await open(admin, "/admin/game/" + game + "?tab=setup");
+    const player = await open(red.cookies, "/");
+    const camera = player.getByRole("dialog", { name: "Team photo" });
+    const shoot = async () => {
+      await expect.poll(() => camera.locator("video").evaluate(v => (v as HTMLVideoElement).videoWidth))
+        .toBeGreaterThan(0);
+      await camera.getByRole("button", { name: "Take photo" }).click();
+      await expect(camera.locator("img.take")).toBeVisible();
+    };
+    if (process.env.SHOTS) await player.screenshot({ path: `${process.env.SHOTS}/lobby.png` });
+    await player.getByRole("button", { name: "Take team photo" }).click();
+    await expect(camera.locator("video")).toHaveClass(/mirror/);
+    await shoot();
+    await camera.getByRole("button", { name: "Retake" }).click();
+    await shoot();
+    await camera.getByRole("button", { name: "Send" }).click();
+    await expect(camera).toBeHidden();
+    await expect(player.getByRole("button", { name: "Retake team photo" })).toBeVisible();
+    const preview = gm.locator("#teams .team-photo img");
+    await preview.scrollIntoViewIfNeeded();
+    await expect.poll(() => preview.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    const src = (await preview.getAttribute("src"))!;
+    expect((await player.request.get(url + src)).status()).toBe(404);
+    await gm.getByRole("button", { name: "Start game" }).first().click();
+    const start = gm.getByRole("dialog", { name: "Start the game?" });
+    await expect(start).toContainText("Missing team photos for Blue.");
+    await start.getByRole("button", { name: "Start game" }).click();
+    await gm.getByRole("tab", { name: "Live" }).click();
+    await gm.locator(".row-button").filter({ hasText: "Red" }).click();
+    const photo = gm.locator(".team-sheet .team-photo");
+    await expect(photo.locator("img")).toHaveAttribute("src", src);
+    if (process.env.SHOTS) await gm.screenshot({ path: `${process.env.SHOTS}/team-sheet.png` });
+    await photo.click();
+    await expect(gm.locator(".photo-view[open]")).toBeVisible();
+    await gm.keyboard.press("Escape");
+    await expect(gm.locator(".team-sheet[open]")).toBeVisible();
   } finally {
     await Promise.all(contexts.map(context => context.close()));
     server.stdin.end();

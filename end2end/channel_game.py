@@ -18,6 +18,7 @@ import sqlite3
 import sys
 
 from live_game import ROOT, Session, client_routes, server
+from media_upload import send
 
 
 def cookies(session):
@@ -48,6 +49,11 @@ with server() as (url, password, db):
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE game_sessions SET starting_challenges = 0, curse_hand_limit = 9")
     blue = teams["Blue"]["team"]
+    # Red sees Blue's small team photo in both the scoreboard and target picker.
+    player = teams["Blue"]["session"]
+    version = player.call("get_lobby_roster")["photo"]["version"]
+    assert send(player, "PUT", f"/api/team-photo/{game}/{blue}/{version}",
+                (ROOT / "end2end/photo.jpg").read_bytes(), {"Content-Type": "image/jpeg"})[0] == 204
     # Whoever starts with it, Red and Green end up owing a challenge.
     if gm.call("admin_start_game", game_id=game)["hunted_team_id"] == blue:
         gm.call("admin_set_hunted", game_id=game, team_id=teams["Red"]["team"])

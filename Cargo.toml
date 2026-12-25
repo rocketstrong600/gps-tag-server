@@ -84,6 +84,7 @@ tower-http = { version = "0.6", features = ["fs"], optional = true }
 # The Decision Model client. rustls with ring, like the MQTT broker, so no system OpenSSL.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 base64 = { version = "0.22", optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 argon2 = { version = "0.6.0", optional = true }
 sha2 = { version = "0.10", optional = true }
 zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
@@ -120,6 +121,7 @@ ssr = [
     "dep:tower-http",
     "dep:reqwest",
     "dep:base64",
+    "dep:image",
     "dep:argon2",
     "dep:sha2",
     "dep:zip",

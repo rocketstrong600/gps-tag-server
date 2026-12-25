@@ -18,7 +18,7 @@ use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     api::submissions::{open_capture, submit_answer, CaptureTicket},
-    models::ServerEvent,
+    models::{ServerEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };
 
@@ -176,7 +176,8 @@ pub fn EvidenceSheet(
             on:cancel=move |ev: leptos::ev::Event| if busy.get_untracked() { ev.prevent_default() }>
             {move || request.get().map(|request| match request.step.capture {
                 CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio => view! {
-                    <Camera request=request due=due busy=busy on_close=close on_sent=finish />
+                    <Camera job=CameraJob::Proof(StoredValue::new(request), finish)
+                        due=due busy=busy on_close=close />
                 }.into_any(),
                 CaptureMode::Gps | CaptureMode::Text | CaptureMode::None => view! {
                     <AnswerForm request=request due=due busy=busy on_close=close on_sent=finish />
@@ -186,21 +187,61 @@ pub fn EvidenceSheet(
     }
 }
 
+/// Keep the open camera outside the roster list. Other teams joining must
+/// not close the viewfinder or discard a photo under review.
+#[component]
+pub fn TeamCamera(request: RwSignal<Option<TeamPhotoStatus>>) -> impl IntoView {
+    let dialog = NodeRef::<html::Dialog>::new();
+    let busy = RwSignal::new(false);
+    let live = crate::ui::events::use_live_events();
+    let close = Callback::new(move |()| request.set(None));
+    #[cfg(feature = "hydrate")]
+    Effect::new(move |_| {
+        let open = request.with(Option::is_some);
+        if let Some(dialog) = dialog.get() {
+            if open && !dialog.open() {
+                let _ = dialog.show_modal();
+            } else if !open && dialog.open() {
+                dialog.close();
+            }
+        }
+    });
+    view! {
+        <dialog node_ref=dialog class="evidence-sheet" aria-label="Team photo"
+            on:close=move |_| request.set(None)
+            on:cancel=move |ev: leptos::ev::Event| if busy.get_untracked() { ev.prevent_default() }>
+            {move || request.get().map(|photo| {
+                let sent = Callback::new(move |()| {
+                    live.written(ServerEvent::RosterChanged { game_id: photo.game_id });
+                    close.run(());
+                });
+                view! {
+                    <Camera job=CameraJob::Team(photo, sent) due=Signal::stored(None) busy=busy on_close=close />
+                }
+            })}
+        </dialog>
+    }
+}
+
 /// The sheet's heading: the card, the step, the time left and the way out.
 #[component]
 fn SheetBar(
-    request: EvidenceRequest,
+    request: Option<EvidenceRequest>,
     due: Signal<Option<String>>,
     #[prop(into)] sending: Signal<bool>,
     close_label: &'static str,
     on_close: Callback<()>,
 ) -> impl IntoView {
-    let EvidenceRequest { step, title, brief, .. } = request;
+    let (title, step, brief) = match request {
+        Some(EvidenceRequest { step, title, brief, .. }) =>
+            (title, (step.id != SINGLE_STEP_CHECKPOINT).then_some(step.label), brief),
+        None => ("Team photo".into(), None, Some("Fit everyone in, including what you’re wearing. Players see a small copy. Only the Gamemaster sees it full size.".into())),
+    };
     view! {
         <header class="camera-bar">
             <div class="camera-title">
                 <h2>{title}</h2>
-                {(step.id != SINGLE_STEP_CHECKPOINT).then(|| view! { <p>{step.label}</p> })}
+                {step.map(|label| view! { <p>{label}</p> })}
             </div>
             <Show when=move || due.with(Option::is_some)>
                 <span class="camera-due" role="timer">{move || due.get()}</span>
@@ -224,21 +265,43 @@ enum Phase {
     Stopped(String),
 }
 
+#[derive(Clone, Copy)]
+enum CameraJob {
+    Proof(StoredValue<EvidenceRequest>, Callback<Sent>),
+    Team(TeamPhotoStatus, Callback<()>),
+}
+
+fn team_profile() -> CaptureProfile {
+    use card_studio::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY, PHOTO_MAX_EDGE};
+    CaptureProfile::Photo {
+        camera: CameraRequest {
+            facing: Facing::User,
+            switchable: true,
+            width: PHOTO_IDEAL_SIZE.0,
+            height: PHOTO_IDEAL_SIZE.1,
+            frame_rate: None,
+        },
+        max_edge: PHOTO_MAX_EDGE,
+        jpeg_quality: PHOTO_JPEG_QUALITY,
+    }
+}
+
 /// The viewfinder: live preview, then the take to review, then the upload.
 #[component]
 fn Camera(
-    request: EvidenceRequest,
+    job: CameraJob,
     busy: RwSignal<bool>,
     due: Signal<Option<String>>,
     on_close: Callback<()>,
-    on_sent: Callback<Sent>,
 ) -> impl IntoView {
-    let EvidenceRequest { instance, step, .. } = request.clone();
-    let mode = step.capture;
-    let require_gps = step.require_gps;
-    let checkpoint = StoredValue::new(step.id.clone());
+    let request = match job {
+        CameraJob::Proof(proof, _) => Some(proof.get_value()),
+        CameraJob::Team(..) => None,
+    };
+    let mode = request.as_ref().map_or(CaptureMode::Photo, |r| r.step.capture);
+    let require_gps = request.as_ref().is_some_and(|r| r.step.require_gps);
     // What the team says the take shows, when the card asks. Kept across retakes.
-    let label_prompt = StoredValue::new(step.label_prompt.clone());
+    let label_prompt = StoredValue::new(request.as_ref().and_then(|r| r.step.label_prompt.clone()));
     let label = RwSignal::new(String::new());
     let labelled = move || {
         label_prompt.with_value(Option::is_none) || !label.with(|l| l.trim().is_empty())
@@ -246,7 +309,7 @@ fn Camera(
 
     let phase = RwSignal::new(Phase::Starting);
     let ticket = RwSignal::new(None::<CaptureTicket>);
-    let facing = RwSignal::new(Facing::Environment);
+    let facing = RwSignal::new(if request.is_none() { Facing::User } else { Facing::Environment });
     let stream = StoredValue::new_local(None::<device::Stream>);
     let recording = StoredValue::new_local(None::<device::Recording>);
     let take = StoredValue::new_local(None::<device::Take>);
@@ -268,7 +331,10 @@ fn Camera(
         stream.try_set_value(None);
     });
 
-    let profile = move || ticket.with(|t| t.as_ref().map(|t| t.profile));
+    let profile = move || match job {
+        CameraJob::Team(..) => Some(team_profile()),
+        CameraJob::Proof(..) => ticket.with(|t| t.as_ref().map(|t| t.profile)),
+    };
     let clip = move || profile().and_then(|p| clip_length(&p));
 
     let open = move || {
@@ -279,21 +345,27 @@ fn Camera(
         let held = ticket.get_untracked();
         let chosen = facing.get_untracked();
         spawn_local(async move {
-            let (current, side) = match held {
-                Some(current) => (current, chosen),
-                // The first open uses the camera the card asks for; after
-                // that, the one the player switched to.
-                None => match open_capture(instance, checkpoint.get_value()).await {
-                    Ok(issued) => {
-                        let side = camera(&issued.profile).map_or(chosen, |c| c.facing);
-                        ticket.set(Some(issued.clone()));
-                        facing.set(side);
-                        (issued, side)
+            let (current, side) = match (job, held) {
+                (CameraJob::Team(..), _) => (team_profile(), chosen),
+                (_, Some(current)) => (current.profile, chosen),
+                (CameraJob::Proof(proof, _), None) => {
+                    let r = proof.get_value();
+                    let issued = open_capture(r.instance, r.step.id).await;
+                    if phase.is_disposed() {
+                        return;
                     }
-                    Err(e) => return phase.set(Phase::Stopped(error_text(&e))),
-                },
+                    let issued = match issued {
+                        Ok(issued) => issued,
+                        Err(e) => return phase.set(Phase::Stopped(error_text(&e))),
+                    };
+                    let side = camera(&issued.profile).map_or(chosen, |c| c.facing);
+                    let current = issued.profile;
+                    ticket.set(Some(issued));
+                    facing.set(side);
+                    (current, side)
+                }
             };
-            let opened = device::Stream::open(&current.profile, side).await;
+            let opened = device::Stream::open(&current, side).await;
             if phase.is_disposed() {
                 return;
             }
@@ -303,7 +375,7 @@ fn Camera(
                     stream.set_value(Some(opened));
                     phase.set(Phase::Live);
                 }
-                Err(why) => phase.set(Phase::Stopped(why.explain(devices(&current.profile)))),
+                Err(why) => phase.set(Phase::Stopped(why.explain(devices(&current)))),
             }
         });
     };
@@ -414,6 +486,22 @@ fn Camera(
         progress.set(None);
         phase.set(Phase::Sending);
         spawn_local(async move {
+            let (proof, on_sent) = match job {
+                CameraJob::Team(photo, sent) => {
+                    progress.set(Some(0.0));
+                    let result = device::upload_team_photo(photo, evidence, move |part| {
+                        progress.try_set(Some(part));
+                    }).await;
+                    if !phase.is_disposed() {
+                        match result {
+                            Ok(()) => sent.run(()),
+                            Err(e) => fail(e.message),
+                        }
+                    }
+                    return;
+                }
+                CameraJob::Proof(proof, on_sent) => (proof, on_sent),
+            };
             let mut renewed = false;
             loop {
                 // Located on each try, so the fix's age is counted from the
@@ -451,7 +539,8 @@ fn Camera(
                     // enough, as it lasts as long as the first.
                     Err(refused) if refused.expired && !renewed => {
                         renewed = true;
-                        match open_capture(instance, checkpoint.get_value()).await {
+                        let r = proof.get_value();
+                        match open_capture(r.instance, r.step.id).await {
                             Ok(issued) => ticket.set(Some(issued)),
                             Err(e) => return fail(error_text(&e)),
                         }
@@ -678,7 +767,7 @@ fn AnswerForm(
                 submit();
             }
         }>
-            <SheetBar request=request due=due sending=Signal::derive(move || working.with(Option::is_some))
+            <SheetBar request=Some(request) due=due sending=Signal::derive(move || working.with(Option::is_some))
                 close_label="Close" on_close=on_close />
             <p class="answer-intro">{intro}</p>
             {typed.then(|| view! {

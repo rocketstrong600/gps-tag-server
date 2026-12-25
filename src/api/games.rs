@@ -332,9 +332,9 @@ pub async fn admin_start_game(game_id: i64) -> Result<GameSession, ServerFnError
 
     let cfg = srv_cfg()?;
 
-    let did_auto_assign = game.team_alloc_rule == TeamAllocRule::Auto;
-    if did_auto_assign {
-        auto_assign_teams_tx(&mut tx, &game).await?;
+    if game.team_alloc_rule == TeamAllocRule::Auto {
+        // Keep the teams drawn in the lobby for photos. Only draw anyone left over.
+        auto_assign_teams_tx(&mut tx, &game, false).await?;
     }
 
     let initial_hunted = pick_random_team_tx(&mut tx, game.id).await?;

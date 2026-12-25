@@ -4,6 +4,7 @@ The evidence upload over real HTTP: the multipart form, the type and size
 checks, and playback with range requests, against a throwaway local server.
 """
 
+import base64
 import json
 import re
 import secrets
@@ -68,10 +69,44 @@ def exercise(url, password, database):
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         teams.append(player.call("create_team", team_name=name)["id"])
+    # Full photos have a separate, GM-only read path. No submission is created.
+    def photo_path():
+        photo = red.call("get_lobby_roster")["photo"]
+        return f"/api/team-photo/{game}/{teams[0]}/{photo['version']}"
+
+    portrait = (ROOT / "end2end/photo.jpg").read_bytes()
+    path = photo_path()
+    headers = {"Content-Type": "image/jpeg"}
+    assert send(stranger, "PUT", path, portrait, headers)[0] == 401
+    assert send(blue, "PUT", path, portrait, headers)[0] == 409
+    assert send(red, "PUT", path, PNG, headers)[0] == 415
+    assert send(red, "PUT", path, JPEG, headers)[0] == 400  # valid magic but not a decodable image
+    assert send(red, "PUT", path, portrait, headers)[0] == 204
+    assert send(red, "PUT", path, portrait, headers)[0] == 409  # another phone's stale take
+    path = photo_path()
+    for viewer in [stranger, red, blue]:
+        assert send(viewer, "GET", path)[0] == 404
+    status, response, image = send(gm, "GET", path)
+    assert status == 200 and response["Cache-Control"] == "private, no-store" and image == portrait
+    assert send(red, "PUT", path, portrait + b"new", headers)[0] == 204
+    assert send(gm, "GET", path)[0] == 404
+    path = photo_path()
+    with sqlite3.connect(database) as db:
+        assert not db.execute("SELECT 1 FROM submissions").fetchone()
+    assert blue.call("get_team_bubbles", game_id=game) == {}
     # The pack has one copy of the card under test, so deal nothing at the start.
     with sqlite3.connect(database) as db:
         db.execute("UPDATE game_sessions SET starting_challenges = 0")
     gm.call("admin_start_game", game_id=game)
+    assert send(red, "PUT", path, portrait, headers)[0] == 409
+    assert send(gm, "GET", path)[2] == portrait + b"new"
+    bubbles = blue.call("get_team_bubbles", game_id=game)
+    assert list(bubbles) == [str(teams[0])]
+    preview = base64.b64decode(bubbles[str(teams[0])].split(",")[1])
+    assert preview.startswith(b"\xff\xd8") and preview != portrait and not preview.endswith(b"new")
+    stranger.call("get_team_bubbles", game_id=game, reject="Unauthorized")
+    blue.call("get_team_bubbles", game_id=game + 1, reject="Unauthorized")
+    print("Full team photos are private, with separate thumbnails for players after the start")
     team = teams[0]
     card = next(row for row in gm.call("admin_list_game_cards", game_id=game) if row["card"]["id"] == "rainbows")
     gm.call("admin_grant_card", game_id=game, team_id=team, game_card_id=card["game_card_id"])
@@ -138,6 +173,19 @@ def exercise(url, password, database):
         assert send(viewer, "GET", media)[0] == 404
     assert send(red, "GET", "/api/media/999")[0] == 404
     print("Playback for the team and the Gamemaster, with ranges; 404 for everyone else")
+
+    spectator = Session(url, names)
+    code = gm.call("get_admin_game", id=game)["Authorized"]["spectator_code"]
+    spectator.call("spectator_join", code=code)
+    assert "photo" not in spectator.call("get_spectator_roster", game_id=game)
+    spectator.call("get_team_bubbles", game_id=game, reject="Unauthorized")
+    assert send(spectator, "GET", path)[0] == 404
+    gm.call("admin_complete_game", game_id=game)
+    public = stranger.call("get_scoreboard", game_id=game, viewer_mode="player")
+    assert public["status"] == "completed" and "data:image" not in str(public)
+    stranger.call("get_team_bubbles", game_id=game, reject="Unauthorized")
+    assert blue.call("get_team_bubbles", game_id=game) == bubbles
+    print("Spectators and public results get neither size of the team photo")
 
 
 if __name__ == "__main__":

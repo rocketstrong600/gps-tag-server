@@ -182,6 +182,7 @@ fn GameRunningUI(
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
     let live = games.get(game.id, Viewer::Player);
+    crate::ui::teams::provide_team_bubbles(game.id);
     let is_paused = game.status == GameStatus::Paused;
     let my_team_id = player.team_id;
     let table = my_team_id.map(|team| player_table(game.id, team));
@@ -289,6 +290,9 @@ fn GameCompletedUI(
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
     let live = games.get(game.id, Viewer::Player);
+    if player.as_ref().is_some_and(|p| p.number_confirmed) {
+        crate::ui::teams::provide_team_bubbles(game.id);
+    }
     let my_team_id = player.as_ref().and_then(|p| p.team_id);
 
     view! {

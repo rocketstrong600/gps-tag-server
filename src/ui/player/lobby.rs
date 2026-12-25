@@ -24,6 +24,8 @@ pub fn GameSetupUI(
     let max_teams = game.max_teams_rule;
     let current_player_id = player.id;
     let initial_team_id = player.team_id;
+    let camera = RwSignal::new(None);
+    let ready = crate::ui::hydrated();
 
     let create_team = ServerAction::<CreateTeam>::new();
     let select_team = ServerAction::<SelectTeam>::new();
@@ -50,6 +52,7 @@ pub fn GameSetupUI(
     view! {
         <div class="space-y-6">
             <PlayerHeader game=game player=player logout=logout />
+            <crate::ui::camera::TeamCamera request=camera />
 
             <section class="card space-y-5">
                 <h2 class="section-title">"Waiting for the game to start"</h2>
@@ -66,11 +69,31 @@ pub fn GameSetupUI(
                                     (TeamAllocRule::User, Some(_)) => "You're in. You can change teams until it starts.",
                                     (_, Some(_)) => "You're in. The Gamemaster can still move players around.",
                                     (TeamAllocRule::Admin, None) => "The Gamemaster will put you on a team.",
-                                    (TeamAllocRule::Auto, None) => "You'll be put on a random team when it starts.",
+                                    (TeamAllocRule::Auto, None) => "The Gamemaster can shuffle teams now or when the game starts.",
                                 };
 
                                 view! {
                                     <p class="section-subtitle">{next}</p>
+                                    {roster.photo.filter(|p| Some(p.team_id) == my_team_id).map(|photo| view! {
+                                        <div class="card-subtle space-y-2">
+                                            <div class="flex items-center justify-between gap-2">
+                                                <h3 class="font-semibold">"Team photo"</h3>
+                                                {photo.ready.then(|| view! { <span class="badge-cyan" role="status">"Sent"</span> })}
+                                            </div>
+                                            <p class="text-sm text-slate-300">
+                                                {if photo.ready {
+                                                    "The Gamemaster has your photo. You can replace it until the game starts."
+                                                } else {
+                                                    "Get everyone in one photo. Players see a small copy during the game. Only the Gamemaster sees it full size."
+                                                }}
+                                            </p>
+                                            <button type="button" class=if photo.ready { "btn-secondary" } else { "btn-primary" }
+                                                disabled=move || !ready.get()
+                                                on:click=move |_| camera.set(Some(photo))>
+                                                {if photo.ready { "Retake team photo" } else { "Take team photo" }}
+                                            </button>
+                                        </div>
+                                    })}
                                     <TeamSelectionUI
                                         roster=roster
                                         current_player_id=current_player_id

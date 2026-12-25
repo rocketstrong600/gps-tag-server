@@ -16,6 +16,8 @@ pub struct ReviewItem {
     pub id: i64,
     pub team_id: i64,
     pub team_name: String,
+    /// Who held The Box at the time, even if it has since changed hands.
+    pub hunted_team_id: Option<i64>,
     /// Who sent it, unless they've since been removed.
     pub player_name: Option<String>,
     /// The card as the team holds it.

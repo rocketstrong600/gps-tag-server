@@ -4,7 +4,7 @@ use crate::{
     api::{
         auth::{AdminKickPlayer, AdminVerifyPlayer},
         teams::{
-            get_admin_roster, AdminAssignPlayer, AdminAutoAssignTeams, AdminCreateTeam,
+            AdminAssignPlayer, AdminAutoAssignTeams, AdminCreateTeam,
             AdminDeleteTeam,
         },
     },
@@ -12,10 +12,12 @@ use crate::{
     ui::{
         error_note, failure,
         buttons::Confirm,
-        events::{use_live_events, Feed},
+        events::use_live_events,
         teams::{allocation_label, team_count_label, TeamMembers, TeamNameField},
     },
 };
+
+pub(super) type AdminRoster = LocalResource<Result<crate::models::AdminGameRoster, ServerFnError>>;
 
 #[component]
 pub fn AdminTeamAllocationUI(
@@ -52,10 +54,7 @@ pub fn AdminTeamAllocationUI(
         ServerEvent::RosterChanged { game_id },
     );
     live.after_write(kick_player.value(), ServerEvent::RosterChanged { game_id });
-    let roster = Resource::new(
-        move || live.version(Feed::Roster(game_id)),
-        move |_| get_admin_roster(game_id),
-    );
+    let roster = expect_context::<AdminRoster>();
 
     let create_pending = create_team.pending();
     let delete_pending = delete_team.pending();
@@ -110,7 +109,7 @@ pub fn AdminTeamAllocationUI(
                             view! {
                                 <Confirm label=Signal::derive(move || if auto_pending.get() { "Shuffling…" } else { "Shuffle teams" }.to_string())
                                     class="btn-secondary" safe=true title="Shuffle everyone into random teams?".to_string()
-                                    text="It replaces the teams players are on now."
+                                    text="This moves players and clears photos for teams whose members change."
                                     action="Shuffle teams" disabled=auto_pending
                                     on_confirm=move |()| { auto_assign.dispatch(AdminAutoAssignTeams { game_id }); } />
                             }.into_any()
@@ -124,6 +123,9 @@ pub fn AdminTeamAllocationUI(
                             }.into_any()
                         }}
                     </div>
+                    {(setup && alloc_rule == TeamAllocRule::Auto).then(|| view! {
+                        <p class="field-hint">"Shuffle before taking team photos. Start keeps these teams and places anyone still waiting."</p>
+                    })}
                     <ActionForm action=create_team attr:class="space-y-2">
                         <input type="hidden" name="game_id" value=game_id.to_string() />
                         <TeamNameField name=new_team_name pending=create_pending at_limit=at_limit />
@@ -158,7 +160,18 @@ pub fn AdminTeamAllocationUI(
 
                                             view! {
                                                 <div class="panel-row flex-wrap">
-                                                    <TeamMembers name=team.team_name members=members />
+                                                    <div class="flex items-center gap-3 min-w-0">
+                                                        <TeamPhoto team_id=tid />
+                                                        <div class="min-w-0 space-y-1">
+                                                            <TeamMembers name=team.team_name members=members />
+                                                            {move || roster.with(|r| {
+                                                                let r = r.as_ref()?.as_ref().ok()?;
+                                                                (setup && !r.photos.contains_key(&tid)).then(|| view! {
+                                                                    <p class="field-hint">"No team photo yet"</p>
+                                                                })
+                                                            })}
+                                                        </div>
+                                                    </div>
                                                     {setup.then(|| view! {
                                                         <Confirm label="Delete" title=delete_title
                                                             text="Its players stay in the game without a team."
@@ -270,4 +283,53 @@ pub fn AdminTeamAllocationUI(
             </Show>
         </Transition>
     }
+}
+
+/// Open the uncropped photo full screen, including from inside a team sheet.
+#[component]
+pub(super) fn TeamPhoto(team_id: i64) -> impl IntoView {
+    let roster = expect_context::<AdminRoster>();
+    let photo = Memo::new(move |_| roster.with(|r| {
+        let roster = r.as_ref()?.as_ref().ok()?;
+        let version = roster.photos.get(&team_id)?;
+        let team = roster.teams.iter().find(|t| t.id == team_id)?;
+        Some((
+            format!("/api/team-photo/{}/{team_id}/{version}", team.game_id),
+            format!("Team photo of {}", team.team_name),
+        ))
+    }));
+    move || photo.get().map(|(src, alt)| view! {
+        <crate::ui::photo::Photo src=src alt=alt class="team-photo" lazy=true />
+    })
+}
+
+/// Put the sender first. Other teams are useful for identifying someone
+/// else in the evidence, regardless of which pack asked for it.
+#[component]
+pub(super) fn ReviewPhotos(team_id: i64, hunted: Option<i64>) -> impl IntoView {
+    let roster = expect_context::<AdminRoster>();
+    let photos = Memo::new(move |_| roster.with(|r| {
+        let Some(Ok(roster)) = r else { return Vec::new() };
+        let mut teams = roster.teams.iter()
+            .filter(|team| roster.photos.contains_key(&team.id))
+            .map(|team| (team.id, team.team_name.clone())).collect::<Vec<_>>();
+        teams.sort_by_key(|(id, _)| *id != team_id);
+        teams
+    }));
+    move || (!photos.with(Vec::is_empty)).then(|| view! {
+        <div class="space-y-1">
+            <p class="field-label">"Team photos"</p>
+            <div class="flex gap-2 overflow-x-auto pb-1">
+                {photos.get().into_iter().map(|(id, name)| view! {
+                    <figure class="team-reference">
+                        <TeamPhoto team_id=id />
+                        <figcaption>
+                            {name}
+                            {(hunted == Some(id)).then(|| view! { <span class="block text-amber-300">"Hunted"</span> })}
+                        </figcaption>
+                    </figure>
+                }).collect_view()}
+            </div>
+        </div>
+    })
 }

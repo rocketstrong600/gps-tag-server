@@ -128,6 +128,7 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                     <header class="sheet-header">
                         <div class="sheet-grip" aria-hidden="true"></div>
                         <div class="flex items-start gap-3">
+                            <super::teams::TeamPhoto team_id=team_id />
                             <div class="min-w-0 flex-1 space-y-1">
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h2 id="team-sheet-title" class="section-title truncate">

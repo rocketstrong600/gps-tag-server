@@ -120,7 +120,7 @@ pub(crate) async fn public_roster(
     .fetch_all(pool)
     .await?;
 
-    Ok(LobbyRoster { teams, players })
+    Ok(LobbyRoster { teams, players, photo: None })
 }
 
 /// Check the final roster after a whole GM operation, including bulk shuffles.
@@ -153,6 +153,7 @@ pub(crate) async fn ensure_holder_tx(
 pub(crate) async fn auto_assign_teams_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game: &GameSession,
+    reshuffle: bool,
 ) -> Result<(), ServerFnError> {
     let mut team_ids: Vec<i64> =
         sqlx::query_scalar("SELECT id FROM teams WHERE game_id = ? ORDER BY id ASC")
@@ -171,7 +172,7 @@ pub(crate) async fn auto_assign_teams_tx(
 
     // Once a game is under way, teams keep their players: a reshuffle would
     // hand people another team's cards, cash and time.
-    let shuffle_all = game.status == GameStatus::Setup;
+    let shuffle_all = reshuffle && game.status == GameStatus::Setup;
     let mut player_ids: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM players WHERE game_id = ? AND number_confirmed = 1 AND (? OR team_id IS NULL)",
     )
@@ -232,7 +233,7 @@ mod tests {
         let assign = |pool: sqlx::SqlitePool| async move {
             let mut tx = pool.begin().await.unwrap();
             let game = game_on(&mut *tx, 1).await.unwrap().unwrap();
-            auto_assign_teams_tx(&mut tx, &game).await.unwrap();
+            auto_assign_teams_tx(&mut tx, &game, true).await.unwrap();
             tx.commit().await.unwrap();
         };
 

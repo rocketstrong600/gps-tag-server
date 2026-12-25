@@ -10,7 +10,6 @@ use crate::{
         },
         effects::AdminCreateTimedEffect,
         ledger::AdminAdjustTeamLedger,
-        teams::get_admin_roster,
     },
     duration::{format_duration, parse_minutes},
     models::{CommsStatus, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
@@ -28,7 +27,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
     let retry = ServerAction::<AdminRetryComms>::new();
     live.after_write(send.value(), ServerEvent::CommsChanged);
     live.after_write(retry.value(), ServerEvent::CommsChanged);
-    let roster = Resource::new(move || live.version(Feed::Roster(game_id)), move |_| get_admin_roster(game_id));
+    let roster = expect_context::<super::teams::AdminRoster>();
     let history = Resource::new(
         move || live.version(Feed::Comms),
         move |_| admin_team_messages(game_id, team_id),

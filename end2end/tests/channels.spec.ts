@@ -82,6 +82,18 @@ test("a card that has to wait says what for and how long", ({ browser }) =>
     await expect(swipe).toHaveText(/^Play · Box Movement · Busy · about /);
     await expect(tab.locator(".way")).toBeHidden();
     await close(red);
+
+    await red.getByRole("button", { name: "Scoreboard", exact: true }).click();
+    const scores = red.getByRole("dialog", { name: "Scoreboard" });
+    await expect(scores).toBeVisible();
+    const bubble = scores.locator(".team-bubble");
+    await expect(bubble).toHaveCount(1);
+    await expect.poll(() => bubble.evaluate(img => (img as HTMLImageElement).naturalHeight)).toBe(96);
+    const src = await bubble.getAttribute("src");
+    expect(src).toMatch(/^data:image\/jpeg;base64,/);
+    if (process.env.SHOTS) await red.screenshot({ animations: "disabled", path: `${process.env.SHOTS}/scores.png` });
+    await scores.getByRole("button", { name: "Close Scoreboard" }).click();
+
     // In the fan only the card in front shows its wait.
     await held(red, "Don't Move").evaluate(card => card.closest(".card-slot")!.scrollIntoView({ inline: "center" }));
     await expect(pill.filter({ visible: true })).toHaveText(/^~0[5-9]:\d\d$/);
@@ -101,6 +113,9 @@ test("a card that has to wait says what for and how long", ({ browser }) =>
     await swipe.press("Enter");
     const tray = red.locator(".play-teams");
     await expect(tray.getByRole("button", { name: "Blue" })).toBeDisabled();
+    await expect(tray.getByRole("button", { name: "Blue" }).locator(".team-bubble")).toHaveAttribute("src", src!);
+    await expect(tray.getByRole("button", { name: "Green" }).locator(".team-bubble")).toHaveCount(0);
+    if (process.env.SHOTS) await red.screenshot({ animations: "disabled", path: `${process.env.SHOTS}/picker.png` });
     await expect(tray.getByRole("button", { name: "Blue" })).toHaveText("BlueBusy for now");
     await expect(tray.getByRole("button", { name: "Green" })).toBeEnabled();
     await red.getByRole("button", { name: "Cancel" }).click();

@@ -390,8 +390,36 @@ pub async fn upload(
     form.append_with_blob_and_filename("file", &evidence.blob, &name)
         .map_err(failed)?;
 
+    let body = send("POST", "/api/upload", |xhr| xhr.send_with_opt_form_data(Some(&form)), progress).await?;
+    #[derive(serde::Deserialize)]
+    struct Uploaded {
+        submission_id: i64,
+    }
+    serde_json::from_str::<Uploaded>(&body)
+        .map(|u| u.submission_id)
+        .map_err(|_| Refused::other("The server's reply didn't make sense. Send again.".into()))
+}
+
+/// A team photo goes straight to its team's private slot, without a card token.
+pub async fn upload_team_photo(
+    photo: crate::models::TeamPhotoStatus,
+    evidence: Evidence,
+    progress: impl Fn(f64) + 'static,
+) -> Result<(), Refused> {
+    let url = format!("/api/team-photo/{}/{}/{}", photo.game_id, photo.team_id, photo.version);
+    send("PUT", &url, |xhr| xhr.send_with_opt_blob(Some(&evidence.blob)), progress).await?;
+    Ok(())
+}
+
+async fn send(
+    method: &str,
+    url: &str,
+    start: impl FnOnce(&XmlHttpRequest) -> Result<(), JsValue>,
+    progress: impl Fn(f64) + 'static,
+) -> Result<String, Refused> {
+    let failed = |e: JsValue| Refused::other(js_message("Couldn't send the recording", &e));
     let xhr = XmlHttpRequest::new().map_err(failed)?;
-    xhr.open("POST", "/api/upload").map_err(failed)?;
+    xhr.open(method, url).map_err(failed)?;
     // A stalled connection gives up instead of holding the sheet on Sending.
     // Ten minutes covers a two-minute clip on a weak signal.
     xhr.set_timeout(UPLOAD_TIMEOUT_MS);
@@ -408,7 +436,7 @@ pub async fn upload(
     if let Ok(upload) = xhr.upload() {
         upload.set_onprogress(Some(on_progress.as_ref().unchecked_ref()));
     }
-    xhr.send_with_opt_form_data(Some(&form)).map_err(failed)?;
+    start(&xhr).map_err(failed)?;
     let outcome = JsFuture::from(sent).await;
     if let Ok(upload) = xhr.upload() {
         upload.set_onprogress(None);
@@ -418,14 +446,8 @@ pub async fn upload(
 
     let status = xhr.status().unwrap_or(0);
     let body = xhr.response_text().ok().flatten().unwrap_or_default();
-    if status == 200 {
-        #[derive(serde::Deserialize)]
-        struct Uploaded {
-            submission_id: i64,
-        }
-        return serde_json::from_str::<Uploaded>(&body)
-            .map(|u| u.submission_id)
-            .map_err(|_| Refused::other("The server's reply didn't make sense. Send again.".into()));
+    if (200..300).contains(&status) {
+        return Ok(body);
     }
     let message = if body.trim().is_empty() {
         format!("The upload failed ({status}). Send again.")

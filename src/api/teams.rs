@@ -25,7 +25,38 @@ use crate::{
 pub async fn get_lobby_roster() -> Result<LobbyRoster, ServerFnError> {
     let pool = db()?;
     let player = require_confirmed_player().await?;
-    public_roster(&pool, player.game_id).await
+    let mut roster = public_roster(&pool, player.game_id).await?;
+    roster.photo = sqlx::query_as(
+        "SELECT t.game_id, t.id AS team_id, t.photo_version AS version, t.photo_jpeg IS NOT NULL AS ready
+         FROM teams t JOIN players p ON p.team_id = t.id
+         WHERE p.id = ? AND t.game_id = ? AND p.number_confirmed",
+    )
+    .bind(player.id)
+    .bind(player.game_id)
+    .fetch_optional(&pool)
+    .await?;
+    Ok(roster)
+}
+
+/// The small player pictures are fixed at the start. Fetch them together
+/// once so scoreboard refreshes and target changes reuse the same bytes.
+#[server]
+pub async fn get_team_bubbles(game_id: i64) -> Result<std::collections::BTreeMap<i64, String>, ServerFnError> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let player = require_confirmed_player().await?;
+    if player.game_id != game_id {
+        return Err(ServerFnError::new("Unauthorized"));
+    }
+    let rows = sqlx::query_as::<_, (i64, Vec<u8>)>(
+        "SELECT t.id, t.photo_bubble FROM teams t JOIN game_sessions g ON g.id = t.game_id
+         WHERE t.game_id = ? AND g.is_active AND g.status <> 'setup' AND t.photo_bubble IS NOT NULL",
+    )
+    .bind(game_id)
+    .fetch_all(&db()?)
+    .await?;
+    Ok(rows.into_iter().map(|(id, jpeg)| {
+        (id, format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
+    }).collect())
 }
 
 /// Get teams and full player info for a game (Gamemaster only)
@@ -54,7 +85,15 @@ pub async fn get_admin_roster(game_id: i64) -> Result<AdminGameRoster, ServerFnE
     .fetch_all(&pool)
     .await?;
 
-    Ok(AdminGameRoster { teams, players })
+    let photos = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT id, photo_version FROM teams WHERE game_id = ? AND photo_jpeg IS NOT NULL",
+    )
+    .bind(game_id)
+    .fetch_all(&pool)
+    .await?
+    .into_iter()
+    .collect();
+    Ok(AdminGameRoster { teams, players, photos })
 }
 
 /// Create a new team as a player (Setup + TeamAllocRule::User) and join it
@@ -259,7 +298,7 @@ pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> 
     let game = game_on(&mut *tx, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    auto_assign_teams_tx(&mut tx, &game).await?;
+    auto_assign_teams_tx(&mut tx, &game, true).await?;
     ensure_holder_tx(&mut tx, game_id).await?;
     tx.commit().await?;
 

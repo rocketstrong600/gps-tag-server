@@ -8,7 +8,7 @@ use gps_tag_server::server::{
     effects::EffectsManager,
     events::{self, EventBus},
     login::Logins,
-    media,
+    media, team_photos,
     mqtt::BoxManager,
     pack_snapshot, packs, places, roads, submissions,
     state::AppState,
@@ -126,6 +126,7 @@ async fn main() {
         .merge(box_routes)
         .merge(packs::routes())
         .merge(media::routes())
+        .merge(team_photos::routes())
         .route(
             "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
             get(pack_snapshot::snapshot_asset_handler),
