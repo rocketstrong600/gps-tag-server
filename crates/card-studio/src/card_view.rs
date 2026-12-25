@@ -202,25 +202,47 @@ pub fn effective_font_size_cqh(region: &TextRegionDef, text: &str, aspect_w_over
     if region.overflow != TextOverflowMode::Shrink || text.is_empty() {
         return region.size_cqh;
     }
-    let char_count = text.chars().count() as f32;
     let region_w_in_h = (region.w / 100.0) * aspect_w_over_h * 100.0; // in cqh units
     let region_h_in_h = region.h; // already in cqh units
     let line_h = region.line_height.max(1.0);
+    // In em: a monospaced font's letters are all this wide, other fonts' average less.
+    let letter_w = if region.font.contains("mono") { 0.6 } else { 0.56 };
 
     let mut size = region.size_cqh;
     let floor = region.min_size_cqh.min(size).max(1.0);
     // Step down smoothly if estimated wrapped lines exceed region height
     for _ in 0..16 {
-        let chars_per_line = (region_w_in_h / (size * 0.56)).max(1.0);
-        let explicit_lines = text.lines().count().max(1) as f32;
-        let wrapped_lines = (char_count / chars_per_line).ceil().max(explicit_lines);
-        let needed_h = wrapped_lines * size * line_h;
+        let columns = (region_w_in_h / (size * letter_w)) as usize;
+        let needed_h = wrapped_line_count(text, columns) as f32 * size * line_h;
         if needed_h <= region_h_in_h * 0.96 || size <= floor {
             break;
         }
         size = (size * 0.92).max(floor);
     }
     size
+}
+
+/// How many lines `text` takes with room for `columns` letters on each, keeping
+/// words whole where they fit.
+fn wrapped_line_count(text: &str, columns: usize) -> usize {
+    let columns = columns.max(1);
+    let lines = text.lines().map(|line| {
+        let (mut lines, mut used) = (1, 0);
+        for word in line.split_whitespace().map(|w| w.chars().count()) {
+            if used > 0 && used + 1 + word <= columns {
+                used += 1 + word;
+                continue;
+            }
+            if used > 0 {
+                lines += 1;
+            }
+            // A word longer than a line breaks.
+            lines += word.saturating_sub(1) / columns;
+            used = (word.max(1) - 1) % columns + 1;
+        }
+        lines
+    });
+    lines.sum::<usize>().max(1)
 }
 
 /// Injects scoped `@font-face` rules for a pack's custom bundled fonts.
@@ -796,5 +818,30 @@ mod tests {
         assert_eq!(short_sz, 4.5);
         assert!(long_sz < short_sz);
         assert!(long_sz >= 2.0);
+    }
+
+    #[test]
+    fn lines_are_counted_with_words_kept_whole() {
+        assert_eq!(wrapped_line_count("one two three", 7), 2);
+        assert_eq!(wrapped_line_count("one two three", 6), 3);
+        assert_eq!(wrapped_line_count("one\n\ntwo", 20), 3);
+        assert_eq!(wrapped_line_count("unbreakable", 4), 3);
+        assert_eq!(wrapped_line_count("", 4), 1);
+    }
+
+    #[cfg(feature = "ssr")]
+    #[test]
+    fn every_cairns_card_fits_its_text() {
+        let pack: crate::schema::PackManifest = toml::from_str(include_str!("../../../packs/cairns-city/pack.toml")).unwrap();
+        let cards: toml::Value = toml::from_str(include_str!("../../../packs/cairns-city/cards.toml")).unwrap();
+        for card in cards["cards"].as_array().unwrap() {
+            let (title, body) = (&card["title"], card["body"].as_str().unwrap());
+            let region = &pack.templates[card["template"].as_str().unwrap()].regions["body"];
+            let size = effective_font_size_cqh(region, body, 5.0 / 7.0);
+            let letter_w = if region.font.contains("mono") { 0.6 } else { 0.56 };
+            let columns = (region.w * 5.0 / 7.0 / (size * letter_w)) as usize;
+            let fills = wrapped_line_count(body, columns) as f32 * size * region.line_height;
+            assert!(fills <= region.h, "{title}: {fills} of {}", region.h);
+        }
     }
 }
