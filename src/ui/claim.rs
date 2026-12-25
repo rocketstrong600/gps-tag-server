@@ -148,16 +148,25 @@ pub fn ClaimPage() -> impl IntoView {
                             </section>
                         }
                         .into_any(),
-                        Ok(ClaimPageState::ChallengeLocked { card }) => view! {
+                        Ok(ClaimPageState::ChallengeLocked { card, reason }) => view! {
                             <section class="card space-y-4">
-                                <h1 class="section-title">"Challenge required"</h1>
-                                <p class="section-subtitle">{if card.is_none() {
-                                    "Choose a mandatory challenge in your hand and finish it before claiming The Box."
-                                } else {
-                                    "Finish your team's mandatory challenge before claiming The Box."
+                                <h1 class="section-title">{match &reason {
+                                    Some(name) => format!("Complete {name} first"),
+                                    None => "Challenge required".to_string(),
+                                }}</h1>
+                                <p class="section-subtitle">{match &reason {
+                                    Some(name) => format!("Your team must complete {name} before claiming The Box."),
+                                    None if card.is_none() => {
+                                        "Choose a mandatory challenge in your hand and finish it before claiming The Box.".to_string()
+                                    }
+                                    None => "Finish your team's mandatory challenge before claiming The Box.".to_string(),
                                 }}</p>
                                 <A href=hand_link(card) attr:class="btn-secondary text-center">
-                                    {if card.is_none() { "Choose a challenge" } else { "Show the challenge" }}
+                                    {match &reason {
+                                        Some(name) => format!("Show {name}"),
+                                        None if card.is_none() => "Choose a challenge".to_string(),
+                                        None => "Show the challenge".to_string(),
+                                    }}
                                 </A>
                             </section>
                         }.into_any(),

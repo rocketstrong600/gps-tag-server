@@ -214,7 +214,7 @@ fn GameRunningUI(
     let locked = Signal::derive(move || {
         table.is_some_and(|t| {
             t.view
-                .with(|v| v.as_ref().is_some_and(|s| s.claim_lock.is_some()))
+                .with(|v| v.as_ref().is_some_and(|s| s.claim_lock.is_some() || s.claim_blocked_by.is_some()))
         })
     });
     let balance = Signal::derive(move || {

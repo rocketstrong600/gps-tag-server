@@ -161,7 +161,8 @@ pub async fn table(
     .await?;
     let blockers = blocked.iter().filter(|(t,)| t == effect::BLOCKER).count() as u32;
 
-    let waits = Waits::load(conn, game, team, unix_now()).await?;
+    let now = unix_now();
+    let waits = Waits::load(conn, game, team, now).await?;
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
@@ -275,6 +276,7 @@ pub async fn table(
                 Lock::Picked(id) => Some(id),
             },
         }),
+        claim_blocked_by: claim_block(conn, game.id, team, now).await?.and_then(|(id, _)| id),
         discard_fee: fee(settings.challenge_discard_fee),
         curse_discard_fee: fee(settings.curse_discard_fee),
         powerups_blocked: blocked.iter().any(|(t,)| t == effect::LETHARGY),

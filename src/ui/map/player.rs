@@ -61,6 +61,7 @@ pub(super) fn indicator_dot_class(kind: IndicatorKind) -> &'static str {
         IndicatorKind::RadiusUnsure => "ind-dot ind-echo",
         IndicatorKind::Bearing => "ind-dot ind-bearing",
         IndicatorKind::Heat(_) => "ind-dot ind-heat",
+        IndicatorKind::TargetSpot => "ind-dot ind-target",
     }
 }
 

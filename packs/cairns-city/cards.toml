@@ -1601,6 +1601,41 @@ type = "replace_hand_card_blocker"
 remove_cost_cash = 200
 
 [[cards]]
+id = "voodoo"
+kind = "curse"
+category = "Hunter"
+channel = "disruption"
+template = "curse"
+title = "Voodoo Doll"
+body = "Force a hunter team to go to a location you choose within the border before they can claim the box."
+rarity = 85
+can_backfire = false
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+
+[cards.targeting]
+target = "hunter"
+blocks_claim = true
+
+[[cards.play_inputs]]
+key = "spot"
+label = "Target location"
+type = "location"
+
+[cards.verify]
+capture = "gps"
+reviewer = "auto_gps"
+allow_appeal = true
+share_evidence_with = "none"
+
+[cards.verify.gps_rule]
+input = "spot"
+radius_m = 30.0
+
+[[cards]]
 id = "pictionary"
 kind = "challenge"
 category = "Get to Work"

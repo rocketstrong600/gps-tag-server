@@ -149,6 +149,9 @@ pub(crate) struct Deadline {
     /// with the proof.
     #[serde(default)]
     pub played: Option<i64>,
+    /// While active, this card stops its target team from claiming The Box.
+    #[serde(default)]
+    pub blocks_claim: bool,
 }
 
 /// A curse that fills a hand slot until it's paid off.

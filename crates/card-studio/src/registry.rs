@@ -659,6 +659,14 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         default: || play_input("distance_m", "Distance (m)", PlayInputType::Distance),
     },
     EntryDef {
+        type_name: "location",
+        label: "Map location",
+        summary: "A spot on the map inside the game's sectors.",
+        kinds: PLAYED,
+        fields: &[INPUT_KEY, INPUT_LABEL],
+        default: || play_input("spot", "Target location", PlayInputType::Location),
+    },
+    EntryDef {
         type_name: "target_team",
         label: "Team",
         summary: "A team the player picks.",
@@ -689,6 +697,7 @@ pub fn play_input_type_name(t: PlayInputType) -> &'static str {
     match t {
         PlayInputType::Direction => "direction",
         PlayInputType::Distance => "distance",
+        PlayInputType::Location => "location",
         PlayInputType::TargetTeam => "target_team",
         PlayInputType::OwnHandCard => "own_hand_card",
         PlayInputType::Text => "text",
@@ -828,6 +837,7 @@ mod tests {
         for t in [
             PlayInputType::Direction,
             PlayInputType::Distance,
+            PlayInputType::Location,
             PlayInputType::TargetTeam,
             PlayInputType::OwnHandCard,
             PlayInputType::Text,
@@ -836,7 +846,7 @@ mod tests {
             let spec: PlayInputSpec = serde_json::from_value((row.default)()).unwrap();
             assert_eq!(spec.input_type, t);
         }
-        assert_eq!(PLAY_INPUTS.len(), 5);
+        assert_eq!(PLAY_INPUTS.len(), 6);
     }
 
     #[test]

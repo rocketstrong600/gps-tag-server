@@ -997,30 +997,47 @@ fn ClaimLockNotice(
     /// Opens the locked-in card, or without one the choice.
     on_show: Callback<Option<InstanceId>>,
 ) -> impl IntoView {
-    let lock = Memo::new(move |_| {
+    let notices = Memo::new(move |_| {
         state.with(|s| {
-            let lock = s.claim_lock.as_ref()?;
-            let locked = lock.instance_id.and_then(|id| s.card(id));
-            let text = match (locked, hunted.get()) {
-                (Some(card), true) => format!("Mandatory for your next claim · {}", card.face.card().title),
-                (Some(card), false) => format!("Finish {} to claim The Box again.", card.face.card().title),
-                (None, true) => "Choose the challenge that unlocks your next claim.".into(),
-                (None, false) => "Choose the challenge that unlocks claims.".into(),
-            };
-            Some((text, locked.map(|c| c.instance_id)))
+            let mut out = Vec::new();
+            if let Some(id) = s.claim_blocked_by {
+                if let Some(card) = s.card(id) {
+                    let text = if hunted.get() {
+                        format!("Active curse · {}", card.face.card().title)
+                    } else {
+                        format!("Complete {} to claim The Box.", card.face.card().title)
+                    };
+                    out.push((text, Some(id)));
+                }
+            }
+            if let Some(lock) = s.claim_lock.as_ref() {
+                let locked = lock.instance_id.and_then(|id| s.card(id));
+                let text = match (locked, hunted.get()) {
+                    (Some(card), true) => format!("Mandatory for your next claim · {}", card.face.card().title),
+                    (Some(card), false) => format!("Finish {} to claim The Box again.", card.face.card().title),
+                    (None, true) => "Choose the challenge that unlocks your next claim.".into(),
+                    (None, false) => "Choose the challenge that unlocks claims.".into(),
+                };
+                out.push((text, locked.map(|c| c.instance_id)));
+            }
+            out
         })
     });
     move || {
-        lock.get().map(|(text, card)| {
-            view! {
-                <div class="claim-lock-notice" role="status">
-                    <button type="button" on:click=move |_| on_show.run(card)>
-                        {card.is_some().then(|| view! { <span class="sr-only">"Show card. "</span> })}
-                        {text}
-                        <span aria-hidden="true">"›"</span>
-                    </button>
-                </div>
-            }
-        })
+        notices
+            .get()
+            .into_iter()
+            .map(|(text, card)| {
+                view! {
+                    <div class="claim-lock-notice" role="status">
+                        <button type="button" on:click=move |_| on_show.run(card)>
+                            {card.is_some().then(|| view! { <span class="sr-only">"Show card. "</span> })}
+                            {text}
+                            <span aria-hidden="true">"›"</span>
+                        </button>
+                    </div>
+                }
+            })
+            .collect_view()
     }
 }

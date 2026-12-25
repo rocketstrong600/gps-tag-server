@@ -66,6 +66,22 @@ impl Position {
             && self.accuracy_m.is_finite()
             && self.accuracy_m >= 0.0
     }
+
+    /// Parse a `"lat,lon"` coordinate pair (such as from a `location` play input).
+    pub fn parse_lat_lon(raw: &str) -> Option<Self> {
+        let (lat, lon) = raw.trim().split_once(',')?;
+        let pos = Self {
+            lat: lat.trim().parse().ok()?,
+            lon: lon.trim().parse().ok()?,
+            accuracy_m: 0.0,
+        };
+        pos.is_valid().then_some(pos)
+    }
+
+    /// Format as `"lat,lon"` to 6 decimal places (~11 cm).
+    pub fn format_lat_lon(self) -> String {
+        format!("{:.6},{:.6}", self.lat, self.lon)
+    }
 }
 
 /// The initial bearing from `from` to `to`, in degrees clockwise from true

@@ -731,6 +731,57 @@ async fn gps_rules_judge_the_fix() {
         .await
         .unwrap();
     assert_eq!(game.status(stale).await.0, "approved");
+
+    // ChosenPoint resolves its target from the instance's vars_json and populates GM review maps.
+    const CHOSEN: i64 = 99;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO game_cards (id, game_id, pack_id, card_key, kind, category, template_key, rarity, definition_json)
+         VALUES (99, 1, 'test', 'voodoo', 'curse', 'Hunter', 'curse', 85, '{{\"id\":\"voodoo\",\"kind\":\"curse\",\"template\":\"curse\",\"title\":\"Voodoo Doll\",\"body\":\"\",\"rarity\":85,\"can_backfire\":false,\"targeting\":{{\"target\":\"hunter\",\"blocks_claim\":true}},\"play_inputs\":[{{\"key\":\"spot\",\"label\":\"Target\",\"type\":\"location\"}}],\"verify\":{{\"capture\":\"gps\",\"reviewer\":\"auto_gps\",\"gps_rule\":{{\"input\":\"spot\",\"radius_m\":30.0}}}}}}');
+         INSERT INTO game_card_copies (id, game_id, game_card_id, kind, location)
+         VALUES (99, 1, 99, 'curse', 'active');
+         INSERT INTO game_card_instances (id, game_id, copy_id, team_id, acquired_via, vars_json)
+         VALUES (99, 1, 99, 1, 'incoming', '{{\"spot\":\"{:.6},{:.6}\"}}');
+         INSERT INTO timed_effects (game_id, kind, effect_type, label, target_team_id, card_instance_id, duration_secs, remaining_secs, started_at, status, params_json)
+         VALUES (1, 'curse', 'deadline', 'Voodoo Doll', 1, 99, 0, 0, NULL, 'active', '{{\"blocks_claim\":true}}');",
+        lagoon.0, lagoon.1
+    )))
+    .execute(&game.pool)
+    .await
+    .unwrap();
+    let chosen_far = game
+        .answer(CHOSEN, "default", None, Some((north(200.0), lagoon.1, 8.0)))
+        .await;
+    game.decide(chosen_far).await.unwrap();
+    assert_eq!(game.status(chosen_far).await.0, "rejected");
+    assert!(game
+        .status(chosen_far)
+        .await
+        .2
+        .unwrap()
+        .contains("within 30 m"));
+
+    let chosen_vague = game
+        .answer(CHOSEN, "default", None, Some((north(20.0), lagoon.1, 90.0)))
+        .await;
+    game.decide(chosen_vague).await.unwrap();
+    assert_eq!(game.status(chosen_vague).await.0, "needs_review");
+    let queue = review::queue(&game.pool, 1).await.unwrap();
+    let item = queue.iter().find(|i| i.id == chosen_vague).unwrap();
+    let gps_info = item.gps.as_ref().expect("GM review should show ChosenPoint GPS info");
+    let target = gps_info.target.expect("GM review should include chosen target coordinates");
+    assert!((target.lat - lagoon.0).abs() < 1e-5 && (target.lon - lagoon.1).abs() < 1e-5);
+    assert_eq!(gps_info.radius_m, Some(30.0));
+
+    sqlx::query("UPDATE submissions SET status = 'cancelled', next_attempt_at = NULL WHERE id = ?")
+        .bind(chosen_vague)
+        .execute(&game.pool)
+        .await
+        .unwrap();
+    let chosen_hit = game
+        .answer(CHOSEN, "default", None, Some((north(5.0), lagoon.1, 8.0)))
+        .await;
+    game.decide(chosen_hit).await.unwrap();
+    assert_eq!(game.status(chosen_hit).await.0, "approved");
 }
 
 #[tokio::test]

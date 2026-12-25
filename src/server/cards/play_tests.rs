@@ -2252,3 +2252,160 @@ fn a_bearing_just_short_of_north_reads_as_zero() {
     let (_, text) = play::bearing_text(THE_BOX, at(THE_BOX.lat + 1.0, THE_BOX.lon - 0.002));
     assert_eq!(text, "0° N");
 }
+
+#[tokio::test]
+async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps() {
+    let voodoo = curse(
+        "voodoo",
+        85,
+        json!({
+            "title": "Voodoo Doll",
+            "channel": "disruption",
+            "can_backfire": false,
+            "targeting": { "target": "hunter", "blocks_claim": true },
+            "play_inputs": [{ "key": "spot", "label": "Target location", "type": "location" }],
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "gps_rule": { "input": "spot", "radius_m": 30.0 }
+            }
+        }),
+    );
+    let game = start(&[voodoo], CHANNELS).await;
+    // Draw a single game sector around Cairns CBD.
+    game.run_sql(
+        "INSERT INTO game_sectors (id, game_id, name, outline_json, layer)
+         VALUES (1, 1, 'Harbour', '[[145.77,-16.92],[145.78,-16.92],[145.78,-16.91],[145.77,-16.91]]', 1)",
+    )
+    .await;
+
+    // Blue holds The Box; give Blue a Voodoo Doll curse to play on Hunter Red.
+    let card_id = game.grant(BLUE, "voodoo").await;
+
+    // Choosing a spot outside the drawn sector is refused.
+    let mut outside = play(card_id, Some(RED));
+    outside.inputs.insert("spot".into(), "-16.950000,145.700000".into());
+    game.play_refused(BLUE, outside, "inside the game's sectors").await;
+
+    // Choosing a spot inside Harbour succeeds and delivers the curse to Red.
+    let target = Position {
+        lat: -16.9150,
+        lon: 145.7750,
+        accuracy_m: 0.0,
+    };
+    let mut inside = play(card_id, Some(RED));
+    inside.inputs.insert("spot".into(), target.format_lat_lon());
+    let msg = game.played(BLUE, inside).await;
+    assert!(msg.contains("can't claim The Box"), "got {msg:?}");
+    let instructions: String = sqlx::query_scalar(
+        "SELECT instructions FROM timed_effects WHERE game_id = 1 AND target_team_id = ? AND status = 'active'",
+    )
+    .bind(RED)
+    .fetch_one(&game.pool)
+    .await
+    .unwrap();
+    assert!(instructions.contains("Harbour"), "expected sector name in instructions, got {instructions:?}");
+
+    // Red holds the open-ended curse and is blocked from claiming The Box.
+    let red_table = game.table_of(RED).await;
+    let curse_card = red_table.cards.iter().find(|c| c.face.card().title == "Voodoo Doll").unwrap();
+    let incoming_id = curse_card.instance_id;
+    assert_eq!(red_table.claim_blocked_by, Some(incoming_id));
+    assert_eq!(
+        curse_card.status.seal.as_ref().map(|s| s.countdown),
+        Some(Countdown::UntilCleared),
+        "claim-blocking curse without deadline stays open until cleared"
+    );
+    let vars_json: String = sqlx::query_scalar("SELECT vars_json FROM game_card_instances WHERE id = ?")
+        .bind(incoming_id)
+        .fetch_one(&game.pool)
+        .await
+        .unwrap();
+    assert_eq!(vars_json, r#"{"spot":"-16.915000,145.775000"}"#);
+
+    let now = unix_now();
+    {
+        let mut conn = game.pool.acquire().await.unwrap();
+        let blocked = claim_block(&mut conn, 1, RED, now).await.unwrap();
+        assert_eq!(blocked, Some((Some(incoming_id), "Voodoo Doll".to_string())));
+
+        // Target spot indicator appears on Red (target), Blue (caster), and GM maps — never Green.
+        let red_map = crate::server::map_indicators::for_player(&mut conn, 1, RED, None, now)
+            .await
+            .unwrap();
+        let red_spot = red_map
+            .indicators
+            .iter()
+            .find(|i| i.kind == crate::models::IndicatorKind::TargetSpot)
+            .expect("target team should see TargetSpot");
+        assert_eq!(red_spot.label, "Voodoo Doll");
+        assert_eq!(red_spot.expires_at, None);
+
+        let blue_map = crate::server::map_indicators::for_player(&mut conn, 1, BLUE, None, now)
+            .await
+            .unwrap();
+        assert!(
+            blue_map
+                .indicators
+                .iter()
+                .any(|i| i.kind == crate::models::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll"),
+            "caster should see TargetSpot labelled with target team"
+        );
+
+        let gm_map = crate::server::map_indicators::for_admin(&mut conn, 1, None, now)
+            .await
+            .unwrap();
+        assert!(
+            gm_map
+                .indicators
+                .iter()
+                .any(|i| i.kind == crate::models::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll")
+        );
+
+        let green_map = crate::server::map_indicators::for_player(&mut conn, 1, GREEN, None, now)
+            .await
+            .unwrap();
+        assert!(
+            green_map
+                .indicators
+                .iter()
+                .all(|i| i.kind != crate::models::IndicatorKind::TargetSpot),
+            "unrelated hunter team must not see Red's TargetSpot"
+        );
+    }
+
+    // Fulfilling the curse clears the claim block and removes the TargetSpot indicator.
+    let sub: i64 = sqlx::query_scalar(
+        "INSERT INTO submissions (game_id, team_id, player_id, instance_id, checkpoint_id, capture, lat, lon, accuracy_m, located_at, status, created_at)
+         VALUES (1, ?, 1, ?, 'default', 'gps', ?, ?, 5.0, ?, 'pending', ?) RETURNING id",
+    )
+    .bind(RED)
+    .bind(incoming_id)
+    .bind(target.lat)
+    .bind(target.lon)
+    .bind(now)
+    .bind(now)
+    .fetch_one(&game.pool)
+    .await
+    .unwrap();
+    let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let settled = settle_tx(&mut tx, &mut StdRng::seed_from_u64(5), sub, "gps", Settle::Approve { option: None }, now)
+        .await
+        .unwrap()
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert!(settled.changes.effects);
+
+    assert_eq!(game.table_of(RED).await.claim_blocked_by, None);
+    let mut conn = game.pool.acquire().await.unwrap();
+    assert_eq!(claim_block(&mut conn, 1, RED, now).await.unwrap(), None);
+    let red_map_after = crate::server::map_indicators::for_player(&mut conn, 1, RED, None, now)
+        .await
+        .unwrap();
+    assert!(
+        red_map_after
+            .indicators
+            .iter()
+            .all(|i| i.kind != crate::models::IndicatorKind::TargetSpot)
+    );
+}

@@ -173,6 +173,10 @@ pub struct TableState {
     /// A mandatory challenge blocking the team's claims.
     #[serde(default)]
     pub claim_lock: Option<ClaimLock>,
+    /// An active card (e.g. a claim-blocking curse) that stops this team from
+    /// claiming The Box until completed or cleared.
+    #[serde(default)]
+    pub claim_blocked_by: Option<InstanceId>,
     /// What throwing a held challenge away costs, or `None` when the game
     /// turns discarding off.
     #[serde(default)]

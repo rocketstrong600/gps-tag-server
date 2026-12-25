@@ -960,6 +960,7 @@ pub fn PackCardEditor(
                                             let is_curse = card.kind == CardKind::Curse;
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
+                                            let blocks_claim = card.blocks_claim();
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
                                             let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
                                             let options: &[(TargetKind, &str)] = if card.standing {
@@ -1003,13 +1004,14 @@ pub fn PackCardEditor(
 
                                                     {show_deadline.then(|| view! {
                                                         <label class="field-label">
-                                                            "Deadline (seconds)"
+                                                            {if blocks_claim { "Deadline (seconds, optional)" } else { "Deadline (seconds)" }}
                                                             <input form="studio-save"
                                                                 type="number"
                                                                 min="1"
                                                                 max="4294967295"
-                                                                required
-                                                                title="How long the target team has to get its proof approved. It starts once they have seen the card."
+                                                                required=!blocks_claim
+                                                                placeholder=if blocks_claim { "No deadline" } else { "" }
+                                                                title="How long the target team has to get its proof approved. Leave blank when blocking claims is the enforcement."
                                                                 class="input font-mono"
                                                                 prop:value=deadline.map(|d| d.to_string()).unwrap_or_default()
                                                                 on:input=move |ev| {
@@ -1020,9 +1022,20 @@ pub fn PackCardEditor(
                                                                 }
                                                             />
                                                         </label>
-                                                        <p class="text-xs text-slate-400 sm:pt-6">
-                                                            "The countdown starts once the target team has seen the card: a text gets through, a call is answered or someone opens the app."
-                                                        </p>
+                                                        <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
+                                                            title="The target team can't claim The Box until this card is completed or cleared">
+                                                            <input form="studio-save"
+                                                                type="checkbox"
+                                                                prop:checked=blocks_claim
+                                                                on:change=move |ev| {
+                                                                    let b = event_target_checked(&ev);
+                                                                    update_selected(Box::new(move |c| {
+                                                                        c.targeting.get_or_insert_with(TargetingSpec::default).blocks_claim = b;
+                                                                    }));
+                                                                }
+                                                            />
+                                                            "Blocks claiming The Box"
+                                                        </label>
                                                     })}
 
                                                     {(target == TargetKind::Hunted || immunity).then(|| view! {
@@ -2058,6 +2071,8 @@ fn VerifyEditor(
                     radius_m: 100.0,
                 });
                 let is_point = matches!(rule, GpsRuleSpec::Point { .. });
+                let is_relative = matches!(rule, GpsRuleSpec::Relative { .. });
+                let is_chosen = matches!(rule, GpsRuleSpec::ChosenPoint { .. });
                 view! {
                     <div class="card-subtle p-3 space-y-2.5">
                         <div class="flex flex-wrap items-center justify-between gap-2">
@@ -2081,8 +2096,8 @@ fn VerifyEditor(
                                 </button>
                                 <button
                                     type="button"
-                                    aria-pressed=(!is_point).to_string()
-                                    class=if !is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                    aria-pressed=is_relative.to_string()
+                                    class=if is_relative { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
                                             v.gps_rule = Some(GpsRuleSpec::Relative {
@@ -2093,6 +2108,21 @@ fn VerifyEditor(
                                     }
                                 >
                                     "Relative to Box"
+                                </button>
+                                <button
+                                    type="button"
+                                    aria-pressed=is_chosen.to_string()
+                                    class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                    on:click=move |_| {
+                                        update_selected.run(Box::new(|v| {
+                                            v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
+                                                input: "spot".to_string(),
+                                                radius_m: 30.0,
+                                            });
+                                        }));
+                                    }
+                                >
+                                    "Chosen on map"
                                 </button>
                             </div>
                         </div>
@@ -2173,6 +2203,47 @@ fn VerifyEditor(
                                                 if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
                                                     update_selected.run(Box::new(move |v| {
                                                         if let Some(GpsRuleSpec::Relative { radius_m, .. }) = v.gps_rule.as_mut() {
+                                                            *radius_m = val;
+                                                        }
+                                                    }));
+                                                }
+                                            }
+                                        />
+                                    </label>
+                                </div>
+                            }
+                            .into_any(),
+                            GpsRuleSpec::ChosenPoint { input, radius_m } => view! {
+                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                    <label class="field-label">
+                                        "Location input key"
+                                        <input form="studio-save"
+                                            type="text"
+                                            required
+                                            placeholder="spot"
+                                            class="input font-mono"
+                                            prop:value=input
+                                            on:input=move |ev| {
+                                                let val = event_target_value(&ev).trim().to_string();
+                                                update_selected.run(Box::new(move |v| {
+                                                    if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = v.gps_rule.as_mut() {
+                                                        *input = val;
+                                                    }
+                                                }));
+                                            }
+                                        />
+                                    </label>
+                                    <label class="field-label">
+                                        "Radius (m)"
+                                        <input form="studio-save"
+                                            type="number"
+                                            required min="0.01" step="any"
+                                            class="input font-mono"
+                                            prop:value=radius_m.to_string()
+                                            on:input=move |ev| {
+                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                    update_selected.run(Box::new(move |v| {
+                                                        if let Some(GpsRuleSpec::ChosenPoint { radius_m, .. }) = v.gps_rule.as_mut() {
                                                             *radius_m = val;
                                                         }
                                                     }));

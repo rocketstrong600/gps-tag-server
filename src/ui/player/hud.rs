@@ -169,7 +169,7 @@ fn TeamSummary(
             </summary>
             <p>{move || match state() {
                 ClaimState::Immune(_) if !hunted => "Nobody can claim The Box until the immunity runs out.",
-                ClaimState::Open if !hunted && locked.get() => "Finish your mandatory challenge before you claim The Box.",
+                ClaimState::Open if !hunted && locked.get() => "Complete your required card before you claim The Box.",
                 _ => how,
             }}</p>
         </details>

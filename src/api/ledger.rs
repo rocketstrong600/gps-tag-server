@@ -286,10 +286,17 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
                 crate::server::cards::Lock::Pending => None,
                 crate::server::cards::Lock::Picked(id) => Some(id),
             },
+            reason: None,
         });
     }
 
     let server_now = unix_now();
+    if let Some((card, label)) = crate::server::cards::claim_block(&mut tx, game.id, team_id, server_now).await? {
+        return Ok(ClaimPageState::ChallengeLocked {
+            card,
+            reason: Some(label),
+        });
+    }
     let remaining =
         remaining_immunity_secs(&mut *tx, game.id, game.tag_immunity_secs, server_now).await?;
     if remaining > 0 {
@@ -421,6 +428,11 @@ async fn claim_for_session(
         return Err(ServerFnError::new(
             "Complete your mandatory challenge before claiming The Box",
         ));
+    }
+    if let Some((_, label)) = crate::server::cards::claim_block(&mut tx, game_id, team_id, now).await? {
+        return Err(ServerFnError::new(format!(
+            "Complete {label} before claiming The Box"
+        )));
     }
     open_hold_tx(
         &mut tx,
@@ -632,5 +644,45 @@ mod tests {
         .unwrap();
         // Red lost The Box and has to pick a challenge; Green keeps its lock.
         assert_eq!(locks, [(1, None), (3, Some(2))]);
+    }
+
+    #[tokio::test]
+    async fn claim_blocking_curse_refuses_claim_until_cleared() {
+        let pool = crate::server::test_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
+             VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
+             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (1,1,1,'Alex','1','hash',1,''), (2,1,2,'Sam','2','hash',1,'');
+             INSERT INTO auth_sessions (token, player_id) VALUES ('blue',2);
+             UPDATE game_sessions SET hunted_team_id = 1;
+             INSERT INTO box_holds (game_id,team_id,start_reason) VALUES (1,1,'game_start');
+             INSERT INTO game_cards (id, game_id, pack_id, card_key, kind, category, template_key, rarity, definition_json)
+             VALUES (1,1,'test','voodoo','curse','Hunter','curse',85,'{}');
+             INSERT INTO game_card_copies (id, game_id, game_card_id, kind, location)
+             VALUES (1,1,1,'curse','active');
+             INSERT INTO game_card_instances (id, game_id, copy_id, team_id, acquired_via)
+             VALUES (1,1,1,2,'incoming');
+             INSERT INTO timed_effects (id, game_id, kind, effect_type, label, source_team_id, target_team_id, card_instance_id, duration_secs, remaining_secs, started_at, status, params_json)
+             VALUES (1, 1, 'curse', 'deadline', 'Voodoo Doll', 1, 2, 1, 0, 0, NULL, 'active', '{\"blocks_claim\":true}');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        assert!(
+            refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
+            "{refused}"
+        );
+
+        // Clearing the effect lets Blue claim The Box.
+        sqlx::query("UPDATE timed_effects SET status = 'cancelled' WHERE id = 1")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let (_, team, _, _) = claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        assert_eq!(team, "Blue");
     }
 }

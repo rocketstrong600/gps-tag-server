@@ -175,6 +175,9 @@ pub enum ClaimPageState {
     /// The team must finish `card` first, or pick a challenge while it's `None`.
     ChallengeLocked {
         card: Option<i64>,
+        /// Name of a claim-blocking card/curse when not a mandatory challenge.
+        #[serde(default)]
+        reason: Option<String>,
     },
     AlreadyHunted {
         team_name: String,
@@ -857,6 +860,8 @@ pub enum IndicatorKind {
     Bearing,
     /// *Thermometer* reading dot.
     Heat(Heat),
+    /// Required GPS destination for an active card (e.g. a map-pinned curse).
+    TargetSpot,
 }
 
 /// Geometry of a [`MapIndicator`].

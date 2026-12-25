@@ -241,6 +241,38 @@ impl Turn<'_, '_> {
             messages: Vec::new(),
         };
 
+        // Validate any chosen map locations (must lie inside the game's drawn
+        // sectors when sectors exist) and store them in the delivered card's vars.
+        let mut extra_vars = BTreeMap::new();
+        let mut spot_sector: Option<String> = None;
+        let location_inputs: Vec<_> = card
+            .play_inputs
+            .iter()
+            .filter(|i| i.input_type == card_studio::schema::PlayInputType::Location)
+            .collect();
+        if !location_inputs.is_empty() {
+            let sectors = crate::server::sectors::list(self.tx, self.game).await?;
+            for input in location_inputs {
+                let raw = req
+                    .inputs
+                    .get(&input.key)
+                    .ok_or_else(|| ServerFnError::new(format!("Choose {} on the map", input.label)))?;
+                let pos = Position::parse_lat_lon(raw)
+                    .ok_or_else(|| ServerFnError::new(format!("Choose a valid spot for {}", input.label)))?;
+                if !sectors.is_empty() {
+                    let Some(sector) = crate::server::sectors::on_top(&sectors, pos) else {
+                        return Err(ServerFnError::new(
+                            "Choose a location inside the game's sectors",
+                        ));
+                    };
+                    if spot_sector.is_none() {
+                        spot_sector = Some(sector.name.clone());
+                    }
+                }
+                extra_vars.insert(input.key.clone(), pos.format_lat_lon());
+            }
+        }
+
         // Put the card where it will work, or spend it.
         let lasting = card.effects.iter().any(|e| lasts(e, &card)) || asks_proof(&card);
         if !lasting {
@@ -250,11 +282,11 @@ impl Turn<'_, '_> {
             play.seats.push((self.team, held.id));
         } else {
             for (i, &team) in targets.iter().enumerate() {
-                let instance = self.deliver(&held, team, i == 0).await?;
+                let instance = self.deliver(&held, team, i == 0, &extra_vars).await?;
                 play.seats.push((team, instance));
             }
         }
-        self.work(&mut play, &targets).await?;
+        self.work(&mut play, &targets, spot_sector.as_deref()).await?;
         let message = match play.messages.is_empty() {
             true => format!("Played {}.", card.title),
             false => play.messages.join(" "),
@@ -300,12 +332,13 @@ impl Turn<'_, '_> {
             messages: Vec::new(),
         };
         if card.effects.iter().any(|e| lasts(e, &card)) {
+            let no_extra = BTreeMap::new();
             for &team in &targets {
-                let instance = self.deliver(held, team, false).await?;
+                let instance = self.deliver(held, team, false, &no_extra).await?;
                 play.seats.push((team, instance));
             }
         }
-        self.work(&mut play, &targets).await?;
+        self.work(&mut play, &targets, None).await?;
         self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT team_name FROM teams WHERE game_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
@@ -346,7 +379,7 @@ impl Turn<'_, '_> {
         if !lasting {
             self.leave_play(&held).await?;
         }
-        self.work(&mut play, &[self.team]).await
+        self.work(&mut play, &[self.team], None).await
     }
 
     /// Take a played card that stays on nobody's table out of its hand. One
@@ -394,7 +427,7 @@ impl Turn<'_, '_> {
                 }
                 TargetTeam => rival.map(|t| t.to_string()).unwrap_or_default(),
                 OwnHandCard => challenge.map(|c| c.to_string()).unwrap_or_default(),
-                Text => return Err(ServerFnError::new("This curse can't backfire")),
+                Text | Location => return Err(ServerFnError::new("This curse can't backfire")),
             };
             req.inputs.insert(input.key.clone(), value);
         }
@@ -402,18 +435,37 @@ impl Turn<'_, '_> {
     }
 
     /// Start the card's effects on its seats, ask for proof, and announce it.
-    async fn work(&mut self, play: &mut Playing<'_>, targets: &[i64]) -> Result<()> {
+    async fn work(&mut self, play: &mut Playing<'_>, targets: &[i64], spot_sector: Option<&str>) -> Result<()> {
         let card = play.card;
         for spec in &card.effects {
             self.apply(play, spec).await?;
         }
         if asks_proof(card) {
-            let secs = i64::from(card.deadline_secs().unwrap_or(180));
+            let blocks_claim = card.blocks_claim();
+            let clock = match card.deadline_secs() {
+                Some(s) => Clock::OnNotice(i64::from(s)),
+                None if blocks_claim => Clock::Open,
+                None => Clock::OnNotice(180),
+            };
+            let note = if blocks_claim {
+                Some(match spot_sector {
+                    Some(sector) => format!("Go to the marked spot in {sector} (open Map to see it) before claiming The Box."),
+                    None => "Complete this card (open Map if a spot is marked) before claiming The Box.".to_string(),
+                })
+            } else {
+                None
+            };
             for &(team, instance) in &play.seats.clone() {
-                let mut deadline = play.effect(self.card_kind(card), effect::DEADLINE, Clock::OnNotice(secs));
+                let mut deadline = play.effect(self.card_kind(card), effect::DEADLINE, clock);
                 deadline.target = Some(team);
                 deadline.instance = Some(instance);
-                deadline.params = serde_json::to_value(effect::Deadline { played: Some(play.held.id) })?;
+                if let Some(ref text) = note {
+                    deadline.instructions = Some(text);
+                }
+                deadline.params = serde_json::to_value(effect::Deadline {
+                    played: Some(play.held.id),
+                    blocks_claim,
+                })?;
                 let id = self.start(deadline).await?;
                 play.notices.insert(team, id);
             }
@@ -421,9 +473,11 @@ impl Turn<'_, '_> {
                 true => " The card comes back to you with what they send.",
                 false => "",
             };
-            play.messages.push(match targets.len() {
-                1 => format!("{} sent. Their clock starts once they've seen it.{back}", card.title),
-                n => format!("{} sent to {n} teams. Each clock starts once that team has seen it.{back}", card.title),
+            play.messages.push(match (targets.len(), clock) {
+                (1, Clock::Open) => format!("{} sent. They can't claim The Box until they complete it.{back}", card.title),
+                (n, Clock::Open) => format!("{} sent to {n} teams. They can't claim The Box until they complete it.{back}", card.title),
+                (1, _) => format!("{} sent. Their clock starts once they've seen it.{back}", card.title),
+                (n, _) => format!("{} sent to {n} teams. Each clock starts once that team has seen it.{back}", card.title),
             });
         }
         self.announce(play, targets).await?;
@@ -456,12 +510,17 @@ impl Turn<'_, '_> {
             let messaged = self.run_actions(&hook, &card.on_play).await?;
             if let (Some(team), Some(effect)) = (target, notice) {
                 if !messaged.contains(&team) {
-                    let secs = card.deadline_secs().unwrap_or(180);
-                    let text = format!(
-                        "GPS Tag · {}: open the game and send your proof within {}.",
-                        card.title,
-                        format_duration(i64::from(secs))
-                    );
+                    let text = match (card.deadline_secs(), card.blocks_claim()) {
+                        (None, true) => format!(
+                            "GPS Tag · {}: open the game — you can't claim The Box until you complete it.",
+                            card.title
+                        ),
+                        (secs, _) => format!(
+                            "GPS Tag · {}: open the game and send your proof within {}.",
+                            card.title,
+                            format_duration(i64::from(secs.unwrap_or(180)))
+                        ),
+                    };
                     self.queue(team, crate::server::comms::Outgoing::Sms(&text), Some(effect))
                         .await?;
                 }
@@ -843,7 +902,7 @@ impl Turn<'_, '_> {
     /// Hand the played card to `team` as an incoming card. The first target
     /// takes the player's own copy; further ones (only power-ups can have
     /// several) get a fresh copy each.
-    async fn deliver(&mut self, held: &Held, team: i64, first: bool) -> Result<i64> {
+    async fn deliver(&mut self, held: &Held, team: i64, first: bool, extra_vars: &BTreeMap<String, String>) -> Result<i64> {
         let copy = if first {
             self.close_instance(held, "completed").await?;
             self.set_location(held.copy, "active").await?;
@@ -857,7 +916,9 @@ impl Turn<'_, '_> {
             .fetch_one(&mut **self.tx)
             .await?
         };
-        self.insert_instance(copy, team, &held.vars, "incoming").await
+        let mut vars = held.vars.clone();
+        vars.extend(extra_vars.iter().map(|(k, v)| (k.clone(), v.clone())));
+        self.insert_instance(copy, team, &vars, "incoming").await
     }
 
     /// Move a held card to another team's hand, as an incoming card. It

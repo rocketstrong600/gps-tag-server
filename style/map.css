@@ -60,6 +60,7 @@
     .ind-out { background: #f43f5e; }
     .ind-bearing { background: #38bdf8; }
     .ind-heat { background: #fb923c; }
+    .ind-target { background: #f97316; }
     .ind-meta {
         font-family: var(--font-mono);
         font-size: .72rem;
@@ -67,6 +68,19 @@
         font-variant-numeric: tabular-nums;
     }
     .gm-live-map .sector-map { height: min(68dvh, 38rem); }
+    .location-picker .maplibregl-canvas { cursor: crosshair; }
+    .picker-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .75rem;
+        padding: .65rem .9rem calc(.65rem + env(safe-area-inset-bottom));
+        border-top: 1px solid rgb(30 41 59 / .9);
+        background: var(--color-slate-900);
+    }
+    .picker-status { flex: 1; font-size: .85rem; color: var(--color-slate-300); min-width: 0; }
+    .picker-status.picker-invalid { color: var(--color-rose-300); font-weight: 600; }
+    .picker-footer .picker-confirm { flex: none; width: auto; min-height: 2.75rem; padding-inline: 1.1rem; }
     .player-map > p { padding: .8rem 1rem; }
     .sector-map-frame { position: relative; }
     .sector-map {

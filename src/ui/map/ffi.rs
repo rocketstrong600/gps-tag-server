@@ -395,6 +395,7 @@ fn indicator_colour(kind: IndicatorKind) -> &'static str {
         IndicatorKind::RadiusOut => "#f43f5e",
         IndicatorKind::RadiusUnsure => "#fbbf24",
         IndicatorKind::Bearing => "#38bdf8",
+        IndicatorKind::TargetSpot => "#f97316",
         IndicatorKind::Heat(heat) => match heat {
             Heat::ReallyCold => "#60a5fa",
             Heat::Cold => "#38bdf8",
@@ -476,6 +477,7 @@ fn indicator_collections(indicators: &[MapIndicator]) -> (JsValue, JsValue, JsVa
                 let dashed = matches!(ind.kind, IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure);
                 let opacity = match ind.kind {
                     IndicatorKind::Echo => 0.24,
+                    IndicatorKind::TargetSpot => 0.18,
                     IndicatorKind::RadiusIn => 0.14,
                     _ => 0.06,
                 };
@@ -487,7 +489,8 @@ fn indicator_collections(indicators: &[MapIndicator]) -> (JsValue, JsValue, JsVa
                     }));
                 }
                 if let Some(c) = centre {
-                    points.push(point_feature(*c, color, 5.5, &ind.label));
+                    let dot_r = if ind.kind == IndicatorKind::TargetSpot { 7.5 } else { 5.5 };
+                    points.push(point_feature(*c, color, dot_r, &ind.label));
                 } else if let Some([lo, hi]) = gps::outline_bounds([outline.as_slice()]) {
                     let mid = Position {
                         lat: (lo[1] + hi[1]) / 2.0,
@@ -531,6 +534,8 @@ pub enum ViewMode {
     Card,
     /// Full-screen player map with local GPS tracking and live indicators.
     Player,
+    /// Full-screen location picker for choosing a map spot.
+    Picker,
     /// Gamemaster live tactical map with scale and optional GPS tracking.
     Admin,
 }
@@ -541,7 +546,7 @@ impl SectorView {
         let modules = import(&[MAPLIBRE]).await.map_err(describe)?;
         let map = open_map(&modules[0], container, palette, matches!(mode, ViewMode::Inline))
             .await.map_err(describe)?;
-        if matches!(mode, ViewMode::Player | ViewMode::Admin) {
+        if matches!(mode, ViewMode::Player | ViewMode::Picker | ViewMode::Admin) {
             // The control starts watching only on a tap. MapLibre removes
             // its watch with the map. The game never receives this fix.
             let locate = construct(&modules[0], "GeolocateControl", &js(json!({
@@ -715,6 +720,57 @@ impl SectorView {
         geojson_source(&self.map, "indicator-areas").set_data(&empty);
         geojson_source(&self.map, "indicator-lines").set_data(&empty);
         geojson_source(&self.map, "indicator-points").set_data(&empty);
+    }
+
+    /// Listen for map taps/clicks and report their `[lat, lon]` coordinates.
+    pub fn on_click(&mut self, on_pick: impl Fn(Position) + 'static) {
+        self.map.unlisten("click");
+        self.map.listen(
+            "click",
+            Closure::new(move |event: JsValue| {
+                let Ok(lng_lat) = get(&event, "lngLat") else { return };
+                let Ok(lat) = get(&lng_lat, "lat").and_then(|v| v.as_f64().ok_or(JsValue::NULL)) else {
+                    return;
+                };
+                let Ok(lng) = get(&lng_lat, "lng").and_then(|v| v.as_f64().ok_or(JsValue::NULL)) else {
+                    return;
+                };
+                let pos = Position {
+                    lat,
+                    lon: lng,
+                    accuracy_m: 0.0,
+                };
+                if pos.is_valid() {
+                    on_pick(pos);
+                }
+            }),
+        );
+    }
+
+    /// Draw (or clear) the candidate target pin in location-picker mode.
+    pub fn show_pick(&self, at: Option<Position>, inside: bool, label: &str) {
+        let empty = js(json!({ "type": "FeatureCollection", "features": [] }));
+        let Some(pos) = at.filter(|p| p.is_valid()) else {
+            geojson_source(&self.map, "indicator-areas").set_data(&empty);
+            geojson_source(&self.map, "indicator-points").set_data(&empty);
+            return;
+        };
+        let color = if inside { "#f97316" } else { "#f43f5e" };
+        let ring_outline = gps::circle_outline(pos, 30.0);
+        let areas = js(json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "geometry": polygon(&ring_outline),
+                "properties": { "color": color, "opacity": 0.18, "width": 2.5, "dashed": !inside },
+            }],
+        }));
+        let points = js(json!({
+            "type": "FeatureCollection",
+            "features": [point_feature(pos, color, 8.5, label)],
+        }));
+        geojson_source(&self.map, "indicator-areas").set_data(&areas);
+        geojson_source(&self.map, "indicator-points").set_data(&points);
     }
 
     pub fn frame(&self, sectors: &[Sector]) {

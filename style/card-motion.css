@@ -364,7 +364,7 @@
     /* Choosing a mandatory challenge: what it's for sits beside Close, and a
        card on its way up has room above the row, or its edge would cut it. */
     .mandatory-pick .fan-track { margin-top: -50dvh; padding-top: calc(50dvh + 20px); }
-    .card-inspection:has(.mandatory-pick) form[method="dialog"] { z-index: 1; }
+    .card-inspection:has(.mandatory-pick) > form[method="dialog"] { z-index: 1; }
     .choose-first .swipe-up:not(.chosen) .swipe-cue { display: none; }
     .fan-head {
         position: absolute;
@@ -495,7 +495,7 @@
     /* While the card is held up, its play is chosen in the tray below, which
        has its own Cancel. */
     .card-inspection:has(.inspection-face > .swipe-up.dragging) .inspect-actions,
-    .card-inspection:has(.swipe-up.raised) form[method="dialog"],
+    .card-inspection:has(.swipe-up.raised) > form[method="dialog"],
     .card-inspection:has(.swipe-up.raised) .inspect-actions,
     .card-inspection:has(.swipe-up.thrown) .inspect-actions { visibility: hidden; }
     .power-error:empty { display: none; }
@@ -518,9 +518,9 @@
     .card-inspection::backdrop { background: rgb(2 6 23 / 91%); }
     body:has(.card-inspection[open]) { overflow: hidden; }
     .card-inspection:focus { outline: none; }
-    .card-inspection form[method="dialog"] { position: absolute; right: 0; top: 0; }
-    .card-inspection:has(.inspect-actions) form[method="dialog"] { right: calc((100vw - var(--card-width)) / 2); }
-    .card-inspection form[method="dialog"] button { width: 44px; font: 1.8rem/1 system-ui; }
+    .card-inspection > form[method="dialog"] { position: absolute; right: 0; top: 0; }
+    .card-inspection:has(.inspect-actions) > form[method="dialog"] { right: calc((100vw - var(--card-width)) / 2); }
+    .card-inspection > form[method="dialog"] button { width: 44px; font: 1.8rem/1 system-ui; }
     /* Turning over the card lives opposite Close, away from play and proof. */
     .card-turn {
         position: absolute;
@@ -763,7 +763,7 @@
             padding: 0;
             width: min(62dvh, 40vw);
         }
-        .card-inspection form[method="dialog"] { right: -4rem; }
+        .card-inspection > form[method="dialog"] { right: -4rem; }
         .card-inspection[open]:has(.inspect-actions) {
             display: grid;
             width: min(94vw, 43rem);
@@ -772,7 +772,7 @@
             align-content: center;
             padding: .5rem;
         }
-        .card-inspection:has(.inspect-actions) form[method="dialog"] { right: 0; }
+        .card-inspection:has(.inspect-actions) > form[method="dialog"] { right: 0; }
         .card-turn { left: auto; right: 3rem; }
         .card-inspection:has(.inspect-actions) .inspection-face { grid-row: 1 / span 5; }
         .card-inspection:has(.inspect-actions) > :not(.inspection-face, form[method="dialog"]) { grid-column: 2; }

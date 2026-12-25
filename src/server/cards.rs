@@ -56,7 +56,7 @@ use crate::models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
 pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
 use locks::open_lock_row;
-pub(crate) use locks::{handoff_tx, open_lock, Lock};
+pub(crate) use locks::{claim_block, handoff_tx, open_lock, Lock};
 pub(crate) use standing::require_playable;
 pub(crate) use stock::{deal_standing_tx, deal_tx};
 pub(crate) use end::{end, expire_due, games_due, next_due, Ending};

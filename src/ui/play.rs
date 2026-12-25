@@ -103,6 +103,9 @@ fn answered(q: &PlayInputSpec, answer: Option<&String>) -> bool {
     let Some(answer) = answer.map(|a| a.trim()).filter(|a| !a.is_empty()) else {
         return false;
     };
+    if q.input_type == PlayInputType::Location {
+        return card_studio::gps::Position::parse_lat_lon(answer).is_some();
+    }
     match Range::of(q) {
         Some(range) => answer.parse::<f64>().is_ok_and(|v| range.holds(v)),
         None => true,
@@ -448,6 +451,10 @@ fn Question(question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>
                     on:input=move |ev| set.run(event_target_value(&ev)) />
                 {exact(range, format!("{label} in metres"), "m")}
             </div>
+        }
+        .into_any(),
+        (PlayInputType::Location, _) => view! {
+            <crate::ui::map::LocationPicker label=label.clone() value=value on_pick=set />
         }
         .into_any(),
         _ => view! {

@@ -15,11 +15,12 @@
 //! - Intel-backed indicators honour `CardDef::map_indicator_secs` (`None` =
 //!   persistent for the current Box hold / game, `Some(0)` = hidden from the
 //!   map, `Some(n)` = temporary for `n` seconds).
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use card_studio::{
     decision::CheckOutcome,
     gps::{self, Heat, Position, Spoof},
+    schema::{CardDef, GpsRuleSpec},
 };
 use leptos::prelude::ServerFnError;
 use serde::Deserialize;
@@ -231,6 +232,53 @@ async fn build(
                 marker: state.at,
             },
         });
+    }
+
+    // 3b. Active GPS target spots (cards asking a team to visit a chosen or
+    //     fixed point, such as *Voodoo Doll*). Visible to the target team,
+    //     the caster team, and the Gamemaster.
+    let target_spots = load_active_target_spots(&mut *conn, game_id, audience, now).await?;
+    for row in target_spots {
+        if row.map_indicator_secs == Some(0) {
+            continue;
+        }
+        let Ok(card) = serde_json::from_str::<CardDef>(&row.definition_json) else {
+            continue;
+        };
+        let vars: BTreeMap<String, String> = serde_json::from_str(&row.vars_json).unwrap_or_default();
+        let spots = card_gps_targets(&card, &vars);
+        if spots.is_empty() {
+            continue;
+        }
+        let expires_at = row.started_at.map(|s| s + row.remaining_secs);
+        let target_name = row.target_team_id.and_then(|id| team_names.get(&id));
+        let show_target_prefix = audience.is_admin()
+            || (audience.team().is_some()
+                && audience.team() == row.source_team_id
+                && row.source_team_id != row.target_team_id);
+        for (idx, (cp_label, pos, radius_m)) in spots.into_iter().enumerate() {
+            let base = if cp_label.is_empty() {
+                card.title.clone()
+            } else {
+                format!("{} · {cp_label}", card.title)
+            };
+            let label = match (show_target_prefix, target_name) {
+                (true, Some(name)) => format!("{name}: {base}"),
+                _ => base,
+            };
+            indicators.push(MapIndicator {
+                id: format!("target-{}-{idx}", row.id),
+                kind: IndicatorKind::TargetSpot,
+                label,
+                detail: format!("{radius_m:.0} m"),
+                expires_at,
+                at_unix: row.started_at,
+                shape: IndicatorShape::Area {
+                    outline: gps::circle_outline(pos, radius_m),
+                    centre: Some(pos),
+                },
+            });
+        }
     }
 
     // 4. Intel reports (*Radar* / shared proof, *Echo*, *Farsighted*, *Nearsighted*,
@@ -542,6 +590,76 @@ async fn load_active_bearings(
     .bind(now)
     .fetch_all(conn)
     .await?)
+}
+
+#[derive(sqlx::FromRow)]
+struct TargetSpotRow {
+    id: i64,
+    remaining_secs: i64,
+    started_at: Option<i64>,
+    source_team_id: Option<i64>,
+    target_team_id: Option<i64>,
+    vars_json: String,
+    definition_json: String,
+    map_indicator_secs: Option<i64>,
+}
+
+async fn load_active_target_spots(
+    conn: &mut SqliteConnection,
+    game_id: i64,
+    audience: Audience,
+    now: i64,
+) -> Result<Vec<TargetSpotRow>, ServerFnError> {
+    Ok(sqlx::query_as(
+        "SELECT e.id, e.remaining_secs, e.started_at, e.source_team_id, e.target_team_id,
+                i.vars_json, d.definition_json,
+                CAST(json_extract(d.definition_json, '$.map_indicator_secs') AS INTEGER) AS map_indicator_secs
+         FROM timed_effects e
+         JOIN game_card_instances i ON i.id = e.card_instance_id
+         JOIN game_card_copies c ON c.id = i.copy_id
+         JOIN game_cards d ON d.id = c.game_card_id
+         WHERE e.game_id = ?1 AND e.status = 'active'
+           AND e.effect_type = ?2
+           AND (?3 IS NULL OR e.target_team_id = ?3 OR e.source_team_id = ?3)
+           AND (e.started_at IS NULL OR e.started_at + e.remaining_secs > ?4)
+         ORDER BY e.id DESC",
+    )
+    .bind(game_id)
+    .bind(effect::DEADLINE)
+    .bind(audience.team())
+    .bind(now)
+    .fetch_all(conn)
+    .await?)
+}
+
+fn resolve_gps_spot(rule: &GpsRuleSpec, vars: &BTreeMap<String, String>) -> Option<(Position, f64)> {
+    match rule {
+        GpsRuleSpec::Point { lat, lon, radius_m } if radius_m.is_finite() && *radius_m > 0.0 => {
+            let p = Position { lat: *lat, lon: *lon, accuracy_m: 0.0 };
+            p.is_valid().then_some((p, *radius_m))
+        }
+        GpsRuleSpec::ChosenPoint { input, radius_m } if radius_m.is_finite() && *radius_m > 0.0 => {
+            Position::parse_lat_lon(vars.get(input)?).map(|p| (p, *radius_m))
+        }
+        _ => None,
+    }
+}
+
+fn card_gps_targets(card: &CardDef, vars: &BTreeMap<String, String>) -> Vec<(String, Position, f64)> {
+    let mut out = Vec::new();
+    if let Some(rule) = card.verify.as_ref().and_then(|v| v.gps_rule.as_ref()) {
+        if let Some((pos, r)) = resolve_gps_spot(rule, vars) {
+            out.push((String::new(), pos, r));
+        }
+    }
+    for cp in &card.checkpoints {
+        if let Some(rule) = cp.verify.gps_rule.as_ref() {
+            if let Some((pos, r)) = resolve_gps_spot(rule, vars) {
+                out.push((cp.label.clone(), pos, r));
+            }
+        }
+    }
+    out
 }
 
 #[derive(sqlx::FromRow)]

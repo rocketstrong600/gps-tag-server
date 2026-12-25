@@ -156,7 +156,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         team_name: row.team_name,
         hunted_team_id: row.hunted_team_id,
         player_name: row.player_name,
-        face: CardFace::new(row.pack_id, card.clone(), vars),
+        face: CardFace::new(row.pack_id, card.clone(), vars.clone()),
         card_title: fill(&card.title),
         step,
         sent_at: row.created_at,
@@ -166,7 +166,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         mime_type: row.mime_type,
         label,
         text: row.text_answer,
-        gps: fix(spec, row.lat, row.lon, row.accuracy_m),
+        gps: fix(spec, &vars, row.lat, row.lon, row.accuracy_m),
         checks: checks(spec, answers, &fill),
         choice: choice(spec, answers.get(CHOICE_QUESTION_KEY), &fill),
         gm_notes: spec.gm_notes.as_deref().map(fill),
@@ -175,17 +175,27 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
 
 fn fix(
     spec: &VerifySpec,
+    vars: &BTreeMap<String, String>,
     lat: Option<f64>,
     lon: Option<f64>,
     accuracy: Option<f64>,
 ) -> Option<ReviewFix> {
     let (lat, lon) = lat.zip(lon)?;
     let accuracy_m = accuracy.unwrap_or(0.0);
-    let (target, radius_m) = match spec.gps_rule {
-        Some(GpsRuleSpec::Point { lat, lon, radius_m }) => {
-            (Some(Position { lat, lon, accuracy_m: 0.0 }), Some(radius_m))
-        }
-        Some(GpsRuleSpec::Relative { radius_m, .. }) => (None, Some(radius_m)),
+    let (target, radius_m) = match &spec.gps_rule {
+        Some(GpsRuleSpec::Point { lat, lon, radius_m }) => (
+            Some(Position {
+                lat: *lat,
+                lon: *lon,
+                accuracy_m: 0.0,
+            }),
+            Some(*radius_m),
+        ),
+        Some(GpsRuleSpec::ChosenPoint { input, radius_m }) => (
+            vars.get(input).and_then(|s| Position::parse_lat_lon(s)),
+            Some(*radius_m),
+        ),
+        Some(GpsRuleSpec::Relative { radius_m, .. }) => (None, Some(*radius_m)),
         None => (None, None),
     };
     Some(ReviewFix {

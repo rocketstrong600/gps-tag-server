@@ -392,7 +392,7 @@ pub(crate) async fn rule(
             settle: Settle::Approve { option: None },
             record: None,
         },
-        ReviewerMode::AutoGps => rule_gps(spec, job.fix, box_fix),
+        ReviewerMode::AutoGps => rule_gps(spec, job.fix, &job.vars, box_fix),
         ReviewerMode::GmOnly => Ruling::review("Reviewed by the Gamemaster", None),
         ReviewerMode::AiWithGmFallback => {
             let ruling = ask(client, config, job, spec).await;
@@ -445,6 +445,7 @@ fn far_from_box(
 fn rule_gps(
     spec: &VerifySpec,
     fix: Option<(Position, i64)>,
+    vars: &BTreeMap<String, String>,
     box_fix: impl FnOnce() -> Option<(Position, i64)>,
 ) -> Ruling {
     let Some((fix, located_at)) = fix else {
@@ -460,6 +461,12 @@ fn rule_gps(
             *radius_m,
             false,
         ),
+        Some(GpsRuleSpec::ChosenPoint { input, radius_m }) => {
+            let Some(pos) = vars.get(input).and_then(|s| Position::parse_lat_lon(s)) else {
+                return Ruling::review("No target location was recorded on this card", None);
+            };
+            (pos, *radius_m, false)
+        }
         Some(GpsRuleSpec::Relative {
             kind: RelativeGpsKind::WithinBoxM,
             radius_m,

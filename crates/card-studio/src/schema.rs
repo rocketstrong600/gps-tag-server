@@ -617,6 +617,11 @@ impl CardDef {
         self.targeting.as_ref().and_then(|t| t.deadline_secs)
     }
 
+    /// Whether an active play of this card blocks the target team from claiming The Box.
+    pub fn blocks_claim(&self) -> bool {
+        self.targeting.as_ref().is_some_and(|t| t.blocks_claim)
+    }
+
     /// Whether this card can be played on (or, for backfires, hit) a team in `role`.
     pub fn can_target_role(&self, role: TeamRole) -> bool {
         match self.target() {
@@ -645,7 +650,7 @@ impl CardDef {
         let mut picks = BackfirePicks::default();
         for input in &self.play_inputs {
             match input.input_type {
-                PlayInputType::Text => return None,
+                PlayInputType::Text | PlayInputType::Location => return None,
                 PlayInputType::Distance if input.max.is_none() => return None,
                 PlayInputType::Direction | PlayInputType::Distance => {}
                 PlayInputType::TargetTeam => picks.other_team = true,
@@ -847,6 +852,12 @@ pub enum GpsRuleSpec {
     },
     Relative {
         kind: RelativeGpsKind,
+        radius_m: f64,
+    },
+    /// Within `radius_m` of a map spot chosen when the card was played (stored
+    /// in the card instance's `vars_json` under `input`).
+    ChosenPoint {
+        input: String,
         radius_m: f64,
     },
 }
@@ -1064,6 +1075,10 @@ pub struct TargetingSpec {
     /// tag immunity runs, as if it were a tag.
     #[serde(default, skip_serializing_if = "is_false")]
     pub not_during_tag_immunity: bool,
+    /// While this card is active on the target team, that team cannot claim
+    /// The Box until the card is completed, expires, or is cleared.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub blocks_claim: bool,
 }
 
 /// Who an action pays or penalises, relative to the play rather than to whoever
@@ -1131,6 +1146,7 @@ impl ActionHook {
 pub enum PlayInputType {
     Direction,
     Distance,
+    Location,
     TargetTeam,
     OwnHandCard,
     Text,
@@ -1946,7 +1962,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             // that can't be random keeps the curse out of backfires.
             if card.can_backfire && card.backfire_picks().is_none() {
                 report.warnings.push(format!(
-                    "Curse '{id}' can't backfire: a backfire can't pick its text or unlimited distance at random. Set can_backfire = false to say so."
+                    "Curse '{id}' can't backfire: a backfire can't pick its text, map location or unlimited distance at random. Set can_backfire = false to say so."
                 ));
             }
         }
@@ -2013,7 +2029,8 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         _ => {}
     }
 
-    // A target that must prove something gets a deadline, and only then.
+    // A target that must prove something gets a deadline, unless blocking claims
+    // is its enforcement instead.
     let deadline = card.targeting.as_ref().and_then(|t| t.deadline_secs);
     if deadline == Some(0) {
         report
@@ -2026,9 +2043,9 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 "Card '{id}' asks for proof but has no target team to give it (set targeting.target)"
             ));
         }
-        if deadline.is_none() {
+        if deadline.is_none() && !card.blocks_claim() {
             report.errors.push(format!(
-                "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs"
+                "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs (or targeting.blocks_claim)"
             ));
         }
     } else if deadline.is_some() && card.proof_to_play() {
@@ -2039,6 +2056,29 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         report.errors.push(format!(
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
+    }
+    if card.blocks_claim() && !card.asks_target_for_proof() {
+        report.warnings.push(format!(
+            "Card '{id}': blocks_claim only applies to cards that ask a target team for proof"
+        ));
+    }
+    for (scope, v) in card
+        .verify
+        .iter()
+        .map(|v| ("verify".to_string(), v))
+        .chain(card.checkpoints.iter().map(|cp| (format!("checkpoint '{}'", cp.id), &cp.verify)))
+    {
+        if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = &v.gps_rule {
+            let has_loc = card
+                .play_inputs
+                .iter()
+                .any(|p| p.key == *input && p.input_type == PlayInputType::Location);
+            if !has_loc {
+                report.errors.push(format!(
+                    "Card '{id}' {scope}: gps_rule input '{input}' needs a play_inputs entry of type \"location\""
+                ));
+            }
+        }
     }
 
     // Fields that only some cards use.
@@ -2605,7 +2645,7 @@ fn validate_verify(
                     ));
                 }
             }
-            GpsRuleSpec::Relative { radius_m, .. } => {
+            GpsRuleSpec::Relative { radius_m, .. } | GpsRuleSpec::ChosenPoint { radius_m, .. } => {
                 if !radius_m.is_finite() || *radius_m <= 0.0 {
                     report.errors.push(format!(
                         "Card '{}' {scope}: gps_rule radius_m ({radius_m}) must be finite and > 0",
@@ -2884,6 +2924,77 @@ mod tests {
         assert_eq!(
             report.warnings,
             ["Card 'c' has category 'Get to work', which differs from 'Get to Work' only in case"]
+        );
+    }
+
+    #[test]
+    fn chosen_location_and_claim_blocking_rules_validate() {
+        let valid: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "voodoo",
+            "kind": "curse",
+            "category": "Hunter",
+            "template": "curse",
+            "title": "Voodoo Doll",
+            "body": "Go to the chosen spot before claiming The Box.",
+            "rarity": 85,
+            "can_backfire": false,
+            "targeting": { "target": "hunter", "blocks_claim": true },
+            "play_inputs": [{ "key": "spot", "label": "Target location", "type": "location" }],
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "gps_rule": { "input": "spot", "radius_m": 30.0 }
+            }
+        }))
+        .unwrap();
+        let mut report = ValidationReport::default();
+        validate_card_kind_fields(&valid, &mut report);
+        assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
+        assert!(valid.blocks_claim());
+        assert!(valid.backfire_picks().is_none());
+
+        // ChosenPoint referencing a missing/non-location input is an error.
+        let bad_input: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "bad-spot",
+            "kind": "curse",
+            "category": "Hunter",
+            "template": "curse",
+            "title": "Bad Spot",
+            "body": "",
+            "rarity": 50,
+            "targeting": { "target": "hunter", "blocks_claim": true },
+            "play_inputs": [{ "key": "spot", "label": "Dir", "type": "direction" }],
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "gps_rule": { "input": "spot", "radius_m": 30.0 }
+            }
+        }))
+        .unwrap();
+        let mut report = ValidationReport::default();
+        validate_card_kind_fields(&bad_input, &mut report);
+        assert!(
+            report.errors.iter().any(|e| e.contains("type \"location\"")),
+            "{report:?}"
+        );
+
+        // blocks_claim without verify warns.
+        let no_proof: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "no-proof",
+            "kind": "curse",
+            "category": "Hunter",
+            "template": "curse",
+            "title": "No Proof",
+            "body": "",
+            "rarity": 50,
+            "targeting": { "target": "hunter", "blocks_claim": true }
+        }))
+        .unwrap();
+        let mut report = ValidationReport::default();
+        validate_card_kind_fields(&no_proof, &mut report);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("blocks_claim")),
+            "{report:?}"
         );
     }
 }
