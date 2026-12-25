@@ -16,7 +16,12 @@ const BOX_STALE_SECS: i64 = 120;
 
 /// Outside the live score row so a score update can't close the map.
 #[component]
-pub fn PlayerMap(game_id: i64, team_id: i64) -> impl IntoView {
+pub fn PlayerMap(
+    game_id: i64,
+    team_id: i64,
+    /// When set to an indicator ID, opens the map and frames that indicator.
+    focus_indicator: RwSignal<Option<String>>,
+) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     let open = RwSignal::new(false);
     let ready = crate::ui::hydrated();
@@ -28,6 +33,16 @@ pub fn PlayerMap(game_id: i64, team_id: i64) -> impl IntoView {
             }
         }
     };
+    Effect::new(move |_| {
+        if focus_indicator.with(Option::is_some) && !open.get_untracked() {
+            #[cfg(feature = "hydrate")]
+            if let Some(el) = dialog.get_untracked() {
+                if el.show_modal().is_ok() {
+                    open.set(true);
+                }
+            }
+        }
+    });
     view! {
         <button type="button" class="hud-map" aria-haspopup="dialog" disabled=move || !ready.get()
             aria-expanded=move || open.get().to_string() on:click=show>
@@ -37,7 +52,11 @@ pub fn PlayerMap(game_id: i64, team_id: i64) -> impl IntoView {
             </svg>
             "Map"
         </button>
-        <dialog node_ref=dialog class="player-map" aria-label="Map" on:close=move |_| open.set(false)>
+        <dialog node_ref=dialog class="player-map" aria-label="Map"
+            on:close=move |_| {
+                open.set(false);
+                focus_indicator.set(None);
+            }>
             <header>
                 <div>
                     <h2 class="font-semibold">"Map"</h2>
@@ -48,7 +67,7 @@ pub fn PlayerMap(game_id: i64, team_id: i64) -> impl IntoView {
                 </form>
             </header>
             <Show when=move || open.get()>
-                <MapBody game_id=game_id team_id=team_id />
+                <MapBody game_id=game_id team_id=team_id focus_indicator=focus_indicator />
             </Show>
         </dialog>
     }
@@ -151,7 +170,7 @@ fn strip_privileged(view: &mut MapView) {
 /// Lives only while the dialog is open. The opening task and any map it
 /// created are dropped together, even if the style hasn't finished loading.
 #[component]
-fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
+fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
@@ -210,6 +229,8 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
         });
     });
 
+    #[cfg(not(feature = "hydrate"))]
+    let _ = focus_indicator;
     #[cfg(feature = "hydrate")]
     let map = StoredValue::new_local(None::<super::ffi::SectorView>);
     #[cfg(feature = "hydrate")]
@@ -237,19 +258,33 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
         });
         Effect::new(move |framed: Option<bool>| {
             let framed = framed.unwrap_or(false);
+            let target = focus_indicator.get();
             if !ready.get() {
                 return framed;
             }
             shown.with(|result| match result {
                 Some(Ok(view_data)) => {
                     let mut did_frame = framed;
+                    let mut consume_focus = false;
                     map.with_value(|view| {
                         if let Some(view) = view {
+                            if let Some(ref target_id) = target {
+                                consume_focus = true;
+                                if let Some(ind) = view_data.indicators.iter().find(|i| i.id == *target_id) {
+                                    view.show_live(&view_data.sectors, &view_data.indicators, false);
+                                    view.frame_indicator(ind);
+                                    did_frame = true;
+                                    return;
+                                }
+                            }
                             if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
                                 did_frame = true;
                             }
                         }
                     });
+                    if consume_focus {
+                        focus_indicator.set(None);
+                    }
                     did_frame
                 }
                 Some(Err(())) => {

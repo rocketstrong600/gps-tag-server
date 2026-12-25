@@ -343,6 +343,8 @@ pub fn PlayerHand(
     choose: RwSignal<bool>,
     /// A report whose card is held up with its answer on it.
     revealed: RwSignal<Option<IntelReport>>,
+    /// Opens the player map focused on a specific indicator ID.
+    map_focus: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let ready = move || table.view.with(Option::is_some);
     view! {
@@ -350,7 +352,7 @@ pub fn PlayerHand(
             <CatalogScope game_id=game_id>
                 <Show when=ready fallback=move || table.placeholder("Dealing…")>
                     <PlayerTable game_id=game_id team_id=team_id table=table paused=paused now=now balance=balance hunted=hunted
-                        rivals=rivals reveal=reveal choose=choose revealed=revealed />
+                        rivals=rivals reveal=reveal choose=choose revealed=revealed map_focus=map_focus />
                 </Show>
             </CatalogScope>
         </div>
@@ -370,6 +372,7 @@ fn PlayerTable(
     reveal: RwSignal<Option<InstanceId>>,
     choose: RwSignal<bool>,
     revealed: RwSignal<Option<IntelReport>>,
+    map_focus: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let state = table.state();
     let selection = RwSignal::new(None::<TableSelection>);
@@ -586,6 +589,7 @@ fn PlayerTable(
                 }
             })
         };
+        let destination = move || state.with(|s| s.card(id).and_then(|c| c.status.destination.clone()));
         let price = move || state.with(|s| s.discard_price(id));
         let short = move |fee: i64| fee > 0 && balance.get().is_none_or(|cash| cash < fee);
         let events = vec![
@@ -594,6 +598,24 @@ fn PlayerTable(
             ServerEvent::ScoresChanged { game_id },
         ];
         view! {
+            {move || destination().and_then(|dest| {
+                let ind_id = dest.indicator_id.clone()?;
+                let label = dest.label();
+                let aria = format!("Show {label} on map");
+                Some(view! {
+                    <button type="button" class="inspect-dest"
+                        aria-label=aria
+                        on:click=move |_| map_focus.set(Some(ind_id.clone()))>
+                        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                            stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M12 21s-6-5.4-6-10a6 6 0 1 1 12 0c0 4.6-6 10-6 10Z" />
+                            <circle cx="12" cy="11" r="2.2" />
+                        </svg>
+                        <span>{label}</span>
+                        <span aria-hidden="true">"›"</span>
+                    </button>
+                })
+            })}
             {in_play}
             {move || price().map(|fee| {
                 let events = events.clone();
@@ -911,13 +933,19 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
     let spoken = "sr-only";
     let uncounted = (def.kind == CardKind::Challenge && state.pick_pending())
         .then(|| view! { <p class=visible>"This won't unlock claims unless you lock it in."</p> });
+    // If a GPS destination has no map indicator (e.g. hidden via card settings),
+    // still surface its sector and radius right on the card.
+    let static_dest = card.status.destination.as_ref().and_then(|dest| {
+        (dest.indicator_id.is_none() && dest.sector.is_some())
+            .then(|| view! { <p class=visible>{format!("Destination: {}.", dest.label())}</p> })
+    });
     let story = match (&card.status.missed, seal) {
         (Some(missed), _) => Some(missed.story()),
         (_, Some(seal)) if seal.countdown != Countdown::AwaitingVerdict => seal.kind.story(),
         _ => None,
     };
     if let Some(story) = story {
-        return Some(view! { <p class=visible>{story}</p>{uncounted} }.into_any());
+        return Some(view! { {static_dest}<p class=visible>{story}</p>{uncounted} }.into_any());
     }
     let (class, text) = match (def.kind, &card.status.in_play) {
         _ if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) => {
@@ -942,7 +970,7 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
         }
         (CardKind::Curse | CardKind::Powerup, _) => return None,
     };
-    Some(view! { <p class=class>{text}</p>{uncounted} }.into_any())
+    Some(view! { {static_dest}<p class=class>{text}</p>{uncounted} }.into_any())
 }
 
 /// The team's cards that are running now, each a button that opens it: a

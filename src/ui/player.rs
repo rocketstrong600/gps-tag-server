@@ -189,6 +189,7 @@ fn GameRunningUI(
     let reveal = RwSignal::new(None::<InstanceId>);
     let revealed = RwSignal::new(None::<IntelReport>);
     let choose = RwSignal::new(false);
+    let map_focus = RwSignal::new(None::<String>);
     // A link to the hand opens that card (`/?hand=<card>`) or the choice of
     // mandatory challenge (`/?hand`) once, then leaves the address clean so a
     // reload doesn't reopen it.
@@ -261,7 +262,7 @@ fn GameRunningUI(
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
             <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
-                rivals=rivals now=live.now reveal=reveal choose=choose revealed=revealed />
+                rivals=rivals now=live.now reveal=reveal choose=choose revealed=revealed map_focus=map_focus />
         }
     });
     let game_id = game.id;
@@ -269,7 +270,7 @@ fn GameRunningUI(
 
     view! {
         <div class="game-screen">
-            <GameHud locked=locked game=game player=player live=live logout=logout table=table reveal=reveal />
+            <GameHud locked=locked game=game player=player live=live logout=logout table=table reveal=reveal map_focus=map_focus />
             {hand}
             <SideDrawer side=Side::Left label="Scoreboard">
                 <ScoreboardUI game=live my_team_id=my_team_id />

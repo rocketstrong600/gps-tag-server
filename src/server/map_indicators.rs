@@ -256,11 +256,11 @@ async fn build(
             || (audience.team().is_some()
                 && audience.team() == row.source_team_id
                 && row.source_team_id != row.target_team_id);
-        for (idx, (cp_label, pos, radius_m)) in spots.into_iter().enumerate() {
-            let base = if cp_label.is_empty() {
+        for (idx, target) in spots.into_iter().enumerate() {
+            let base = if target.label.is_empty() {
                 card.title.clone()
             } else {
-                format!("{} · {cp_label}", card.title)
+                format!("{} · {}", card.title, target.label)
             };
             let label = match (show_target_prefix, target_name) {
                 (true, Some(name)) => format!("{name}: {base}"),
@@ -270,12 +270,12 @@ async fn build(
                 id: format!("target-{}-{idx}", row.id),
                 kind: IndicatorKind::TargetSpot,
                 label,
-                detail: format!("{radius_m:.0} m"),
+                detail: format!("{:.0} m", target.radius_m),
                 expires_at,
                 at_unix: row.started_at,
                 shape: IndicatorShape::Area {
-                    outline: gps::circle_outline(pos, radius_m),
-                    centre: Some(pos),
+                    outline: gps::circle_outline(target.pos, target.radius_m),
+                    centre: Some(target.pos),
                 },
             });
         }
@@ -645,17 +645,34 @@ fn resolve_gps_spot(rule: &GpsRuleSpec, vars: &BTreeMap<String, String>) -> Opti
     }
 }
 
-fn card_gps_targets(card: &CardDef, vars: &BTreeMap<String, String>) -> Vec<(String, Position, f64)> {
+pub(crate) struct GpsTarget {
+    pub checkpoint_id: String,
+    pub label: String,
+    pub pos: Position,
+    pub radius_m: f64,
+}
+
+pub(crate) fn card_gps_targets(card: &CardDef, vars: &BTreeMap<String, String>) -> Vec<GpsTarget> {
     let mut out = Vec::new();
     if let Some(rule) = card.verify.as_ref().and_then(|v| v.gps_rule.as_ref()) {
-        if let Some((pos, r)) = resolve_gps_spot(rule, vars) {
-            out.push((String::new(), pos, r));
+        if let Some((pos, radius_m)) = resolve_gps_spot(rule, vars) {
+            out.push(GpsTarget {
+                checkpoint_id: card_studio::schema::SINGLE_STEP_CHECKPOINT.to_string(),
+                label: String::new(),
+                pos,
+                radius_m,
+            });
         }
     }
     for cp in &card.checkpoints {
         if let Some(rule) = cp.verify.gps_rule.as_ref() {
-            if let Some((pos, r)) = resolve_gps_spot(rule, vars) {
-                out.push((cp.label.clone(), pos, r));
+            if let Some((pos, radius_m)) = resolve_gps_spot(rule, vars) {
+                out.push(GpsTarget {
+                    checkpoint_id: cp.id.clone(),
+                    label: cp.label.clone(),
+                    pos,
+                    radius_m,
+                });
             }
         }
     }

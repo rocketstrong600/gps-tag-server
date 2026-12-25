@@ -248,6 +248,9 @@ impl TableState {
             text.push_str(". ");
             text.push_str(&part);
         };
+        if let Some(dest) = &status.destination {
+            add(format!("Destination: {}", dest.label()));
+        }
         if let Some(seal) = &status.seal {
             add(seal.kind.spoken());
             add(match seal.countdown.remaining(now) {
@@ -520,6 +523,31 @@ pub struct CardStatus {
     /// an ordinary challenge again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<Missed>,
+    /// A GPS spot this card asks the team to visit (e.g. a chosen map point or
+    /// fixed target), with its sector name, radius and live map indicator ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<CardDestination>,
+}
+
+/// A GPS destination attached to a held card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardDestination {
+    /// Sector containing the spot, when inside a drawn sector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sector: Option<String>,
+    /// Required radius in metres.
+    pub radius_m: f64,
+    /// Live map indicator ID (e.g. `target-42-0`) when visible on the map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indicator_id: Option<String>,
+}
+
+impl CardDestination {
+    /// Compact label for the card: "Harbour · 30 m" or "Marked spot · 30 m".
+    pub fn label(&self) -> String {
+        let place = self.sector.as_deref().unwrap_or("Marked spot");
+        format!("{place} · {:.0} m", self.radius_m)
+    }
 }
 
 /// A curse's deadline the team missed.
@@ -803,6 +831,7 @@ impl CardStatus {
             blocked: None,
             team_waits: Vec::new(),
             missed: None,
+            destination: None,
         }
     }
 
@@ -1527,6 +1556,11 @@ mod tests {
                     }),
                     team_waits: vec![(3, wait(WaitKind::Busy, None, 0))],
                     missed: Some(Missed { by: "Not It".into(), lost: None }),
+                    destination: Some(CardDestination {
+                        sector: Some("Harbour".into()),
+                        radius_m: 30.0,
+                        indicator_id: Some("target-1-0".into()),
+                    }),
                 },
             }],
             powerups_blocked: true,

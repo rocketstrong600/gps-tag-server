@@ -103,9 +103,20 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
     await expect(bluePage.getByRole("heading", { name: "Complete Voodoo Doll first" })).toBeVisible();
     await bluePage.getByRole("link", { name: "Show Voodoo Doll" }).click();
 
-    // Blue is taken to the Voodoo Doll card. First send GPS far away -> rejected.
+    // Blue is taken to the Voodoo Doll card, which shows its destination and opens the map on top.
     const blueInspect = bluePage.locator("dialog.card-inspection[open]");
     await expect(blueInspect).toBeVisible();
+    const destBtn = blueInspect.getByRole("button", { name: /Show Harbour · 30 m on map/ });
+    await expect(destBtn).toBeVisible();
+    await destBtn.click();
+    await expect(blueMap).toBeVisible();
+    await expect(blueMap.locator("canvas")).toBeVisible();
+    await blueMap.getByRole("button", { name: "Close map" }).click();
+    await expect(blueMap).toBeHidden();
+    // Closing the map returns straight to the card inspector, ready to swipe proof.
+    await expect(blueInspect).toBeVisible();
+
+    // First send GPS far away -> rejected.
     await bluePage.context().setGeolocation({ latitude: lat + 0.005, longitude: lon, accuracy: 8 });
     await blueInspect.locator(".swipe-commit").press("Enter");
     const sheet = bluePage.locator("dialog.evidence-sheet[open]");

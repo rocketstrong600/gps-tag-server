@@ -4,8 +4,9 @@
 use super::*;
 use card_studio::{
     card_table::{
-        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, DeckPile, InPlay, InstanceId,
-        Missed, OddsQuote, PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
+        AcquiredVia, Attempt, AttemptStage, CardCatalog, CardDestination, CardFace, CardStatus,
+        CheckpointState, ClaimLock, Countdown, DeckPile, InPlay, InstanceId, Missed, OddsQuote,
+        PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
     },
     rules::DeckEntry,
     schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
@@ -135,7 +136,7 @@ pub async fn table(
     .fetch_all(&mut *conn)
     .await?;
     let effects: Vec<EffectRow> = sqlx::query_as(
-        "SELECT e.card_instance_id, e.kind, e.effect_type, e.label, e.duration_secs,
+        "SELECT e.id, e.card_instance_id, e.kind, e.effect_type, e.label, e.duration_secs,
                 e.remaining_secs, e.started_at, e.awaiting_notice, e.params_json, e.source_team_id,
                 (SELECT d.definition_json FROM game_card_instances p
                  JOIN game_card_copies c ON c.id = p.copy_id JOIN game_cards d ON d.id = c.game_card_id
@@ -163,10 +164,12 @@ pub async fn table(
 
     let now = unix_now();
     let waits = Waits::load(conn, game, team, now).await?;
+    let mut game_sectors: Option<Vec<crate::models::Sector>> = None;
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
         let card: CardDef = serde_json::from_str(&json)?;
+        let vars_map: BTreeMap<String, String> = serde_json::from_str(&vars)?;
         // A standing card is in every hand, so it fills no slot.
         if location == "held" && !card.standing {
             held.push(card.kind);
@@ -178,6 +181,41 @@ pub async fn table(
         });
         status.in_play = in_play(&mine)?;
         status.missed = missed.get(&id).filter(|_| status.seal.is_none()).cloned();
+        let active_deadline = mine
+            .iter()
+            .rev()
+            .find(|e| e.effect_type == effect::DEADLINE);
+        let spots = crate::server::map_indicators::card_gps_targets(&card, &vars_map);
+        let open_spot = spots.into_iter().enumerate().find(|(_, target)| {
+            if !card.checkpoints.is_empty() && target.checkpoint_id == SINGLE_STEP_CHECKPOINT {
+                return false;
+            }
+            status.checkpoint(&target.checkpoint_id) != CheckpointState::Approved
+        });
+        if let Some((idx, target)) = open_spot {
+            let sectors_list = match game_sectors.as_deref() {
+                Some(list) => list,
+                None => {
+                    let loaded = crate::server::sectors::list(conn, game.id)
+                        .await
+                        .map_err(ServerFnError::new)?;
+                    game_sectors.insert(loaded).as_slice()
+                }
+            };
+            let sector = crate::server::sectors::on_top(sectors_list, target.pos)
+                .map(|s| s.name.clone());
+            let indicator_id = active_deadline
+                .filter(|row| {
+                    card.map_indicator_secs != Some(0)
+                        && row.started_at.is_none_or(|s| s + row.remaining_secs > now)
+                })
+                .map(|row| format!("target-{}-{idx}", row.id));
+            status.destination = Some(CardDestination {
+                sector,
+                radius_m: target.radius_m,
+                indicator_id,
+            });
+        }
         if location == "held" && card.kind != CardKind::Challenge {
             status.blocked = waits.blocked(&card);
             status.team_waits = waits.by_team(&card);
@@ -231,7 +269,7 @@ pub async fn table(
         }
         cards.push(TableCard {
             instance_id: id,
-            face: CardFace::new(pack_id, card, serde_json::from_str(&vars)?),
+            face: CardFace::new(pack_id, card, vars_map),
             acquired_via: acquired_via(&via)?,
             status,
         });
@@ -286,6 +324,7 @@ pub async fn table(
 /// An active effect on a card in the hand.
 #[derive(sqlx::FromRow)]
 struct EffectRow {
+    id: i64,
     #[sqlx(rename = "card_instance_id")]
     instance: i64,
     kind: String,

@@ -217,6 +217,18 @@
     .claim-lock-notice [aria-hidden] { font: 1.6rem/1 system-ui; }
 
     .inspect-actions button.confirm { color: var(--color-rose-300); }
+    .inspect-actions button.inspect-dest {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+        padding: .35rem .85rem;
+        border: 1px solid rgb(249 115 22 / .55);
+        border-radius: 999px;
+        background: rgb(249 115 22 / .14);
+        color: var(--color-orange-200, #fed7aa);
+        font-weight: 600;
+    }
+    .inspect-actions button.inspect-dest:active { background: rgb(249 115 22 / .26); }
     .inspect-hint, .inspect-note, .inspect-error, .table-note, .table-error {
         max-width: 23rem;
         margin: .6rem auto 0;

@@ -38,6 +38,8 @@ pub fn GameHud(
     table: Option<LiveTable<TableState>>,
     /// Opens a held card.
     reveal: RwSignal<Option<InstanceId>>,
+    /// Opens the player map focused on an indicator ID.
+    map_focus: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let team_id = player.team_id;
     let game_id = game.id;
@@ -68,7 +70,7 @@ pub fn GameHud(
                 {summary}
             </Transition>
             <AccountMenu game=game player=player logout=logout />
-            {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id /> })}
+            {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id focus_indicator=map_focus /> })}
             <div class="hud-effects">
                 {table.map(|table| view! { <ActiveCards table=table now=live.now reveal=reveal /> })}
                 <Transition fallback=|| ()>{effects}</Transition>
