@@ -1,6 +1,6 @@
 //! Full-screen map location picker for card play inputs of type `location`.
-//! Shows the game's drawn sectors and enforces tapping inside a sector when
-//! sectors are configured, before sending the chosen coordinates on play.
+//! Shows the game's drawn sectors and enforces picking inside a sector before
+//! sending the chosen coordinates on play.
 use card_studio::gps::{self, Position};
 use leptos::{html, prelude::*};
 
@@ -23,12 +23,40 @@ pub fn LocationPicker(
     #[prop(into)] label: String,
     value: Memo<String>,
     on_pick: Callback<String>,
+    /// When choosing this spot completes the whole play, holds the final
+    /// button label (e.g. `"Play on Blue"`). Picking then commits directly.
+    #[prop(default = None)]
+    commit_label: Option<Signal<Option<String>>>,
+    /// Called with the chosen `"lat,lon"` when committing directly from the picker.
+    #[prop(default = None)]
+    on_commit: Option<Callback<String>>,
+    /// Disables direct commit while the game is paused or a request is out.
+    #[prop(default = None)]
+    busy: Option<Signal<bool>>,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     let open = RwSignal::new(false);
     let chosen_sector = RwSignal::new(None::<String>);
     let picked = move || value.with(|v| Position::parse_lat_lon(v));
+
+    // Load sectors up front so an empty map shows its actionable state before
+    // the player opens a picker they cannot confirm.
+    let live = use_live_events();
+    let sector_gen = Memo::new(move |_| live.version(Feed::Sectors(game_id)));
+    let sectors = LocalResource::new(move || {
+        let gen = sector_gen.get();
+        async move { (gen, get_sectors().await) }
+    });
+    let no_sectors = Memo::new(move |_| {
+        sectors.with(|res| {
+            matches!(res, Some((gen, Ok(list))) if *gen == sector_gen.get() && list.is_empty())
+        })
+    });
+
     let show = move |_| {
+        if no_sectors.get_untracked() {
+            return;
+        }
         #[cfg(feature = "hydrate")]
         if let Some(el) = dialog.get_untracked() {
             if el.show_modal().is_ok() {
@@ -38,18 +66,42 @@ pub fn LocationPicker(
     };
     let confirm = Callback::new(move |(pos, sector): (Position, Option<String>)| {
         chosen_sector.set(sector);
-        on_pick.run(pos.format_lat_lon());
+        let formatted = pos.format_lat_lon();
+        let can_commit = commit_label.is_some_and(|s| s.get_untracked().is_some())
+            && !busy.is_some_and(|b| b.get_untracked());
         #[cfg(feature = "hydrate")]
         if let Some(el) = dialog.get_untracked() {
             el.close();
         }
         open.set(false);
+        if can_commit {
+            if let Some(commit) = on_commit {
+                commit.run(formatted);
+                return;
+            }
+        }
+        on_pick.run(formatted);
     });
 
-    let heading = label.clone();
+    let prompt_text = {
+        let trimmed = label.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("target location") {
+            "Choose location".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+    let heading = if label.trim().is_empty() {
+        "Choose location".to_string()
+    } else {
+        label.clone()
+    };
+    let aria = heading.clone();
     view! {
         <button type="button" class="play-location-btn" class:picked=move || picked().is_some()
             aria-haspopup="dialog" aria-expanded=move || open.get().to_string()
+            aria-label=aria.clone()
+            disabled=move || no_sectors.get()
             on:click=show>
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
                 stroke="currentColor" stroke-width="2" stroke-linejoin="round">
@@ -57,27 +109,47 @@ pub fn LocationPicker(
                 <circle cx="12" cy="11" r="2.2" />
             </svg>
             <span class="min-w-0 flex-1 truncate">
-                {move || match (picked(), chosen_sector.get()) {
-                    (Some(_), Some(sector)) => format!("Spot in {sector}"),
-                    (Some(pos), None) => format!("{:.4}, {:.4}", pos.lat, pos.lon),
-                    (None, _) => "Pick spot on map".to_string(),
+                {move || {
+                    if no_sectors.get() {
+                        return "No sectors drawn yet".to_string();
+                    }
+                    match (picked(), chosen_sector.get()) {
+                        (Some(_), Some(sector)) => sector,
+                        (Some(pos), None) => format!("{:.4}, {:.4}", pos.lat, pos.lon),
+                        (None, _) => prompt_text.clone(),
+                    }
                 }}
             </span>
-            <small>{move || if picked().is_some() { "Change" } else { "Map ›" }}</small>
+            {move || {
+                if no_sectors.get() {
+                    None
+                } else if picked().is_some() {
+                    Some(view! { <small>"Change"</small> }.into_any())
+                } else {
+                    Some(view! { <span aria-hidden="true" class="text-cyan-300 text-lg leading-none">"›"</span> }.into_any())
+                }
+            }}
         </button>
-        <dialog node_ref=dialog class="player-map location-picker" aria-label=label
+        <Show when=move || no_sectors.get()>
+            <p class="play-location-empty" role="status">"Ask the Gamemaster to draw a map sector first."</p>
+        </Show>
+        <dialog node_ref=dialog class="player-map location-picker" aria-label=aria
             on:close=move |_| open.set(false)>
             <header>
-                <div>
-                    <h2 class="font-semibold">{heading}</h2>
-                    <p class="meta-text">"Tap inside a sector to drop the pin."</p>
-                </div>
+                <h2 class="font-semibold truncate">{heading}</h2>
                 <form method="dialog">
-                    <button class="btn-ghost" aria-label="Cancel picking location">"Cancel"</button>
+                    <button class="btn-ghost" aria-label="Back">"Back"</button>
                 </form>
             </header>
             <Show when=move || open.get()>
-                <PickerBody game_id=game_id initial=untrack(picked) on_confirm=confirm />
+                <PickerBody
+                    sectors=sectors
+                    sector_gen=sector_gen
+                    initial=untrack(picked)
+                    commit_label=commit_label
+                    busy=busy
+                    on_confirm=confirm
+                />
             </Show>
         </dialog>
     }
@@ -85,20 +157,17 @@ pub fn LocationPicker(
 
 #[component]
 fn PickerBody(
-    game_id: i64,
+    sectors: LocalResource<(u64, Result<Vec<Sector>, ServerFnError>)>,
+    sector_gen: Memo<u64>,
     initial: Option<Position>,
+    commit_label: Option<Signal<Option<String>>>,
+    busy: Option<Signal<bool>>,
     on_confirm: Callback<(Position, Option<String>)>,
 ) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let draft = RwSignal::new(initial);
-    let live = use_live_events();
-    let sector_gen = Memo::new(move |_| live.version(Feed::Sectors(game_id)));
-    let sectors = LocalResource::new(move || {
-        let gen = sector_gen.get();
-        async move { (gen, get_sectors().await) }
-    });
     let sectors_fresh = Memo::new(move |_| {
         sectors.with(|res| matches!(res, Some((gen, Ok(_))) if *gen == sector_gen.get()))
     });
@@ -170,14 +239,7 @@ fn PickerBody(
             map.with_value(|view| {
                 let Some(view) = view else { return };
                 match state {
-                    Some((pos, inside, sector)) => {
-                        let label = match (&sector, inside) {
-                            (Some(name), true) => format!("Target · {name}"),
-                            (None, true) => "Target spot".to_string(),
-                            (_, false) => "Outside sectors".to_string(),
-                        };
-                        view.show_pick(Some(pos), inside, &label);
-                    }
+                    Some((pos, inside, _)) => view.show_pick(Some(pos), inside, ""),
                     None => view.show_pick(None, true, ""),
                 }
             });
@@ -206,29 +268,57 @@ fn PickerBody(
         let _ = id;
     };
 
+    let pin_centre = move |_| {
+        #[cfg(feature = "hydrate")]
+        map.with_value(|view| {
+            if let Some(pos) = view.as_ref().and_then(|v| v.center()) {
+                draft.set(Some(pos));
+            }
+        });
+    };
+
+    let action_label = move || {
+        commit_label
+            .and_then(|s| s.get())
+            .unwrap_or_else(|| "Use spot".to_string())
+    };
+    let action_disabled = move || {
+        !sectors_fresh.get()
+            || !sector_state.get().is_some_and(|(_, ok, _)| ok)
+            || (commit_label.is_some_and(|s| s.get().is_some())
+                && busy.is_some_and(|b| b.get()))
+    };
+
     view! {
         <div class="player-map-body">
             <div class="sector-map" node_ref=host role="region" aria-label="Pick a location on the map"></div>
             {move || if let Some(reason) = problem.get() {
                 Some(view! { <p class="sector-map-note" role="alert">{format!("The map couldn't open: {reason}")}</p> }.into_any())
             } else if !ready.get() {
-                Some(view! { <p class="sector-map-note" role="status">"Opening map…"</p> }.into_any())
+                Some(view! { <p class="sector-map-note" role="status">"Loading map…"</p> }.into_any())
             } else { None }}
         </div>
         {move || sectors.with(|res| match res {
-            Some((_, Ok(list))) if !list.is_empty() => Some(view! {
-                <nav aria-label="Jump to a sector">
-                    <button type="button" class="sector-chip primary-chip" disabled=move || !ready.get()
-                        on:click=move |_| frame_sector(None)>"All sectors"</button>
-                    {list.iter().map(|sector| {
-                        let id = sector.id;
-                        view! {
+            Some((_, Ok(list))) if !list.is_empty() => {
+                let multiple = list.len() > 1;
+                Some(view! {
+                    <nav aria-label="Jump to a sector">
+                        <button type="button" class="sector-chip" disabled=move || !ready.get()
+                            on:click=pin_centre>"Pin centre"</button>
+                        {multiple.then(|| view! {
                             <button type="button" class="sector-chip" disabled=move || !ready.get()
-                                on:click=move |_| frame_sector(Some(id))>{sector.name.clone()}</button>
-                        }
-                    }).collect_view()}
-                </nav>
-            }),
+                                on:click=move |_| frame_sector(None)>"All sectors"</button>
+                        })}
+                        {list.iter().map(|sector| {
+                            let id = sector.id;
+                            view! {
+                                <button type="button" class="sector-chip" disabled=move || !ready.get()
+                                    on:click=move |_| frame_sector(Some(id))>{sector.name.clone()}</button>
+                            }
+                        }).collect_view()}
+                    </nav>
+                })
+            }
             _ => None,
         })}
         <div class="picker-footer">
@@ -247,14 +337,14 @@ fn PickerBody(
                     (Some((_, Ok(list))), true, _) if list.is_empty() => {
                         "No sectors drawn yet — ask the Gamemaster to draw one.".to_string()
                     }
-                    (Some((_, Ok(_))), true, None) => "Tap the map to drop a pin.".to_string(),
+                    (Some((_, Ok(_))), true, None) => "Choose a spot inside a sector.".to_string(),
                     (Some((_, Ok(_))), true, Some((_, true, Some(name)))) => format!("Inside {name}."),
-                    (Some((_, Ok(_))), true, Some((_, _, _))) => "Outside the sectors — tap inside a sector.".to_string(),
+                    (Some((_, Ok(_))), true, Some((_, _, _))) => "Outside the sectors.".to_string(),
                     (Some((_, Err(_))), true, _) => "Couldn't load sectors. Reopen to retry.".to_string(),
                 }}
             </p>
             <button type="button" class="btn-primary w-auto picker-confirm"
-                disabled=move || !sectors_fresh.get() || !sector_state.get().is_some_and(|(_, ok, _)| ok)
+                disabled=action_disabled
                 on:click=move |_| {
                     if sectors_fresh.get_untracked() {
                         if let Some((pos, true, name)) = sector_state.get_untracked() {
@@ -262,7 +352,7 @@ fn PickerBody(
                         }
                     }
                 }>
-                "Confirm spot"
+                {action_label}
             </button>
         </div>
     }

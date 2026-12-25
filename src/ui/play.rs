@@ -208,11 +208,12 @@ pub fn PlayTray(
     // A team whose channel is full or cooling down has to wait its turn.
     let wait = move |team: i64| state.with(|s| s.card(id)?.status.team_wait(team, now.get()));
     let free = move |team: i64| wait(team).is_none();
-    // The swipe that hands a card over confirms the play, so the only team it
-    // could go to needs no tap of its own.
+    // Preselect a sole candidate rival whenever the play still needs another
+    // choice (extra inputs or handing over a card). When multiple rivals exist
+    // and one is busy, keep the tray visible so the player sees why it waits.
     let only = Memo::new(move |_| {
         teams.with(|t| match t.as_slice() {
-            [one] if hands_over && picks_team => Some(one.id),
+            [one] if picks_team && (hands_over || !direct) => Some(one.id),
             _ => None,
         })
     });
@@ -308,7 +309,7 @@ pub fn PlayTray(
                                 };
                                 view! {
                                     <button type="button" class:waiting=move || !free(rid) role=(!direct).then_some("radio")
-                                        aria-checked=move || (!direct).then(|| (team.get() == Some(rid)).to_string())
+                                        aria-checked=move || (!direct).then(|| (target() == Some(rid)).to_string())
                                         disabled=move || busy.get() || !free(rid)
                                         on:click=move |_| {
                                             team.set(Some(rid));
@@ -326,7 +327,49 @@ pub fn PlayTray(
                     </div>
                 }
             })}
-            {asked.into_iter().map(|q| view! { <Question game_id=game_id question=q answers=answers /> }).collect_view()}
+            {asked.iter().cloned().map(|q| {
+                let is_location = q.input_type == PlayInputType::Location;
+                let commit_label = is_location.then(|| {
+                    let key = q.key.clone();
+                    let others: Vec<PlayInputSpec> = asked.iter().filter(|o| o.key != key).cloned().collect();
+                    let card_title = card.title.clone();
+                    Signal::derive(move || {
+                        if hands_over {
+                            return None;
+                        }
+                        if picks_team && !target().is_some_and(free) {
+                            return None;
+                        }
+                        if !answers.with(|a| others.iter().all(|o| answered(o, a.get(&o.key)))) {
+                            return None;
+                        }
+                        Some(match team_name() {
+                            Some(name) => format!("Play on {name}"),
+                            None => format!("Play {card_title}"),
+                        })
+                    })
+                });
+                let on_commit = is_location.then(|| {
+                    let key = q.key.clone();
+                    let request = request.clone();
+                    Callback::new(move |val: String| {
+                        answers.update(|a| {
+                            a.insert(key.clone(), val);
+                        });
+                        on_play.run(request());
+                    })
+                });
+                view! {
+                    <Question
+                        game_id=game_id
+                        question=q
+                        answers=answers
+                        commit_label=commit_label
+                        on_commit=on_commit
+                        busy=busy
+                    />
+                }
+            }).collect_view()}
             <div class="play-buttons">
                 <button type="button" data-back disabled=move || handing.get() || sending.get()
                     on:click=move |_| on_cancel.run(())>"Cancel"</button>
@@ -394,7 +437,14 @@ fn PassOn(
 
 /// One of a card's play inputs.
 #[component]
-fn Question(game_id: i64, question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>) -> impl IntoView {
+fn Question(
+    game_id: i64,
+    question: PlayInputSpec,
+    answers: RwSignal<BTreeMap<String, String>>,
+    commit_label: Option<Signal<Option<String>>>,
+    on_commit: Option<Callback<String>>,
+    busy: Signal<bool>,
+) -> impl IntoView {
     let value = {
         let key = question.key.clone();
         Memo::new(move |_| answers.with(|a| a.get(&key).cloned().unwrap_or_default()))
@@ -408,6 +458,7 @@ fn Question(game_id: i64, question: PlayInputSpec, answers: RwSignal<BTreeMap<St
         })
     };
     let label = question.label.clone();
+    let is_location = question.input_type == PlayInputType::Location;
     let range = Range::of(&question);
     // Exact numbers, within what the card allows.
     let exact = move |range: Range, name: String, unit: &'static str| {
@@ -455,7 +506,15 @@ fn Question(game_id: i64, question: PlayInputSpec, answers: RwSignal<BTreeMap<St
         }
         .into_any(),
         (PlayInputType::Location, _) => view! {
-            <crate::ui::map::LocationPicker game_id=game_id label=label.clone() value=value on_pick=set />
+            <crate::ui::map::LocationPicker
+                game_id=game_id
+                label=label.clone()
+                value=value
+                on_pick=set
+                commit_label=commit_label
+                on_commit=on_commit
+                busy=Some(busy)
+            />
         }
         .into_any(),
         _ => view! {
@@ -466,7 +525,7 @@ fn Question(game_id: i64, question: PlayInputSpec, answers: RwSignal<BTreeMap<St
     };
     view! {
         <div class="play-question">
-            <p class="play-label">{label}</p>
+            {(!is_location).then(|| view! { <p class="play-label">{label}</p> })}
             {body}
         </div>
     }

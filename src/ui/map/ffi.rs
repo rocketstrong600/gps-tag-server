@@ -91,6 +91,8 @@ extern "C" {
     fn jump_to(this: &Map, options: &JsValue);
     #[wasm_bindgen(method, js_name = getBounds)]
     fn bounds(this: &Map) -> LngLatBounds;
+    #[wasm_bindgen(method, js_name = getCenter)]
+    fn get_center(this: &Map) -> JsValue;
     #[wasm_bindgen(method, js_name = getContainer)]
     fn container(this: &Map) -> web_sys::HtmlElement;
     #[wasm_bindgen(method)]
@@ -804,6 +806,19 @@ impl SectorView {
 
     pub fn frame(&self, sectors: &[Sector]) -> bool {
         place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding(&self.map))
+    }
+
+    /// Current centre of the map viewport, for keyboard-operable pin placement.
+    pub fn center(&self) -> Option<Position> {
+        let lng_lat = self.map.get_center();
+        let lat = get(&lng_lat, "lat").ok()?.as_f64()?;
+        let lon = get(&lng_lat, "lng").ok()?.as_f64()?;
+        let pos = Position {
+            lat,
+            lon,
+            accuracy_m: 0.0,
+        };
+        pos.is_valid().then_some(pos)
     }
 
     pub fn frame_indicator(&self, indicator: &MapIndicator) {

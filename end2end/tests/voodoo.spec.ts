@@ -52,7 +52,8 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
       "WebGL2 is unavailable in this browser",
     );
 
-    // Red opens Voodoo Doll, plays it on Blue, and picks a spot inside Harbour on the map.
+    // Red opens Voodoo Doll: sole eligible rival Blue is preselected, so picking
+    // a spot on the map commits directly via "Play on Blue".
     await redPage.getByRole("button", { name: /Voodoo Doll/ }).first().click();
     const inspect = redPage.locator("dialog.card-inspection[open]");
     await expect(inspect).toBeVisible();
@@ -60,23 +61,22 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
 
     const tray = inspect.locator(".play-tray");
     await expect(tray).toBeVisible();
-    await tray.getByRole("radio", { name: /Blue/ }).click();
+    await expect(tray.getByRole("radio", { name: /Blue/ })).toHaveAttribute("aria-checked", "true");
     await expect(tray.getByRole("button", { name: /Confirm/ })).toBeDisabled();
 
-    await tray.getByRole("button", { name: /Pick spot on map/ }).click();
+    await tray.getByRole("button", { name: /Target location/ }).click();
     const picker = redPage.locator("dialog.location-picker[open]");
     await expect(picker.locator("canvas")).toBeVisible();
-    await expect(picker.getByRole("button", { name: "Cancel picking location" })).toBeVisible();
+    await expect(picker.getByRole("button", { name: "Back" })).toBeVisible();
     await expect(picker.getByRole("button", { name: "Harbour" })).toBeEnabled();
+    await expect(picker.getByRole("button", { name: "Pin centre" })).toBeEnabled();
+    await expect(picker.getByText("Choose a spot inside a sector.")).toBeVisible();
     // Click near the centre of the framed Harbour sector.
     const box = (await picker.locator(".sector-map").boundingBox())!;
     await redPage.mouse.click(box.x + box.width * 0.48, box.y + box.height * 0.52);
     await expect(picker.getByText("Inside Harbour.")).toBeVisible();
-    await picker.getByRole("button", { name: "Confirm spot" }).click();
+    await picker.getByRole("button", { name: "Play on Blue" }).click();
     await expect(picker).toBeHidden();
-
-    await expect(tray.getByRole("button", { name: /Spot in Harbour/ })).toBeVisible();
-    await tray.getByRole("button", { name: /Confirm · Blue/ }).click();
     await expect(redPage.getByRole("button", { name: /Voodoo Doll/ })).toHaveCount(0);
 
     // Fetch the exact coordinates saved for Blue's incoming Voodoo Doll instance.
