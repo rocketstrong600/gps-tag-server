@@ -348,7 +348,7 @@ Build out the rest of the game systems from [`GPS_Tag_Rules_Example.md`](GPS_Tag
   - *Fragile Box:* Warning countdown + buzzer cue → arm STM32 `shock` guard → IMU violation triggers penalty + alert.
   - *Don't Move:* Warning countdown → arm STM32 `move` guard (the at-rest pose counts once The Box has lain still for 2 s; still moving 5 s after arming is a violation) → motion event triggers penalty.
   - *40 Minute Mile:* Rolling average of GNSS `speed_mps` over N seconds to avoid GPS-jitter false positives.
-  - *Stranded:* Honor-system / GM-monitored road-crossing restriction.
+  - *Stranded:* Can't cross a road. The Box's GPS judges it with `get_back_secs` (`src/server/roads.rs`, an experiment from 25 December 2026), or the Gamemaster does.
 - **Other Curses:** *Lethargy* (block Hunter power-ups), *Not It*, *Paparazzi*, *Floor is Lava*, and inventory-slot curse card.
 - **Power-Ups:**
   - *Hunter:* *Dowsing* (bearing), *Echo* (names the Gamemaster-drawn sector holding the signature), *Scrying* (prompt Hunted photo), *Farsighted* / *Nearsighted* (radius check), *Thermometer* (hotter/colder with cooldown & press count), *Take-Out* (nearest restaurant lookup).

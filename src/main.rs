@@ -10,7 +10,7 @@ use gps_tag_server::server::{
     login::Logins,
     media,
     mqtt::BoxManager,
-    pack_snapshot, packs, places, submissions,
+    pack_snapshot, packs, places, roads, submissions,
     state::AppState,
 };
 use std::time::Duration;
@@ -108,6 +108,7 @@ async fn main() {
     submissions::abandon_all(&app_state.pool).await.expect("failed to clear cut-off uploads");
     app_state.effects.start(app_state.clone());
     places::keep_saved(app_state.clone());
+    roads::watch(app_state.clone());
 
     // Only registered Boxes may download game logic and voice clips.
     let box_routes = Router::<AppState>::new()

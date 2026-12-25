@@ -57,6 +57,18 @@ impl BoxCurse {
     }
 }
 
+/// A curse against crossing a road (*Stranded*), as `server::roads` judges it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoadRule {
+    /// How long a team that crosses has to go back. 0: only the Gamemaster
+    /// says a road was crossed.
+    #[serde(default)]
+    pub get_back_secs: u32,
+    /// When that time runs out, while they're across.
+    #[serde(default)]
+    pub back_by: Option<i64>,
+}
+
 /// A power-up used a press at a time (*Thermometer*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Charges {

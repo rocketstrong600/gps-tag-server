@@ -1245,6 +1245,10 @@ pub enum CardEffectSpec {
     },
     Stranded {
         duration_secs: u32,
+        /// How long a team that crosses a road has to go back before the curse
+        /// is broken, as The Box's GPS sees it. 0: the Gamemaster is the judge.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        get_back_secs: u32,
     },
     ReplaceHandCardBlocker {
         remove_cost_cash: i64,
@@ -1262,6 +1266,10 @@ pub enum CardEffectSpec {
 pub enum NumberOrInput {
     Number(f64),
     Input { input: String },
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// The effects that set a rule the target can break, which runs the card's
@@ -2203,7 +2211,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             }
             CardEffectSpec::Bearing { duration_secs }
             | CardEffectSpec::Lethargy { duration_secs }
-            | CardEffectSpec::Stranded { duration_secs } => {
+            | CardEffectSpec::Stranded { duration_secs, .. } => {
                 positive_duration(report, *duration_secs);
             }
             CardEffectSpec::WithinRadius { radius_m } => {

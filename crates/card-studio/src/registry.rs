@@ -412,10 +412,18 @@ pub static EFFECTS: &[EntryDef] = &[
     EntryDef {
         type_name: "stranded",
         label: "Stranded",
-        summary: "The target can't cross a road. The Gamemaster says if they do.",
+        summary: "The target can't cross a road.",
         kinds: PLAYED,
-        fields: &[DURATION],
-        default: || json(CardEffectSpec::Stranded { duration_secs: 300 }),
+        fields: &[
+            DURATION,
+            field(
+                "get_back_secs",
+                "Time to get back (seconds)",
+                "If its GPS says they crossed, The Box beeps for this long before the curse is broken. 0 leaves it to the Gamemaster.",
+                FieldKind::Int { min: 0, max: 300 },
+            ),
+        ],
+        default: || json(CardEffectSpec::Stranded { duration_secs: 300, get_back_secs: 30 }),
     },
     EntryDef {
         type_name: "replace_hand_card_blocker",

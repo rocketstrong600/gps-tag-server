@@ -231,6 +231,11 @@ pub fn keep_saved(state: AppState) {
     });
 }
 
+/// To the nearest hundredth of a degree, about a kilometre.
+pub(super) fn hundredth(deg: f64) -> f64 {
+    (deg * 100.0).round() / 100.0
+}
+
 /// Save what the active game's cards may ask for around `at`, unless it's
 /// saved already.
 async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64) -> Result<(), String> {
@@ -242,8 +247,6 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
     .fetch_all(pool)
     .await
     .map_err(|e| e.to_string())?;
-    // To the nearest hundredth of a degree, about a kilometre.
-    let hundredth = |deg: f64| (deg * 100.0).round() / 100.0;
     let centre = Position { lat: hundredth(at.lat), lon: hundredth(at.lon), accuracy_m: 0.0 };
     // One kind that can't be saved doesn't hold up the others.
     let mut failed = Vec::new();
@@ -284,7 +287,7 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
     }
 }
 
-fn client(patience: Duration) -> Result<reqwest::Client, String> {
+pub(super) fn client(patience: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(patience)
         .user_agent("gps-tag-server/0.1")
@@ -294,7 +297,7 @@ fn client(patience: Duration) -> Result<reqwest::Client, String> {
 
 /// `sent`'s answer as JSON. Errors leave out the address, which holds a
 /// position. One can also come as a web page with a 200.
-async fn answer<T: serde::de::DeserializeOwned>(sent: Result<reqwest::Response, reqwest::Error>) -> Result<T, String> {
+pub(super) async fn answer<T: serde::de::DeserializeOwned>(sent: Result<reqwest::Response, reqwest::Error>) -> Result<T, String> {
     let resp = sent.map_err(|e| e.without_url().to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));

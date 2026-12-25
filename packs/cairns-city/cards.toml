@@ -1421,7 +1421,7 @@ category = "Hunted"
 channel = "box_movement"
 template = "curse"
 title = "Stranded"
-body = "Don't cross a road for 5 minutes, or lose 2 minutes. If you do, tell the Gamemaster."
+body = "Don't cross a road for 5 minutes. If The Box beeps, go back within 30 seconds or lose 2 minutes."
 rarity = 50
 checkpoint_mode = "any_order"
 
@@ -1435,6 +1435,7 @@ target = "hunted"
 [[cards.effects]]
 type = "stranded"
 duration_secs = 300
+get_back_secs = 30
 
 [[cards.on_violation]]
 type = "add_time_secs"

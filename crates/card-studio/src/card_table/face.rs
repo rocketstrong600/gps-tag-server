@@ -334,7 +334,7 @@ pub fn effect_details(card: &CardDef) -> Vec<String> {
             | BoxDecoy { duration_secs, .. }
             | Bearing { duration_secs }
             | Lethargy { duration_secs }
-            | Stranded { duration_secs } => lines.push(format!("Duration · {duration_secs} s")),
+            | Stranded { duration_secs, .. } => lines.push(format!("Duration · {duration_secs} s")),
             _ => {}
         }
     }

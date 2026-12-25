@@ -932,6 +932,8 @@ impl Seal {
 pub enum SealKind {
     /// A curse in effect on the holder.
     Curse,
+    /// The holder crossed a road they mustn't, and has this long to go back.
+    GetBack,
     /// A power-up the holder is using.
     Benefit,
     /// A challenge the holder accepted against the clock.
@@ -954,6 +956,7 @@ impl SealKind {
     pub fn label(&self) -> String {
         match self {
             Self::Curse => "ϟ Active".into(),
+            Self::GetBack => "ϟ Get back".into(),
             Self::Benefit => "Active".into(),
             Self::Deadline => "Due in".into(),
             Self::Assigned { by, .. } => format!("ϟ {by}"),
@@ -980,6 +983,7 @@ impl SealKind {
     pub fn spoken(&self) -> String {
         match self {
             Self::Curse => "Active curse".into(),
+            Self::GetBack => "You crossed a road. Go back".into(),
             Self::Benefit => "Active power-up".into(),
             Self::Deadline => "Deadline".into(),
             Self::Assigned { by, backfired: true, .. } => format!("{by} backfired. Assigned challenge"),
@@ -989,7 +993,7 @@ impl SealKind {
 
     /// Curses glow on the table, whether in effect or forcing a challenge.
     pub fn is_curse(&self) -> bool {
-        matches!(self, Self::Curse | Self::Assigned { .. })
+        matches!(self, Self::Curse | Self::GetBack | Self::Assigned { .. })
     }
 }
 

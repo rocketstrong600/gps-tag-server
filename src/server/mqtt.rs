@@ -365,6 +365,14 @@ impl BoxManager {
         }
     }
 
+    /// Play a tune on all currently online boxes (best-effort).
+    pub fn play_rtttl_all(&self, tune: &str) {
+        for box_id in self.online_box_ids() {
+            let cmd = BoxCommand::PlayRtttl { tune: tune.to_string(), repeat: 0 };
+            let _ = self.send_command_no_wait(&box_id, cmd);
+        }
+    }
+
     /// Start a curse on every online Box. A Box that is offline gets it from
     /// the next `SyncCurses`.
     pub fn start_curse_all(&self, job: &CurseJob) {

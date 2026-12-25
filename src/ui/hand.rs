@@ -974,6 +974,7 @@ pub fn ActiveCards(
             .map(|(id, title, seal)| {
                 let countdown = seal.countdown;
                 let label = format!("Show {title}, {}", seal.kind.spoken());
+                let title = if seal.kind == SealKind::GetBack { "Go back across the road".into() } else { title };
                 view! {
                     <button type="button" class="hud-card" aria-label=move || format!("{label}, {}", countdown.text(now.get()))
                         class:curse=seal.kind.is_curse() class:benefit=seal.kind == SealKind::Benefit

@@ -17,6 +17,7 @@ pub mod mqtt;
 pub mod pack_snapshot;
 pub mod packs;
 pub mod places;
+pub mod roads;
 pub mod review;
 pub mod sectors;
 pub mod start_check;

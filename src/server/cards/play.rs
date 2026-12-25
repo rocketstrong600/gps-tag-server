@@ -490,11 +490,14 @@ impl Turn<'_, '_> {
                 };
                 self.box_curse(play, spec, rule, *warmup_secs, *duration_secs, *ends_on_violation).await?;
             }
-            Lethargy { duration_secs } | Stranded { duration_secs } => {
+            Lethargy { duration_secs } | Stranded { duration_secs, .. } => {
                 for (team, instance) in play.seats.clone() {
                     let mut e = play.effect(kind, spec.type_name(), Clock::Runs(i64::from(*duration_secs)));
                     e.target = Some(team);
                     e.instance = Some(instance);
+                    if let Stranded { get_back_secs, .. } = spec {
+                        e.params = serde_json::to_value(effect::RoadRule { get_back_secs: *get_back_secs, back_by: None })?;
+                    }
                     self.start(e).await?;
                 }
                 play.messages.push(format!("{} is in effect for {}.", card.title, format_duration(i64::from(*duration_secs))));

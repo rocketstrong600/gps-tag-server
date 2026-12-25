@@ -2034,6 +2034,56 @@ mod box_curses {
     }
 
     #[tokio::test]
+    async fn crossing_a_road_costs_time_only_if_they_dont_go_back() {
+        use crate::server::roads::judge;
+        let stranded = json!({"channel": "box_movement", "targeting": {"target": "hunted"},
+            "effects": [{"type": "stranded", "duration_secs": 300, "get_back_secs": 30}],
+            "on_violation": [{"type": "add_time_secs", "delta": -120}]});
+        let game = start(&[curse("stranded", 50, stranded)], SEED_TIME).await;
+        // One street, running north.
+        game.run_sql(
+            "INSERT INTO saved_roads(lat, lon, radius_m, roads_json, saved_at)
+             VALUES (-16.92, 145.78, 3000, '[[[-16.95, 145.78], [-16.89, 145.78]]]', 0);",
+        )
+        .await;
+        let card = game.grant(RED, "stranded").await;
+        game.play(RED, play(card, Some(BLUE))).await.unwrap();
+        let on_blue = game.hand(BLUE).await.into_iter().find(|c| c.1 == "stranded").unwrap().0;
+        let seal = || async { game.table_of(BLUE).await.card(on_blue).unwrap().status.seal.clone().unwrap().kind };
+
+        let now = unix_now();
+        let mut watches = std::collections::HashMap::new();
+        let mut at = async |lon: f64, secs: i64, ribbon_out: bool| {
+            let fix = Position { lat: -16.92, lon, accuracy_m: 8.0 };
+            judge(&game.pool, &mut watches, Some((fix, now + secs)), ribbon_out, now + secs).await.unwrap()
+        };
+        let (home, across) = (145.7798, 145.7802);
+
+        assert!(at(home, 1, false).await.tune.is_none());
+        let crossed = at(across, 5, false).await;
+        assert!(crossed.tune.is_some());
+        assert!(crossed.changed[0].1.teams.contains(&BLUE));
+        assert_eq!(seal().await, SealKind::GetBack);
+        assert_eq!(at(home, 20, false).await.sound, Some("success"));
+        assert_eq!(seal().await, SealKind::Curse);
+
+        // The Hunters have The Box by the ribbon, so where it goes is up to them.
+        at(across, 25, false).await;
+        assert!(at(across, 60, true).await.sound.is_none());
+        assert_eq!(seal().await, SealKind::Curse);
+        assert_eq!(game.balance(BLUE, "time_secs").await, 300);
+
+        // Home is wherever they are once the ribbon's back in.
+        at(across, 65, false).await;
+        assert!(at(home, 70, false).await.tune.is_some());
+        assert!(at(home, 99, false).await.sound.is_none());
+        let broken = at(home, 100, false).await;
+        assert_eq!(broken.sound, Some("error"));
+        assert_eq!(game.balance(BLUE, "time_secs").await, 180);
+        assert!(game.active().await.iter().all(|(kind, _)| kind != "stranded"));
+    }
+
+    #[tokio::test]
     async fn a_backfire_keeps_out_of_a_full_channel() {
         let game = start(
             &[fragile("fragile", false), fragile("brittle", false)],

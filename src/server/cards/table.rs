@@ -319,6 +319,12 @@ fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
     else {
         return Ok(None);
     };
+    // Only while it runs: a pause forgets that they crossed.
+    if primary.effect_type == "stranded" && primary.started_at.is_some() {
+        if let Some(ends_at) = effect::params::<effect::RoadRule>(&primary.params_json)?.back_by {
+            return Ok(Some(Seal::new(SealKind::GetBack, Countdown::Running { ends_at })));
+        }
+    }
     let kind = match primary.effect_type.as_str() {
         effect::ASSIGNED => SealKind::Assigned {
             by: primary.label.clone(),

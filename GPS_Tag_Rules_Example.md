@@ -276,7 +276,11 @@ The Box gives you a warning countdown before a timed movement restriction kicks 
 
 ### Stranded
 
-**Effect** — You can’t cross a road for X time. The Box can’t check this one, so it works on the honour system. If you do cross, tell the Gamemaster. It costs you time and ends the curse.
+**Effect** — You can’t cross a road for X time. If The Box’s GPS says you’ve crossed one, it beeps faster and faster while you have X seconds to go back. Get back in time and nothing happens. If you don’t, it costs you time and ends the curse.
+
+**Example** — You can’t cross a road for 5 minutes. When The Box beeps you have 30 seconds to get back to your side, or your team loses 2 minutes of time.
+
+The Box isn’t sure where it is to the nearest metre, so it only beeps once it’s certain you’re past the road. It can miss a quick crossing, or beep by mistake. The Gamemaster has the last say.
 
 ## Hunter
 
