@@ -710,6 +710,13 @@ impl SectorView {
         false
     }
 
+    pub fn clear_indicators(&self) {
+        let empty = js(json!({ "type": "FeatureCollection", "features": [] }));
+        geojson_source(&self.map, "indicator-areas").set_data(&empty);
+        geojson_source(&self.map, "indicator-lines").set_data(&empty);
+        geojson_source(&self.map, "indicator-points").set_data(&empty);
+    }
+
     pub fn frame(&self, sectors: &[Sector]) {
         place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding());
     }

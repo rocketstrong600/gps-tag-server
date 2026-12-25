@@ -614,7 +614,7 @@ impl Turn<'_, '_> {
                     }
                     false => play.held.id,
                 };
-                let payload = charges.payload(signature.fixed_at);
+                let payload = charges.payload(fix, signature.fixed_at);
                 self.intel(Some(instance), "temperature", &card.title, &summary, payload).await?;
                 play.messages.push(summary);
             }

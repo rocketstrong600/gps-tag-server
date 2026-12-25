@@ -28,6 +28,8 @@ pub enum Feed {
         game_id: i64,
         team_id: i64,
     },
+    /// Any team's intel in a game, for the Gamemaster's live map.
+    GameIntel(i64),
     /// Evidence waiting for the Gamemaster.
     ReviewQueue(i64),
     /// The game's *Echo* sectors.
@@ -134,7 +136,7 @@ impl Changes {
                 "hand_changed"
             }
             ServerEvent::IntelChanged { game_id, team_id } => {
-                changed(&[Intel { game_id, team_id }]);
+                changed(&[Intel { game_id, team_id }, GameIntel(game_id)]);
                 "intel_changed"
             }
             ServerEvent::CardNoticesChanged { game_id } => {

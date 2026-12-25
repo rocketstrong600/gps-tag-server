@@ -60,7 +60,7 @@ impl Turn<'_, '_> {
         let signature = signature(self.tx, &session, field.box_fix, self.now).await?;
         let summary = signature.aged(&charges.read(fix, signature.position), self.now);
         charges.said = summary.clone();
-        let payload = charges.payload(signature.fixed_at);
+        let payload = charges.payload(fix, signature.fixed_at);
         sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
             .bind(serde_json::to_string(&charges)?)
             .bind(id)
@@ -146,11 +146,11 @@ pub async fn dowse(
         bearing_deg,
         read_at: now,
     };
-    let _ = sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
+    sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
         .bind(serde_json::to_string(&state)?)
         .bind(effect_id)
         .execute(conn)
-        .await;
+        .await?;
     Ok(BearingReading {
         bearing_deg,
         declination_deg: magnetic::declination_deg(fix, now),

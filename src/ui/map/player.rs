@@ -87,6 +87,7 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
     let data = LocalResource::new(move || {
         live.version(Feed::Sectors(game_id));
         live.version(Feed::Play(game_id));
+        live.version(Feed::Packs(game_id));
         live.version(Feed::Intel { game_id, team_id });
         poll.get();
         get_player_map()
@@ -121,26 +122,36 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
             if !ready.get() {
                 return framed;
             }
-            data.with(|result| {
-                let Some(Ok(view_data)) = result else {
-                    return framed;
-                };
-                let mut did_frame = framed;
-                map.with_value(|view| {
-                    if let Some(view) = view {
-                        if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
-                            did_frame = true;
+            data.with(|result| match result {
+                Some(Ok(view_data)) => {
+                    let mut did_frame = framed;
+                    map.with_value(|view| {
+                        if let Some(view) = view {
+                            if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
+                                did_frame = true;
+                            }
                         }
-                    }
-                });
-                did_frame
+                    });
+                    did_frame
+                }
+                Some(Err(_)) => {
+                    map.with_value(|view| {
+                        if let Some(view) = view {
+                            view.clear_indicators();
+                        }
+                    });
+                    framed
+                }
+                None => framed,
             })
         });
-        // Refresh every 4 s only while live-moving or expiring indicators are present.
+        // Refresh every 4 s while live-moving/expiring indicators are present,
+        // or after a failed load so stale/missing indicators recover.
         let needs_poll = Memo::new(move |_| {
-            data.with(|result| {
-                let Some(Ok(v)) = result else { return false };
-                v.live_tracking || v.indicators.iter().any(|i| i.expires_at.is_some())
+            data.with(|result| match result {
+                Some(Ok(v)) => v.live_tracking || v.indicators.iter().any(|i| i.expires_at.is_some()),
+                Some(Err(_)) => true,
+                None => false,
             })
         });
         let handle = StoredValue::new_local(None::<IntervalHandle>);

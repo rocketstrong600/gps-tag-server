@@ -156,11 +156,18 @@ def write_config(source, public_url, use_ai, packs_dir):
     return password, made_up, "decision_api_key" in config
 
 
+GAME_STATE_ENTRIES = ("game.db", "game.db-wal", "game.db-shm", "uploads", "seed.json", "Config.toml")
+
+
 def clear_game_state(keep_packs):
     if not STATE.exists():
         return
-    for entry in STATE.iterdir():
-        if keep_packs and entry.name == "packs":
+    names = list(GAME_STATE_ENTRIES)
+    if not keep_packs:
+        names.append("packs")
+    for name in names:
+        entry = STATE / name
+        if not entry.exists() and not entry.is_symlink():
             continue
         if entry.is_dir() and not entry.is_symlink():
             shutil.rmtree(entry, ignore_errors=True)
@@ -168,14 +175,56 @@ def clear_game_state(keep_packs):
             entry.unlink(missing_ok=True)
 
 
-def ensure_packs(packs_dir):
+def check_packs_dir_safe(packs_dir):
+    for name in GAME_STATE_ENTRIES:
+        disposable = (STATE / name).resolve()
+        if packs_dir == disposable or packs_dir.is_relative_to(disposable) or disposable.is_relative_to(packs_dir):
+            sys.exit(f"Card packs directory ({packs_dir}) cannot overlap game state ({disposable})")
+
+
+def has_card_id(path, card_id):
+    try:
+        doc = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return any(isinstance(c, dict) and c.get("id") == card_id for c in doc.get("cards", []))
+
+
+def ensure_packs(packs_dir, seed_check_in):
+    repo_packs = (ROOT / "packs").resolve()
     packs_dir.mkdir(parents=True, exist_ok=True)
-    if any(packs_dir.iterdir()):
+    if not any(packs_dir.iterdir()):
+        for pack in ("starter-pack", "cairns-city"):
+            shutil.copytree(repo_packs / pack, packs_dir / pack)
+    if not seed_check_in:
         return
-    for pack in ("starter-pack", "cairns-city"):
-        shutil.copytree(ROOT / "packs" / pack, packs_dir / pack)
-    cards = packs_dir / "cairns-city/cards.toml"
-    cards.write_text(cards.read_text() + CHECK_IN)
+    cairns = (packs_dir / "cairns-city").resolve()
+    if not cairns.is_dir() or cairns.is_relative_to(repo_packs):
+        return
+    card_files = []
+    main_cards = cairns / "cards.toml"
+    if main_cards.is_file():
+        card_files.append(main_cards)
+    cards_dir = cairns / "cards"
+    if cards_dir.is_dir():
+        card_files.extend(sorted(cards_dir.glob("*.toml")))
+    if any(has_card_id(f, "phone-check-in") for f in card_files):
+        return
+    # Always drop the showcase GPS card into its own file under `cards/` so we
+    # never corrupt an existing `cards.toml` (e.g. one with `cards = []`).
+    if cards_dir.exists() and not cards_dir.is_dir():
+        return
+    cards_dir.mkdir(exist_ok=True)
+    if cards_dir.resolve().is_relative_to(repo_packs):
+        return
+    candidate = cards_dir / "phone-check-in.toml"
+    suffix = 1
+    while candidate.exists() or candidate.is_symlink():
+        candidate = cards_dir / f"phone-check-in-{suffix}.toml"
+        suffix += 1
+    target = candidate.resolve()
+    if not target.is_relative_to(repo_packs):
+        target.write_text(CHECK_IN.lstrip())
 
 
 def start_server(binary):
@@ -296,16 +345,18 @@ def main():
         packs_dir = (cfg_dir / Path(source["packs_dir"]).expanduser()).resolve()
     else:
         packs_dir = (STATE / "packs").resolve()
+    managed_packs = (STATE / "packs").resolve()
+    check_packs_dir_safe(packs_dir)
+    if args.reset_packs and packs_dir != managed_packs:
+        sys.exit(f"--reset-packs only applies to the script-managed packs copy ({managed_packs}), not {packs_dir}")
     if args.reset:
         clear_game_state(keep_packs=not args.reset_packs)
-        if args.reset_packs and packs_dir != STATE / "packs":
-            shutil.rmtree(packs_dir, ignore_errors=True)
     # seed.json is written last, so a run that stopped part-way seeds again from scratch.
     fresh = not (STATE / "seed.json").exists()
     if fresh:
         clear_game_state(keep_packs=True)
         STATE.mkdir(parents=True, exist_ok=True)
-    ensure_packs(packs_dir)
+    ensure_packs(packs_dir, seed_check_in=fresh)
     password, made_up, ai = write_config(source, args.public_url, not args.no_ai, packs_dir)
 
     proc = start_server(binary)

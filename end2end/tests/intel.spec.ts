@@ -356,10 +356,22 @@ test("Dowsing's compass turns with the phone", async ({ browser, browserName }) 
     await page.waitForTimeout(6000);
     expect(reads).toBe(turned);
     await card.getByRole("button", { name: "Compass", exact: true }).last().click();
+    const expectedRay = browserName === "webkit" ? /Dowsing · 44° NE/ : /Dowsing · 270° W/;
+    if (browserName !== "webkit") {
+      // Move east of The Box so the live read_bearing updates the map ray's direction.
+      await context.setGeolocation({ latitude: -16.9186, longitude: 145.7830, accuracy: 6 });
+    }
     await expect.poll(() => reads).toBeGreaterThan(turned);
+    if (browserName !== "webkit") {
+      await expect(card.locator(".reading-text")).toHaveText(/^The Box is 270° W from you\./);
+    }
 
-    // The first bearing stays in the Log, with north at the top.
+    // The first bearing stays in the Log, with north at the top; the HUD map shows the live read_bearing ray.
     await card.getByRole("button", { name: "Close" }).click();
+    await page.getByRole("button", { name: "Map", exact: true }).click();
+    const mapDialog = page.getByRole("dialog", { name: "Map", exact: true });
+    await expect(mapDialog.getByRole("button", { name: expectedRay })).toBeVisible();
+    await mapDialog.getByRole("button", { name: "Close map" }).click();
     await page.locator(".drawer-handle.right").click();
     await page.getByRole("button", { name: /^Dowsing.*NE from you/ }).click();
     await expect(page.getByRole("dialog", { name: "Dowsing" }).getByText("North is at the top.")).toBeVisible();

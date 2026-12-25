@@ -149,10 +149,9 @@ async fn build(
             let running = effect::running_secs(row.duration_secs, row.remaining_secs, row.started_at, now);
             let expires_at = row.started_at.map(|s| s + row.remaining_secs);
             let shape = match spoof {
-                Spoof::Projection { bearing_deg, distance_m } => {
+                Spoof::Projection { .. } => {
                     let Some(real) = real_box else { continue };
                     let target = spoof.signature(real.position, running);
-                    let _ = (bearing_deg, distance_m);
                     IndicatorShape::Path {
                         points: vec![[real.position.lon, real.position.lat], [target.lon, target.lat]],
                         marker: target,
@@ -192,15 +191,27 @@ async fn build(
     let mut live_bearing_instances = HashSet::new();
     let live_bearings = load_active_bearings(&mut *conn, game_id, audience, now).await?;
     for row in live_bearings {
+        if let Some(inst) = row.card_instance_id {
+            live_bearing_instances.insert(inst);
+        }
         let Ok(state) = effect::params::<BearingState>(&row.params_json) else {
             continue;
         };
         if !state.at.is_valid() {
             continue;
         }
-        if let Some(inst) = row.card_instance_id {
-            live_bearing_instances.insert(inst);
-        }
+        let effect_exp = row.started_at.map(|s| s + row.remaining_secs);
+        let expires_at = match row.map_indicator_secs {
+            Some(0) => continue,
+            Some(secs) if secs > 0 => {
+                let reading_exp = state.read_at + secs;
+                if reading_exp <= now {
+                    continue;
+                }
+                Some(effect_exp.map_or(reading_exp, |e| e.min(reading_exp)))
+            }
+            _ => effect_exp,
+        };
         let end = gps::destination(state.at, state.bearing_deg, BEARING_RAY_M);
         let dir = format!("{}° {}", state.bearing_deg.round() as i64 % 360, gps::compass_point(state.bearing_deg));
         let label = prefixed(
@@ -213,7 +224,7 @@ async fn build(
             kind: IndicatorKind::Bearing,
             label,
             detail: "Live bearing".to_string(),
-            expires_at: row.started_at.map(|s| s + row.remaining_secs),
+            expires_at,
             at_unix: Some(state.read_at),
             shape: IndicatorShape::Path {
                 points: vec![[state.at.lon, state.at.lat], [end.lon, end.lat]],
@@ -235,7 +246,6 @@ async fn build(
     let reports = load_intel_rows(&mut *conn, game_id, audience).await?;
     let mut seen_radar_pair = HashSet::<(i64, Option<i64>)>::new();
     let mut seen_echo_team = HashSet::<i64>::new();
-    let mut seen_temp_instance = HashSet::<(i64, i64)>::new();
 
     for row in reports {
         // Card-level map visibility & expiry (`None` = persistent, `Some(0)` = hidden).
@@ -401,31 +411,25 @@ async fn build(
                 if hold_start.is_some_and(|start| row.created_at < start) {
                     continue;
                 }
-                // Each press writes a new report with the cumulative `heats` + `points`,
-                // so take only the newest report per Thermometer card instance.
-                if let Some(inst) = row.card_instance_id {
-                    if !seen_temp_instance.insert((row.team_id, inst)) {
-                        continue;
-                    }
-                }
                 let Ok(payload) = serde_json::from_str::<TemperaturePayload>(&row.payload_json) else {
                     continue;
                 };
-                for (idx, (heat, at)) in payload.heats.into_iter().zip(payload.points).enumerate() {
-                    if !at.is_valid() {
-                        continue;
-                    }
-                    let label = prefixed(audience, caster_name, heat.label());
-                    indicators.push(MapIndicator {
-                        id: format!("temp-{}-{idx}", row.id),
-                        kind: IndicatorKind::Heat(heat),
-                        label,
-                        detail: row.title.clone(),
-                        expires_at,
-                        at_unix: Some(row.created_at),
-                        shape: IndicatorShape::Point { at, accuracy_m: 0.0 },
-                    });
-                }
+                let (Some(at), Some(&heat)) = (
+                    payload.at.or_else(|| payload.points.last().copied()).filter(|p| p.is_valid()),
+                    payload.heats.last(),
+                ) else {
+                    continue;
+                };
+                let label = prefixed(audience, caster_name, heat.label());
+                indicators.push(MapIndicator {
+                    id: format!("temp-{}", row.id),
+                    kind: IndicatorKind::Heat(heat),
+                    label,
+                    detail: row.title.clone(),
+                    expires_at,
+                    at_unix: Some(row.created_at),
+                    shape: IndicatorShape::Point { at, accuracy_m: 0.0 },
+                });
             }
             _ => {}
         }
@@ -474,8 +478,6 @@ struct EffectRow {
     duration_secs: i64,
     remaining_secs: i64,
     started_at: Option<i64>,
-    target_team_id: Option<i64>,
-    card_instance_id: Option<i64>,
 }
 
 async fn load_active_spoofs(
@@ -487,7 +489,7 @@ async fn load_active_spoofs(
 ) -> Result<Vec<EffectRow>, ServerFnError> {
     let team_filter = audience.team().or(hunted_team_id);
     Ok(sqlx::query_as(
-        "SELECT id, label, params_json, duration_secs, remaining_secs, started_at, target_team_id, card_instance_id
+        "SELECT id, label, params_json, duration_secs, remaining_secs, started_at
          FROM timed_effects
          WHERE game_id = ?1 AND status = 'active'
            AND effect_type IN ('box_projection', 'box_decoy')
@@ -502,20 +504,37 @@ async fn load_active_spoofs(
     .await?)
 }
 
+#[derive(sqlx::FromRow)]
+struct BearingEffectRow {
+    id: i64,
+    label: String,
+    params_json: String,
+    remaining_secs: i64,
+    started_at: Option<i64>,
+    target_team_id: Option<i64>,
+    card_instance_id: Option<i64>,
+    map_indicator_secs: Option<i64>,
+}
+
 async fn load_active_bearings(
     conn: &mut SqliteConnection,
     game_id: i64,
     audience: Audience,
     now: i64,
-) -> Result<Vec<EffectRow>, ServerFnError> {
+) -> Result<Vec<BearingEffectRow>, ServerFnError> {
     Ok(sqlx::query_as(
-        "SELECT id, label, params_json, duration_secs, remaining_secs, started_at, target_team_id, card_instance_id
-         FROM timed_effects
-         WHERE game_id = ?1 AND status = 'active'
-           AND effect_type = ?2
-           AND (?3 IS NULL OR target_team_id = ?3)
-           AND (started_at IS NULL OR started_at + remaining_secs > ?4)
-         ORDER BY id DESC",
+        "SELECT e.id, e.label, e.params_json, e.remaining_secs, e.started_at,
+                e.target_team_id, e.card_instance_id,
+                CAST(json_extract(d.definition_json, '$.map_indicator_secs') AS INTEGER) AS map_indicator_secs
+         FROM timed_effects e
+         LEFT JOIN game_card_instances i ON i.id = e.card_instance_id
+         LEFT JOIN game_card_copies c ON c.id = i.copy_id
+         LEFT JOIN game_cards d ON d.id = c.game_card_id
+         WHERE e.game_id = ?1 AND e.status = 'active'
+           AND e.effect_type = ?2
+           AND (?3 IS NULL OR e.target_team_id = ?3)
+           AND (e.started_at IS NULL OR e.started_at + e.remaining_secs > ?4)
+         ORDER BY e.id DESC",
     )
     .bind(game_id)
     .bind(effect::BEARING)
@@ -598,9 +617,11 @@ struct BearingPayload {
 #[derive(Deserialize)]
 struct TemperaturePayload {
     #[serde(default)]
-    heats: Vec<Heat>,
+    at: Option<Position>,
     #[serde(default)]
     points: Vec<Position>,
+    #[serde(default)]
+    heats: Vec<Heat>,
 }
 
 #[cfg(test)]
@@ -836,5 +857,94 @@ mod tests {
         .unwrap();
         let blue_after = for_player(&mut conn, 1, 2, None, 2110).await.unwrap();
         assert!(blue_after.indicators.is_empty());
+    }
+
+    #[tokio::test]
+    async fn active_dowsing_persists_readings_and_honours_map_indicator_secs() {
+        let pool = test_pool().await;
+        setup_game(&pool).await;
+        seed_card_instance(&pool, 30, 30, 30, 2, r#"{"map_indicator_secs": 30}"#).await;
+        seed_card_instance(&pool, 31, 31, 31, 2, r#"{"map_indicator_secs": 0}"#).await;
+
+        sqlx::query(
+            "INSERT INTO timed_effects (id, game_id, kind, effect_type, label, source_team_id, target_team_id, card_instance_id, duration_secs, remaining_secs, started_at, status, params_json)
+             VALUES (30, 1, 'powerup', 'bearing', 'Dowsing', 2, 2, 30, 120, 120, 1000, 'active', '{}'),
+                    (31, 1, 'powerup', 'bearing', 'Hidden Dowsing', 2, 2, 31, 120, 120, 1000, 'active', '{}')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let fix = Some(BoxFix { position: BOX_POS, fixed_at: 1010 });
+        // Simulate read_bearing committing its transaction for both cards.
+        {
+            let mut tx = pool.begin().await.unwrap();
+            let game = game_on(&mut *tx, 1).await.unwrap().unwrap();
+            crate::server::cards::dowse(&mut tx, &game, 2, 30, HUNTER_POS, fix, 1020).await.unwrap();
+            crate::server::cards::dowse(&mut tx, &game, 2, 31, HUNTER_POS, fix, 1020).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+
+        let mut conn = pool.acquire().await.unwrap();
+        // At t=1030: card 30 shows with expiry capped at 1020 + 30 = 1050 (shorter than 1120),
+        // while card 31 (map_indicator_secs = 0) stays hidden.
+        let view = for_player(&mut conn, 1, 2, fix, 1030).await.unwrap();
+        assert_eq!(view.indicators.len(), 1);
+        assert_eq!(view.indicators[0].kind, IndicatorKind::Bearing);
+        assert_eq!(view.indicators[0].expires_at, Some(1050));
+
+        // At t=1055 (past reading's 30s map window, though effect runs until 1120): hidden.
+        let expired = for_player(&mut conn, 1, 2, fix, 1055).await.unwrap();
+        assert!(expired.indicators.is_empty());
+    }
+
+    #[tokio::test]
+    async fn thermometer_readings_expire_per_press_and_never_resurrect_across_handoff() {
+        let pool = test_pool().await;
+        setup_game(&pool).await;
+        seed_card_instance(&pool, 40, 40, 40, 2, r#"{"map_indicator_secs": 100}"#).await;
+
+        let first = serde_json::json!({ "at": HUNTER_POS, "heats": ["cold"] }).to_string();
+        let second = serde_json::json!({ "at": BOX_POS, "heats": ["cold", "hot"] }).to_string();
+        sqlx::query(
+            "INSERT INTO team_intel_reports (id, game_id, team_id, card_instance_id, kind, title, summary, payload_json, created_at)
+             VALUES (40, 1, 2, 40, 'temperature', 'Thermometer', 'Cold.', ?, 1050),
+                    (41, 1, 2, 40, 'temperature', 'Thermometer', 'Hot.', ?, 1120)",
+        )
+        .bind(&first)
+        .bind(&second)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let mut conn = pool.acquire().await.unwrap();
+        // At t=1160: first reading (1050 + 100 = 1150) expired, second (1120 + 100 = 1220) stays.
+        let mid = for_player(&mut conn, 1, 2, None, 1160).await.unwrap();
+        assert_eq!(mid.indicators.len(), 1);
+        assert_eq!(mid.indicators[0].kind, IndicatorKind::Heat(Heat::Hot));
+        assert_eq!(mid.indicators[0].expires_at, Some(1220));
+
+        // Handoff at t=1170, then a third press at t=1180: only the post-handoff press shows.
+        let third = serde_json::json!({ "at": HUNTER_POS, "heats": ["cold", "hot", "warm"] }).to_string();
+        sqlx::raw_sql(
+            "UPDATE box_holds SET ended_at = 1170, end_reason = 'claimed' WHERE id = 1;
+             INSERT INTO box_holds (id, game_id, team_id, started_at, start_reason) VALUES (2, 1, 3, 1170, 'claim');
+             UPDATE game_sessions SET hunted_team_id = 3 WHERE id = 1;",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO team_intel_reports (id, game_id, team_id, card_instance_id, kind, title, summary, payload_json, created_at)
+             VALUES (42, 1, 2, 40, 'temperature', 'Thermometer', 'Warm.', ?, 1180)",
+        )
+        .bind(&third)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+        let post = for_player(&mut conn, 1, 2, None, 1190).await.unwrap();
+        assert_eq!(post.indicators.len(), 1);
+        assert_eq!(post.indicators[0].kind, IndicatorKind::Heat(Heat::Warm));
     }
 }

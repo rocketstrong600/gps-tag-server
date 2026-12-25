@@ -14,10 +14,10 @@ use card_studio::card_table::PlayRequest;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        app_state, db,
+        app_state, db, events,
         hand::{read_table, seat, Seat},
     },
-    models::{Finding, GameStatus},
+    models::{Finding, GameStatus, ServerEvent},
     server::{
         ai::latest_box_fix,
         cards::{self, Action, BoxFix, Field},
@@ -145,11 +145,21 @@ pub async fn clear_blocker(instance_id: InstanceId) -> Result<PlayOutcome, Serve
 pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<BearingReading, ServerFnError> {
     let seat = seat().await?;
     let box_fix = box_fix()?;
-    let mut tx = db()?.begin().await?;
+    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
     let game = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    cards::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await
+    let reading = cards::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await?;
+    tx.commit().await?;
+    events()?.emit_team_and_admins(
+        seat.game,
+        seat.team,
+        ServerEvent::IntelChanged {
+            game_id: seat.game,
+            team_id: seat.team,
+        },
+    );
+    Ok(reading)
 }
 
 /// A player has card `instance_id` on screen, so the team has seen what it
