@@ -4,7 +4,11 @@
 use card_studio::gps::{self, Position};
 use leptos::{html, prelude::*};
 
-use crate::{api::map::get_sectors, models::Sector};
+use crate::{
+    api::map::get_sectors,
+    models::Sector,
+    ui::events::{use_live_events, Feed},
+};
 
 fn top_sector(sectors: &[Sector], pos: Position) -> Option<&Sector> {
     sectors
@@ -15,6 +19,7 @@ fn top_sector(sectors: &[Sector], pos: Position) -> Option<&Sector> {
 
 #[component]
 pub fn LocationPicker(
+    game_id: i64,
     #[prop(into)] label: String,
     value: Memo<String>,
     on_pick: Callback<String>,
@@ -72,7 +77,7 @@ pub fn LocationPicker(
                 </form>
             </header>
             <Show when=move || open.get()>
-                <PickerBody initial=untrack(picked) on_confirm=confirm />
+                <PickerBody game_id=game_id initial=untrack(picked) on_confirm=confirm />
             </Show>
         </dialog>
     }
@@ -80,6 +85,7 @@ pub fn LocationPicker(
 
 #[component]
 fn PickerBody(
+    game_id: i64,
     initial: Option<Position>,
     on_confirm: Callback<(Position, Option<String>)>,
 ) -> impl IntoView {
@@ -87,7 +93,11 @@ fn PickerBody(
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let draft = RwSignal::new(initial);
-    let sectors = LocalResource::new(get_sectors);
+    let live = use_live_events();
+    let sectors = LocalResource::new(move || {
+        live.version(Feed::Sectors(game_id));
+        get_sectors()
+    });
 
     let sector_state = Memo::new(move |_| {
         let pos = draft.get()?;
@@ -138,7 +148,7 @@ fn PickerBody(
                     let mut did_frame = framed;
                     map.with_value(|view| {
                         if let Some(view) = view {
-                            if view.show_live(list, &[], !framed) {
+                            if view.set_sectors(list, !framed) {
                                 did_frame = true;
                             }
                         }
@@ -177,7 +187,9 @@ fn PickerBody(
             map.with_value(|view| {
                 let Some(view) = view else { return };
                 match id {
-                    None => view.frame(list),
+                    None => {
+                        view.frame(list);
+                    }
                     Some(id) => {
                         if let Some(sector) = list.iter().find(|s| s.id == id) {
                             view.frame(std::slice::from_ref(sector));

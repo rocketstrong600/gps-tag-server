@@ -6,9 +6,13 @@ use leptos::{html, prelude::*};
 use crate::{
     api::map::get_player_map,
     duration::format_duration,
-    models::{IndicatorKind, MapIndicator},
+    models::{IndicatorKind, MapIndicator, MapView},
     ui::events::{use_live_events, Feed},
 };
+
+/// A Box fix older than this is flagged stale on live maps so a disconnected
+/// Box doesn't look current indefinitely.
+const BOX_STALE_SECS: i64 = 120;
 
 /// Outside the live score row so a score update can't close the map.
 #[component]
@@ -65,15 +69,83 @@ pub(super) fn indicator_dot_class(kind: IndicatorKind) -> &'static str {
     }
 }
 
+fn format_age(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 5 {
+        "just now".to_string()
+    } else if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
+pub(super) fn indicator_stale(ind: &MapIndicator, server_now: i64) -> bool {
+    ind.kind == IndicatorKind::Box
+        && ind.at_unix.is_some_and(|at| server_now - at >= BOX_STALE_SECS)
+}
+
 pub(super) fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
-    if let Some(exp) = ind.expires_at {
-        let left = (exp - server_now).max(0);
-        return Some(format_duration(left));
+    let age = ind.at_unix.map(|at| (server_now - at).max(0));
+    let mut parts = Vec::new();
+    match ind.kind {
+        IndicatorKind::Box => {
+            if let Some(secs) = age {
+                if secs >= BOX_STALE_SECS {
+                    parts.push(format!("stale · {}", format_age(secs)));
+                } else {
+                    parts.push(format_age(secs));
+                }
+            }
+            if !ind.detail.is_empty() {
+                parts.push(ind.detail.clone());
+            }
+        }
+        IndicatorKind::TeamPin => {
+            if let Some(secs) = age {
+                parts.push(format_age(secs));
+            }
+            if let Some(exp) = ind.expires_at {
+                parts.push(format!("{} left", format_duration((exp - server_now).max(0))));
+            } else if !ind.detail.is_empty() {
+                parts.push(ind.detail.clone());
+            }
+        }
+        IndicatorKind::TargetSpot => {
+            if let Some(exp) = ind.expires_at {
+                parts.push(format_duration((exp - server_now).max(0)));
+            }
+            if !ind.detail.is_empty() {
+                parts.push(ind.detail.clone());
+            }
+        }
+        IndicatorKind::Spoof => {
+            if let Some(exp) = ind.expires_at {
+                parts.push(format_duration((exp - server_now).max(0)));
+            } else if !ind.detail.is_empty() {
+                parts.push(ind.detail.clone());
+            }
+        }
+        _ => {
+            if let Some(exp) = ind.expires_at {
+                parts.push(format_duration((exp - server_now).max(0)));
+            } else if !ind.detail.is_empty() {
+                parts.push(ind.detail.clone());
+            }
+            if let Some(secs) = age {
+                parts.push(format_age(secs));
+            }
+        }
     }
-    if !ind.detail.is_empty() {
-        return Some(ind.detail.clone());
-    }
-    None
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn strip_privileged(view: &mut MapView) {
+    view.indicators
+        .retain(|ind| !matches!(ind.kind, IndicatorKind::Box | IndicatorKind::Spoof));
+    view.live_tracking = false;
 }
 
 /// Lives only while the dialog is open. The opening task and any map it
@@ -85,14 +157,49 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
     let problem = RwSignal::new(None::<String>);
     let poll = RwSignal::new(0u64);
     let live = use_live_events();
+    let role_gen = Memo::new(move |_| live.version(Feed::Holder(game_id)));
+    let next_req = StoredValue::new(0u64);
+    let accepted_req = StoredValue::new(0u64);
+    let shown = RwSignal::new(None::<Result<MapView, ()>>);
+
     let data = LocalResource::new(move || {
+        let gen = role_gen.get();
         live.version(Feed::Sectors(game_id));
         live.version(Feed::Play(game_id));
         live.version(Feed::Packs(game_id));
         live.version(Feed::Intel { game_id, team_id });
         poll.get();
-        get_player_map()
+        let req = next_req.get_value() + 1;
+        next_req.set_value(req);
+        async move { (gen, req, get_player_map().await) }
     });
+
+    // Immediately drop Hunted-only markers and chips on any handoff/role change
+    // so slow LTE cannot leave The Box or spoofs visible while refetching.
+    Effect::new(move |prev_gen: Option<u64>| {
+        let gen = role_gen.get();
+        if prev_gen.is_some_and(|p| p != gen) {
+            shown.update(|slot| {
+                if let Some(Ok(view)) = slot {
+                    strip_privileged(view);
+                }
+            });
+        }
+        gen
+    });
+
+    // Reject responses from earlier ownership generations or superseded requests.
+    Effect::new(move |_| {
+        data.with(|res| {
+            let Some((gen, req, outcome)) = res else { return };
+            if *gen != role_gen.get_untracked() || *req < accepted_req.get_value() {
+                return;
+            }
+            accepted_req.set_value(*req);
+            shown.set(Some(outcome.clone().map_err(|_| ())));
+        });
+    });
+
     #[cfg(feature = "hydrate")]
     let map = StoredValue::new_local(None::<super::ffi::SectorView>);
     #[cfg(feature = "hydrate")]
@@ -123,7 +230,7 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
             if !ready.get() {
                 return framed;
             }
-            data.with(|result| match result {
+            shown.with(|result| match result {
                 Some(Ok(view_data)) => {
                     let mut did_frame = framed;
                     map.with_value(|view| {
@@ -135,7 +242,7 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
                     });
                     did_frame
                 }
-                Some(Err(_)) => {
+                Some(Err(())) => {
                     map.with_value(|view| {
                         if let Some(view) = view {
                             view.clear_indicators();
@@ -146,12 +253,17 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
                 None => framed,
             })
         });
-        // Refresh every 4 s while live-moving/expiring indicators are present,
+        // Refresh every 4 s while live-moving/expiring/aged indicators are present,
         // or after a failed load so stale/missing indicators recover.
         let needs_poll = Memo::new(move |_| {
-            data.with(|result| match result {
-                Some(Ok(v)) => v.live_tracking || v.indicators.iter().any(|i| i.expires_at.is_some()),
-                Some(Err(_)) => true,
+            shown.with(|result| match result {
+                Some(Ok(v)) => {
+                    v.live_tracking
+                        || v.indicators
+                            .iter()
+                            .any(|i| i.expires_at.is_some() || i.at_unix.is_some())
+                }
+                Some(Err(())) => true,
                 None => false,
             })
         });
@@ -181,12 +293,14 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
     }
     let frame_sector = move |id: Option<i64>| {
         #[cfg(feature = "hydrate")]
-        data.with_untracked(|result| {
+        shown.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
             map.with_value(|view| {
                 let Some(view) = view else { return };
                 match id {
-                    None => view.frame(&view_data.sectors),
+                    None => {
+                        view.frame(&view_data.sectors);
+                    }
                     Some(id) => {
                         if let Some(sector) = view_data.sectors.iter().find(|s| s.id == id) {
                             view.frame(std::slice::from_ref(sector));
@@ -200,7 +314,7 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
     };
     let frame_indicator = move |id: String| {
         #[cfg(feature = "hydrate")]
-        data.with_untracked(|result| {
+        shown.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
             map.with_value(|view| {
                 let Some(view) = view else { return };
@@ -221,9 +335,9 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
                 Some(view! { <p class="sector-map-note" role="status">"Opening map…"</p> }.into_any())
             } else { None }}
         </div>
-        {move || data.with(|result| match result {
+        {move || shown.with(|result| match result {
             None => view! { <p class="meta-text">"Loading map…"</p> }.into_any(),
-            Some(Err(_)) => view! { <p class="meta-text">"Couldn't load the map. Reopen it to retry."</p> }.into_any(),
+            Some(Err(())) => view! { <p class="meta-text">"Couldn't load the map. Reopen it to retry."</p> }.into_any(),
             Some(Ok(view_data)) if view_data.sectors.is_empty() && view_data.indicators.is_empty() => {
                 view! { <p class="meta-text">"No sectors drawn yet."</p> }.into_any()
             }
@@ -240,8 +354,10 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
                             let id = ind.id.clone();
                             let dot = indicator_dot_class(ind.kind);
                             let meta = indicator_meta(ind, now);
+                            let stale = indicator_stale(ind, now);
                             view! {
-                                <button type="button" class="sector-chip indicator-chip" disabled=move || !ready.get()
+                                <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
+                                    disabled=move || !ready.get()
                                     on:click=move |_| frame_indicator(id.clone())>
                                     <span class=dot aria-hidden="true"></span>
                                     <span>{ind.label.clone()}</span>
@@ -260,5 +376,62 @@ fn MapBody(game_id: i64, team_id: i64) -> impl IntoView {
                 }.into_any()
             }
         })}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::IndicatorShape;
+    use card_studio::gps::Position;
+
+    fn sample(kind: IndicatorKind, detail: &str, expires_at: Option<i64>, at_unix: Option<i64>) -> MapIndicator {
+        MapIndicator {
+            id: "x".into(),
+            kind,
+            label: "X".into(),
+            detail: detail.into(),
+            expires_at,
+            at_unix,
+            shape: IndicatorShape::Point {
+                at: Position { lat: -16.92, lon: 145.77, accuracy_m: 8.0 },
+                accuracy_m: 8.0,
+            },
+        }
+    }
+
+    #[test]
+    fn indicator_meta_reports_fix_age_and_stale_box() {
+        let fresh_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
+        assert!(!indicator_stale(&fresh_box, 1015));
+        assert_eq!(indicator_meta(&fresh_box, 1015).as_deref(), Some("15s ago · ±8 m"));
+
+        let stale_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
+        assert!(indicator_stale(&stale_box, 1250));
+        assert_eq!(indicator_meta(&stale_box, 1250).as_deref(), Some("stale · 4m ago · ±8 m"));
+
+        let radar = sample(IndicatorKind::TeamPin, "±10 m", Some(1300), Some(1000));
+        assert_eq!(indicator_meta(&radar, 1070).as_deref(), Some("1m ago · 03:50 left"));
+
+        let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
+        assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
+    }
+
+    #[test]
+    fn strip_privileged_removes_box_and_spoof_only() {
+        let mut view = MapView {
+            sectors: Vec::new(),
+            indicators: vec![
+                sample(IndicatorKind::Box, "", None, Some(1000)),
+                sample(IndicatorKind::Spoof, "", Some(1060), Some(1000)),
+                sample(IndicatorKind::TargetSpot, "30 m", None, None),
+            ],
+            server_now: 1010,
+            live_tracking: true,
+        };
+        strip_privileged(&mut view);
+        assert!(!view.live_tracking);
+        assert_eq!(view.indicators.len(), 1);
+        assert_eq!(view.indicators[0].kind, IndicatorKind::TargetSpot);
     }
 }

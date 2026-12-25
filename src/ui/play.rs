@@ -163,6 +163,7 @@ const COMPASS: [(&str, u16); 8] = [
 /// cards themselves: swiping one up sends it.
 #[component]
 pub fn PlayTray(
+    game_id: i64,
     id: InstanceId,
     card: PlayerCard,
     shape: PlayShape,
@@ -325,7 +326,7 @@ pub fn PlayTray(
                     </div>
                 }
             })}
-            {asked.into_iter().map(|q| view! { <Question question=q answers=answers /> }).collect_view()}
+            {asked.into_iter().map(|q| view! { <Question game_id=game_id question=q answers=answers /> }).collect_view()}
             <div class="play-buttons">
                 <button type="button" data-back disabled=move || handing.get() || sending.get()
                     on:click=move |_| on_cancel.run(())>"Cancel"</button>
@@ -393,7 +394,7 @@ fn PassOn(
 
 /// One of a card's play inputs.
 #[component]
-fn Question(question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>) -> impl IntoView {
+fn Question(game_id: i64, question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>) -> impl IntoView {
     let value = {
         let key = question.key.clone();
         Memo::new(move |_| answers.with(|a| a.get(&key).cloned().unwrap_or_default()))
@@ -454,7 +455,7 @@ fn Question(question: PlayInputSpec, answers: RwSignal<BTreeMap<String, String>>
         }
         .into_any(),
         (PlayInputType::Location, _) => view! {
-            <crate::ui::map::LocationPicker label=label.clone() value=value on_pick=set />
+            <crate::ui::map::LocationPicker game_id=game_id label=label.clone() value=value on_pick=set />
         }
         .into_any(),
         _ => view! {

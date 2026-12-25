@@ -91,6 +91,8 @@ extern "C" {
     fn jump_to(this: &Map, options: &JsValue);
     #[wasm_bindgen(method, js_name = getBounds)]
     fn bounds(this: &Map) -> LngLatBounds;
+    #[wasm_bindgen(method, js_name = getContainer)]
+    fn container(this: &Map) -> web_sys::HtmlElement;
     #[wasm_bindgen(method)]
     fn once(this: &Map, event: &str, listener: &Function);
     #[wasm_bindgen(method, js_name = on)]
@@ -268,8 +270,9 @@ fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsVa
     js(json!({ "type": "FeatureCollection", "features": features }))
 }
 
-/// Move a map to frame `outlines`, or the world if there are none.
-fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, padding: Value) {
+/// Move a map to frame `outlines`, or the world if there are none. Returns
+/// `true` when `outlines` were framed into a valid camera.
+fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, padding: Value) -> bool {
     match gps::outline_bounds(outlines) {
         Some(bounds) => {
             let options = js(json!({ "padding": padding, "maxZoom": 15 }));
@@ -279,21 +282,46 @@ fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, paddin
                 // GeolocateControl drops to background instead of yanking the map
                 // back on the next GPS fix.
                 map.jump_to(&camera);
+                return true;
             }
+            false
         }
-        None => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
+        None => {
+            map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 })));
+            false
+        }
     }
 }
 
+/// Clamp `top`/`bottom`/`left`/`right` padding to at most half the canvas
+/// dimensions so `cameraForBounds` still succeeds on short landscape screens.
+fn scaled_padding(map: &Map, top: i32, bottom: i32, left: i32, right: i32) -> Value {
+    let el = map.container();
+    let max_v = (el.client_height().max(0) / 2).max(0);
+    let max_h = (el.client_width().max(0) / 2).max(0);
+    let scale_pair = |a: i32, b: i32, max_sum: i32| {
+        let sum = a + b;
+        if sum > max_sum && sum > 0 {
+            let k = max_sum as f64 / sum as f64;
+            ((a as f64 * k).floor() as i32, (b as f64 * k).floor() as i32)
+        } else {
+            (a, b)
+        }
+    };
+    let (top, bottom) = scale_pair(top, bottom, max_v);
+    let (left, right) = scale_pair(left, right, max_h);
+    json!({ "top": top, "bottom": bottom, "left": left, "right": right })
+}
+
 /// Padding for the full-screen player / Gamemaster live map, clear of the GPS
-/// pill, zoom buttons and scale bar.
-fn live_padding() -> Value {
-    json!({ "top": 64, "bottom": 44, "left": 32, "right": 64 })
+/// pill, zoom buttons and scale bar when vertical space allows.
+fn live_padding(map: &Map) -> Value {
+    scaled_padding(map, 64, 44, 32, 64)
 }
 
 /// Padding that clears the zoom buttons on the right.
-fn standard_padding() -> Value {
-    json!({ "top": 32, "bottom": 32, "left": 32, "right": 56 })
+fn standard_padding(map: &Map) -> Value {
+    scaled_padding(map, 32, 32, 32, 56)
 }
 
 /// A map in `container`, once its style has loaded. If the style can't load,
@@ -694,7 +722,8 @@ impl SectorView {
 
     /// Update the live map's sectors and role-scoped indicators. On `first`,
     /// frame the sectors (or indicators if no sectors exist yet); subsequent
-    /// updates leave the user's camera alone. Returns true if something framed.
+    /// updates leave the user's camera alone. Returns true only when framing
+    /// succeeded.
     pub fn show_live(&self, sectors: &[Sector], indicators: &[MapIndicator], first: bool) -> bool {
         sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
         let (areas, lines, points) = indicator_collections(indicators);
@@ -703,14 +732,22 @@ impl SectorView {
         geojson_source(&self.map, "indicator-points").set_data(&points);
         if first {
             if !sectors.is_empty() {
-                self.frame(sectors);
-                return true;
+                return self.frame(sectors);
             }
             if !indicators.is_empty() {
                 let outlines: Vec<Vec<LonLat>> = indicators.iter().map(indicator_bounds_outline).collect();
-                place(&self.map, outlines.iter().map(Vec::as_slice), live_padding());
-                return true;
+                return place(&self.map, outlines.iter().map(Vec::as_slice), live_padding(&self.map));
             }
+        }
+        false
+    }
+
+    /// Update only the sectors layer (leaving any picker pin untouched) and
+    /// frame on `first`. Returns true only when framing succeeded.
+    pub fn set_sectors(&self, sectors: &[Sector], first: bool) -> bool {
+        sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
+        if first && !sectors.is_empty() {
+            return self.frame(sectors);
         }
         false
     }
@@ -763,13 +800,13 @@ impl SectorView {
         geojson_source(&self.map, "indicator-points").set_data(&points);
     }
 
-    pub fn frame(&self, sectors: &[Sector]) {
-        place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding());
+    pub fn frame(&self, sectors: &[Sector]) -> bool {
+        place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding(&self.map))
     }
 
-    pub fn frame_indicator(&self, indicator: &MapIndicator) {
+    pub fn frame_indicator(&self, indicator: &MapIndicator) -> bool {
         let outline = indicator_bounds_outline(indicator);
-        place(&self.map, [outline.as_slice()], live_padding());
+        place(&self.map, [outline.as_slice()], live_padding(&self.map))
     }
 
     /// Whether all of `outlines` is on the part of the map that's showing.
@@ -796,7 +833,7 @@ impl SectorView {
         let before = self.framed.replace(frame);
         let frame = self.framed.borrow();
         if before.is_empty() || (self.in_sight(&before) && !self.in_sight(&frame)) {
-            place(&self.map, frame.iter().map(Vec::as_slice), standard_padding());
+            place(&self.map, frame.iter().map(Vec::as_slice), standard_padding(&self.map));
         }
     }
 }
@@ -885,9 +922,9 @@ impl SectorDraw {
         }
         editor.label(sectors);
         if sectors.is_empty() {
-            place(&editor.map, [near], standard_padding());
+            place(&editor.map, [near], standard_padding(&editor.map));
         } else {
-            place(&editor.map, sectors.iter().map(|s| s.outline.as_slice()), standard_padding());
+            place(&editor.map, sectors.iter().map(|s| s.outline.as_slice()), standard_padding(&editor.map));
         }
         Ok(editor)
     }

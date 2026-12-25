@@ -7,7 +7,7 @@ use crate::{
     api::map::admin_get_live_map,
     ui::{
         events::{use_live_events, Feed},
-        map::player::{indicator_dot_class, indicator_meta},
+        map::player::{indicator_dot_class, indicator_meta, indicator_stale},
     },
 };
 
@@ -105,7 +105,12 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
         });
         let needs_poll = Memo::new(move |_| {
             data.with(|result| match result {
-                Some(Ok(v)) => v.live_tracking || v.indicators.iter().any(|i| i.expires_at.is_some()),
+                Some(Ok(v)) => {
+                    v.live_tracking
+                        || v.indicators
+                            .iter()
+                            .any(|i| i.expires_at.is_some() || i.at_unix.is_some())
+                }
                 Some(Err(_)) => true,
                 None => false,
             })
@@ -142,7 +147,9 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
             map.with_value(|view| {
                 let Some(view) = view else { return };
                 match id {
-                    None => view.frame(&view_data.sectors),
+                    None => {
+                        view.frame(&view_data.sectors);
+                    }
                     Some(id) => {
                         if let Some(sector) = view_data.sectors.iter().find(|s| s.id == id) {
                             view.frame(std::slice::from_ref(sector));
@@ -194,8 +201,10 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
                                         let id = ind.id.clone();
                                         let dot = indicator_dot_class(ind.kind);
                                         let meta = indicator_meta(ind, now);
+                                        let stale = indicator_stale(ind, now);
                                         view! {
-                                            <button type="button" class="sector-chip indicator-chip" disabled=move || !ready.get()
+                                            <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
+                                                disabled=move || !ready.get()
                                                 on:click=move |_| frame_indicator(id.clone())>
                                                 <span class=dot aria-hidden="true"></span>
                                                 <span>{ind.label.clone()}</span>

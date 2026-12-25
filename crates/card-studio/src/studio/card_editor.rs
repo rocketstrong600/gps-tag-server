@@ -129,6 +129,9 @@ fn form_shape(card: &CardDef) -> CardDef {
             blank_opt(&mut chk.yes_means);
             blank_opt(&mut chk.no_means);
         }
+        if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = &mut v.gps_rule {
+            input.clear();
+        }
         if let Some(ch) = &mut v.choice {
             ch.prompt.clear();
             for opt in &mut ch.options {
@@ -1336,7 +1339,7 @@ pub fn PackCardEditor(
                                                     <VerifyEditor
                                                         verify=v
                                                         tags=tags.clone()
-                                                        allow_chosen_point=card.kind != CardKind::Challenge
+                                                        allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
                                                         update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                             update_selected(Box::new(move |c| {
                                                                 let ver = c.verify.get_or_insert_with(default_verify);
@@ -1474,7 +1477,7 @@ pub fn PackCardEditor(
                                                                         <VerifyEditor
                                                                             verify=cp.verify
                                                                             tags=tags.clone()
-                                                                            allow_chosen_point=card.kind != CardKind::Challenge
+                                                                            allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
                                                                             update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                                                 update_selected(Box::new(move |c| {
                                                                                     if let Some(ch) = c.checkpoints.get_mut(ci) {

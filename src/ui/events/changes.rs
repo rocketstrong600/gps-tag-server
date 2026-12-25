@@ -12,6 +12,9 @@ pub enum Feed {
     AdminGame(i64),
     Phase(i64),
     Play(i64),
+    /// Box holder or role changes (handoff, team change, game status change)
+    /// that invalidate privileged Hunted map indicators immediately.
+    Holder(i64),
     Roster(i64),
     Packs(i64),
     /// One team's cards. The GM view keys each team panel on its own team.
@@ -72,7 +75,7 @@ impl Changes {
             ServerEvent::ActiveGameChanged { previous, current } => {
                 changed(&[GameList, Session, Spectator, Claim]);
                 for id in [previous, current].into_iter().flatten() {
-                    changed(&[AdminGame(id), Phase(id), Decks(id)]);
+                    changed(&[AdminGame(id), Phase(id), Decks(id), Holder(id)]);
                 }
                 "active_game_changed"
             }
@@ -89,6 +92,7 @@ impl Changes {
                     AdminGame(id),
                     Phase(id),
                     Decks(id),
+                    Holder(id),
                 ]);
                 "game_changed"
             }
@@ -105,7 +109,7 @@ impl Changes {
                 "spectator_code_changed"
             }
             ServerEvent::Handoff { game_id: id } => {
-                changed(&[AdminGame(id), Play(id), Claim, Decks(id)]);
+                changed(&[AdminGame(id), Play(id), Holder(id), Claim, Decks(id)]);
                 "handoff"
             }
             ServerEvent::PacksChanged { game_id } => {
@@ -113,7 +117,7 @@ impl Changes {
                 "packs_changed"
             }
             ServerEvent::TeamsChanged { game_id } => {
-                changed(&[Roster(game_id), Play(game_id)]);
+                changed(&[Roster(game_id), Play(game_id), Holder(game_id)]);
                 "teams_changed"
             }
             ServerEvent::RosterChanged { game_id } => {

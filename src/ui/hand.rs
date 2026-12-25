@@ -651,7 +651,7 @@ fn PlayerTable(
         let card = state.with_untracked(|s| s.card(id).map(|c| c.face.card().clone()))?;
         let shape = card.play.clone()?;
         Some(view! {
-            <PlayTray id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked sending=sending
+            <PlayTray game_id=game_id id=id card=card shape=shape state=state rivals=rivals now=now busy=blocked sending=sending
                 on_play=send on_cancel=Callback::new(move |()| throw.set(None)) />
         })
     };

@@ -4404,6 +4404,12 @@
     color: var(--color-slate-400);
     font-variant-numeric: tabular-nums;
   }
+  .sector-chip.indicator-chip.ind-stale {
+    border-color: rgb(251 191 36 / .55);
+  }
+  .ind-stale .ind-meta {
+    color: var(--color-amber-300);
+  }
   .gm-live-map .sector-map {
     height: min(68dvh, 38rem);
   }
@@ -4434,6 +4440,32 @@
     width: auto;
     min-height: 2.75rem;
     padding-inline: 1.1rem;
+  }
+  @media (orientation: landscape) and (max-height: 460px) {
+    .player-map > header {
+      padding: .25rem .75rem;
+    }
+    .player-map > header .meta-text {
+      display: none;
+    }
+    .player-map .btn-ghost {
+      min-height: 2.2rem;
+    }
+    .player-map > nav {
+      padding: .25rem .6rem;
+      gap: .35rem;
+    }
+    .player-map .sector-chip {
+      min-height: 2.15rem;
+      padding: .2rem .6rem;
+    }
+    .picker-footer {
+      padding: .3rem .75rem calc(.3rem + env(safe-area-inset-bottom));
+    }
+    .picker-footer .picker-confirm {
+      min-height: 2.2rem;
+      padding-block: .25rem;
+    }
   }
   .player-map > p {
     padding: .8rem 1rem;
