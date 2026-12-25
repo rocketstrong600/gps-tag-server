@@ -2,6 +2,43 @@
    and shown to a team on the card with Echo's answer. MapLibre's own
    stylesheet loads with the map (src/ui/map/ffi.rs). */
 @layer components {
+    /* The player map takes over the screen. Keep the close button and
+       sector shortcuts out of the way of the map's own touch controls. */
+    .player-map {
+        position: fixed;
+        inset: 0;
+        margin: 0;
+        width: 100%;
+        height: 100dvh;
+        max-width: none;
+        max-height: none;
+        background: var(--color-slate-950);
+        color: var(--color-slate-100);
+        overscroll-behavior: contain;
+    }
+    .player-map[open] { display: flex; flex-direction: column; }
+    .player-map::backdrop { background: var(--color-slate-950); }
+    .player-map > header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .6rem;
+        padding: .55rem .9rem;
+    }
+    .player-map .btn-ghost { min-height: 2.75rem; }
+    .player-map-body { flex: 1; min-height: 0; position: relative; }
+    .player-map-body .sector-map { height: 100%; border-radius: 0; border-inline: 0; }
+    .player-map > nav {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        padding: .5rem .75rem;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+    }
+    .player-map .sector-chip { flex: none; min-height: 2.75rem; white-space: nowrap; }
+    .player-map .sector-chip:first-child { background: var(--color-cyan-300); color: var(--color-slate-950); font-weight: 600; }
+    .player-map > p { padding: .8rem 1rem; }
     .sector-map-frame { position: relative; }
     .sector-map {
         height: min(60vh, 28rem);
@@ -63,6 +100,11 @@
 .sector-map .maplibregl-ctrl-attrib-button { filter: invert(1) hue-rotate(180deg); }
 .sector-map .maplibregl-ctrl-attrib.maplibregl-ctrl { background: rgb(2 6 23 / .8); color: var(--color-slate-400); }
 .sector-map .maplibregl-ctrl-attrib a { color: var(--color-slate-300); }
+.sector-map .maplibregl-ctrl-scale {
+    border-color: var(--color-slate-400);
+    background: rgb(2 6 23 / .8);
+    color: var(--color-slate-200);
+}
 /* On a light card the map is light, and MapLibre's icons are already dark. */
 [data-tone="light"] .sector-map .maplibregl-ctrl-group { border-color: rgb(15 23 42 / .25); background: rgb(255 255 255 / .9); }
 [data-tone="light"] .sector-map .maplibregl-ctrl-group button + button { border-top-color: rgb(15 23 42 / .2); }
@@ -73,3 +115,26 @@
 @media (pointer: coarse) {
     .sector-map .maplibregl-ctrl-group button { width: 44px; height: 44px; }
 }
+
+/* A labelled GPS control on the player map. Its built-in icon also shows
+   when the map is following, waiting for a fix or has lost the signal. */
+.player-map .maplibregl-ctrl-group button { width: 44px; height: 44px; }
+.player-map .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate {
+    display: flex;
+    align-items: center;
+    width: auto;
+    padding-right: .8rem;
+    color: var(--color-slate-100);
+    font: 600 .82rem var(--font-sans);
+    white-space: nowrap;
+}
+.player-map .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate:disabled {
+    opacity: .55;
+    cursor: default;
+}
+.player-map .maplibregl-ctrl-geolocate .maplibregl-ctrl-icon { flex: none; width: 38px; }
+.player-map .maplibregl-ctrl-geolocate::after { content: attr(aria-label); }
+.player-map .maplibregl-ctrl-geolocate-active::after { content: "Following"; color: var(--color-cyan-200); }
+.player-map .maplibregl-ctrl-geolocate-waiting::after { content: "Locating…"; }
+.player-map .maplibregl-ctrl-geolocate-active-error::after,
+.player-map .maplibregl-ctrl-geolocate-background-error::after { content: "GPS unavailable"; }

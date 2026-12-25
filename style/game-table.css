@@ -25,6 +25,26 @@
         gap: .45rem .5rem;
     }
     .game-hud > :not(.hud-row, .hud-menu) { grid-column: 1 / -1; }
+    .game-hud:has(.hud-map) > .hud-box { grid-column: 1; grid-row: 2; min-width: 0; }
+    .game-hud > .hud-map {
+        grid-column: 2;
+        grid-row: 2;
+        align-self: start;
+        display: grid;
+        justify-items: center;
+        align-content: center;
+        width: 2.75rem;
+        height: 2.75rem;
+        border: 1px solid rgb(34 211 238 / .35);
+        border-radius: .8rem;
+        background: rgb(34 211 238 / .08);
+        color: var(--color-cyan-200);
+        font-size: .7rem;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .hud-map:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+    .hud-map:active { background: rgb(34 211 238 / .2); }
     .hud-row {
         display: flex;
         align-items: center;
@@ -64,6 +84,12 @@
         list-style: none;
         cursor: pointer;
     }
+    /* Keep "You hold The Box" legible beside the Map button on 375px phones. */
+    .hud-box > summary {
+        gap: .4rem;
+        padding: .45rem .55rem;
+        font-size: .9rem;
+    }
     :is(.hud-box, .hud-effect, .hud-menu) > summary::-webkit-details-marker { display: none; }
     .hud-holder {
         flex: 1;
@@ -77,8 +103,8 @@
     .hud-claim {
         flex-shrink: 0;
         border-radius: 999px;
-        padding: .1rem .55rem;
-        font-size: .78rem;
+        padding: .1rem .45rem;
+        font-size: .74rem;
         font-weight: 600;
         font-variant-numeric: tabular-nums;
         color: var(--color-amber-200);

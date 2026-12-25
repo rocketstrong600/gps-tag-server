@@ -40,6 +40,7 @@ pub fn GameHud(
     reveal: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let team_id = player.team_id;
+    let game_id = game.id;
     let summary = move || {
         live.scores.get().map(|result| match result {
             Ok(scores) => {
@@ -67,6 +68,7 @@ pub fn GameHud(
                 {summary}
             </Transition>
             <AccountMenu game=game player=player logout=logout />
+            {team_id.map(|_| view! { <crate::ui::map::PlayerMap game_id=game_id /> })}
             <div class="hud-effects">
                 {table.map(|table| view! { <ActiveCards table=table now=live.now reveal=reveal /> })}
                 <Transition fallback=|| ()>{effects}</Transition>
@@ -120,7 +122,7 @@ fn TeamSummary(
         (false, None) => "Track down The Box".to_string(),
     };
     let how = if paused {
-        "Nobody earns time while the game is paused. You can look at your cards and the scores; claims and cards wait until it resumes."
+        "Nobody earns time while the game is paused. You can look at your cards, the map and the scores; claims and cards wait until it resumes."
     } else if hunted {
         "When you're tagged, stay still until the claim goes through. Then hand over The Box and put the pin back in."
     } else {

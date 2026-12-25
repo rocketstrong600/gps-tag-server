@@ -22,6 +22,8 @@ use crate::{
 
 #[cfg(feature = "hydrate")]
 mod ffi;
+mod player;
+pub use player::PlayerMap;
 
 /// Work that stops when this is dropped. A map still opening when its
 /// component goes, or its tab closes, goes with it: it can't keep a WebGL
@@ -91,7 +93,8 @@ pub fn SectorMap(
             opening.set_value(None);
             map.set_value(None);
             let task = Task::spawn(async move {
-                match ffi::SectorView::open(&el, tone, card.is_none()).await {
+                let mode = if card.is_some() { ffi::ViewMode::Card } else { ffi::ViewMode::Inline };
+                match ffi::SectorView::open(&el, tone, mode).await {
                     Ok(view) => {
                         let shown = (sectors.try_get_untracked(), answer.try_get_untracked(), spots.try_get_untracked());
                         if let (Some(sectors), Some(answer), Some(spots)) = shown {

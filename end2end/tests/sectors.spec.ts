@@ -105,6 +105,60 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await expect(map.locator("canvas")).toBeVisible();
 
     const phone = await open(red.cookies, "/", 375, 667);
+    // The HUD map knows current sectors, not where The Box is or what
+    // Echo found earlier. It only watches GPS while a player asks it to.
+    await phone.context().grantPermissions(["geolocation"]);
+    await phone.context().setGeolocation({ latitude: -16.92, longitude: 145.77, accuracy: 10 });
+    await phone.evaluate(() => {
+      const gps = navigator.geolocation;
+      const watch = gps.watchPosition.bind(gps);
+      const clear = gps.clearWatch.bind(gps);
+      const watches = new Set<number>();
+      gps.watchPosition = (...args) => {
+        const id = watch(...args);
+        watches.add(id);
+        return id;
+      };
+      gps.clearWatch = id => { watches.delete(id); clear(id); };
+      Object.assign(window, { watches });
+    });
+    const tracking = () => phone.evaluate(() => (window as any).watches.size);
+    const show = phone.getByRole("button", { name: "Map", exact: true });
+    const area = phone.getByRole("dialog", { name: "Map", exact: true });
+    await expect(show).toBeEnabled();
+    if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-hud.png` });
+    await show.click();
+    await expect(area.locator("canvas")).toBeVisible();
+    await expect(area.getByText("Lagoon")).toHaveCount(0);
+    await area.getByRole("button", { name: "Harbour" }).click();
+    await area.getByRole("button", { name: "All sectors" }).click();
+    expect(await tracking()).toBe(0);
+    if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-area.png` });
+    await area.getByRole("button", { name: "Find my location" }).click();
+    await expect(area.locator(".maplibregl-user-location-dot")).toBeAttached();
+    await expect(area.locator(".maplibregl-user-location-accuracy-circle")).toBeAttached();
+    await expect.poll(tracking).toBe(1);
+    await chips.filter({ hasText: "Harbour" }).click();
+    await gm.getByLabel("Sector name").fill("Pier");
+    await gm.getByRole("button", { name: "Rename" }).click();
+    await expect(area.getByRole("button", { name: "Pier" })).toBeEnabled();
+    await expect(area.locator(".maplibregl-ctrl-geolocate-active")).toBeVisible();
+    if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-gps.png` });
+    // Jumping to a sector releases the camera lock while keeping the dot live.
+    await area.getByRole("button", { name: "Pier" }).click();
+    await expect(area.locator(".maplibregl-ctrl-geolocate-background")).toBeVisible();
+    await expect.poll(tracking).toBe(1);
+    await area.getByRole("button", { name: "Find my location" }).click();
+    await expect(area.locator(".maplibregl-ctrl-geolocate-active")).toBeVisible();
+    await area.getByRole("button", { name: "Close map" }).click();
+    await expect(phone.locator(".player-map canvas")).toHaveCount(0);
+    await expect.poll(tracking).toBe(0);
+    await show.click();
+    await expect(area.getByRole("button", { name: "Pier" })).toBeEnabled();
+    expect(await tracking()).toBe(0);
+    await phone.keyboard.press("Escape");
+    await expect(area).toBeHidden();
+
     // The report opens its card with the map on it.
     await phone.locator(".drawer-handle.right").click();
     await phone.getByRole("button", { name: /^Echo/ }).click();

@@ -85,8 +85,8 @@ extern "C" {
     fn set_layout_property(this: &Map, layer: &str, name: &str, value: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(method, js_name = addControl)]
     fn add_control(this: &Map, control: &JsValue, position: &str);
-    #[wasm_bindgen(method, js_name = fitBounds)]
-    fn fit_bounds(this: &Map, bounds: &JsValue, options: &JsValue);
+    #[wasm_bindgen(method, js_name = cameraForBounds)]
+    fn camera_for_bounds(this: &Map, bounds: &JsValue, options: &JsValue) -> JsValue;
     #[wasm_bindgen(method, js_name = jumpTo)]
     fn jump_to(this: &Map, options: &JsValue);
     #[wasm_bindgen(method, js_name = getBounds)]
@@ -269,15 +269,25 @@ fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsVa
 }
 
 /// Move a map to frame `outlines`, or the world if there are none.
-fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>) {
+fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, padding: Value) {
     match outline_bounds(outlines) {
         Some(bounds) => {
-            // Wider on the right, where the zoom buttons are.
-            let padding = json!({ "top": 32, "bottom": 32, "left": 32, "right": 56 });
-            map.fit_bounds(&js(json!(bounds)), &js(json!({ "padding": padding, "animate": false, "maxZoom": 15 })))
+            let options = js(json!({ "padding": padding, "maxZoom": 15 }));
+            let camera = map.camera_for_bounds(&js(json!(bounds)), &options);
+            if !camera.is_null() && !camera.is_undefined() {
+                // `jumpTo` fires `movestart` without a zooming flag, so an active
+                // GeolocateControl drops to background instead of yanking the map
+                // back on the next GPS fix.
+                map.jump_to(&camera);
+            }
         }
         None => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
     }
+}
+
+/// Padding that clears the zoom buttons on the right.
+fn standard_padding() -> Value {
+    json!({ "top": 32, "bottom": 32, "left": 32, "right": 56 })
 }
 
 /// A map in `container`, once its style has loaded. If the style can't load,
@@ -384,13 +394,33 @@ pub struct SectorView {
     framed: RefCell<Vec<Vec<LonLat>>>,
 }
 
+pub enum ViewMode {
+    /// Leave one finger to scroll the containing page.
+    Inline,
+    Card,
+    /// The full-screen player map alone offers local GPS tracking.
+    Player,
+}
+
 impl SectorView {
-    /// `scrolls` is a map on a page that scrolls, which leaves one finger to
-    /// the page.
-    pub async fn open(container: &web_sys::HtmlElement, tone: Tone, scrolls: bool) -> Result<Self, String> {
+    pub async fn open(container: &web_sys::HtmlElement, tone: Tone, mode: ViewMode) -> Result<Self, String> {
         let palette = Palette::of(tone);
         let modules = import(&[MAPLIBRE]).await.map_err(describe)?;
-        let map = open_map(&modules[0], container, palette, scrolls).await.map_err(describe)?;
+        let map = open_map(&modules[0], container, palette, matches!(mode, ViewMode::Inline))
+            .await.map_err(describe)?;
+        if matches!(mode, ViewMode::Player) {
+            // The control starts watching only on a tap. MapLibre removes
+            // its watch with the map. The game never receives this fix.
+            let locate = construct(&modules[0], "GeolocateControl", &js(json!({
+                "positionOptions": { "enableHighAccuracy": true, "timeout": 15000, "maximumAge": 0 },
+                "trackUserLocation": true,
+                "showAccuracyCircle": true,
+                "fitBoundsOptions": { "maxZoom": 17 },
+            }))).map_err(describe)?;
+            map.add_control(&locate, "top-left");
+            let scale = construct(&modules[0], "ScaleControl", &js(json!({ "unit": "metric" }))).map_err(describe)?;
+            map.add_control(&scale, "bottom-left");
+        }
         // Small enough that the credits would cover the map: fold them behind
         // their ⓘ button until asked for.
         if let Ok(Some(credits)) = container.query_selector(".maplibregl-compact-show") {
@@ -451,6 +481,22 @@ impl SectorView {
         })))
     }
 
+    /// A player can return to the game area after following their phone,
+    /// or fit just the sector they tapped. Live edits leave their view alone.
+    pub fn player_sectors(&self, sectors: &[Sector], first: bool) {
+        sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
+        if first && !sectors.is_empty() {
+            self.frame(sectors);
+        }
+    }
+
+    pub fn frame(&self, sectors: &[Sector]) {
+        // Clear the GPS pill at the top-left, zoom controls on the right, and
+        // scale bar at the bottom-left.
+        let padding = json!({ "top": 64, "bottom": 44, "left": 32, "right": 64 });
+        place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), padding);
+    }
+
     /// Whether all of `outlines` is on the part of the map that's showing.
     fn in_sight(&self, outlines: &[Vec<LonLat>]) -> bool {
         let bounds = self.map.bounds();
@@ -475,7 +521,7 @@ impl SectorView {
         let before = self.framed.replace(frame);
         let frame = self.framed.borrow();
         if before.is_empty() || (self.in_sight(&before) && !self.in_sight(&frame)) {
-            place(&self.map, frame.iter().map(Vec::as_slice));
+            place(&self.map, frame.iter().map(Vec::as_slice), standard_padding());
         }
     }
 }
@@ -564,9 +610,9 @@ impl SectorDraw {
         }
         editor.label(sectors);
         if sectors.is_empty() {
-            place(&editor.map, [near]);
+            place(&editor.map, [near], standard_padding());
         } else {
-            place(&editor.map, sectors.iter().map(|s| s.outline.as_slice()));
+            place(&editor.map, sectors.iter().map(|s| s.outline.as_slice()), standard_padding());
         }
         Ok(editor)
     }
