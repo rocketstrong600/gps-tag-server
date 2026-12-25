@@ -39,22 +39,38 @@ pub fn LocationPicker(
     let chosen_sector = RwSignal::new(None::<String>);
     let picked = move || value.with(|v| Position::parse_lat_lon(v));
 
-    // Load sectors up front so an empty map shows its actionable state before
-    // the player opens a picker they cannot confirm.
+    // Load sectors up front so an empty or failed fetch shows its actionable
+    // state before opening a picker the player cannot confirm.
     let live = use_live_events();
-    let sector_gen = Memo::new(move |_| live.version(Feed::Sectors(game_id)));
+    let retry = RwSignal::new(0u64);
+    let fetch_key = Memo::new(move |_| (live.version(Feed::Sectors(game_id)), retry.get()));
     let sectors = LocalResource::new(move || {
-        let gen = sector_gen.get();
-        async move { (gen, get_sectors().await) }
+        let key = fetch_key.get();
+        async move { (key, get_sectors().await) }
+    });
+    let sectors_fresh = Memo::new(move |_| {
+        sectors.with(|res| matches!(res, Some((key, Ok(_))) if *key == fetch_key.get()))
+    });
+    let load_failed = Memo::new(move |_| {
+        sectors.with(|res| matches!(res, Some((key, Err(_))) if *key == fetch_key.get()))
     });
     let no_sectors = Memo::new(move |_| {
         sectors.with(|res| {
-            matches!(res, Some((gen, Ok(list))) if *gen == sector_gen.get() && list.is_empty())
+            matches!(res, Some((key, Ok(list))) if *key == fetch_key.get() && list.is_empty())
+        })
+    });
+    let can_open = Memo::new(move |_| {
+        sectors.with(|res| {
+            matches!(res, Some((key, Ok(list))) if *key == fetch_key.get() && !list.is_empty())
         })
     });
 
     let show = move |_| {
-        if no_sectors.get_untracked() {
+        if load_failed.get_untracked() {
+            retry.update(|n| *n += 1);
+            return;
+        }
+        if !can_open.get_untracked() {
             return;
         }
         #[cfg(feature = "hydrate")]
@@ -101,7 +117,7 @@ pub fn LocationPicker(
         <button type="button" class="play-location-btn" class:picked=move || picked().is_some()
             aria-haspopup="dialog" aria-expanded=move || open.get().to_string()
             aria-label=aria.clone()
-            disabled=move || no_sectors.get()
+            disabled=move || !can_open.get() && !load_failed.get()
             on:click=show>
             <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
                 stroke="currentColor" stroke-width="2" stroke-linejoin="round">
@@ -110,8 +126,14 @@ pub fn LocationPicker(
             </svg>
             <span class="min-w-0 flex-1 truncate">
                 {move || {
+                    if load_failed.get() {
+                        return "Couldn't load sectors".to_string();
+                    }
                     if no_sectors.get() {
                         return "No sectors drawn yet".to_string();
+                    }
+                    if !sectors_fresh.get() {
+                        return "Loading sectors…".to_string();
                     }
                     match (picked(), chosen_sector.get()) {
                         (Some(_), Some(sector)) => sector,
@@ -121,7 +143,9 @@ pub fn LocationPicker(
                 }}
             </span>
             {move || {
-                if no_sectors.get() {
+                if load_failed.get() {
+                    Some(view! { <small>"Retry"</small> }.into_any())
+                } else if !can_open.get() {
                     None
                 } else if picked().is_some() {
                     Some(view! { <small>"Change"</small> }.into_any())
@@ -144,7 +168,8 @@ pub fn LocationPicker(
             <Show when=move || open.get()>
                 <PickerBody
                     sectors=sectors
-                    sector_gen=sector_gen
+                    fetch_key=fetch_key
+                    retry=retry
                     initial=untrack(picked)
                     commit_label=commit_label
                     busy=busy
@@ -155,10 +180,13 @@ pub fn LocationPicker(
     }
 }
 
+type SectorFetch = ((u64, u64), Result<Vec<Sector>, ServerFnError>);
+
 #[component]
 fn PickerBody(
-    sectors: LocalResource<(u64, Result<Vec<Sector>, ServerFnError>)>,
-    sector_gen: Memo<u64>,
+    sectors: LocalResource<SectorFetch>,
+    fetch_key: Memo<(u64, u64)>,
+    retry: RwSignal<u64>,
     initial: Option<Position>,
     commit_label: Option<Signal<Option<String>>>,
     busy: Option<Signal<bool>>,
@@ -169,7 +197,10 @@ fn PickerBody(
     let problem = RwSignal::new(None::<String>);
     let draft = RwSignal::new(initial);
     let sectors_fresh = Memo::new(move |_| {
-        sectors.with(|res| matches!(res, Some((gen, Ok(_))) if *gen == sector_gen.get()))
+        sectors.with(|res| matches!(res, Some((key, Ok(_))) if *key == fetch_key.get()))
+    });
+    let load_failed = Memo::new(move |_| {
+        sectors.with(|res| matches!(res, Some((key, Err(_))) if *key == fetch_key.get()))
     });
 
     let sector_state = Memo::new(move |_| {
@@ -217,7 +248,7 @@ fn PickerBody(
                 return framed;
             }
             sectors.with(|result| match result {
-                Some((gen, Ok(list))) if *gen == sector_gen.get_untracked() => {
+                Some((key, Ok(list))) if *key == fetch_key.get_untracked() => {
                     let mut did_frame = framed;
                     map.with_value(|view| {
                         if let Some(view) = view {
@@ -330,8 +361,8 @@ fn PickerBody(
                 }>
                 {move || match (sectors.get(), sectors_fresh.get(), sector_state.get()) {
                     (None, _, _) => "Loading sectors…".to_string(),
-                    (Some((gen, Err(_))), _, _) if gen == sector_gen.get() => {
-                        "Couldn't load sectors. Reopen to retry.".to_string()
+                    (Some((key, Err(_))), _, _) if key == fetch_key.get() => {
+                        "Couldn't load sectors.".to_string()
                     }
                     (Some(_), false, _) => "Updating sectors…".to_string(),
                     (Some((_, Ok(list))), true, _) if list.is_empty() => {
@@ -340,20 +371,31 @@ fn PickerBody(
                     (Some((_, Ok(_))), true, None) => "Choose a spot inside a sector.".to_string(),
                     (Some((_, Ok(_))), true, Some((_, true, Some(name)))) => format!("Inside {name}."),
                     (Some((_, Ok(_))), true, Some((_, _, _))) => "Outside the sectors.".to_string(),
-                    (Some((_, Err(_))), true, _) => "Couldn't load sectors. Reopen to retry.".to_string(),
+                    (Some((_, Err(_))), true, _) => "Couldn't load sectors.".to_string(),
                 }}
             </p>
-            <button type="button" class="btn-primary w-auto picker-confirm"
-                disabled=action_disabled
-                on:click=move |_| {
-                    if sectors_fresh.get_untracked() {
-                        if let Some((pos, true, name)) = sector_state.get_untracked() {
-                            on_confirm.run((pos, name));
-                        }
-                    }
-                }>
-                {action_label}
-            </button>
+            {move || if load_failed.get() {
+                view! {
+                    <button type="button" class="btn-secondary w-auto picker-confirm"
+                        on:click=move |_| retry.update(|n| *n += 1)>
+                        "Retry"
+                    </button>
+                }.into_any()
+            } else {
+                view! {
+                    <button type="button" class="btn-primary w-auto picker-confirm"
+                        disabled=action_disabled
+                        on:click=move |_| {
+                            if sectors_fresh.get_untracked() {
+                                if let Some((pos, true, name)) = sector_state.get_untracked() {
+                                    on_confirm.run((pos, name));
+                                }
+                            }
+                        }>
+                        {action_label}
+                    </button>
+                }.into_any()
+            }}
         </div>
     }
 }

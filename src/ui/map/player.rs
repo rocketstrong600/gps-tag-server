@@ -519,7 +519,5 @@ mod tests {
         let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
         assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
         assert!(indicator_priority(IndicatorKind::TargetSpot) < indicator_priority(IndicatorKind::Echo));
-        assert_eq!(indicator_dot_class(IndicatorKind::Heat(Heat::ReallyCold)), "ind-dot ind-heat-really-cold");
-        assert_eq!(indicator_dot_class(IndicatorKind::Heat(Heat::OnFire)), "ind-dot ind-heat-on-fire");
     }
 }

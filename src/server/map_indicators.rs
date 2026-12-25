@@ -239,9 +239,16 @@ async fn build(
     //     the caster team, and the Gamemaster.
     let target_spots = load_active_target_spots(&mut *conn, game_id, audience, now).await?;
     for row in target_spots {
-        if row.map_indicator_secs == Some(0) {
+        let Some(expires_at) = target_spot_expires_at(
+            row.duration_secs,
+            row.remaining_secs,
+            row.started_at,
+            row.created_at,
+            row.map_indicator_secs,
+            now,
+        ) else {
             continue;
-        }
+        };
         let Ok(card) = serde_json::from_str::<CardDef>(&row.definition_json) else {
             continue;
         };
@@ -250,7 +257,6 @@ async fn build(
         if spots.is_empty() {
             continue;
         }
-        let expires_at = row.started_at.map(|s| s + row.remaining_secs);
         let target_name = row.target_team_id.and_then(|id| team_names.get(&id));
         let show_target_prefix = audience.is_admin()
             || (audience.team().is_some()
@@ -595,13 +601,59 @@ async fn load_active_bearings(
 #[derive(sqlx::FromRow)]
 struct TargetSpotRow {
     id: i64,
+    duration_secs: i64,
     remaining_secs: i64,
     started_at: Option<i64>,
+    created_at: i64,
     source_team_id: Option<i64>,
     target_team_id: Option<i64>,
     vars_json: String,
     definition_json: String,
     map_indicator_secs: Option<i64>,
+}
+
+/// Visibility and expiry for an active GPS target spot on the live map and on
+/// the received card's map-jump link. Returns `None` when hidden (`Some(0)`) or
+/// expired; `Some(expires_at)` when visible.
+pub(crate) fn target_spot_expires_at(
+    duration_secs: i64,
+    remaining_secs: i64,
+    started_at: Option<i64>,
+    created_at: i64,
+    map_indicator_secs: Option<i64>,
+    now: i64,
+) -> Option<Option<i64>> {
+    if map_indicator_secs == Some(0) || (duration_secs > 0 && remaining_secs <= 0) {
+        return None;
+    }
+    let effect_exp = started_at.map(|s| s + remaining_secs);
+    if effect_exp.is_some_and(|exp| exp <= now) {
+        return None;
+    }
+    match map_indicator_secs {
+        Some(secs) if secs > 0 => {
+            if duration_secs == 0 {
+                let cap = created_at + secs;
+                return (cap > now).then_some(Some(cap));
+            }
+            // Preserve active time already spent before a pause so pausing
+            // cannot resurrect an expired spot or reset its timer on resume.
+            let spent_before_pause = (duration_secs - remaining_secs).max(0);
+            let running = started_at.map_or(0, |s| (now - s).max(0));
+            let ind_remaining = secs - (spent_before_pause + running);
+            if ind_remaining <= 0 {
+                return None;
+            }
+            match started_at {
+                Some(_) => {
+                    let cap = now + ind_remaining;
+                    Some(Some(effect_exp.map_or(cap, |e| e.min(cap))))
+                }
+                None => Some(None),
+            }
+        }
+        _ => Some(effect_exp),
+    }
 }
 
 async fn load_active_target_spots(
@@ -611,8 +663,8 @@ async fn load_active_target_spots(
     now: i64,
 ) -> Result<Vec<TargetSpotRow>, ServerFnError> {
     Ok(sqlx::query_as(
-        "SELECT e.id, e.remaining_secs, e.started_at, e.source_team_id, e.target_team_id,
-                i.vars_json, d.definition_json,
+        "SELECT e.id, e.duration_secs, e.remaining_secs, e.started_at, e.created_at,
+                e.source_team_id, e.target_team_id, i.vars_json, d.definition_json,
                 CAST(json_extract(d.definition_json, '$.map_indicator_secs') AS INTEGER) AS map_indicator_secs
          FROM timed_effects e
          JOIN game_card_instances i ON i.id = e.card_instance_id
@@ -1081,5 +1133,25 @@ mod tests {
         let post = for_player(&mut conn, 1, 2, None, 1190).await.unwrap();
         assert_eq!(post.indicators.len(), 1);
         assert_eq!(post.indicators[0].kind, IndicatorKind::Heat(Heat::Warm));
+    }
+
+    #[test]
+    fn target_spot_expiry_preserves_elapsed_time_across_pause_and_resume() {
+        // 600s deadline with 120s timed map indicator, started at t=1000.
+        assert_eq!(target_spot_expires_at(600, 600, Some(1000), 1000, Some(120), 1050), Some(Some(1120)));
+        // Paused after 50s active (remaining=550, started_at=None): stays visible with frozen clock.
+        assert_eq!(target_spot_expires_at(600, 550, None, 1000, Some(120), 1500), Some(None));
+        // Resumed at t=1500: only 70s left (expires at 1570, not 1620).
+        assert_eq!(target_spot_expires_at(600, 550, Some(1500), 1000, Some(120), 1550), Some(Some(1570)));
+        // Expired at t=1570.
+        assert_eq!(target_spot_expires_at(600, 550, Some(1500), 1000, Some(120), 1570), None);
+        // Paused again after 150s spent (remaining=450, started_at=None): stays hidden, never resurrects.
+        assert_eq!(target_spot_expires_at(600, 450, None, 1000, Some(120), 1700), None);
+        // Paused at 0s remaining (e.g. proof review / grace period) with longer indicator window: stays hidden.
+        assert_eq!(target_spot_expires_at(60, 0, None, 1000, Some(120), 1700), None);
+        assert_eq!(target_spot_expires_at(60, 0, None, 1000, None, 1700), None);
+        // Open-clock effect (duration=0) caps from created_at.
+        assert_eq!(target_spot_expires_at(0, 0, None, 1000, Some(120), 1050), Some(Some(1120)));
+        assert_eq!(target_spot_expires_at(0, 0, None, 1000, Some(120), 1120), None);
     }
 }

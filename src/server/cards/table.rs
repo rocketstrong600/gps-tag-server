@@ -137,7 +137,7 @@ pub async fn table(
     .await?;
     let effects: Vec<EffectRow> = sqlx::query_as(
         "SELECT e.id, e.card_instance_id, e.kind, e.effect_type, e.label, e.duration_secs,
-                e.remaining_secs, e.started_at, e.awaiting_notice, e.params_json, e.source_team_id,
+                e.remaining_secs, e.started_at, e.created_at, e.awaiting_notice, e.params_json, e.source_team_id,
                 (SELECT d.definition_json FROM game_card_instances p
                  JOIN game_card_copies c ON c.id = p.copy_id JOIN game_cards d ON d.id = c.game_card_id
                  WHERE p.id = e.source_instance_id) AS source_json
@@ -204,16 +204,24 @@ pub async fn table(
             };
             let sector = crate::server::sectors::on_top(sectors_list, target.pos)
                 .map(|s| s.name.clone());
-            let indicator_id = active_deadline
-                .filter(|row| {
-                    card.map_indicator_secs != Some(0)
-                        && row.started_at.is_none_or(|s| s + row.remaining_secs > now)
+            let (indicator_id, indicator_expires_at) = active_deadline
+                .and_then(|row| {
+                    let exp = crate::server::map_indicators::target_spot_expires_at(
+                        row.duration_secs,
+                        row.remaining_secs,
+                        row.started_at,
+                        row.created_at,
+                        card.map_indicator_secs.map(i64::from),
+                        now,
+                    )?;
+                    Some((Some(format!("target-{}-{idx}", row.id)), exp))
                 })
-                .map(|row| format!("target-{}-{idx}", row.id));
+                .unwrap_or((None, None));
             status.destination = Some(CardDestination {
                 sector,
                 radius_m: target.radius_m,
                 indicator_id,
+                indicator_expires_at,
             });
         }
         if location == "held" && card.kind != CardKind::Challenge {
@@ -333,6 +341,7 @@ struct EffectRow {
     duration_secs: i64,
     remaining_secs: i64,
     started_at: Option<i64>,
+    created_at: i64,
     awaiting_notice: bool,
     params_json: String,
     /// Who played it: nobody, for a backfire.

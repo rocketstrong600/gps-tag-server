@@ -540,6 +540,9 @@ pub struct CardDestination {
     /// Live map indicator ID (e.g. `target-42-0`) when visible on the map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub indicator_id: Option<String>,
+    /// Unix timestamp when the map indicator stops showing, if timed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub indicator_expires_at: Option<i64>,
 }
 
 impl CardDestination {
@@ -547,6 +550,14 @@ impl CardDestination {
     pub fn label(&self) -> String {
         let place = self.sector.as_deref().unwrap_or("Marked spot");
         format!("{place} · {:.0} m", self.radius_m)
+    }
+
+    /// The live map indicator ID if still visible at `now`.
+    pub fn live_indicator(&self, now: i64) -> Option<&str> {
+        let id = self.indicator_id.as_deref()?;
+        self.indicator_expires_at
+            .is_none_or(|exp| exp > now)
+            .then_some(id)
     }
 }
 
@@ -1560,6 +1571,7 @@ mod tests {
                         sector: Some("Harbour".into()),
                         radius_m: 30.0,
                         indicator_id: Some("target-1-0".into()),
+                        indicator_expires_at: Some(999),
                     }),
                 },
             }],

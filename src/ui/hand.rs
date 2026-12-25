@@ -599,7 +599,7 @@ fn PlayerTable(
         ];
         view! {
             {move || destination().and_then(|dest| {
-                let ind_id = dest.indicator_id.clone()?;
+                let ind_id = dest.live_indicator(now.get())?.to_string();
                 let label = dest.label();
                 let aria = format!("Show {label} on map");
                 Some(view! {
@@ -646,7 +646,8 @@ fn PlayerTable(
         let Some(TableSelection::Card(id, _)) = selection.get() else {
             return None;
         };
-        state.with(|s| card_hint(s, s.card(id)?))
+        let now = now.get();
+        state.with(|s| card_hint(s, s.card(id)?, now))
     };
     let hands_over = move |id: InstanceId| {
         state.with_untracked(|s| s.card(id)?.face.card().play.as_ref().map(PlayShape::hands_over)) == Some(true)
@@ -924,7 +925,7 @@ fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<Evidenc
 
 /// Leave the work to the card, its clock and its controls. Keep their
 /// explanation for screen readers, and show anything the face can't say.
-fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
+fn card_hint(state: &TableState, card: &TableCard, now: i64) -> Option<AnyView> {
     let def = card.face.card();
     let seal = card.status.seal.as_ref();
     let active = seal.is_some() || card.status.in_play.is_some();
@@ -933,10 +934,11 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
     let spoken = "sr-only";
     let uncounted = (def.kind == CardKind::Challenge && state.pick_pending())
         .then(|| view! { <p class=visible>"This won't unlock claims unless you lock it in."</p> });
-    // If a GPS destination has no map indicator (e.g. hidden via card settings),
+    // If a GPS destination has no live map indicator (hidden or expired),
     // still surface its sector and radius right on the card.
     let static_dest = card.status.destination.as_ref().and_then(|dest| {
-        (dest.indicator_id.is_none() && dest.sector.is_some())
+        dest.live_indicator(now)
+            .is_none()
             .then(|| view! { <p class=visible>{format!("Destination: {}.", dest.label())}</p> })
     });
     let story = match (&card.status.missed, seal) {
