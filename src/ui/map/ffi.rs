@@ -15,11 +15,11 @@ use wasm_bindgen_futures::JsFuture;
 
 use card_studio::{
     card_drawing::Tone,
-    gps::{outline_bounds, LonLat},
+    gps::{self, Heat, LonLat, Position},
 };
 
 use super::Spot;
-use crate::models::Sector;
+use crate::models::{IndicatorKind, IndicatorShape, MapIndicator, Sector};
 
 const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
 const MAPLIBRE_CSS: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.css";
@@ -270,7 +270,7 @@ fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsVa
 
 /// Move a map to frame `outlines`, or the world if there are none.
 fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, padding: Value) {
-    match outline_bounds(outlines) {
+    match gps::outline_bounds(outlines) {
         Some(bounds) => {
             let options = js(json!({ "padding": padding, "maxZoom": 15 }));
             let camera = map.camera_for_bounds(&js(json!(bounds)), &options);
@@ -283,6 +283,12 @@ fn place<'a>(map: &Map, outlines: impl IntoIterator<Item = &'a [LonLat]>, paddin
         }
         None => map.jump_to(&js(json!({ "center": [0, 20], "zoom": 1 }))),
     }
+}
+
+/// Padding for the full-screen player / Gamemaster live map, clear of the GPS
+/// pill, zoom buttons and scale bar.
+fn live_padding() -> Value {
+    json!({ "top": 64, "bottom": 44, "left": 32, "right": 64 })
 }
 
 /// Padding that clears the zoom buttons on the right.
@@ -375,6 +381,131 @@ fn sectors_source(map: &Map) -> GeoJsonSource {
     map.get_source("sectors").unchecked_into()
 }
 
+fn geojson_source(map: &Map, id: &str) -> GeoJsonSource {
+    map.get_source(id).unchecked_into()
+}
+
+fn indicator_colour(kind: IndicatorKind) -> &'static str {
+    match kind {
+        IndicatorKind::Box => "#a855f7",
+        IndicatorKind::Spoof => "#f472b6",
+        IndicatorKind::TeamPin => "#34d399",
+        IndicatorKind::Echo => "#fbbf24",
+        IndicatorKind::RadiusIn => "#22c55e",
+        IndicatorKind::RadiusOut => "#f43f5e",
+        IndicatorKind::RadiusUnsure => "#fbbf24",
+        IndicatorKind::Bearing => "#38bdf8",
+        IndicatorKind::Heat(heat) => match heat {
+            Heat::ReallyCold => "#60a5fa",
+            Heat::Cold => "#38bdf8",
+            Heat::Lukewarm => "#2dd4bf",
+            Heat::Warm => "#facc15",
+            Heat::Hot => "#fb923c",
+            Heat::ReallyHot => "#f97316",
+            Heat::Burning => "#ef4444",
+            Heat::OnFire => "#dc2626",
+        },
+    }
+}
+
+fn indicator_radius(kind: IndicatorKind) -> f64 {
+    match kind {
+        IndicatorKind::Box => 9.0,
+        IndicatorKind::Spoof | IndicatorKind::TeamPin => 8.0,
+        IndicatorKind::Bearing => 6.0,
+        IndicatorKind::Heat(_) => 7.0,
+        _ => 5.0,
+    }
+}
+
+fn point_feature(at: Position, color: &str, radius: f64, label: &str) -> Value {
+    json!({
+        "type": "Feature",
+        "geometry": { "type": "Point", "coordinates": [at.lon, at.lat] },
+        "properties": { "color": color, "radius": radius, "label": label },
+    })
+}
+
+fn indicator_bounds_outline(indicator: &MapIndicator) -> Vec<LonLat> {
+    match &indicator.shape {
+        IndicatorShape::Point { at, accuracy_m } => gps::circle_outline(*at, accuracy_m.max(120.0)),
+        IndicatorShape::Path { points, marker } => {
+            let mut out = points.clone();
+            out.push([marker.lon, marker.lat]);
+            out
+        }
+        IndicatorShape::Area { outline, centre } => {
+            let mut out = outline.clone();
+            if let Some(c) = centre {
+                out.push([c.lon, c.lat]);
+            }
+            out
+        }
+    }
+}
+
+fn indicator_collections(indicators: &[MapIndicator]) -> (JsValue, JsValue, JsValue) {
+    let mut areas = Vec::new();
+    let mut lines = Vec::new();
+    let mut points = Vec::new();
+    for ind in indicators {
+        let color = indicator_colour(ind.kind);
+        match &ind.shape {
+            IndicatorShape::Point { at, accuracy_m } => {
+                if *accuracy_m >= 5.0 {
+                    let ring_outline = gps::circle_outline(*at, *accuracy_m);
+                    areas.push(json!({
+                        "type": "Feature",
+                        "geometry": polygon(&ring_outline),
+                        "properties": { "color": color, "opacity": 0.12, "width": 1.25, "dashed": true },
+                    }));
+                }
+                points.push(point_feature(*at, color, indicator_radius(ind.kind), &ind.label));
+            }
+            IndicatorShape::Path { points: coords, marker } => {
+                if coords.len() >= 2 {
+                    lines.push(json!({
+                        "type": "Feature",
+                        "geometry": { "type": "LineString", "coordinates": coords },
+                        "properties": { "color": color },
+                    }));
+                }
+                points.push(point_feature(*marker, color, indicator_radius(ind.kind), &ind.label));
+            }
+            IndicatorShape::Area { outline, centre } => {
+                let dashed = matches!(ind.kind, IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure);
+                let opacity = match ind.kind {
+                    IndicatorKind::Echo => 0.24,
+                    IndicatorKind::RadiusIn => 0.14,
+                    _ => 0.06,
+                };
+                if outline.len() >= 3 {
+                    areas.push(json!({
+                        "type": "Feature",
+                        "geometry": polygon(outline),
+                        "properties": { "color": color, "opacity": opacity, "width": 2.5, "dashed": dashed },
+                    }));
+                }
+                if let Some(c) = centre {
+                    points.push(point_feature(*c, color, 5.5, &ind.label));
+                } else if let Some([lo, hi]) = gps::outline_bounds([outline.as_slice()]) {
+                    let mid = Position {
+                        lat: (lo[1] + hi[1]) / 2.0,
+                        lon: (lo[0] + hi[0]) / 2.0,
+                        accuracy_m: 0.0,
+                    };
+                    points.push(point_feature(mid, color, 0.0, &ind.label));
+                }
+            }
+        }
+    }
+    (
+        js(json!({ "type": "FeatureCollection", "features": areas })),
+        js(json!({ "type": "FeatureCollection", "features": lines })),
+        js(json!({ "type": "FeatureCollection", "features": points })),
+    )
+}
+
 /// Points on a [`SectorView`], each a dot with its name.
 fn spot_collection(spots: &[Spot]) -> JsValue {
     let features: Vec<Value> = spots
@@ -398,8 +529,10 @@ pub enum ViewMode {
     /// Leave one finger to scroll the containing page.
     Inline,
     Card,
-    /// The full-screen player map alone offers local GPS tracking.
+    /// Full-screen player map with local GPS tracking and live indicators.
     Player,
+    /// Gamemaster live tactical map with scale and optional GPS tracking.
+    Admin,
 }
 
 impl SectorView {
@@ -408,7 +541,7 @@ impl SectorView {
         let modules = import(&[MAPLIBRE]).await.map_err(describe)?;
         let map = open_map(&modules[0], container, palette, matches!(mode, ViewMode::Inline))
             .await.map_err(describe)?;
-        if matches!(mode, ViewMode::Player) {
+        if matches!(mode, ViewMode::Player | ViewMode::Admin) {
             // The control starts watching only on a tap. MapLibre removes
             // its watch with the map. The game never receives this fix.
             let locate = construct(&modules[0], "GeolocateControl", &js(json!({
@@ -478,23 +611,112 @@ impl SectorView {
                 "text-halo-color": palette.paper,
                 "text-halo-width": 2,
             },
+        })))?;
+        add_shapes(map, "indicator-areas")?;
+        map.add_layer(&js(json!({
+            "id": "indicator-area-fill",
+            "type": "fill",
+            "source": "indicator-areas",
+            "paint": {
+                "fill-color": ["get", "color"],
+                "fill-opacity": ["get", "opacity"],
+            },
+        })))?;
+        map.add_layer(&js(json!({
+            "id": "indicator-area-line",
+            "type": "line",
+            "source": "indicator-areas",
+            "filter": ["!", ["get", "dashed"]],
+            "paint": {
+                "line-color": ["get", "color"],
+                "line-width": ["get", "width"],
+            },
+        })))?;
+        map.add_layer(&js(json!({
+            "id": "indicator-area-dashed",
+            "type": "line",
+            "source": "indicator-areas",
+            "filter": ["get", "dashed"],
+            "paint": {
+                "line-color": ["get", "color"],
+                "line-width": ["get", "width"],
+                "line-dasharray": [4, 3],
+            },
+        })))?;
+        add_shapes(map, "indicator-lines")?;
+        map.add_layer(&js(json!({
+            "id": "indicator-line",
+            "type": "line",
+            "source": "indicator-lines",
+            "paint": {
+                "line-color": ["get", "color"],
+                "line-width": 2.5,
+                "line-dasharray": [5, 3],
+            },
+        })))?;
+        add_shapes(map, "indicator-points")?;
+        map.add_layer(&js(json!({
+            "id": "indicator-dot",
+            "type": "circle",
+            "source": "indicator-points",
+            "filter": [">", ["get", "radius"], 0],
+            "paint": {
+                "circle-radius": ["get", "radius"],
+                "circle-color": ["get", "color"],
+                "circle-stroke-color": palette.paper,
+                "circle-stroke-width": 2.5,
+            },
+        })))?;
+        map.add_layer(&js(json!({
+            "id": "indicator-label",
+            "type": "symbol",
+            "source": "indicator-points",
+            "layout": {
+                "text-field": ["get", "label"],
+                "text-font": [FONT],
+                "text-size": 13,
+                "text-variable-anchor": ["top", "bottom", "left", "right"],
+                "text-radial-offset": 0.9,
+                "text-justify": "auto",
+            },
+            "paint": {
+                "text-color": palette.ink,
+                "text-halo-color": palette.paper,
+                "text-halo-width": 2,
+            },
         })))
     }
 
-    /// A player can return to the game area after following their phone,
-    /// or fit just the sector they tapped. Live edits leave their view alone.
-    pub fn player_sectors(&self, sectors: &[Sector], first: bool) {
+    /// Update the live map's sectors and role-scoped indicators. On `first`,
+    /// frame the sectors (or indicators if no sectors exist yet); subsequent
+    /// updates leave the user's camera alone. Returns true if something framed.
+    pub fn show_live(&self, sectors: &[Sector], indicators: &[MapIndicator], first: bool) -> bool {
         sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
-        if first && !sectors.is_empty() {
-            self.frame(sectors);
+        let (areas, lines, points) = indicator_collections(indicators);
+        geojson_source(&self.map, "indicator-areas").set_data(&areas);
+        geojson_source(&self.map, "indicator-lines").set_data(&lines);
+        geojson_source(&self.map, "indicator-points").set_data(&points);
+        if first {
+            if !sectors.is_empty() {
+                self.frame(sectors);
+                return true;
+            }
+            if !indicators.is_empty() {
+                let outlines: Vec<Vec<LonLat>> = indicators.iter().map(indicator_bounds_outline).collect();
+                place(&self.map, outlines.iter().map(Vec::as_slice), live_padding());
+                return true;
+            }
         }
+        false
     }
 
     pub fn frame(&self, sectors: &[Sector]) {
-        // Clear the GPS pill at the top-left, zoom controls on the right, and
-        // scale bar at the bottom-left.
-        let padding = json!({ "top": 64, "bottom": 44, "left": 32, "right": 64 });
-        place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), padding);
+        place(&self.map, sectors.iter().map(|s| s.outline.as_slice()), live_padding());
+    }
+
+    pub fn frame_indicator(&self, indicator: &MapIndicator) {
+        let outline = indicator_bounds_outline(indicator);
+        place(&self.map, [outline.as_slice()], live_padding());
     }
 
     /// Whether all of `outlines` is on the part of the map that's showing.

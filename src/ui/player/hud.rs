@@ -68,7 +68,7 @@ pub fn GameHud(
                 {summary}
             </Transition>
             <AccountMenu game=game player=player logout=logout />
-            {team_id.map(|_| view! { <crate::ui::map::PlayerMap game_id=game_id /> })}
+            {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id /> })}
             <div class="hud-effects">
                 {table.map(|table| view! { <ActiveCards table=table now=live.now reveal=reveal /> })}
                 <Transition fallback=|| ()>{effects}</Transition>

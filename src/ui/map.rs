@@ -22,7 +22,9 @@ use crate::{
 
 #[cfg(feature = "hydrate")]
 mod ffi;
+mod gm;
 mod player;
+pub use gm::GmLiveMap;
 pub use player::PlayerMap;
 
 /// Work that stops when this is dropped. A map still opening when its

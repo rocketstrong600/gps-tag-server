@@ -122,6 +122,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
         copies: 1,
         standing: false,
         play_verb: None,
+        map_indicator_secs: None,
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,

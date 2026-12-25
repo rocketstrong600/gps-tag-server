@@ -2183,6 +2183,7 @@ template = "powerup"
 title = "Radar"
 body = "Every Hunter team must share its location within 2 minutes, or lose 2 minutes. You see where each one was."
 used_by = "hunted"
+map_indicator_secs = 300
 checkpoint_mode = "any_order"
 
 [cards.economy]

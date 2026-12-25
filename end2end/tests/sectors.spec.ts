@@ -17,7 +17,7 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
       server.on("exit", code => reject(new Error("Test server exited " + code)));
       server.on("error", reject);
     });
-    const { url, game, admin, red } = fixture;
+    const { url, game, admin, red, blue } = fixture;
     type Cookies = Parameters<BrowserContext["addCookies"]>[0];
     const open = async (cookies: Cookies, route: string, width: number, height: number) => {
       const context = await browser.newContext({ viewport: { width, height } });
@@ -101,12 +101,20 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     // Leaving the tab takes the map, and its WebGL context, away.
     await gm.getByRole("tab", { name: "Live" }).click();
     await expect(map.locator("canvas")).toHaveCount(0);
+    // The Gamemaster's Map tab shows everything: active spoofs, Radar pins and team intel.
+    await gm.getByRole("tab", { name: "Map" }).click();
+    const gmMap = gm.locator(".gm-live-map");
+    await expect(gmMap.locator("canvas")).toBeVisible();
+    await expect(gm.getByRole("button", { name: /^Decoy/ })).toBeVisible();
+    await expect(gm.getByRole("button", { name: /Blue \(Radar\)/ })).toBeVisible();
+    await expect(gm.getByRole("button", { name: /Blue: Echo: Lagoon/ })).toBeVisible();
     await gm.getByRole("tab", { name: "Setup" }).click();
+    await expect(gmMap.locator("canvas")).toHaveCount(0);
     await expect(map.locator("canvas")).toBeVisible();
 
     const phone = await open(red.cookies, "/", 375, 667);
-    // The HUD map knows current sectors, not where The Box is or what
-    // Echo found earlier. It only watches GPS while a player asks it to.
+    // Red (Hunted) sees its active Decoy spoof and Radar pin, never Blue's Echo.
+    // Phone GPS is watched only while a player asks it to.
     await phone.context().grantPermissions(["geolocation"]);
     await phone.context().setGeolocation({ latitude: -16.92, longitude: 145.77, accuracy: 10 });
     await phone.evaluate(() => {
@@ -129,7 +137,10 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     if (process.env.SHOTS) await phone.screenshot({ path: `${process.env.SHOTS}/map-hud.png` });
     await show.click();
     await expect(area.locator("canvas")).toBeVisible();
+    await expect(area.getByRole("button", { name: /^Decoy/ })).toBeVisible();
+    await expect(area.getByRole("button", { name: /Blue · Radar/ })).toBeVisible();
     await expect(area.getByText("Lagoon")).toHaveCount(0);
+    await area.getByRole("button", { name: /^Decoy/ }).click();
     await area.getByRole("button", { name: "Harbour" }).click();
     await area.getByRole("button", { name: "All sectors" }).click();
     expect(await tracking()).toBe(0);
@@ -159,14 +170,25 @@ test("the Gamemaster draws Echo's sectors and a team sees an answer on the map",
     await phone.keyboard.press("Escape");
     await expect(area).toBeHidden();
 
+    // Blue (Hunter) sees its own Echo indicator on the map, never Red's Decoy or Radar.
+    const hunter = await open(blue.cookies, "/", 375, 667);
+    const hunterMap = hunter.getByRole("dialog", { name: "Map", exact: true });
+    await hunter.getByRole("button", { name: "Map", exact: true }).click();
+    await expect(hunterMap.locator("canvas")).toBeVisible();
+    await expect(hunterMap.getByRole("button", { name: /Echo: Lagoon/ })).toBeVisible();
+    await expect(hunterMap.getByText("Decoy")).toHaveCount(0);
+    await expect(hunterMap.getByText("Radar")).toHaveCount(0);
+    await hunter.keyboard.press("Escape");
+    await expect(hunterMap).toBeHidden();
+
     // The report opens its card with the map on it.
-    await phone.locator(".drawer-handle.right").click();
-    await phone.getByRole("button", { name: /^Echo/ }).click();
-    const card = phone.getByRole("dialog", { name: "Echo" });
+    await hunter.locator(".drawer-handle.right").click();
+    await hunter.getByRole("button", { name: /^Echo/ }).click();
+    const card = hunter.getByRole("dialog", { name: "Echo" });
     await expect(card.getByText("The Box is in Lagoon.")).toBeVisible();
     await expect(card.locator(".sector-map canvas")).toBeVisible();
     await card.getByRole("button", { name: "Close" }).click();
-    await expect(phone.locator(".sector-map")).toHaveCount(0);
+    await expect(hunter.locator(".sector-map")).toHaveCount(0);
   } finally {
     for (const context of contexts) await context.close();
     server.stdin?.end();

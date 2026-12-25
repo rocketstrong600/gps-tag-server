@@ -4327,10 +4327,57 @@
     min-height: 2.75rem;
     white-space: nowrap;
   }
-  .player-map .sector-chip:first-child {
+  .sector-chip.primary-chip {
     background: var(--color-cyan-300);
     color: var(--color-slate-950);
     font-weight: 600;
+  }
+  .sector-chip.indicator-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    border-color: rgb(148 163 184 / .35);
+    background: rgb(15 23 42 / .85);
+    color: var(--color-slate-100);
+  }
+  .ind-dot {
+    flex: none;
+    width: .6rem;
+    height: .6rem;
+    border-radius: 999px;
+  }
+  .ind-box {
+    background: #a855f7;
+  }
+  .ind-spoof {
+    background: #f472b6;
+  }
+  .ind-pin {
+    background: #34d399;
+  }
+  .ind-echo {
+    background: #fbbf24;
+  }
+  .ind-in {
+    background: #22c55e;
+  }
+  .ind-out {
+    background: #f43f5e;
+  }
+  .ind-bearing {
+    background: #38bdf8;
+  }
+  .ind-heat {
+    background: #fb923c;
+  }
+  .ind-meta {
+    font-family: var(--font-mono);
+    font-size: .72rem;
+    color: var(--color-slate-400);
+    font-variant-numeric: tabular-nums;
+  }
+  .gm-live-map .sector-map {
+    height: min(68dvh, 38rem);
   }
   .player-map > p {
     padding: .8rem 1rem;
@@ -4471,11 +4518,11 @@
     height: 44px;
   }
 }
-.player-map .maplibregl-ctrl-group button {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-group button {
   width: 44px;
   height: 44px;
 }
-.player-map .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate {
   display: flex;
   align-items: center;
   width: auto;
@@ -4484,25 +4531,25 @@
   font: 600 .82rem var(--font-sans);
   white-space: nowrap;
 }
-.player-map .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate:disabled {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-group button.maplibregl-ctrl-geolocate:disabled {
   opacity: .55;
   cursor: default;
 }
-.player-map .maplibregl-ctrl-geolocate .maplibregl-ctrl-icon {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate .maplibregl-ctrl-icon {
   flex: none;
   width: 38px;
 }
-.player-map .maplibregl-ctrl-geolocate::after {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate::after {
   content: attr(aria-label);
 }
-.player-map .maplibregl-ctrl-geolocate-active::after {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate-active::after {
   content: "Following";
   color: var(--color-cyan-200);
 }
-.player-map .maplibregl-ctrl-geolocate-waiting::after {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate-waiting::after {
   content: "Locating…";
 }
-.player-map .maplibregl-ctrl-geolocate-active-error::after, .player-map .maplibregl-ctrl-geolocate-background-error::after {
+:is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate-active-error::after, :is(.player-map, .gm-live-map) .maplibregl-ctrl-geolocate-background-error::after {
   content: "GPS unavailable";
 }
 @layer base {

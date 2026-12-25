@@ -537,16 +537,33 @@ impl Turn<'_, '_> {
             }
             Bearing { duration_secs } => {
                 let (_, instance) = play.seat()?;
-                let mut e = play.effect(kind, effect::BEARING, Clock::Runs(i64::from(*duration_secs)));
-                e.target = Some(self.team);
-                e.instance = Some(instance);
-                self.start(e).await?;
-                match play.fix {
+                let reading = match play.fix {
                     Some(fix) => {
                         let signature = signature(self.tx, play.session, play.field.box_fix, self.now).await?;
                         let (deg, text) = bearing_text(fix, signature.position);
+                        Some((fix, signature, deg, text))
+                    }
+                    None => None,
+                };
+                let mut e = play.effect(kind, effect::BEARING, Clock::Runs(i64::from(*duration_secs)));
+                e.target = Some(self.team);
+                e.instance = Some(instance);
+                if let Some((fix, _, deg, _)) = reading {
+                    e.params = serde_json::to_value(effect::BearingState {
+                        at: fix,
+                        bearing_deg: deg,
+                        read_at: self.now,
+                    })?;
+                }
+                self.start(e).await?;
+                match reading {
+                    Some((fix, signature, deg, text)) => {
                         let summary = signature.aged(&format!("The Box is {text} from you."), self.now);
-                        let payload = serde_json::json!({ "bearing_deg": deg, "box_fixed_at": signature.fixed_at });
+                        let payload = serde_json::json!({
+                            "at": fix,
+                            "bearing_deg": deg,
+                            "box_fixed_at": signature.fixed_at,
+                        });
                         self.intel(Some(instance), "bearing", &card.title, &summary, payload).await?;
                         play.messages.push(summary);
                     }
@@ -564,6 +581,7 @@ impl Turn<'_, '_> {
                 };
                 let summary = signature.aged(&format!("{}: The Box is {away}.", range_label(outcome)), self.now);
                 let payload = serde_json::json!({
+                    "at": fix,
                     "radius_m": radius_m,
                     "outcome": outcome,
                     "box_fixed_at": signature.fixed_at,

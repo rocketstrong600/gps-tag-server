@@ -803,3 +803,82 @@ pub struct Sector {
 
 /// The longest a sector's name may be.
 pub const MAX_SECTOR_NAME: usize = 40;
+
+/// Everything one viewer may see on the game map right now.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapView {
+    pub sectors: Vec<Sector>,
+    pub indicators: Vec<MapIndicator>,
+    /// Server unix timestamp when this snapshot was built.
+    pub server_now: i64,
+    /// True when the view contains live-moving indicators (The Box or an active
+    /// *Decoy* / *Projection*) that benefit from periodic refreshes while open.
+    pub live_tracking: bool,
+}
+
+/// One indicator drawn over the game map (The Box, a spoof, a Radar pin, or
+/// card intel). Computed server-side per viewer so nothing restricted leaks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapIndicator {
+    pub id: String,
+    pub kind: IndicatorKind,
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+    /// Unix timestamp when a temporary indicator disappears (`None` = persistent
+    /// for the hold/game, or frozen while paused).
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+    /// Unix timestamp when the fix or reading was recorded.
+    #[serde(default)]
+    pub at_unix: Option<i64>,
+    pub shape: IndicatorShape,
+}
+
+/// Semantic kind of a [`MapIndicator`], controlling colour and layering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IndicatorKind {
+    /// The Box's live position (Hunted + Gamemaster only).
+    Box,
+    /// Active *Projection* or *Decoy* signature (Hunted + Gamemaster only).
+    Spoof,
+    /// *Radar* or other shared team location pin.
+    TeamPin,
+    /// *Echo* sector highlight.
+    Echo,
+    /// *Farsighted* / *Nearsighted* — inside the radius.
+    RadiusIn,
+    /// *Farsighted* / *Nearsighted* — outside the radius.
+    RadiusOut,
+    /// *Farsighted* / *Nearsighted* — too close to call.
+    RadiusUnsure,
+    /// *Dowsing* bearing ray.
+    Bearing,
+    /// *Thermometer* reading dot.
+    Heat(Heat),
+}
+
+/// Geometry of a [`MapIndicator`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum IndicatorShape {
+    /// A single point, with optional GPS accuracy circle in metres.
+    Point {
+        at: card_studio::gps::Position,
+        #[serde(default)]
+        accuracy_m: f64,
+    },
+    /// A line/ray with a highlighted point (e.g. Box→Projection, Decoy track
+    /// with live position, or Dowsing origin→ray).
+    Path {
+        points: Vec<card_studio::gps::LonLat>,
+        marker: card_studio::gps::Position,
+    },
+    /// A polygon or circle outline with an optional centre dot.
+    Area {
+        outline: Vec<card_studio::gps::LonLat>,
+        #[serde(default)]
+        centre: Option<card_studio::gps::Position>,
+    },
+}

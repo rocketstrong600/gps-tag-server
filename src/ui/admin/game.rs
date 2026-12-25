@@ -29,7 +29,7 @@ use crate::{
         events::{use_live_events, Feed},
         game_log::GameLogUI,
         live_game::{LiveGames, Viewer},
-        map::SectorEditor,
+        map::{GmLiveMap, SectorEditor},
         scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
         hydrated, ClientOnly, GameStatusBadge,
@@ -42,6 +42,8 @@ use crate::{
 enum GmTab {
     /// The review queue and the scoreboard.
     Live,
+    /// Full live tactical map (The Box, spoofs, sectors, Radar and team intel).
+    Map,
     /// Each team's hand.
     Cards,
     Log,
@@ -52,11 +54,12 @@ enum GmTab {
 }
 
 impl GmTab {
-    const ALL: [GmTab; 5] = [GmTab::Live, GmTab::Cards, GmTab::Log, GmTab::Setup, GmTab::Dev];
+    const ALL: [GmTab; 6] = [GmTab::Live, GmTab::Map, GmTab::Cards, GmTab::Log, GmTab::Setup, GmTab::Dev];
 
     fn key(self) -> &'static str {
         match self {
             GmTab::Live => "live",
+            GmTab::Map => "map",
             GmTab::Cards => "cards",
             GmTab::Log => "log",
             GmTab::Setup => "setup",
@@ -67,6 +70,7 @@ impl GmTab {
     fn label(self) -> &'static str {
         match self {
             GmTab::Live => "Live",
+            GmTab::Map => "Map",
             GmTab::Cards => "Cards",
             GmTab::Log => "Log",
             GmTab::Setup => "Setup",
@@ -77,7 +81,7 @@ impl GmTab {
     /// Live play has nothing to show before the game starts.
     fn shown(self, started: bool, dev: bool) -> bool {
         match self {
-            GmTab::Live | GmTab::Cards | GmTab::Log => started,
+            GmTab::Live | GmTab::Map | GmTab::Cards | GmTab::Log => started,
             GmTab::Setup => true,
             GmTab::Dev => dev,
         }
@@ -574,6 +578,9 @@ fn AdminGamePanels(
                                 on_team=Callback::new(move |team| sheet.set(Some(team))) />
                         </div>
                         <TeamSheet game=game team=sheet />
+                        <div hidden=shown(GmTab::Map)>
+                            <GmLiveMap game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Map)) />
+                        </div>
                         <div hidden=shown(GmTab::Cards)>
                             <AdminHandsPanel game=game />
                         </div>

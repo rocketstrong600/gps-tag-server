@@ -196,6 +196,7 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         copies: 1,
         standing: false,
         play_verb: None,
+        map_indicator_secs: None,
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
@@ -233,6 +234,7 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
             c.targeting = None;
             c.standing = false;
             c.play_verb = None;
+            c.map_indicator_secs = None;
         }
         CardKind::Curse => {
             c.rarity.get_or_insert(25);
@@ -928,6 +930,25 @@ pub fn PackCardEditor(
                                                         on:input=move |ev| {
                                                             let v = optional_text(event_target_value(&ev));
                                                             update_selected(Box::new(move |c| c.play_verb = v));
+                                                        }
+                                                    />
+                                                </label>
+                                            })}
+                                            {(card.kind != CardKind::Challenge).then(|| view! {
+                                                <label class="field-label">
+                                                    "Map indicator (seconds, optional)"
+                                                    <input form="studio-save"
+                                                        type="number"
+                                                        min="0"
+                                                        max="86400"
+                                                        placeholder="Persistent"
+                                                        title="How long this card's intel stays on the map. Blank stays for the hold; 0 hides it from the map."
+                                                        class="input font-mono"
+                                                        prop:value=card.map_indicator_secs.map(|s| s.to_string()).unwrap_or_default()
+                                                        on:input=move |ev| {
+                                                            let raw = event_target_value(&ev);
+                                                            let v = raw.trim().parse::<u32>().ok();
+                                                            update_selected(Box::new(move |c| c.map_indicator_secs = v));
                                                         }
                                                     />
                                                 </label>

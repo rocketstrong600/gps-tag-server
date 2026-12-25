@@ -4,13 +4,13 @@ use card_studio::gps::LonLat;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::models::Sector;
+use crate::models::{MapView, Sector};
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{app_state, auth::require_admin, db, events, hand::seat},
     models::{GameStatus, ServerEvent},
-    server::{ai::latest_box_fix, games::game_on, sectors},
+    server::{ai::latest_box_fix, cards::BoxFix, games::game_on, map_indicators, sectors, unix_now},
 };
 
 /// What the Gamemaster's map opens with.
@@ -28,6 +28,28 @@ pub async fn get_sectors() -> Result<Vec<Sector>, ServerFnError> {
     let seat = seat().await?;
     let mut conn = db()?.acquire().await?;
     sectors::list(&mut conn, seat.game).await
+}
+
+/// The live map for the signed-in player: sectors plus only the indicators
+/// their team is allowed to see right now.
+#[server]
+pub async fn get_player_map() -> Result<MapView, ServerFnError> {
+    let seat = seat().await?;
+    let state = app_state()?;
+    let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
+    let mut conn = state.pool.acquire().await?;
+    map_indicators::for_player(&mut conn, seat.game, seat.team, box_fix, unix_now()).await
+}
+
+/// The full live map for the Gamemaster: sectors, The Box, active spoofs, and
+/// every team's map indicators.
+#[server]
+pub async fn admin_get_live_map(game_id: i64) -> Result<MapView, ServerFnError> {
+    require_admin().await?;
+    let state = app_state()?;
+    let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
+    let mut conn = state.pool.acquire().await?;
+    map_indicators::for_admin(&mut conn, game_id, box_fix, unix_now()).await
 }
 
 /// A game's sectors, for the Gamemaster to draw on.

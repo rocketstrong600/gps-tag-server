@@ -136,11 +136,21 @@ pub async fn dowse(
     if super::play::powerups_blocked(conn, game.id, team, now).await? {
         return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
     }
-    live(conn, game.id, team, instance, effect::BEARING, now)
+    let (effect_id, _, _) = live(conn, game.id, team, instance, effect::BEARING, now)
         .await?
         .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
     let signature = signature(conn, game, box_fix, now).await?;
     let (bearing_deg, text) = bearing_text(fix, signature.position);
+    let state = effect::BearingState {
+        at: fix,
+        bearing_deg,
+        read_at: now,
+    };
+    let _ = sqlx::query("UPDATE timed_effects SET params_json = ? WHERE id = ?")
+        .bind(serde_json::to_string(&state)?)
+        .bind(effect_id)
+        .execute(conn)
+        .await;
     Ok(BearingReading {
         bearing_deg,
         declination_deg: magnetic::declination_deg(fix, now),

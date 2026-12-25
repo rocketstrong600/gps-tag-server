@@ -428,6 +428,13 @@ pub struct CardDef {
     /// the card, such as "Tag", which the swipe cue shows. Defaults to "Play".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_verb: Option<String>,
+    /// How long indicators this card adds to the game map stay visible, in
+    /// seconds (`None` = stay for the current Box hold / game, `Some(0)` =
+    /// don't show on the map, `Some(n)` = fade after `n` seconds). Active
+    /// effect indicators (*Decoy*, *Projection*) always follow their effect's
+    /// duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub map_indicator_secs: Option<u32>,
     /// Power-ups only: which side can use the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<UsedBy>,

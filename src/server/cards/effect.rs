@@ -69,6 +69,14 @@ pub(crate) struct RoadRule {
     pub back_by: Option<i64>,
 }
 
+/// The latest reading from an active *Dowsing* card, so the map can draw its ray.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BearingState {
+    pub at: Position,
+    pub bearing_deg: f64,
+    pub read_at: i64,
+}
+
 /// A power-up used a press at a time (*Thermometer*).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Charges {
@@ -84,6 +92,9 @@ pub(crate) struct Charges {
     /// Every reading so far, and the last one in words, for the card to show.
     #[serde(default)]
     pub heats: Vec<Heat>,
+    /// Where each reading was taken, in the same order as `heats`.
+    #[serde(default)]
+    pub points: Vec<Position>,
     #[serde(default)]
     pub said: String,
 }
@@ -99,6 +110,7 @@ impl Charges {
             last_m: 0.0,
             last_accuracy_m: 0.0,
             heats: Vec::new(),
+            points: Vec::new(),
             said: String::new(),
         }
     }
@@ -119,13 +131,19 @@ impl Charges {
         self.last_m = distance_m;
         self.last_accuracy_m = accuracy_m;
         self.heats.push(heat);
+        self.points.push(fix);
         let than_last = change.map(|c| format!(", {}", c.than_last())).unwrap_or_default();
         format!("{}: reading {} of {}{than_last}.", heat.label(), self.used, self.total)
     }
 
     /// The readings so far, for the report of the latest.
     pub fn payload(&self, box_fixed_at: i64) -> serde_json::Value {
-        serde_json::json!({ "heats": self.heats, "total": self.total, "box_fixed_at": box_fixed_at })
+        serde_json::json!({
+            "heats": self.heats,
+            "points": self.points,
+            "total": self.total,
+            "box_fixed_at": box_fixed_at,
+        })
     }
 }
 

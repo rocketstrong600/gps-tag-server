@@ -12,6 +12,7 @@ pub mod games;
 pub mod ledger;
 pub mod login;
 pub mod magnetic;
+pub mod map_indicators;
 pub mod media;
 pub mod mqtt;
 pub mod pack_snapshot;
