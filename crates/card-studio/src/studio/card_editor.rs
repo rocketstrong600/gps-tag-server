@@ -12,8 +12,8 @@ use crate::{
     schema::{
         ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
         CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
-        GpsRuleSpec, LoadedPack, PlayInputType, Recipient, RelativeGpsKind, ReviewerMode,
-        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
+        GpsRuleSpec, LoadedPack, PlayInputSpec, PlayInputType, Recipient, RelativeGpsKind,
+        ReviewerMode, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
         VerifyChoiceSpec, VerifySpec,
     },
 };
@@ -129,9 +129,6 @@ fn form_shape(card: &CardDef) -> CardDef {
             blank_opt(&mut chk.yes_means);
             blank_opt(&mut chk.no_means);
         }
-        if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = &mut v.gps_rule {
-            input.clear();
-        }
         if let Some(ch) = &mut v.choice {
             ch.prompt.clear();
             for opt in &mut ch.options {
@@ -150,6 +147,9 @@ fn form_shape(card: &CardDef) -> CardDef {
     blank_opt(&mut c.badge);
     blank_opt(&mut c.play_verb);
     c.tags.clear();
+    // Keep only the Default / Hidden / Timed bucket so typing seconds never
+    // rebuilds the form and moves the caret.
+    c.map_indicator_secs = c.map_indicator_secs.map(|s| if s == 0 { 0 } else { 1 });
     if let Some(v) = &mut c.verify {
         blank_verify(v);
     }
@@ -937,24 +937,64 @@ pub fn PackCardEditor(
                                                     />
                                                 </label>
                                             })}
-                                            {(card.kind != CardKind::Challenge).then(|| view! {
-                                                <label class="field-label">
-                                                    "Map indicator (seconds, optional)"
-                                                    <input form="studio-save"
-                                                        type="number"
-                                                        min="0"
-                                                        max="86400"
-                                                        placeholder="Persistent"
-                                                        title="How long this card's intel stays on the map. Blank stays for the hold; 0 hides it from the map."
-                                                        class="input font-mono"
-                                                        prop:value=card.map_indicator_secs.map(|s| s.to_string()).unwrap_or_default()
-                                                        on:input=move |ev| {
-                                                            let raw = event_target_value(&ev);
-                                                            let v = raw.trim().parse::<u32>().ok();
-                                                            update_selected(Box::new(move |c| c.map_indicator_secs = v));
-                                                        }
-                                                    />
-                                                </label>
+                                            {map_indicator_mode(&card).map(|mode| {
+                                                let current = card.map_indicator_secs;
+                                                let select_val = match current {
+                                                    None => "default",
+                                                    Some(0) => "hidden",
+                                                    Some(_) => "timed",
+                                                };
+                                                let allow_timed = mode == MapIndicatorMode::TimedIntel || matches!(current, Some(s) if s > 0);
+                                                let hint = match mode {
+                                                    MapIndicatorMode::TimedIntel => "Default stays for the hold or effect; Hidden omits it from the map.",
+                                                    MapIndicatorMode::TargetSpotOnly => "Default shows the spot while active; Hidden omits it from the map.",
+                                                };
+                                                view! {
+                                                    <div class="flex flex-col gap-1">
+                                                        <div class="flex items-end gap-2">
+                                                            <label class="field-label flex-1">
+                                                                "Map indicator"
+                                                                <select form="studio-save"
+                                                                    class="input"
+                                                                    prop:value=select_val
+                                                                    on:change=move |ev| {
+                                                                        let next = match event_target_value(&ev).as_str() {
+                                                                            "hidden" => Some(0),
+                                                                            "timed" => Some(300),
+                                                                            _ => None,
+                                                                        };
+                                                                        update_selected(Box::new(move |c| c.map_indicator_secs = next));
+                                                                    }
+                                                                >
+                                                                    <option value="default">"Default"</option>
+                                                                    <option value="hidden">"Hidden"</option>
+                                                                    {allow_timed.then(|| view! { <option value="timed">"Timed"</option> })}
+                                                                </select>
+                                                            </label>
+                                                            {matches!(current, Some(s) if s > 0).then(|| view! {
+                                                                <label class="field-label w-28">
+                                                                    "Duration (s)"
+                                                                    <input form="studio-save"
+                                                                        type="number"
+                                                                        required
+                                                                        min="1"
+                                                                        max="86400"
+                                                                        class="input font-mono"
+                                                                        prop:value=current.unwrap_or(300).to_string()
+                                                                        on:input=move |ev| {
+                                                                            if let Ok(s) = event_target_value(&ev).trim().parse::<u32>() {
+                                                                                if s > 0 {
+                                                                                    update_selected(Box::new(move |c| c.map_indicator_secs = Some(s)));
+                                                                                }
+                                                                            }
+                                                                        }
+                                                                    />
+                                                                </label>
+                                                            })}
+                                                        </div>
+                                                        <span class="text-[11px] text-slate-400">{hint}</span>
+                                                    </div>
+                                                }
                                             })}
                                         </div>
 
@@ -1009,14 +1049,13 @@ pub fn PackCardEditor(
 
                                                     {show_deadline.then(|| view! {
                                                         <label class="field-label">
-                                                            {if blocks_claim && !assigns { "Deadline (seconds, optional)" } else { "Deadline (seconds)" }}
+                                                            "Deadline (s)"
                                                             <input form="studio-save"
                                                                 type="number"
                                                                 min="1"
                                                                 max="4294967295"
                                                                 required=!(blocks_claim && !assigns)
                                                                 placeholder=if blocks_claim && !assigns { "No deadline" } else { "" }
-                                                                title="How long the target team has to get its proof approved. Leave blank when blocking claims is the enforcement."
                                                                 class="input font-mono"
                                                                 prop:value=deadline.map(|d| d.to_string()).unwrap_or_default()
                                                                 on:input=move |ev| {
@@ -1026,6 +1065,13 @@ pub fn PackCardEditor(
                                                                     }));
                                                                 }
                                                             />
+                                                            <span class="text-[11px] text-slate-400 font-normal">
+                                                                {if blocks_claim && !assigns {
+                                                                    "Starts when the target sees the card. Leave blank to rely on the claim lock."
+                                                                } else {
+                                                                    "Starts when the target sees the card."
+                                                                }}
+                                                            </span>
                                                         </label>
                                                         {can_block_claim.then(|| view! {
                                                             <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
@@ -1339,7 +1385,19 @@ pub fn PackCardEditor(
                                                     <VerifyEditor
                                                         verify=v
                                                         tags=tags.clone()
+                                                        play_inputs=card.play_inputs.clone()
                                                         allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                        add_play_input=Callback::new(move |t: PlayInputType| {
+                                                            let mut key = String::new();
+                                                            cards_sig.update(|l| {
+                                                                if let Some(c) = l.get_mut(idx) {
+                                                                    let spec = registry::new_play_input(t, &c.play_inputs);
+                                                                    key = spec.key.clone();
+                                                                    c.play_inputs.push(spec);
+                                                                }
+                                                            });
+                                                            key
+                                                        })
                                                         update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                             update_selected(Box::new(move |c| {
                                                                 let ver = c.verify.get_or_insert_with(default_verify);
@@ -1477,7 +1535,19 @@ pub fn PackCardEditor(
                                                                         <VerifyEditor
                                                                             verify=cp.verify
                                                                             tags=tags.clone()
+                                                                            play_inputs=card.play_inputs.clone()
                                                                             allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                                            add_play_input=Callback::new(move |t: PlayInputType| {
+                                                                                let mut key = String::new();
+                                                                                cards_sig.update(|l| {
+                                                                                    if let Some(c) = l.get_mut(idx) {
+                                                                                        let spec = registry::new_play_input(t, &c.play_inputs);
+                                                                                        key = spec.key.clone();
+                                                                                        c.play_inputs.push(spec);
+                                                                                    }
+                                                                                });
+                                                                                key
+                                                                            })
                                                                             update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                                                 update_selected(Box::new(move |c| {
                                                                                     if let Some(ch) = c.checkpoints.get_mut(ci) {
@@ -1883,13 +1953,64 @@ fn tags_hint(tags: &[String]) -> String {
     )
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MapIndicatorMode {
+    /// Cards producing timed intel or live bearings (supports Default / Hidden / Timed).
+    TimedIntel,
+    /// Cards producing active target spots (supports Default / Hidden).
+    TargetSpotOnly,
+}
+
+/// Whether `card` produces a live map indicator, and which lifetime options
+/// apply to it. Keeps `map_indicator_secs` hidden on cards with no map output.
+fn map_indicator_mode(card: &CardDef) -> Option<MapIndicatorMode> {
+    if card.kind == CardKind::Challenge {
+        return None;
+    }
+    let has_intel_effect = card.effects.iter().any(|e| {
+        matches!(
+            e,
+            CardEffectSpec::Sector {}
+                | CardEffectSpec::WithinRadius { .. }
+                | CardEffectSpec::Bearing { .. }
+                | CardEffectSpec::HotterColder { .. }
+        )
+    });
+    let verifies = card
+        .verify
+        .iter()
+        .chain(card.checkpoints.iter().map(|cp| &cp.verify));
+    let has_shared_gps = verifies.clone().any(|v| {
+        v.share_evidence_with != EvidenceShareMode::None
+            && (v.require_gps || v.capture == CaptureMode::Gps)
+    });
+    if has_intel_effect || has_shared_gps {
+        return Some(MapIndicatorMode::TimedIntel);
+    }
+    let has_target_spot = verifies.clone().any(|v| {
+        matches!(
+            v.gps_rule,
+            Some(GpsRuleSpec::Point { .. } | GpsRuleSpec::ChosenPoint { .. })
+        )
+    });
+    if has_target_spot {
+        return Some(MapIndicatorMode::TargetSpotOnly);
+    }
+    // Preserve access to the field if a card already has a custom value set.
+    card.map_indicator_secs.map(|_| MapIndicatorMode::TimedIntel)
+}
+
 #[component]
 fn VerifyEditor(
     verify: VerifySpec,
     /// The card's own variables, for the tags hint.
     tags: Vec<String>,
+    /// The card's play inputs, used by `ChosenPoint` to pick a `Location` input.
+    play_inputs: Vec<PlayInputSpec>,
     /// Challenges never collect `play_inputs`, so `ChosenPoint` only applies to curses/power-ups.
     allow_chosen_point: bool,
+    /// Creates and appends a new play input on the selected card, returning its key.
+    add_play_input: Callback<PlayInputType, String>,
     update_selected: Callback<Box<dyn FnOnce(&mut VerifySpec)>>,
 ) -> impl IntoView {
     let checks = verify.checks.clone();
@@ -2120,24 +2241,33 @@ fn VerifyEditor(
                                 >
                                     "Relative to Box"
                                 </button>
-                                {(allow_chosen_point || is_chosen).then(|| view! {
-                                    <button
-                                        type="button"
-                                        aria-pressed=is_chosen.to_string()
-                                        class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
-                                        on:click=move |_| {
-                                            if !is_chosen {
-                                                update_selected.run(Box::new(|v| {
-                                                    v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
-                                                        input: "spot".to_string(),
-                                                        radius_m: 30.0,
-                                                    });
-                                                }));
+                                {(allow_chosen_point || is_chosen).then(|| {
+                                    let existing_loc = play_inputs
+                                        .iter()
+                                        .find(|p| p.input_type == PlayInputType::Location)
+                                        .map(|p| p.key.clone());
+                                    view! {
+                                        <button
+                                            type="button"
+                                            aria-pressed=is_chosen.to_string()
+                                            class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                            on:click=move |_| {
+                                                if !is_chosen {
+                                                    let key = existing_loc
+                                                        .clone()
+                                                        .unwrap_or_else(|| add_play_input.run(PlayInputType::Location));
+                                                    update_selected.run(Box::new(move |v| {
+                                                        v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
+                                                            input: key,
+                                                            radius_m: 30.0,
+                                                        });
+                                                    }));
+                                                }
                                             }
-                                        }
-                                    >
-                                        "Chosen on map"
-                                    </button>
+                                        >
+                                            "Chosen on map"
+                                        </button>
+                                    }
                                 })}
                             </div>
                         </div>
@@ -2228,47 +2358,77 @@ fn VerifyEditor(
                                 </div>
                             }
                             .into_any(),
-                            GpsRuleSpec::ChosenPoint { input, radius_m } => view! {
-                                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                                    <label class="field-label">
-                                        "Location input key"
-                                        <input form="studio-save"
-                                            type="text"
-                                            required
-                                            placeholder="spot"
-                                            class="input font-mono"
-                                            prop:value=input
-                                            on:input=move |ev| {
-                                                let val = event_target_value(&ev).trim().to_string();
-                                                update_selected.run(Box::new(move |v| {
-                                                    if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = v.gps_rule.as_mut() {
-                                                        *input = val;
+                            GpsRuleSpec::ChosenPoint { input, radius_m } => {
+                                let loc_inputs: Vec<PlayInputSpec> = play_inputs
+                                    .iter()
+                                    .filter(|p| p.input_type == PlayInputType::Location)
+                                    .cloned()
+                                    .collect();
+                                let single_valid = loc_inputs.len() == 1 && loc_inputs[0].key == input;
+                                let missing = (!input.is_empty()
+                                    && !loc_inputs.iter().any(|p| p.key == input))
+                                    .then(|| input.clone());
+                                view! {
+                                    <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                        {(!single_valid).then(|| view! {
+                                            <label class="field-label">
+                                                "Map location input"
+                                                <select form="studio-save"
+                                                    class="input"
+                                                    required
+                                                    prop:value=input.clone()
+                                                    on:change=move |ev| {
+                                                        let key = match event_target_value(&ev).as_str() {
+                                                            "__new" => add_play_input.run(PlayInputType::Location),
+                                                            key => key.to_string(),
+                                                        };
+                                                        update_selected.run(Box::new(move |v| {
+                                                            if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = v.gps_rule.as_mut() {
+                                                                *input = key;
+                                                            }
+                                                        }));
                                                     }
-                                                }));
-                                            }
-                                        />
-                                    </label>
-                                    <label class="field-label">
-                                        "Radius (m)"
-                                        <input form="studio-save"
-                                            type="number"
-                                            required min="0.01" step="any"
-                                            class="input font-mono"
-                                            prop:value=radius_m.to_string()
-                                            on:input=move |ev| {
-                                                if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
-                                                    update_selected.run(Box::new(move |v| {
-                                                        if let Some(GpsRuleSpec::ChosenPoint { radius_m, .. }) = v.gps_rule.as_mut() {
-                                                            *radius_m = val;
-                                                        }
-                                                    }));
+                                                >
+                                                    {missing.map(|k| view! {
+                                                        <option value=k.clone()>{format!("{k} (missing input)")}</option>
+                                                    })}
+                                                    {loc_inputs
+                                                        .into_iter()
+                                                        .map(|p| {
+                                                            let text = if p.label.is_empty() {
+                                                                format!("Player picks: {}", p.key)
+                                                            } else {
+                                                                format!("Player picks: {} ({})", p.label, p.key)
+                                                            };
+                                                            view! { <option value=p.key>{text}</option> }
+                                                        })
+                                                        .collect_view()}
+                                                    <option value="__new">"+ New map location input"</option>
+                                                </select>
+                                            </label>
+                                        })}
+                                        <label class="field-label">
+                                            "Radius (m)"
+                                            <input form="studio-save"
+                                                type="number"
+                                                required min="0.01" step="any"
+                                                class="input font-mono"
+                                                prop:value=radius_m.to_string()
+                                                on:input=move |ev| {
+                                                    if let Ok(val) = event_target_value(&ev).trim().parse::<f64>() {
+                                                        update_selected.run(Box::new(move |v| {
+                                                            if let Some(GpsRuleSpec::ChosenPoint { radius_m, .. }) = v.gps_rule.as_mut() {
+                                                                *radius_m = val;
+                                                            }
+                                                        }));
+                                                    }
                                                 }
-                                            }
-                                        />
-                                    </label>
-                                </div>
+                                            />
+                                        </label>
+                                    </div>
+                                }
+                                .into_any()
                             }
-                            .into_any(),
                         }}
                     </div>
                 }
@@ -2790,5 +2950,59 @@ fn VerifyEditor(
             </div>
             })}
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::test_card;
+    use serde_json::json;
+
+    #[test]
+    fn map_indicator_mode_gates_by_card_capabilities() {
+        let challenge = test_card(json!({ "kind": "challenge" }));
+        assert_eq!(map_indicator_mode(&challenge), None);
+
+        let plain_curse = test_card(json!({ "kind": "curse" }));
+        assert_eq!(map_indicator_mode(&plain_curse), None);
+
+        let echo = test_card(json!({
+            "kind": "powerup",
+            "effects": [{ "type": "sector" }]
+        }));
+        assert_eq!(map_indicator_mode(&echo), Some(MapIndicatorMode::TimedIntel));
+
+        let radar = test_card(json!({
+            "kind": "powerup",
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "share_evidence_with": "caster"
+            }
+        }));
+        assert_eq!(map_indicator_mode(&radar), Some(MapIndicatorMode::TimedIntel));
+
+        let target_spot = test_card(json!({
+            "kind": "curse",
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "gps_rule": { "input": "spot", "radius_m": 30.0 }
+            }
+        }));
+        assert_eq!(map_indicator_mode(&target_spot), Some(MapIndicatorMode::TargetSpotOnly));
+
+        let legacy_set = test_card(json!({
+            "kind": "curse",
+            "map_indicator_secs": 120
+        }));
+        assert_eq!(map_indicator_mode(&legacy_set), Some(MapIndicatorMode::TimedIntel));
+
+        let mut a = echo.clone();
+        a.map_indicator_secs = Some(60);
+        let mut b = echo;
+        b.map_indicator_secs = Some(300);
+        assert_eq!(form_shape(&a), form_shape(&b));
     }
 }
