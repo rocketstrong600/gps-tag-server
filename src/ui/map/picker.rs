@@ -92,7 +92,6 @@ fn PickerBody(
     let sector_state = Memo::new(move |_| {
         let pos = draft.get()?;
         sectors.with(|res| match res {
-            Some(Ok(list)) if list.is_empty() => Some((pos, true, None)),
             Some(Ok(list)) => match top_sector(list, pos) {
                 Some(sec) => Some((pos, true, Some(sec.name.clone()))),
                 None => Some((pos, false, None)),
@@ -218,14 +217,19 @@ fn PickerBody(
         })}
         <div class="picker-footer">
             <p class="picker-status" role="status"
-                class:picker-invalid=move || sector_state.get().is_some_and(|(_, ok, _)| !ok)>
+                class:picker-invalid=move || {
+                    sectors.with(|r| matches!(r, Some(Ok(list)) if list.is_empty()))
+                        || sector_state.get().is_some_and(|(_, ok, _)| !ok)
+                }>
                 {move || match (sectors.get(), sector_state.get()) {
                     (None, _) => "Loading sectors…".to_string(),
                     (Some(Err(_)), _) => "Couldn't load sectors. Reopen to retry.".to_string(),
+                    (Some(Ok(list)), _) if list.is_empty() => {
+                        "No sectors drawn yet — ask the Gamemaster to draw one.".to_string()
+                    }
                     (Some(Ok(_)), None) => "Tap the map to drop a pin.".to_string(),
                     (Some(Ok(_)), Some((_, true, Some(name)))) => format!("Inside {name}."),
-                    (Some(Ok(_)), Some((pos, true, None))) => format!("Selected ({:.4}, {:.4}).", pos.lat, pos.lon),
-                    (Some(Ok(_)), Some((_, false, _))) => "Outside the sectors — tap inside a sector.".to_string(),
+                    (Some(Ok(_)), Some((_, _, _))) => "Outside the sectors — tap inside a sector.".to_string(),
                 }}
             </p>
             <button type="button" class="btn-primary w-auto picker-confirm"

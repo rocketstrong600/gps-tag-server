@@ -750,26 +750,16 @@ impl SectorView {
     /// Draw (or clear) the candidate target pin in location-picker mode.
     pub fn show_pick(&self, at: Option<Position>, inside: bool, label: &str) {
         let empty = js(json!({ "type": "FeatureCollection", "features": [] }));
+        geojson_source(&self.map, "indicator-areas").set_data(&empty);
         let Some(pos) = at.filter(|p| p.is_valid()) else {
-            geojson_source(&self.map, "indicator-areas").set_data(&empty);
             geojson_source(&self.map, "indicator-points").set_data(&empty);
             return;
         };
         let color = if inside { "#f97316" } else { "#f43f5e" };
-        let ring_outline = gps::circle_outline(pos, 30.0);
-        let areas = js(json!({
-            "type": "FeatureCollection",
-            "features": [{
-                "type": "Feature",
-                "geometry": polygon(&ring_outline),
-                "properties": { "color": color, "opacity": 0.18, "width": 2.5, "dashed": !inside },
-            }],
-        }));
         let points = js(json!({
             "type": "FeatureCollection",
             "features": [point_feature(pos, color, 8.5, label)],
         }));
-        geojson_source(&self.map, "indicator-areas").set_data(&areas);
         geojson_source(&self.map, "indicator-points").set_data(&points);
     }
 

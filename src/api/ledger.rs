@@ -291,7 +291,7 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
     }
 
     let server_now = unix_now();
-    if let Some((card, label)) = crate::server::cards::claim_block(&mut tx, game.id, team_id, server_now).await? {
+    if let Some((card, label)) = crate::server::cards::claim_block(&mut tx, game.id, team_id).await? {
         return Ok(ClaimPageState::ChallengeLocked {
             card,
             reason: Some(label),
@@ -429,7 +429,7 @@ async fn claim_for_session(
             "Complete your mandatory challenge before claiming The Box",
         ));
     }
-    if let Some((_, label)) = crate::server::cards::claim_block(&mut tx, game_id, team_id, now).await? {
+    if let Some((_, label)) = crate::server::cards::claim_block(&mut tx, game_id, team_id).await? {
         return Err(ServerFnError::new(format!(
             "Complete {label} before claiming The Box"
         )));
@@ -675,6 +675,20 @@ mod tests {
         assert!(
             refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
             "{refused}"
+        );
+
+        // A timed claim block kept active past its nominal deadline (e.g. while
+        // awaiting review or appeal) still blocks claims until settled.
+        sqlx::query(
+            "UPDATE timed_effects SET duration_secs = 60, remaining_secs = 60, started_at = 1 WHERE id = 1",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let still_refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        assert!(
+            still_refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
+            "{still_refused}"
         );
 
         // Clearing the effect lets Blue claim The Box.

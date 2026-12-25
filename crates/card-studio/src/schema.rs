@@ -534,17 +534,19 @@ impl CardDef {
         self.targeting.as_ref().map_or(TargetKind::None, |t| t.target)
     }
 
+    /// Whether this card assigns one of the caster's own challenges to the target.
+    pub fn assigns_challenge(&self) -> bool {
+        self.effects
+            .iter()
+            .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+    }
+
     /// A curse or power-up whose target team must send proof (photos, a GPS fix,
     /// an assigned challenge) before `targeting.deadline_secs` runs out.
     pub fn asks_target_for_proof(&self) -> bool {
         self.kind != CardKind::Challenge
             && !self.proof_to_play()
-            && (self.verify.is_some()
-                || !self.checkpoints.is_empty()
-                || self
-                    .effects
-                    .iter()
-                    .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. })))
+            && (self.verify.is_some() || !self.checkpoints.is_empty() || self.assigns_challenge())
     }
 
     /// The seconds and cash its target loses by letting its deadline run out.
@@ -2043,7 +2045,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 "Card '{id}' asks for proof but has no target team to give it (set targeting.target)"
             ));
         }
-        if deadline.is_none() && !card.blocks_claim() {
+        if deadline.is_none() && (!card.blocks_claim() || card.assigns_challenge()) {
             report.errors.push(format!(
                 "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs (or targeting.blocks_claim)"
             ));
@@ -2057,7 +2059,11 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
     }
-    if card.blocks_claim() && !card.asks_target_for_proof() {
+    if card.blocks_claim() && card.assigns_challenge() {
+        report.errors.push(format!(
+            "Card '{id}': targeting.blocks_claim can't be used with assign_challenge"
+        ));
+    } else if card.blocks_claim() && !card.asks_target_for_proof() {
         report.warnings.push(format!(
             "Card '{id}': blocks_claim only applies to cards that ask a target team for proof"
         ));
@@ -2069,14 +2075,20 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         .chain(card.checkpoints.iter().map(|cp| (format!("checkpoint '{}'", cp.id), &cp.verify)))
     {
         if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = &v.gps_rule {
-            let has_loc = card
-                .play_inputs
-                .iter()
-                .any(|p| p.key == *input && p.input_type == PlayInputType::Location);
-            if !has_loc {
+            if card.kind == CardKind::Challenge {
                 report.errors.push(format!(
-                    "Card '{id}' {scope}: gps_rule input '{input}' needs a play_inputs entry of type \"location\""
+                    "Card '{id}' {scope}: ChosenPoint only applies to curses and power-ups (challenges have no play_inputs)"
                 ));
+            } else {
+                let has_loc = card
+                    .play_inputs
+                    .iter()
+                    .any(|p| p.key == *input && p.input_type == PlayInputType::Location);
+                if !has_loc {
+                    report.errors.push(format!(
+                        "Card '{id}' {scope}: gps_rule input '{input}' needs a play_inputs entry of type \"location\""
+                    ));
+                }
             }
         }
     }
@@ -2994,6 +3006,51 @@ mod tests {
         validate_card_kind_fields(&no_proof, &mut report);
         assert!(
             report.warnings.iter().any(|w| w.contains("blocks_claim")),
+            "{report:?}"
+        );
+
+        // assign_challenge cannot combine with blocks_claim (and still needs deadline_secs).
+        let assign_block: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "not-it-block",
+            "kind": "curse",
+            "category": "Mixed",
+            "template": "curse",
+            "title": "Not It",
+            "body": "",
+            "rarity": 50,
+            "targeting": { "target": "any_team", "blocks_claim": true },
+            "play_inputs": [{ "key": "card", "label": "Card", "type": "own_hand_card" }],
+            "effects": [{ "type": "assign_challenge", "input": "card" }]
+        }))
+        .unwrap();
+        let mut report = ValidationReport::default();
+        validate_card_kind_fields(&assign_block, &mut report);
+        assert!(
+            report.errors.iter().any(|e| e.contains("assign_challenge"))
+                && report.errors.iter().any(|e| e.contains("deadline_secs")),
+            "{report:?}"
+        );
+
+        // Challenges cannot use ChosenPoint even if a location play_input is present.
+        let challenge_chosen: CardDef = serde_json::from_value(serde_json::json!({
+            "id": "chal-spot",
+            "kind": "challenge",
+            "category": "Test",
+            "template": "t",
+            "title": "Spot",
+            "body": "",
+            "play_inputs": [{ "key": "spot", "label": "Spot", "type": "location" }],
+            "verify": {
+                "capture": "gps",
+                "reviewer": "auto_gps",
+                "gps_rule": { "input": "spot", "radius_m": 30.0 }
+            }
+        }))
+        .unwrap();
+        let mut report = ValidationReport::default();
+        validate_card_kind_fields(&challenge_chosen, &mut report);
+        assert!(
+            report.errors.iter().any(|e| e.contains("ChosenPoint only applies")),
             "{report:?}"
         );
     }

@@ -241,10 +241,10 @@ impl Turn<'_, '_> {
             messages: Vec::new(),
         };
 
-        // Validate any chosen map locations (must lie inside the game's drawn
-        // sectors when sectors exist) and store them in the delivered card's vars.
+        // Validate any chosen map locations (must lie inside a drawn game
+        // sector) and store them in the delivered card's vars.
         let mut extra_vars = BTreeMap::new();
-        let mut spot_sector: Option<String> = None;
+        let mut location_sectors = BTreeMap::new();
         let location_inputs: Vec<_> = card
             .play_inputs
             .iter()
@@ -252,6 +252,12 @@ impl Turn<'_, '_> {
             .collect();
         if !location_inputs.is_empty() {
             let sectors = crate::server::sectors::list(self.tx, self.game).await?;
+            if sectors.is_empty() {
+                return Err(ServerFnError::new(format!(
+                    "{} needs the Gamemaster to draw at least one sector first",
+                    card.title
+                )));
+            }
             for input in location_inputs {
                 let raw = req
                     .inputs
@@ -259,16 +265,12 @@ impl Turn<'_, '_> {
                     .ok_or_else(|| ServerFnError::new(format!("Choose {} on the map", input.label)))?;
                 let pos = Position::parse_lat_lon(raw)
                     .ok_or_else(|| ServerFnError::new(format!("Choose a valid spot for {}", input.label)))?;
-                if !sectors.is_empty() {
-                    let Some(sector) = crate::server::sectors::on_top(&sectors, pos) else {
-                        return Err(ServerFnError::new(
-                            "Choose a location inside the game's sectors",
-                        ));
-                    };
-                    if spot_sector.is_none() {
-                        spot_sector = Some(sector.name.clone());
-                    }
-                }
+                let Some(sector) = crate::server::sectors::on_top(&sectors, pos) else {
+                    return Err(ServerFnError::new(
+                        "Choose a location inside the game's sectors",
+                    ));
+                };
+                location_sectors.insert(input.key.clone(), sector.name.clone());
                 extra_vars.insert(input.key.clone(), pos.format_lat_lon());
             }
         }
@@ -286,7 +288,7 @@ impl Turn<'_, '_> {
                 play.seats.push((team, instance));
             }
         }
-        self.work(&mut play, &targets, spot_sector.as_deref()).await?;
+        self.work(&mut play, &targets, &location_sectors).await?;
         let message = match play.messages.is_empty() {
             true => format!("Played {}.", card.title),
             false => play.messages.join(" "),
@@ -338,7 +340,8 @@ impl Turn<'_, '_> {
                 play.seats.push((team, instance));
             }
         }
-        self.work(&mut play, &targets, None).await?;
+        let no_sectors = BTreeMap::new();
+        self.work(&mut play, &targets, &no_sectors).await?;
         self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT team_name FROM teams WHERE game_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
@@ -379,7 +382,8 @@ impl Turn<'_, '_> {
         if !lasting {
             self.leave_play(&held).await?;
         }
-        self.work(&mut play, &[self.team], None).await
+        let no_sectors = BTreeMap::new();
+        self.work(&mut play, &[self.team], &no_sectors).await
     }
 
     /// Take a played card that stays on nobody's table out of its hand. One
@@ -435,7 +439,12 @@ impl Turn<'_, '_> {
     }
 
     /// Start the card's effects on its seats, ask for proof, and announce it.
-    async fn work(&mut self, play: &mut Playing<'_>, targets: &[i64], spot_sector: Option<&str>) -> Result<()> {
+    async fn work(
+        &mut self,
+        play: &mut Playing<'_>,
+        targets: &[i64],
+        location_sectors: &BTreeMap<String, String>,
+    ) -> Result<()> {
         let card = play.card;
         for spec in &card.effects {
             self.apply(play, spec).await?;
@@ -447,10 +456,20 @@ impl Turn<'_, '_> {
                 None if blocks_claim => Clock::Open,
                 None => Clock::OnNotice(180),
             };
+            let target_sector = if card.checkpoints.is_empty() && card.map_indicator_secs != Some(0) {
+                match card.verify.as_ref().and_then(|v| v.gps_rule.as_ref()) {
+                    Some(card_studio::schema::GpsRuleSpec::ChosenPoint { input, .. }) => {
+                        location_sectors.get(input).map(String::as_str)
+                    }
+                    _ => None,
+                }
+            } else {
+                None
+            };
             let note = if blocks_claim {
-                Some(match spot_sector {
+                Some(match target_sector {
                     Some(sector) => format!("Go to the marked spot in {sector} (open Map to see it) before claiming The Box."),
-                    None => "Complete this card (open Map if a spot is marked) before claiming The Box.".to_string(),
+                    None => "Complete this card before claiming The Box.".to_string(),
                 })
             } else {
                 None

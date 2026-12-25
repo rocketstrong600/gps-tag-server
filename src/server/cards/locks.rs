@@ -17,22 +17,22 @@ pub(crate) async fn open_lock(
 
 /// An active curse blocking `team` from claiming The Box (e.g. a card with
 /// `targeting.blocks_claim = true`), returning `(card_instance_id, label)`.
+/// Uses `status = 'active'` rather than comparing the nominal deadline so a
+/// timed claim block stays locked while an on-time submission awaits review
+/// or appeal until the effect settles.
 pub(crate) async fn claim_block(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,
-    now: i64,
 ) -> Result<Option<(Option<i64>, String)>> {
     Ok(sqlx::query_as(
         "SELECT card_instance_id, label FROM timed_effects
          WHERE game_id = ? AND target_team_id = ? AND status = 'active'
            AND json_extract(params_json, '$.blocks_claim') = 1
-           AND (started_at IS NULL OR started_at + remaining_secs > ?)
          ORDER BY id LIMIT 1",
     )
     .bind(game)
     .bind(team)
-    .bind(now)
     .fetch_optional(conn)
     .await?)
 }

@@ -47,9 +47,10 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
     };
 
     const redPage = await open(red.cookies, "/");
-    if (!await redPage.evaluate(() => !!document.createElement("canvas").getContext("webgl2"))) {
-      return;
-    }
+    test.skip(
+      !await redPage.evaluate(() => !!document.createElement("canvas").getContext("webgl2")),
+      "WebGL2 is unavailable in this browser",
+    );
 
     // Red opens Voodoo Doll, plays it on Blue, and picks a spot inside Harbour on the map.
     await redPage.getByRole("button", { name: /Voodoo Doll/ }).first().click();

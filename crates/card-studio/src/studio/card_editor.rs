@@ -961,6 +961,8 @@ pub fn PackCardEditor(
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
                                             let blocks_claim = card.blocks_claim();
+                                            let assigns = card.assigns_challenge();
+                                            let can_block_claim = (!assigns && card.asks_target_for_proof()) || blocks_claim;
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
                                             let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
                                             let options: &[(TargetKind, &str)] = if card.standing {
@@ -1004,13 +1006,13 @@ pub fn PackCardEditor(
 
                                                     {show_deadline.then(|| view! {
                                                         <label class="field-label">
-                                                            {if blocks_claim { "Deadline (seconds, optional)" } else { "Deadline (seconds)" }}
+                                                            {if blocks_claim && !assigns { "Deadline (seconds, optional)" } else { "Deadline (seconds)" }}
                                                             <input form="studio-save"
                                                                 type="number"
                                                                 min="1"
                                                                 max="4294967295"
-                                                                required=!blocks_claim
-                                                                placeholder=if blocks_claim { "No deadline" } else { "" }
+                                                                required=!(blocks_claim && !assigns)
+                                                                placeholder=if blocks_claim && !assigns { "No deadline" } else { "" }
                                                                 title="How long the target team has to get its proof approved. Leave blank when blocking claims is the enforcement."
                                                                 class="input font-mono"
                                                                 prop:value=deadline.map(|d| d.to_string()).unwrap_or_default()
@@ -1022,20 +1024,22 @@ pub fn PackCardEditor(
                                                                 }
                                                             />
                                                         </label>
-                                                        <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
-                                                            title="The target team can't claim The Box until this card is completed or cleared">
-                                                            <input form="studio-save"
-                                                                type="checkbox"
-                                                                prop:checked=blocks_claim
-                                                                on:change=move |ev| {
-                                                                    let b = event_target_checked(&ev);
-                                                                    update_selected(Box::new(move |c| {
-                                                                        c.targeting.get_or_insert_with(TargetingSpec::default).blocks_claim = b;
-                                                                    }));
-                                                                }
-                                                            />
-                                                            "Blocks claiming The Box"
-                                                        </label>
+                                                        {can_block_claim.then(|| view! {
+                                                            <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
+                                                                title="The target team can't claim The Box until this card is completed or cleared">
+                                                                <input form="studio-save"
+                                                                    type="checkbox"
+                                                                    prop:checked=blocks_claim
+                                                                    on:change=move |ev| {
+                                                                        let b = event_target_checked(&ev);
+                                                                        update_selected(Box::new(move |c| {
+                                                                            c.targeting.get_or_insert_with(TargetingSpec::default).blocks_claim = b;
+                                                                        }));
+                                                                    }
+                                                                />
+                                                                "Blocks claiming The Box"
+                                                            </label>
+                                                        })}
                                                     })}
 
                                                     {(target == TargetKind::Hunted || immunity).then(|| view! {
@@ -1332,6 +1336,7 @@ pub fn PackCardEditor(
                                                     <VerifyEditor
                                                         verify=v
                                                         tags=tags.clone()
+                                                        allow_chosen_point=card.kind != CardKind::Challenge
                                                         update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                             update_selected(Box::new(move |c| {
                                                                 let ver = c.verify.get_or_insert_with(default_verify);
@@ -1469,6 +1474,7 @@ pub fn PackCardEditor(
                                                                         <VerifyEditor
                                                                             verify=cp.verify
                                                                             tags=tags.clone()
+                                                                            allow_chosen_point=card.kind != CardKind::Challenge
                                                                             update_selected=Callback::new(move |f: Box<dyn FnOnce(&mut VerifySpec)>| {
                                                                                 update_selected(Box::new(move |c| {
                                                                                     if let Some(ch) = c.checkpoints.get_mut(ci) {
@@ -1879,6 +1885,8 @@ fn VerifyEditor(
     verify: VerifySpec,
     /// The card's own variables, for the tags hint.
     tags: Vec<String>,
+    /// Challenges never collect `play_inputs`, so `ChosenPoint` only applies to curses/power-ups.
+    allow_chosen_point: bool,
     update_selected: Callback<Box<dyn FnOnce(&mut VerifySpec)>>,
 ) -> impl IntoView {
     let checks = verify.checks.clone();
@@ -2109,21 +2117,23 @@ fn VerifyEditor(
                                 >
                                     "Relative to Box"
                                 </button>
-                                <button
-                                    type="button"
-                                    aria-pressed=is_chosen.to_string()
-                                    class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
-                                    on:click=move |_| {
-                                        update_selected.run(Box::new(|v| {
-                                            v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
-                                                input: "spot".to_string(),
-                                                radius_m: 30.0,
-                                            });
-                                        }));
-                                    }
-                                >
-                                    "Chosen on map"
-                                </button>
+                                {(allow_chosen_point || is_chosen).then(|| view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=is_chosen.to_string()
+                                        class=if is_chosen { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                        on:click=move |_| {
+                                            update_selected.run(Box::new(|v| {
+                                                v.gps_rule = Some(GpsRuleSpec::ChosenPoint {
+                                                    input: "spot".to_string(),
+                                                    radius_m: 30.0,
+                                                });
+                                            }));
+                                        }
+                                    >
+                                        "Chosen on map"
+                                    </button>
+                                })}
                             </div>
                         </div>
                         {match rule {

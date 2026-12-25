@@ -2272,6 +2272,20 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
         }),
     );
     let game = start(&[voodoo], CHANNELS).await;
+
+    // Blue holds The Box; give Blue a Voodoo Doll curse to play on Hunter Red.
+    let card_id = game.grant(BLUE, "voodoo").await;
+
+    // Playing before any sectors are drawn is refused.
+    let target = Position {
+        lat: -16.9150,
+        lon: 145.7750,
+        accuracy_m: 0.0,
+    };
+    let mut no_sectors = play(card_id, Some(RED));
+    no_sectors.inputs.insert("spot".into(), target.format_lat_lon());
+    game.play_refused(BLUE, no_sectors, "draw at least one sector").await;
+
     // Draw a single game sector around Cairns CBD.
     game.run_sql(
         "INSERT INTO game_sectors (id, game_id, name, outline_json, layer)
@@ -2279,20 +2293,12 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
     )
     .await;
 
-    // Blue holds The Box; give Blue a Voodoo Doll curse to play on Hunter Red.
-    let card_id = game.grant(BLUE, "voodoo").await;
-
     // Choosing a spot outside the drawn sector is refused.
     let mut outside = play(card_id, Some(RED));
     outside.inputs.insert("spot".into(), "-16.950000,145.700000".into());
     game.play_refused(BLUE, outside, "inside the game's sectors").await;
 
     // Choosing a spot inside Harbour succeeds and delivers the curse to Red.
-    let target = Position {
-        lat: -16.9150,
-        lon: 145.7750,
-        accuracy_m: 0.0,
-    };
     let mut inside = play(card_id, Some(RED));
     inside.inputs.insert("spot".into(), target.format_lat_lon());
     let msg = game.played(BLUE, inside).await;
@@ -2326,7 +2332,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
     let now = unix_now();
     {
         let mut conn = game.pool.acquire().await.unwrap();
-        let blocked = claim_block(&mut conn, 1, RED, now).await.unwrap();
+        let blocked = claim_block(&mut conn, 1, RED).await.unwrap();
         assert_eq!(blocked, Some((Some(incoming_id), "Voodoo Doll".to_string())));
 
         // Target spot indicator appears on Red (target), Blue (caster), and GM maps — never Green.
@@ -2398,7 +2404,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
 
     assert_eq!(game.table_of(RED).await.claim_blocked_by, None);
     let mut conn = game.pool.acquire().await.unwrap();
-    assert_eq!(claim_block(&mut conn, 1, RED, now).await.unwrap(), None);
+    assert_eq!(claim_block(&mut conn, 1, RED).await.unwrap(), None);
     let red_map_after = crate::server::map_indicators::for_player(&mut conn, 1, RED, None, now)
         .await
         .unwrap();

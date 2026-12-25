@@ -276,7 +276,7 @@ pub async fn table(
                 Lock::Picked(id) => Some(id),
             },
         }),
-        claim_blocked_by: claim_block(conn, game.id, team, now).await?.and_then(|(id, _)| id),
+        claim_blocked_by: claim_block(conn, game.id, team).await?.and_then(|(id, _)| id),
         discard_fee: fee(settings.challenge_discard_fee),
         curse_discard_fee: fee(settings.curse_discard_fee),
         powerups_blocked: blocked.iter().any(|(t,)| t == effect::LETHARGY),
