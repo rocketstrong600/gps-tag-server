@@ -89,7 +89,33 @@
     .sector-chip.indicator-chip.ind-stale { border-color: rgb(251 191 36 / .55); }
     .ind-stale .ind-box { background: #f59e0b; }
     .ind-stale .ind-meta { color: var(--color-amber-300); }
-    .gm-live-map .sector-map { height: min(68dvh, 38rem); }
+    .gm-live-map-card {
+        display: flex;
+        flex-direction: column;
+        gap: .5rem;
+    }
+    .gm-live-map .sector-map { height: clamp(14rem, calc(100dvh - 15.5rem), 38rem); }
+    .gm-map-controls { display: grid; gap: .45rem; }
+    .gm-indicator-strip {
+        display: flex;
+        align-items: center;
+        gap: .45rem;
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        padding-bottom: .15rem;
+    }
+    .gm-indicator-strip .sector-chip { flex: none; min-height: 2.75rem; white-space: nowrap; }
+    .gm-no-box {
+        flex: none;
+        padding: .3rem .65rem;
+        border: 1px solid rgb(251 191 36 / .4);
+        border-radius: 999px;
+        background: rgb(251 191 36 / .08);
+        color: var(--color-amber-200);
+        font-size: .78rem;
+        font-weight: 600;
+        white-space: nowrap;
+    }
     .location-picker .maplibregl-canvas { cursor: crosshair; }
     .picker-footer {
         display: flex;

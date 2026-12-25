@@ -392,13 +392,12 @@ pub fn SectorEditor(
     };
 
     view! {
-        <section id="sectors" class="card space-y-3" aria-labelledby="echo-sectors">
+        <section id="sectors" class="card space-y-3" aria-labelledby="map-sectors">
             <div class="space-y-1">
-                <h2 id="echo-sectors" class="section-title">"Echo sectors"</h2>
+                <h2 id="map-sectors" class="section-title">"Map sectors"</h2>
                 <p class="text-sm text-slate-400">
-                    "Echo tells Hunters which of these holds The Box, or that it's outside them all. "
-                    "Where sectors overlap, it names the one on top: the newest, unless you move one. "
-                    "Their map shows the sectors, never The Box. Echo needs at least two."
+                    "Used by Echo to name which sector holds The Box, and by location-picking cards to bound chosen spots. "
+                    "Where sectors overlap, the top one wins (newest unless reordered). Echo needs at least two."
                 </p>
             </div>
             {move || load_error.get().map(alert)}

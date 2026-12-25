@@ -5,9 +5,13 @@ use leptos::{html, prelude::*};
 
 use crate::{
     api::map::admin_get_live_map,
+    models::{IndicatorKind, MapIndicator},
     ui::{
         events::{use_live_events, Feed},
-        map::player::{indicator_dot_class, indicator_meta, indicator_stale},
+        map::player::{
+            indicator_detail_title, indicator_dot_class, indicator_meta, indicator_priority,
+            indicator_stale,
+        },
     },
 };
 
@@ -18,13 +22,8 @@ pub fn GmLiveMap(
     open: Signal<bool>,
 ) -> impl IntoView {
     view! {
-        <section class="card space-y-3" aria-labelledby="gm-live-map-heading">
-            <div class="space-y-1">
-                <h2 id="gm-live-map-heading" class="section-title">"Live map"</h2>
-                <p class="text-sm text-slate-400">
-                    "Everything in play right now: The Box, active spoofs, sectors, Radar pins and team intel."
-                </p>
-            </div>
+        <section class="gm-live-map-card space-y-2" aria-labelledby="gm-live-map-heading">
+            <h2 id="gm-live-map-heading" class="sr-only">"Live map"</h2>
             <Show when=move || open.get()>
                 <GmLiveMapBody game_id=game_id />
             </Show>
@@ -38,6 +37,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let poll = RwSignal::new(0u64);
+    let sectors_open = RwSignal::new(false);
     let live = use_live_events();
     let data = LocalResource::new(move || {
         live.version(Feed::Sectors(game_id));
@@ -141,6 +141,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
     }
 
     let frame_sector = move |id: Option<i64>| {
+        sectors_open.set(false);
         #[cfg(feature = "hydrate")]
         data.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
@@ -162,6 +163,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
         let _ = id;
     };
     let frame_indicator = move |id: String| {
+        sectors_open.set(false);
         #[cfg(feature = "hydrate")]
         data.with_untracked(|result| {
             let Some(Ok(view_data)) = result else { return };
@@ -181,58 +183,75 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
             <div class="sector-map" node_ref=host role="region" aria-label="Gamemaster live map"></div>
             {move || if let Some(reason) = problem.get() {
                 Some(view! { <p class="sector-map-note" role="alert">{format!("The map couldn't open: {reason}")}</p> }.into_any())
-            } else if !ready.get() {
-                Some(view! { <p class="sector-map-note" role="status">"Opening map…"</p> }.into_any())
+            } else if !ready.get() || data.with(Option::is_none) {
+                Some(view! { <p class="sector-map-note" role="status">"Loading map…"</p> }.into_any())
+            } else if data.with(|r| matches!(r, Some(Err(_)))) {
+                Some(view! { <p class="sector-map-note" role="status">"Retrying…"</p> }.into_any())
             } else { None }}
         </div>
-        {move || data.with(|result| match result {
-            None => view! { <p class="meta-text">"Loading map…"</p> }.into_any(),
-            Some(Err(_)) => view! { <p class="meta-text">"Couldn't load the live map."</p> }.into_any(),
-            Some(Ok(view_data)) => {
-                let now = view_data.server_now;
-                let has_sectors = !view_data.sectors.is_empty();
-                let has_indicators = !view_data.indicators.is_empty();
-                view! {
-                    <div class="space-y-2">
-                        {if has_indicators {
+        {move || data.with(|result| {
+            let Some(Ok(view_data)) = result else { return None };
+            let now = view_data.server_now;
+            let mut sorted: Vec<&MapIndicator> = view_data.indicators.iter().collect();
+            sorted.sort_by_key(|ind| indicator_priority(ind.kind));
+            let has_box = sorted.iter().any(|ind| ind.kind == IndicatorKind::Box);
+            let has_sectors = !view_data.sectors.is_empty();
+            let multiple_sectors = view_data.sectors.len() > 1;
+            let sector_items: Vec<(i64, String)> = view_data
+                .sectors
+                .iter()
+                .map(|s| (s.id, s.name.clone()))
+                .collect();
+            Some(view! {
+                <div class="gm-map-controls">
+                    <div class="gm-indicator-strip" aria-label="Active map indicators">
+                        {(!has_box).then(|| view! {
+                            <span class="gm-no-box" role="status">"No Box fix"</span>
+                        })}
+                        {sorted.into_iter().map(|ind| {
+                            let id = ind.id.clone();
+                            let dot = indicator_dot_class(ind.kind);
+                            let meta = indicator_meta(ind, now);
+                            let title = indicator_detail_title(ind, now);
+                            let stale = indicator_stale(ind, now);
                             view! {
-                                <div class="sector-list" aria-label="Active map indicators">
-                                    {view_data.indicators.iter().map(|ind| {
-                                        let id = ind.id.clone();
-                                        let dot = indicator_dot_class(ind.kind);
-                                        let meta = indicator_meta(ind, now);
-                                        let stale = indicator_stale(ind, now);
-                                        view! {
-                                            <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
-                                                disabled=move || !ready.get()
-                                                on:click=move |_| frame_indicator(id.clone())>
-                                                <span class=dot aria-hidden="true"></span>
-                                                <span>{ind.label.clone()}</span>
-                                                {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
-                                            </button>
-                                        }
-                                    }).collect_view()}
-                                </div>
-                            }.into_any()
-                        } else {
-                            view! { <p class="meta-text">"No live Box fix or card indicators yet."</p> }.into_any()
-                        }}
+                                <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
+                                    title=title
+                                    disabled=move || !ready.get()
+                                    on:click=move |_| frame_indicator(id.clone())>
+                                    <span class=dot aria-hidden="true"></span>
+                                    <span>{ind.label.clone()}</span>
+                                    {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
+                                </button>
+                            }
+                        }).collect_view()}
                         {has_sectors.then(|| view! {
-                            <div class="sector-list" aria-label="Zoom to a sector">
-                                <button type="button" class="sector-chip primary-chip" disabled=move || !ready.get()
-                                    on:click=move |_| frame_sector(None)>"All sectors"</button>
-                                {view_data.sectors.iter().map(|sector| {
-                                    let id = sector.id;
-                                    view! {
-                                        <button type="button" class="sector-chip" disabled=move || !ready.get()
-                                            on:click=move |_| frame_sector(Some(id))>{sector.name.clone()}</button>
-                                    }
-                                }).collect_view()}
-                            </div>
+                            <button type="button" class="sector-chip sectors-toggle"
+                                aria-expanded=move || sectors_open.get().to_string()
+                                disabled=move || !ready.get()
+                                on:click=move |_| sectors_open.update(|v| *v = !*v)>
+                                "Sectors"
+                                <span aria-hidden="true">{move || if sectors_open.get() { " ▴" } else { " ▾" }}</span>
+                            </button>
                         })}
                     </div>
-                }.into_any()
-            }
+                    {move || (has_sectors && sectors_open.get()).then(|| {
+                        let items = sector_items.clone();
+                        view! {
+                            <div class="sector-list" aria-label="Zoom to a sector">
+                                {multiple_sectors.then(|| view! {
+                                    <button type="button" class="sector-chip" disabled=move || !ready.get()
+                                        on:click=move |_| frame_sector(None)>"All sectors"</button>
+                                })}
+                                {items.into_iter().map(|(id, name)| view! {
+                                    <button type="button" class="sector-chip" disabled=move || !ready.get()
+                                        on:click=move |_| frame_sector(Some(id))>{name}</button>
+                                }).collect_view()}
+                            </div>
+                        }
+                    })}
+                </div>
+            })
         })}
     }
 }
