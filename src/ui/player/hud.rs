@@ -30,6 +30,7 @@ enum ClaimState {
 #[component]
 pub fn GameHud(
     locked: Signal<bool>,
+    hunted: Signal<bool>,
     game: GameSession,
     player: Player,
     live: LiveGame,
@@ -72,7 +73,7 @@ pub fn GameHud(
             <AccountMenu game=game player=player logout=logout />
             {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id focus_indicator=map_focus /> })}
             <div class="hud-effects">
-                {table.map(|table| view! { <ActiveCards table=table now=live.now reveal=reveal /> })}
+                {table.map(|table| view! { <ActiveCards table=table hunted=hunted now=live.now reveal=reveal /> })}
                 <Transition fallback=|| ()>{effects}</Transition>
             </div>
         </header>
@@ -124,7 +125,7 @@ fn TeamSummary(
         (false, None) => "Track down The Box".to_string(),
     };
     let how = if paused {
-        "Nobody earns time while the game is paused. You can look at your cards, the map and the scores; claims and cards wait until it resumes."
+        "Time, claims and plays resume with the game."
     } else if hunted {
         "When you're tagged, stay still until the claim goes through. Then hand over The Box and put the pin back in."
     } else {
@@ -164,14 +165,14 @@ fn TeamSummary(
                         (ClaimState::Paused(secs), _) => format!("Paused · {}", format_duration(secs)),
                         (ClaimState::Immune(secs), _) => format!("Immune {}", format_duration(secs)),
                         (ClaimState::Open, true) => "Can be claimed".to_string(),
-                        (ClaimState::Open, false) if locked.get() => "Not immune".to_string(),
+                        (ClaimState::Open, false) if locked.get() => "Claim locked".to_string(),
                         (ClaimState::Open, false) => "Open to claims".to_string(),
                     }}
                 </span>
             </summary>
             <p>{move || match state() {
                 ClaimState::Immune(_) if !hunted => "Nobody can claim The Box until the immunity runs out.",
-                ClaimState::Open if !hunted && locked.get() => "Complete your required card before you claim The Box.",
+                ClaimState::Open if !hunted && locked.get() => "Clear the claim lock below before you claim The Box.",
                 _ => how,
             }}</p>
         </details>

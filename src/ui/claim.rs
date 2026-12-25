@@ -148,22 +148,20 @@ pub fn ClaimPage() -> impl IntoView {
                             </section>
                         }
                         .into_any(),
-                        Ok(ClaimPageState::ChallengeLocked { card, reason }) => view! {
+                        Ok(ClaimPageState::ChallengeLocked { card, reason, destination }) => view! {
                             <section class="card space-y-4">
-                                <h1 class="section-title">{match &reason {
-                                    Some(name) => format!("Complete {name} first"),
-                                    None => "Challenge required".to_string(),
-                                }}</h1>
-                                <p class="section-subtitle">{match &reason {
-                                    Some(name) => format!("Your team must complete {name} before claiming The Box."),
-                                    None if card.is_none() => {
+                                <h1 class="section-title">"Claim locked"</h1>
+                                <p class="section-subtitle">{match (&reason, &destination) {
+                                    (Some(name), Some(dest)) => format!("Go to {dest} to clear {name}."),
+                                    (Some(name), None) => format!("Complete {name} before claiming The Box."),
+                                    (None, _) if card.is_none() => {
                                         "Choose a mandatory challenge in your hand and finish it before claiming The Box.".to_string()
                                     }
-                                    None => "Finish your team's mandatory challenge before claiming The Box.".to_string(),
+                                    (None, _) => "Finish your team's mandatory challenge before claiming The Box.".to_string(),
                                 }}</p>
                                 <A href=hand_link(card) attr:class="btn-secondary text-center">
                                     {match &reason {
-                                        Some(name) => format!("Show {name}"),
+                                        Some(name) => format!("Complete {name} ›"),
                                         None if card.is_none() => "Choose a challenge".to_string(),
                                         None => "Show the challenge".to_string(),
                                     }}

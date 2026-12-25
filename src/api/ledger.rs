@@ -287,14 +287,20 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
                 crate::server::cards::Lock::Picked(id) => Some(id),
             },
             reason: None,
+            destination: None,
         });
     }
 
     let server_now = unix_now();
     if let Some((card, label)) = crate::server::cards::claim_block(&mut tx, game.id, team_id).await? {
+        let destination = match card {
+            Some(instance_id) => claim_block_destination(&mut tx, game.id, instance_id).await?,
+            None => None,
+        };
         return Ok(ClaimPageState::ChallengeLocked {
             card,
             reason: Some(label),
+            destination,
         });
     }
     let remaining =
@@ -311,6 +317,60 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
         team_name,
         code: normalized,
     })
+}
+
+/// Concise destination summary (`"Harbour · 30 m"`) for a claim-blocking card
+/// that asks the team to visit a GPS spot.
+#[cfg(feature = "ssr")]
+async fn claim_block_destination(
+    conn: &mut sqlx::SqliteConnection,
+    game_id: i64,
+    instance_id: i64,
+) -> Result<Option<String>, ServerFnError> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT i.vars_json, d.definition_json
+         FROM game_card_instances i
+         JOIN game_card_copies c ON c.id = i.copy_id
+         JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.id = ? AND i.game_id = ? AND i.closed_at IS NULL",
+    )
+    .bind(instance_id)
+    .bind(game_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((vars_json, def_json)) = row else {
+        return Ok(None);
+    };
+    let card: card_studio::schema::CardDef = serde_json::from_str(&def_json)?;
+    let vars: std::collections::BTreeMap<String, String> =
+        serde_json::from_str(&vars_json).unwrap_or_default();
+    let spots = crate::server::map_indicators::card_gps_targets(&card, &vars);
+    if spots.is_empty() {
+        return Ok(None);
+    }
+    let approvals: Vec<(String,)> = sqlx::query_as(
+        "SELECT checkpoint_id FROM checkpoint_approvals WHERE instance_id = ?",
+    )
+    .bind(instance_id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let Some(target) = spots.into_iter().find(|t| {
+        if !card.checkpoints.is_empty()
+            && t.checkpoint_id == card_studio::schema::SINGLE_STEP_CHECKPOINT
+        {
+            return false;
+        }
+        !approvals.iter().any(|(cp,)| cp == &t.checkpoint_id)
+    }) else {
+        return Ok(None);
+    };
+    let sectors = crate::server::sectors::list(&mut *conn, game_id)
+        .await
+        .map_err(ServerFnError::new)?;
+    let place = crate::server::sectors::on_top(&sectors, target.pos)
+        .map(|s| s.name.as_str())
+        .unwrap_or("Marked spot");
+    Ok(Some(format!("{place} · {:.0} m", target.radius_m)))
 }
 
 /// Claim The Box for the calling player's team using the active game's rolling NFC `code`.

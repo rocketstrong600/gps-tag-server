@@ -270,7 +270,7 @@ fn GameRunningUI(
 
     view! {
         <div class="game-screen">
-            <GameHud locked=locked game=game player=player live=live logout=logout table=table reveal=reveal map_focus=map_focus />
+            <GameHud locked=locked hunted=hunted game=game player=player live=live logout=logout table=table reveal=reveal map_focus=map_focus />
             {hand}
             <SideDrawer side=Side::Left label="Scoreboard">
                 <ScoreboardUI game=live my_team_id=my_team_id />

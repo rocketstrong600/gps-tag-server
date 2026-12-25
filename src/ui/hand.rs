@@ -687,7 +687,7 @@ fn PlayerTable(
     };
 
     view! {
-        <ClaimLockNotice hunted=hunted state=state on_show=Callback::new(move |card| match card {
+        <ClaimLockNotice hunted=hunted state=state now=now on_show=Callback::new(move |card| match card {
             Some(_) => reveal.set(card),
             None => choose.set(true),
         }) />
@@ -979,16 +979,26 @@ fn card_hint(state: &TableState, card: &TableCard) -> Option<AnyView> {
 #[component]
 pub fn ActiveCards(
     table: LiveTable<TableState>,
+    hunted: Signal<bool>,
     #[prop(into)] now: Signal<i64>,
     /// Opens a held card.
     reveal: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let state = table.state();
     let active = Memo::new(move |_| {
+        let is_hunted = hunted.get();
         state.with(|s| {
             s.cards
                 .iter()
                 .filter_map(|card| {
+                    // For Hunters, ClaimLockNotice already opens the card blocking
+                    // claims (and shows any countdown), so don't duplicate it here.
+                    if !is_hunted
+                        && (s.claim_blocked_by == Some(card.instance_id)
+                            || s.is_claim_lock(card.instance_id))
+                    {
+                        return None;
+                    }
                     let seal = card.status.seal.clone()?;
                     Some((card.instance_id, card.face.card().title.clone(), seal))
                 })
@@ -1017,55 +1027,76 @@ pub fn ActiveCards(
 }
 
 /// Why the team can't claim The Box, with a button to the card that unlocks
-/// it, or to choose one. Shown above the table.
+/// it, or to choose one. Grouped in a single container above the table so
+/// multiple requirements never collide with the landscape grid.
 #[component]
 fn ClaimLockNotice(
     hunted: Signal<bool>,
     #[prop(into)] state: Signal<TableState>,
+    #[prop(into)] now: Signal<i64>,
     /// Opens the locked-in card, or without one the choice.
     on_show: Callback<Option<InstanceId>>,
 ) -> impl IntoView {
     let notices = Memo::new(move |_| {
+        let is_hunted = hunted.get();
         state.with(|s| {
+            let block_card = (!is_hunted)
+                .then_some(s.claim_blocked_by)
+                .flatten()
+                .and_then(|id| s.card(id));
+            let lock = s.claim_lock.as_ref();
+            let multiple = block_card.is_some() && lock.is_some();
+            let timed = |card: &TableCard| {
+                card.status
+                    .seal
+                    .as_ref()
+                    .map(|seal| seal.countdown)
+                    .filter(|c| !matches!(c, Countdown::UntilCleared))
+            };
             let mut out = Vec::new();
-            if let Some(id) = s.claim_blocked_by {
-                if let Some(card) = s.card(id) {
-                    let text = if hunted.get() {
-                        format!("Active curse · {}", card.face.card().title)
-                    } else {
-                        format!("Complete {} to claim The Box.", card.face.card().title)
-                    };
-                    out.push((text, Some(id)));
-                }
-            }
-            if let Some(lock) = s.claim_lock.as_ref() {
-                let locked = lock.instance_id.and_then(|id| s.card(id));
-                let text = match (locked, hunted.get()) {
-                    (Some(card), true) => format!("Mandatory for your next claim · {}", card.face.card().title),
-                    (Some(card), false) => format!("Finish {} to claim The Box again.", card.face.card().title),
-                    (None, true) => "Choose the challenge that unlocks your next claim.".into(),
-                    (None, false) => "Choose the challenge that unlocks claims.".into(),
+            if let Some(card) = block_card {
+                let text = if multiple {
+                    format!("Complete {}", card.face.card().title)
+                } else {
+                    format!("Complete {} to claim The Box.", card.face.card().title)
                 };
-                out.push((text, locked.map(|c| c.instance_id)));
+                out.push((text, Some(card.instance_id), timed(card)));
+            }
+            if let Some(lock) = lock {
+                let locked = lock.instance_id.and_then(|id| s.card(id));
+                let text = match (locked, is_hunted, multiple) {
+                    (Some(card), true, _) => format!("Mandatory for your next claim · {}", card.face.card().title),
+                    (Some(card), false, true) => format!("Finish {}", card.face.card().title),
+                    (Some(card), false, false) => format!("Finish {} to claim The Box again.", card.face.card().title),
+                    (None, true, _) => "Choose the challenge that unlocks your next claim.".into(),
+                    (None, false, true) => "Choose mandatory challenge".into(),
+                    (None, false, false) => "Choose the challenge that unlocks claims.".into(),
+                };
+                out.push((text, locked.map(|c| c.instance_id), locked.and_then(timed)));
             }
             out
         })
     });
     move || {
-        notices
-            .get()
-            .into_iter()
-            .map(|(text, card)| {
-                view! {
-                    <div class="claim-lock-notice" role="status">
+        let items = notices.get();
+        if items.is_empty() {
+            return None;
+        }
+        Some(view! {
+            <div class="claim-lock-notice" role="status">
+                {items.into_iter().map(|(text, card, countdown)| {
+                    view! {
                         <button type="button" on:click=move |_| on_show.run(card)>
                             {card.is_some().then(|| view! { <span class="sr-only">"Show card. "</span> })}
-                            {text}
+                            <span class="min-w-0 flex-1">{text}</span>
+                            {countdown.map(|c| view! {
+                                <span class="claim-lock-timer" role="timer">{move || c.text(now.get())}</span>
+                            })}
                             <span aria-hidden="true">"›"</span>
                         </button>
-                    </div>
-                }
-            })
-            .collect_view()
+                    }
+                }).collect_view()}
+            </div>
+        })
     }
 }

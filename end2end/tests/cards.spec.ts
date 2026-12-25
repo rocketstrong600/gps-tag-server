@@ -86,7 +86,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     expect(claim.ok(), await claim.text()).toBeTruthy();
     await expect(red.locator(".claim-lock-notice")).toBeVisible();
     await changeHolder(holder);
-    await expect(red.locator(".hud-claim")).toHaveText("Not immune");
+    await expect(red.locator(".hud-claim")).toHaveText("Claim locked");
     // The notice opens the team's challenges with none chosen, and one has to
     // be tapped before it can be locked in.
     const choice = (page: Page) => page.getByRole("dialog", {name: "Mandatory challenge"});

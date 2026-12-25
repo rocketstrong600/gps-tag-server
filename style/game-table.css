@@ -200,20 +200,30 @@
         background: color-mix(in oklab, var(--color-amber-950) 70%, transparent);
         color: var(--color-amber-100);
         font-size: .9rem;
+        overflow: hidden;
     }
     .claim-lock-notice > * {
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: .75rem;
+        gap: .65rem;
         width: 100%;
         min-height: 44px;
         padding: .4rem .9rem;
         text-align: left;
-        border-radius: inherit;
+    }
+    .claim-lock-notice > button + button {
+        border-top: 1px solid color-mix(in oklab, var(--color-amber-400) 28%, transparent);
+    }
+    .claim-lock-timer {
+        flex-shrink: 0;
+        font-family: var(--font-mono);
+        font-size: .8rem;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-amber-300);
     }
     .claim-lock-notice button { cursor: pointer; }
-    .claim-lock-notice button:focus-visible { outline: 2px solid var(--color-cyan-300); }
+    .claim-lock-notice button:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: -2px; }
     .claim-lock-notice [aria-hidden] { font: 1.6rem/1 system-ui; }
 
     .inspect-actions button.confirm { color: var(--color-rose-300); }
@@ -433,7 +443,7 @@
         .hand-pane > .table-piles { grid-row: 3; align-self: center; padding-left: 2.1rem; margin: 0; }
         .hand-pane .pile { width: min(18dvh, 9vw); }
         .hand-pane .pile-action { font-size: .72rem; gap: .18rem; }
-        .claim-lock-notice { margin-bottom: 0; font-size: .82rem; }
+        .claim-lock-notice { grid-row: 2; margin-bottom: 0; font-size: .82rem; }
         .game-screen .drawer-handle { bottom: .25rem; }
         .hud-menu-panel { left: .75rem; }
     }

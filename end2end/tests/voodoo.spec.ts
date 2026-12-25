@@ -86,10 +86,12 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
     const [lat, lon] = spotStr.split(",").map(Number);
     expect(Number.isFinite(lat) && Number.isFinite(lon)).toBe(true);
 
-    // Blue sees the claim-lock notice and the TargetSpot on their HUD map.
+    // Blue sees the claim-lock notice (and no duplicate HUD active-card chip) and "Claim locked" in the Box row.
     const bluePage = await open(blue.cookies, "/");
     await bluePage.context().grantPermissions(["geolocation"]);
     await expect(bluePage.getByRole("button", { name: /Complete Voodoo Doll to claim The Box/ })).toBeVisible();
+    await expect(bluePage.locator(".hud-claim")).toHaveText("Claim locked");
+    await expect(bluePage.locator(".hud-card")).toHaveCount(0);
 
     await bluePage.getByRole("button", { name: "Map", exact: true }).click();
     const blueMap = bluePage.getByRole("dialog", { name: "Map", exact: true });
@@ -100,8 +102,9 @@ test("Voodoo Doll picks a map spot, blocks claims, shows on map, and clears on G
 
     // Blue cannot claim The Box yet.
     await bluePage.goto(`${url}/claim/${claim_code}`);
-    await expect(bluePage.getByRole("heading", { name: "Complete Voodoo Doll first" })).toBeVisible();
-    await bluePage.getByRole("link", { name: "Show Voodoo Doll" }).click();
+    await expect(bluePage.getByRole("heading", { name: "Claim locked" })).toBeVisible();
+    await expect(bluePage.getByText(/Go to Harbour · 30 m to clear Voodoo Doll\./)).toBeVisible();
+    await bluePage.getByRole("link", { name: /Complete Voodoo Doll/ }).click();
 
     // Blue is taken to the Voodoo Doll card, which shows its destination and opens the map on top.
     const blueInspect = bluePage.locator("dialog.card-inspection[open]");

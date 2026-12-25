@@ -178,6 +178,9 @@ pub enum ClaimPageState {
         /// Name of a claim-blocking card/curse when not a mandatory challenge.
         #[serde(default)]
         reason: Option<String>,
+        /// Destination summary (e.g. `"Harbour · 30 m"`) when the blocking card has a GPS target.
+        #[serde(default)]
+        destination: Option<String>,
     },
     AlreadyHunted {
         team_name: String,
