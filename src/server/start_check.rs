@@ -59,7 +59,8 @@ pub async fn problems(pool: &SqlitePool, game_id: i64, box_online: bool) -> Resu
             problems.push(format!("{} {verb} on a team.", list(&loose)));
         }
     }
-    if rule == TeamAllocRule::Auto && !loose.is_empty() {
+    // Only verified players enter the draw. Names are unique within a game.
+    if rule == TeamAllocRule::Auto && loose.iter().any(|name| !unverified.contains(name)) {
         problems.push("Shuffle teams before taking photos. Placing players at the start can clear team photos.".into());
     }
     if !missing_photos.is_empty() {
@@ -111,12 +112,16 @@ mod tests {
         );
         sqlx::raw_sql(
             "UPDATE game_sessions SET team_alloc_rule = 'auto';
-             UPDATE players SET number_confirmed = 1;
              INSERT INTO game_enabled_packs (game_id, pack_id) VALUES (1, 'p');",
         )
         .execute(&pool)
         .await
         .unwrap();
+        assert_eq!(
+            problems(&pool, 1, true).await.unwrap(),
+            ["Missing team photos for Red.", "Robin hasn't verified a phone number."],
+        );
+        sqlx::query("UPDATE players SET number_confirmed = 1").execute(&pool).await.unwrap();
         let warnings = problems(&pool, 1, true).await.unwrap();
         assert!(warnings[0].starts_with("Shuffle teams"));
         assert_eq!(warnings[1], "Missing team photos for Red.");
