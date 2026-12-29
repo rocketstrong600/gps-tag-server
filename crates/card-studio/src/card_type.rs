@@ -1,18 +1,11 @@
-//! The kinds of card a game has. The game describes them in a file (see
-//! `docs/CARD_TYPES.md`), and everything here asks a type what it's like
+//! The kinds of card a game has. Everything here asks a type what it's like
 //! instead of which one it is: whether it runs out, how a team gets it, whether
 //! it's played on someone. A new type needs no code.
-//!
-//! A program runs one game, so it has one set of types for as long as it runs.
-//! The server reads the file and calls [`install`] as it starts, and puts
-//! [`CardTypesData`] in every page, where the browser's [`install_from_page`]
-//! picks it up. Both come before anything reads a card.
-use std::{fmt, ops::Deref, sync::OnceLock};
+use std::{fmt, ops::Deref};
 
-use leptos::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::rules::MysteryOdds;
+use crate::{card_game::card_game, rules::MysteryOdds};
 
 /// How a team gets cards of a type, when no one gives it one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,7 +217,7 @@ impl CardType {
 
     /// Why a type can't work, for the author of the file.
     #[cfg(feature = "ssr")]
-    fn check(&self) -> Result<(), &'static str> {
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         let (played, runs_out) = (self.is_played(), self.runs_out());
         Err(match self {
             t if !crate::schema::is_valid_pack_id(&t.id) => "id must be lowercase letters, digits, - and _",
@@ -250,84 +243,6 @@ impl CardType {
     }
 }
 
-/// A game's card types, in the order piles, hands and lists show them.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CardTypes {
-    /// What the game is called, for page titles and plain card backs.
-    pub game: String,
-    pub types: Vec<CardType>,
-}
-
-impl CardTypes {
-    #[cfg(feature = "ssr")]
-    pub fn parse(text: &str) -> Result<Self, String> {
-        let set: Self = toml::from_str(text).map_err(|e| e.to_string())?;
-        set.check()?;
-        Ok(set)
-    }
-
-    #[cfg(feature = "ssr")]
-    fn check(&self) -> Result<(), String> {
-        if self.types.is_empty() || self.types.len() > usize::from(u8::MAX) {
-            return Err("A game needs between 1 and 255 card types".into());
-        }
-        for (i, t) in self.types.iter().enumerate() {
-            t.check().map_err(|problem| format!("Card type '{}': {problem}", t.id))?;
-            if let Some(odds) = &t.odds {
-                odds.validate(t).map_err(|problem| format!("Card type '{}': {problem}", t.id))?;
-            }
-            if self.types[..i].iter().any(|other| other.id == t.id) {
-                return Err(format!("There are two card types called '{}'", t.id));
-            }
-        }
-        Ok(())
-    }
-}
-
-static TYPES: OnceLock<CardTypes> = OnceLock::new();
-
-/// Set the game's types, before anything reads a card. Only the first call
-/// counts, so tests can each make it.
-pub fn install(types: CardTypes) {
-    TYPES.get_or_init(|| types);
-}
-
-/// The game's types.
-pub fn card_types() -> &'static CardTypes {
-    #[cfg(test)]
-    let types = TYPES.get_or_init(tests::sample);
-    #[cfg(not(test))]
-    let types = TYPES
-        .get()
-        .expect("card types are read before card_type::install was called");
-    types
-}
-
-const PAGE_DATA: &str = "card-types";
-
-/// The game's types for the browser. Goes in the page's `<head>`.
-#[component]
-pub fn CardTypesData() -> impl IntoView {
-    // `<` would end the script early if a name had `</script>` in it.
-    let json = serde_json::to_string(card_types())
-        .expect("card types serialize")
-        .replace('<', "\\u003c");
-    view! { <script type="application/json" id=PAGE_DATA inner_html=json></script> }
-}
-
-/// Take the types from the page. Call it before hydrating.
-#[cfg(feature = "hydrate")]
-pub fn install_from_page() {
-    let types = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(PAGE_DATA))
-        .and_then(|el| el.text_content())
-        .and_then(|json| serde_json::from_str(&json).ok())
-        .expect("the page has the game's card types");
-    install(types);
-}
-
 /// One of the game's card types. It's a card's `kind`, written as the type's
 /// id, and reads as the [`CardType`] it stands for. A card of a type the game
 /// doesn't have can't be read at all.
@@ -337,7 +252,7 @@ pub struct CardKind(u8);
 impl CardKind {
     /// Every type, in the game's order.
     pub fn all() -> impl DoubleEndedIterator<Item = Self> + ExactSizeIterator {
-        (0..card_types().types.len()).map(|i| Self(i as u8))
+        (0..card_game().types.len()).map(|i| Self(i as u8))
     }
 
     pub fn find(id: &str) -> Option<Self> {
@@ -361,7 +276,7 @@ impl CardKind {
     }
 
     pub fn card_type(self) -> &'static CardType {
-        &card_types().types[usize::from(self.0)]
+        &card_game().types[usize::from(self.0)]
     }
 }
 
@@ -425,21 +340,10 @@ impl<'de> Deserialize<'de> for CardKind {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    /// The types this crate's own tests use: GPS Tag's.
-    pub(crate) fn sample() -> CardTypes {
-        CardTypes::parse(include_str!("../../../card-types.toml")).expect("card-types.toml")
-    }
+    use crate::card_game::tests::changed;
 
     pub(crate) fn kind(id: &str) -> CardKind {
         CardKind::find(id).unwrap()
-    }
-
-    /// The sample with one line of it changed.
-    fn changed(from: &str, to: &str) -> Result<CardTypes, String> {
-        let file = include_str!("../../../card-types.toml");
-        assert!(file.contains(from), "{from}");
-        CardTypes::parse(&file.replacen(from, to, 1))
     }
 
     #[test]
@@ -483,59 +387,5 @@ pub(crate) mod tests {
             let error = changed(from, to).unwrap_err();
             assert!(error.contains(problem), "{to}: {error}");
         }
-    }
-
-    /// What a card can do still names some types: `docs/MODULES.md` step 2
-    /// makes those settings of the effects.
-    const STILL_NAMED: [&str; 9] = [
-        "GrantCurseCard",
-        "grant_curse_card",
-        "AssignChallenge",
-        "assign_challenge",
-        "assigns_challenge",
-        "is_box_curse",
-        "a Box curse or stranded",
-        "Interferes with power-ups",
-        "active-curse",
-    ];
-
-    #[test]
-    fn the_card_code_names_no_type_of_a_game() {
-        let mut named = Vec::new();
-        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
-        while let Some(dir) = dirs.pop() {
-            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
-                if path.is_dir() {
-                    dirs.push(path);
-                    continue;
-                }
-                // The effects and what Card Studio says about them.
-                if path.ends_with("src/registry.rs") {
-                    continue;
-                }
-                let mut test_code = false;
-                for (at, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-                    if test_code {
-                        test_code = line != "}";
-                        continue;
-                    }
-                    test_code = line == "#[cfg(test)]";
-                    let code = line.split("//").next().unwrap();
-                    let code = STILL_NAMED.iter().fold(code.to_string(), |code, name| code.replace(name, ""));
-                    let code = code.to_lowercase().replace(['-', '_', ' '], "");
-                    let words = card_types().types.iter().flat_map(|t| [&t.id, &t.name]);
-                    if words.map(|w| w.to_lowercase().replace('-', "")).any(|word| code.contains(&word)) {
-                        named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
-                    }
-                }
-            }
-        }
-        assert!(named.is_empty(), "ask the type what it's like instead:\n{}", named.join("\n"));
-    }
-
-    #[test]
-    fn the_browser_gets_the_same_types() {
-        let json = serde_json::to_string(&sample()).unwrap();
-        assert_eq!(serde_json::from_str::<CardTypes>(&json).unwrap(), sample());
     }
 }

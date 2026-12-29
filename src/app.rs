@@ -1,4 +1,4 @@
-use card_studio::card_type::CardTypesData;
+use card_studio::card_game::CardGameData;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
 use leptos_router::{
@@ -29,7 +29,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
                 <AutoReload options=options.clone() />
                 <HashedStylesheet id="leptos" options=options.clone() />
-                <CardTypesData />
+                <CardGameData />
                 <HydrationScripts options />
                 <MetaTags />
             </head>

@@ -584,7 +584,7 @@ mod tests {
 
     #[test]
     fn a_curse_in_play_keeps_its_ledger_entries_anonymous() {
-        crate::card_packs::install_card_types();
+        crate::card_packs::install_card_game();
         // Red cursed Blue with card 7; it pays Red for each break.
         let live = [(7, Some(BLUE), Some(RED))];
         let player = |team| EffectViewer::Player { team_id: Some(team) };

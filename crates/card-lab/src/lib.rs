@@ -7,12 +7,12 @@ use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 mod lab;
 mod state;
 
-/// GPS Tag's card types, and one more that only the lab has.
+/// GPS Tag's cards, with one more type that only the lab has.
 #[cfg(feature = "ssr")]
-pub fn install_card_types() {
-    use card_studio::card_type::{install, CardTypes};
-    let types = concat!(include_str!("../../../card-types.toml"), include_str!("card-types.toml"));
-    install(CardTypes::parse(types).expect("the lab's card types"));
+pub fn install_card_game() {
+    use card_studio::card_game::{install, CardGame};
+    let game = concat!(include_str!("../../../card-game.toml"), include_str!("card-game.toml"));
+    install(CardGame::parse(game).expect("the lab's card game"));
 }
 
 /// Load the illustrated sample pack combined with local lab test scenarios.
@@ -46,7 +46,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <AutoReload options=options.clone() />
-                <card_studio::card_type::CardTypesData />
+                <card_studio::card_game::CardGameData />
                 <HydrationScripts options />
                 <MetaTags />
             </head>
@@ -74,6 +74,6 @@ pub fn CardLabApp() -> impl IntoView {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
     console_error_panic_hook::set_once();
-    card_studio::card_type::install_from_page();
+    card_studio::card_game::install_from_page();
     leptos::mount::hydrate_body(CardLabApp);
 }

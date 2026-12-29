@@ -3,7 +3,7 @@
 async fn main() {
     use axum::{Extension, Router};
     use card_studio::{
-        card_type::{self, CardTypes},
+        card_game::{self, CardGame},
         standalone::{shell, StandaloneStudioApp},
         storage::{self, CardStudioState},
     };
@@ -23,10 +23,10 @@ async fn main() {
     }
     // The game whose packs these are: this repo's, or the one these name.
     let read = |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let own_types = std::env::var("CARD_TYPES").ok();
-    let other_game = own_types.is_some();
-    let types = own_types.map_or_else(|| include_str!("../../../card-types.toml").into(), read);
-    card_type::install(CardTypes::parse(&types).unwrap_or_else(|e| panic!("CARD_TYPES: {e}")));
+    let named = std::env::var("CARD_GAME").ok();
+    let other_game = named.is_some();
+    let game = named.map_or_else(|| include_str!("../../../card-game.toml").into(), read);
+    card_game::install(CardGame::parse(&game).unwrap_or_else(|e| panic!("CARD_GAME: {e}")));
     // The pack it starts from when there are none.
     let starter = match std::env::var("STARTER_PACK") {
         Ok(dir) => Some(storage::StarterPack {

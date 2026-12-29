@@ -1,17 +1,17 @@
-# Card Types
+# The Card Game File
 
-A game says which types of card it has in one file. GPS Tag's is
-[`card-types.toml`](../card-types.toml): challenges, curses and power-ups. The card code never asks
-which type a card is. It asks what the type is like: does it run out, how does a team get it, is it
-played on someone? A new type is a new `[[types]]` block, with no code.
+The card code never asks which game it's in. It reads what it needs from one file, and GPS Tag's is
+[`card-game.toml`](../card-game.toml). [Card packs](CARD_PACKS.md) then name what the file defines.
 
-[Card packs](CARD_PACKS.md) name a type in each card's `kind`. A pack with a type the game doesn't
-have is refused, and the message lists the ones it does.
+## Card types
 
-## The file
+The code never asks which type a card is either. It asks what the type is like: does it run out,
+how does a team get it, is it played on someone? A new type is a new `[[types]]` block, with no
+code. A pack names a type in each card's `kind`. One with a type the game doesn't have is refused,
+and the message lists the ones it does.
 
 ```toml
-game = "GPS Tag"        # on plain card backs
+name = "GPS Tag"        # on plain card backs
 
 [[types]]
 id = "trap"
@@ -57,7 +57,7 @@ Piles, hands and lists follow the order of the blocks.
 The flags are `false` unless set. The server checks the file as it starts, and stops with the
 reason if a type makes no sense, such as a pile that never runs out.
 
-## A game's own numbers
+### A game's own numbers
 
 `hand_limit`, `starting`, `discard_fee` and the odds are where a new game starts. The Gamemaster
 changes them for one game in its Setup tab, and `game_card_types` keeps them. Everything else comes
@@ -68,13 +68,13 @@ with the next build, but a change to its numbers only reaches new ones. Don't ch
 ## Trying a type out
 
 - **Card Lab** plays GPS Tag's types and one more, *Trap*, which only exists in
-  [its own file](../crates/card-lab/src/card-types.toml).
-- **Card Studio** on its own reads the types from `CARD_TYPES` (this repo's file by default), and
-  seeds an empty packs folder from the pack in `STARTER_PACK`.
+  [its own file](../crates/card-lab/src/card-game.toml).
+- **Card Studio** on its own reads the file in `CARD_GAME` (this repo's by default), and seeds an
+  empty packs folder from the pack in `STARTER_PACK`.
 
 ## What still needs code
 
 - A new way to get or use cards, such as an auction. Every type can then use it.
 - A new effect. Some effects still name GPS Tag's types and The Box, such as `grant_curse_card`.
-  [Step 2 of the plan](MODULES.md) makes those settings. A test in `card_type.rs` lists what's left
+  [Step 2 of the plan](MODULES.md) makes those settings. A test in `card_game.rs` lists what's left
   and fails if any other card code names a type.

@@ -15,6 +15,6 @@ pub mod ui;
 pub fn hydrate() {
     use crate::app::*;
     console_error_panic_hook::set_once();
-    card_studio::card_type::install_from_page();
+    card_studio::card_game::install_from_page();
     leptos::mount::hydrate_body(App);
 }

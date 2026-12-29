@@ -1,7 +1,8 @@
-# GPS Tag's card types. Piles, hands and lists show them in this order.
-# docs/CARD_TYPES.md says what each setting does.
-game = "GPS Tag"
+# What the card code needs to know about GPS Tag.
+# docs/CARD_GAME.md says what each setting does.
+name = "GPS Tag"
 
+# Piles, hands and lists show the types in this order.
 [[types]]
 id = "challenge"
 name = "Challenge"

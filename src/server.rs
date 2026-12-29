@@ -38,7 +38,7 @@ pub(crate) fn unix_now() -> i64 {
 /// each connection to `:memory:` would get a database of its own.
 #[cfg(test)]
 pub(crate) async fn test_pool() -> sqlx::SqlitePool {
-    crate::card_packs::install_card_types();
+    crate::card_packs::install_card_game();
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
         .connect("sqlite::memory:")

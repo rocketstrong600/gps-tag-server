@@ -284,7 +284,7 @@ pass_confidence = 0.75               # per-check override: more lenient on the p
 
 ### Fields by Card Type
 
-A game's card types and their rules are in a file of their own ([Card Types](CARD_TYPES.md)); this document describes GPS Tag's. Each type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
+A game's card types and their rules are in a file of their own ([The Card Game File](CARD_GAME.md)); this document describes GPS Tag's. Each type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
 
 | Field | Challenge | Curse | Power-up |
 | --- | --- | --- | --- |

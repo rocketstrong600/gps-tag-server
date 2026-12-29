@@ -1,6 +1,6 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Step 1 is built: [`CARD_TYPES.md`](CARD_TYPES.md) describes
+**Status: approved 29 December 2026. Step 1 is built: [`CARD_GAME.md`](CARD_GAME.md) describes
 the result. Step 2 is next.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
@@ -93,7 +93,7 @@ answer. GPS Tag's three:
 | **Who played it stays secret until it ends** | No | Yes | No |
 
 A definition also holds the type's name, plural, colour and plain card art. They're in
-[`card-types.toml`](../card-types.toml), and [`CARD_TYPES.md`](CARD_TYPES.md) explains each setting.
+[`card-game.toml`](../card-game.toml), and [`CARD_GAME.md`](CARD_GAME.md) explains each setting.
 
 - **A new type is a new block in the file, with no code.** A new *way* of getting or using
   cards, such as an auction, is still code: one new option that every game can then use.

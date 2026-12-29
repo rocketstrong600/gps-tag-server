@@ -22,7 +22,7 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
-use crate::card_type::{card_types, CardKind};
+use crate::{card_game::card_game, card_type::CardKind};
 use crate::schema::{
     count_kinds, is_valid_pack_id, validate_pack, CardDef, CardTemplateDef, CardsFile, LoadedPack,
     PackManifest, PackMeta, PackSummary, TextAlign, TextOverflowMode, TextRegionDef, TextTransform,
@@ -1157,7 +1157,7 @@ fn svg_front(bg: &str, border: &str, accent: &str) -> String {
 }
 
 fn svg_back(bg: &str, accent: &str, label: &str) -> String {
-    let game = card_types().game.to_uppercase();
+    let game = card_game().name.to_uppercase();
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
   <rect width="500" height="700" rx="28" fill="{bg}"/>

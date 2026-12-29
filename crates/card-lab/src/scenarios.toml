@@ -138,7 +138,7 @@ reward_cash = 60
 capture = "photo"
 reviewer = "gm_only"
 
-# The type only the lab has (card-types.toml).
+# The type only the lab has (card-game.toml).
 [[cards]]
 id = "tripwire"
 kind = "trap"

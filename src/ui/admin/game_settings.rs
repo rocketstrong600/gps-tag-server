@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn odds_read_back_as_they_were_typed() {
-        crate::card_packs::install_card_types();
+        crate::card_packs::install_card_game();
         let curses = CardKind::first(|kind| kind.is_mystery()).unwrap();
         let steps = curses.odds.clone().unwrap().steps;
         let mut rows: Vec<_> = steps.iter().map(step_text).collect();

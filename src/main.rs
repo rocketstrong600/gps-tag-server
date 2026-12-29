@@ -27,7 +27,7 @@ async fn main() {
     use leptos::prelude::*;
     use leptos_axum::{generate_route_list, LeptosRoutes};
 
-    gps_tag_server::card_packs::install_card_types();
+    gps_tag_server::card_packs::install_card_game();
     let conf = get_configuration(None).unwrap();
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;

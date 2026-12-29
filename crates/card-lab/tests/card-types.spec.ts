@@ -4,7 +4,7 @@ test.use({ viewport: { width: 375, height: 812 }, hasTouch: true });
 
 const LAB_URL = process.env.CARD_LAB_URL ?? "http://127.0.0.1:3004/";
 
-// The Trap type is only in the lab's own card-types.toml. No code names it.
+// The Trap type is only in the lab's own card-game.toml. No code names it.
 test("a type the file adds has its own pile, limit and play", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.goto(LAB_URL);
