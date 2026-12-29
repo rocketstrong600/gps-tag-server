@@ -2,7 +2,7 @@
 //! location fix and the upload. Each JS resource is owned by a Rust value that
 //! releases it on drop, so closing the sheet turns the camera off and frees
 //! the recording.
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use card_studio::capture::{
     photo_size, CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta,
@@ -23,15 +23,28 @@ use super::{Blocked, Refused};
 /// Recorder formats in the order they're tried, as `PLAN.md`'s capture
 /// settings decide: MP4 where the recorder makes it (Safari, recent Chrome),
 /// otherwise WebM (Firefox). Audio is Opus in WebM, or AAC in MP4 on Safari.
-const VIDEO_FORMATS: &[&str] = &[
+///
+/// A silent clip's format must not name an audio codec: Firefox accepts
+/// `vp8,opus` without an audio track, then records nothing and never stops.
+const VIDEO_AUDIO_FORMATS: &[&str] = &[
     "video/mp4",
     "video/webm;codecs=vp9,opus",
     "video/webm;codecs=vp8,opus",
     "video/webm",
 ];
+const VIDEO_SILENT_FORMATS: &[&str] = &[
+    "video/mp4",
+    "video/webm;codecs=vp9",
+    "video/webm;codecs=vp8",
+    "video/webm",
+];
 const AUDIO_FORMATS: &[&str] = &["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"];
 
 const UPLOAD_TIMEOUT_MS: u32 = 10 * 60 * 1000;
+
+/// How long [`Recording::finish`] waits for the recorder to stop, so a stuck one
+/// can't freeze the camera sheet. On a fifth of a CPU core, Firefox took 0.1 s.
+const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The interval between the recorder's chunks, so a long clip isn't held in
 /// one buffer until it stops.
@@ -86,12 +99,16 @@ impl Stream {
             return CaptureMeta::default();
         };
         let settings = track.get_settings();
-        let side = |n: Option<i32>| n.and_then(|n| u32::try_from(n).ok());
+        let side = |n: Option<i32>| n.and_then(|n| u32::try_from(n).ok()).filter(|&n| n > 0);
+        let frame_rate = settings
+            .get_frame_rate()
+            .map(|r| r as f32)
+            .filter(|r| r.is_finite() && *r > 0.0);
         CaptureMeta {
             width: side(settings.get_width()),
             height: side(settings.get_height()),
             duration_ms: None,
-            frame_rate: settings.get_frame_rate().map(|r| r as f32),
+            frame_rate,
         }
     }
 
@@ -103,7 +120,11 @@ impl Stream {
                 audio_bits_per_second,
                 ..
             } => (
-                VIDEO_FORMATS,
+                if audio_bits_per_second.is_some() {
+                    VIDEO_AUDIO_FORMATS
+                } else {
+                    VIDEO_SILENT_FORMATS
+                },
                 Some(video_bits_per_second),
                 audio_bits_per_second,
             ),
@@ -142,15 +163,27 @@ impl Stream {
                 }
             }
         });
+        let error = Rc::new(RefCell::new(None::<String>));
+        let on_error = Closure::<dyn FnMut(JsValue)>::new({
+            let error = error.clone();
+            move |event: JsValue| record_error(&error, &event)
+        });
         recorder.set_ondataavailable(Some(on_data.as_ref().unchecked_ref()));
+        recorder.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         recorder
             .start_with_time_slice(CHUNK_MS)
-            .map_err(|e| js_message("Couldn't start recording", &e))?;
+            .map_err(|e| {
+                recorder.set_ondataavailable(None);
+                recorder.set_onerror(None);
+                js_message("Couldn't start recording", &e)
+            })?;
         let video = video_bits.is_some();
         Ok(Recording {
             recorder,
             chunks,
+            error,
             _on_data: on_data,
+            _on_error: on_error,
             started: js_sys::Date::now(),
             format,
             meta: if video {
@@ -177,7 +210,9 @@ impl Drop for Stream {
 pub struct Recording {
     recorder: MediaRecorder,
     chunks: Rc<RefCell<Vec<Blob>>>,
+    error: Rc<RefCell<Option<String>>>,
     _on_data: Closure<dyn FnMut(BlobEvent)>,
+    _on_error: Closure<dyn FnMut(JsValue)>,
     started: f64,
     format: &'static str,
     meta: CaptureMeta,
@@ -191,14 +226,12 @@ impl Recording {
     /// Stop and collect the clip once the recorder hands over its last chunk.
     pub async fn finish(self) -> Result<Take, String> {
         let duration_ms = self.elapsed_ms();
-        let (stopped, resolve, _) = deferred();
-        self.recorder.set_onstop(Some(&resolve));
-        self.recorder
-            .stop()
-            .map_err(|e| js_message("Couldn't stop recording", &e))?;
-        let _ = JsFuture::from(stopped).await;
-        self.recorder.set_onstop(None);
-        self.recorder.set_ondataavailable(None);
+        let stopped = self.stop().await;
+        // The recorder's own error says more than a stop that never came.
+        if let Some(message) = self.error.take() {
+            return Err(message);
+        }
+        stopped?;
         let parts = Array::new();
         for chunk in self.chunks.borrow().iter() {
             parts.push(chunk);
@@ -226,15 +259,50 @@ impl Recording {
             },
         )
     }
+
+    /// Ask the recorder to stop, and wait until it has. One that failed, or
+    /// lost its camera, has stopped already and won't say so again.
+    async fn stop(&self) -> Result<(), String> {
+        if self.recorder.state() == web_sys::RecordingState::Inactive {
+            return Ok(());
+        }
+        let cant_stop = |e: JsValue| js_message("Couldn't stop recording", &e);
+        let (stopped, resolve, reject) = deferred();
+        let give_up = move || {
+            let _ = reject.call0(&JsValue::NULL);
+        };
+        let timer = set_timeout_with_handle(give_up, STOP_TIMEOUT).map_err(cant_stop)?;
+        self.recorder.set_onstop(Some(&resolve));
+        let outcome = match self.recorder.stop() {
+            Ok(()) => JsFuture::from(stopped)
+                .await
+                .map(|_| ())
+                .map_err(|_| "Couldn't finish the recording. Try again.".to_string()),
+            Err(e) => Err(cant_stop(e)),
+        };
+        timer.clear();
+        self.recorder.set_onstop(None);
+        outcome
+    }
 }
 
 impl Drop for Recording {
     fn drop(&mut self) {
+        self.recorder.set_onstop(None);
+        self.recorder.set_onerror(None);
         self.recorder.set_ondataavailable(None);
         if self.recorder.state() != web_sys::RecordingState::Inactive {
             let _ = self.recorder.stop();
         }
     }
+}
+
+fn record_error(slot: &RefCell<Option<String>>, event: &JsValue) {
+    let cause = Reflect::get(event, &"error".into())
+        .ok()
+        .filter(|v| !v.is_undefined() && !v.is_null())
+        .unwrap_or_else(|| event.clone());
+    *slot.borrow_mut() = Some(js_message("Couldn't record the clip", &cause));
 }
 
 /// A photo or clip ready to review and send. Dropping it frees the preview.

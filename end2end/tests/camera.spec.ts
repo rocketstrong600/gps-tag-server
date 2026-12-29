@@ -252,6 +252,36 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     await expect(form).toBeHidden();
     await expect(plaque).toBeDisabled();
     await expect(other.getByRole("button", { name: /^Library, / })).toBeEnabled();
+    // A silent clip. Firefox never stops one whose format names an audio codec.
+    if (browserName !== "webkit") {
+      const bridge = other.getByRole("button", { name: /^Bridge, / });
+      await bridge.tap();
+      await expect(form).toBeVisible();
+      await expect.poll(() => form.locator("video.viewfinder")
+        .evaluate(v => (v as HTMLVideoElement).videoWidth)).toBeGreaterThan(0);
+      const record = async () => {
+        await form.getByRole("button", { name: "Start recording" }).tap();
+        await expect(form.getByRole("timer")).toHaveClass(/recording/);
+        await other.waitForTimeout(800);
+        await form.getByRole("button", { name: "Stop recording" }).tap();
+      };
+      // A recorder that ignores Stop gives the camera back, ready to try again.
+      await other.evaluate(() => {
+        const stop = MediaRecorder.prototype.stop;
+        MediaRecorder.prototype.stop = () => { MediaRecorder.prototype.stop = stop; };
+      });
+      await record();
+      await expect(form.getByRole("alert")).toHaveText("Couldn't finish the recording. Try again.");
+      await record();
+      await expect(form.locator("video.take")).toBeVisible();
+      await expect(form.getByRole("alert")).toBeEmpty();
+      await form.getByRole("button", { name: "Send" }).tap();
+      await expect(form).toBeHidden({ timeout: 15000 });
+      await expect(bridge).toBeDisabled();
+      const reviewBridge = queue.getByRole("article", { name: "City Loop" }).filter({ hasText: "Bridge" });
+      await reviewBridge.locator(".review-head").click();
+      await expect(reviewBridge.locator("video.review-media")).toHaveCount(1);
+    }
     await putAway(other);
 
     // Steps in order: the tab holds the next one, once the last is approved.
