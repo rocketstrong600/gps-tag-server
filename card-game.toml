@@ -2,6 +2,49 @@
 # docs/CARD_GAME.md says what each setting does.
 name = "GPS Tag"
 
+# The sides a team can be on. src/server/gps_tag.rs says who's on which.
+[[roles]]
+id = "hunter"
+name = "Hunter"
+plural = "Hunters"
+
+[[roles]]
+id = "hunted"
+name = "Hunted"
+plural = "Hunted"
+holds = "The Box"
+near = "within_box_m"
+immunity = "tag immunity"
+
+# The channels every pack has, unless it changes them.
+[channels.box_movement]
+name = "Box Movement"
+description = "Restricts how the Hunted team can move or handle The Box."
+icon = "box"
+color = "#ef4444"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 180
+clears_on_handoff = true
+
+[channels.task_prompt]
+name = "Photo & Task"
+description = "Requires the target to complete a timed photo, video, or location prompt."
+icon = "camera"
+color = "#f59e0b"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 120
+
+[channels.disruption]
+name = "Disruption"
+description = "Interferes with power-ups, cards, or team actions."
+icon = "bolt"
+color = "#a855f7"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 90
+
 # Piles, hands and lists show the types in this order.
 [[types]]
 id = "challenge"

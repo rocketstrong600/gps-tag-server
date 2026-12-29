@@ -11,7 +11,7 @@ use crate::models::StandingCardSetup;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{auth::require_admin, db, events, games::get_game, srv_cfg},
-    card_packs::is_valid_pack_id,
+    card_packs::{is_valid_pack_id, Choice},
     models::{GameStatus, ServerEvent},
     server::{games::game_on, pack_snapshot, packs},
 };
@@ -220,7 +220,7 @@ pub async fn admin_save_game_channel_override(
     )
     .bind(game_id)
     .bind(&channel_key)
-    .bind(pack_snapshot::scope_to_db(applies_to))
+    .bind(applies_to.id())
     .bind(max_active as i64)
     .bind(cooldown_secs as i64)
     .bind(&clean_merge)

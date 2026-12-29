@@ -6,12 +6,12 @@
 //! it runs. The server reads it and calls [`install`] as it starts, and puts
 //! [`CardGameData`] in every page, where the browser's [`install_from_page`]
 //! picks it up. Both come before anything reads a card.
-use std::sync::OnceLock;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::card_type::CardType;
+use crate::{card_type::CardType, role::RoleDef, schema::default_channels};
 
 /// What the card code knows about a game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -19,6 +19,12 @@ use crate::card_type::CardType;
 pub struct CardGame {
     /// What the game is called, for page titles and plain card backs.
     pub name: String,
+    /// The sides a team can be on. The first is where most teams are.
+    pub roles: Vec<RoleDef>,
+    /// The channels every pack has, as a pack writes them: what they say can
+    /// depend on the roles. See [`default_channels`].
+    #[serde(default)]
+    pub(crate) channels: BTreeMap<String, serde_json::Value>,
     /// Its card types, in the order piles, hands and lists show them.
     pub types: Vec<CardType>,
 }
@@ -33,6 +39,7 @@ impl CardGame {
 
     #[cfg(feature = "ssr")]
     fn check(&self) -> Result<(), String> {
+        crate::role::check(&self.roles)?;
         if self.types.is_empty() || self.types.len() > usize::from(u8::MAX) {
             return Err("A game needs between 1 and 255 card types".into());
         }
@@ -55,6 +62,8 @@ static GAME: OnceLock<CardGame> = OnceLock::new();
 /// tests can each make it.
 pub fn install(game: CardGame) {
     GAME.get_or_init(|| game);
+    // Can't be read before the roles are in place. Better a panic now than in a pack.
+    default_channels();
 }
 
 /// The game the cards are for.

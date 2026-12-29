@@ -9,7 +9,7 @@ use crate::{
         AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminSetGameCardIncluded,
         AdminToggleGamePack,
     },
-    card_packs::{CardKind, ChannelScope},
+    card_packs::{CardKind, ChannelScope, Choice},
     duration,
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
@@ -21,11 +21,10 @@ use crate::{
     },
 };
 
-fn scope_label(scope: ChannelScope) -> &'static str {
+fn scope_label(scope: ChannelScope) -> String {
     match scope {
-        ChannelScope::Hunted => "Hunted only",
-        ChannelScope::All => "Everyone",
-        ChannelScope::None => "No limit",
+        ChannelScope::None => "No limit".into(),
+        scope => scope.label(),
     }
 }
 
@@ -33,22 +32,6 @@ fn cooldown_text(secs: u32) -> String {
     match secs {
         0 => "no cooldown".into(),
         secs => format!("{} cooldown", duration::short(secs.into())),
-    }
-}
-
-fn scope_to_value(scope: ChannelScope) -> &'static str {
-    match scope {
-        ChannelScope::Hunted => "hunted",
-        ChannelScope::All => "all",
-        ChannelScope::None => "none",
-    }
-}
-
-fn scope_from_value(val: &str) -> ChannelScope {
-    match val {
-        "all" => ChannelScope::All,
-        "none" => ChannelScope::None,
-        _ => ChannelScope::Hunted,
     }
 }
 
@@ -380,7 +363,7 @@ fn describe_effective_channel(
         }
     }
     let rule = match cur.applies_to {
-        ChannelScope::None => "No limit".to_string(),
+        ChannelScope::None => scope_label(cur.applies_to),
         scope => format!(
             "{} · {} at a time · {}",
             scope_label(scope),
@@ -419,7 +402,7 @@ fn ChannelOverrideRow(
     let safe_dot_color = safe_css_color(&channel.color, "#ef4444");
 
     let field = |text: fn(&GameChannelConfig) -> String| Edit::new(move || current.with(text));
-    let scope = field(|c| scope_to_value(c.applies_to).to_string());
+    let scope = field(|c| c.applies_to.id());
     let max = field(|c| c.max_active.to_string());
     let cooldown = field(|c| duration::minutes_field(c.cooldown_secs.into()));
     let merge = field(|c| c.merge_into.clone().unwrap_or_default());
@@ -440,7 +423,7 @@ fn ChannelOverrideRow(
         current.with(|c| {
             merge_sig.with(|merge| *merge != c.merge_into.as_deref().unwrap_or_default())
                 || c.merge_into.is_none()
-                    && (scope_sig.with(|scope| scope != scope_to_value(c.applies_to))
+                    && (scope_sig.with(|scope| *scope != c.applies_to.id())
                         || max_sig.with(|max| max.trim().parse() != Ok(c.max_active))
                         || cd_sig.with(|cd| duration::parse_minutes(cd) != Some(c.cooldown_secs.into())))
         })
@@ -475,7 +458,7 @@ fn ChannelOverrideRow(
                     parse_err.set(None);
                     let raw_merge = merge_sig.get_untracked();
                     let merge_into = (!raw_merge.trim().is_empty()).then_some(raw_merge);
-                    let applies_to = scope_from_value(&scope_sig.get_untracked());
+                    let applies_to = ChannelScope::find(&scope_sig.get_untracked()).unwrap_or_default();
                     let (max_active, cooldown_secs) = if merge_into.is_some() {
                         (1, 0)
                     } else {
@@ -543,9 +526,9 @@ fn ChannelOverrideRow(
                                 prop:value=move || scope_sig.get()
                                 on:change=move |ev| scope_sig.set(event_target_value(&ev))
                             >
-                                <option value="all">"Everyone"</option>
-                                <option value="hunted">"Hunted only"</option>
-                                <option value="none">"Nobody (no limit)"</option>
+                                {ChannelScope::all().into_iter().map(|scope| view! {
+                                    <option value=scope.id()>{scope.label()}</option>
+                                }).collect_view()}
                             </select>
                         </label>
 

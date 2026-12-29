@@ -65,6 +65,40 @@ from the file, which is built into the server. So a change to a type's rules rea
 with the next build, but a change to its numbers only reaches new ones. Don't change `get` or
 `stock` while games use the type: their piles were dealt under the old rule.
 
+## Roles
+
+A role is a side a team can be on. Every team starts in the first one. Packs use a role's `id`
+wherever a card says who can use it, whom it's played on or who an action pays.
+
+```toml
+[[roles]]
+id = "hunted"
+name = "Hunted"
+plural = "Hunted"
+holds = "The Box"
+near = "within_box_m"
+immunity = "tag immunity"
+```
+
+| Setting | What it means |
+|---|---|
+| `id` | Don't change it once a pack uses it |
+| `name`, `plural` | Labels and messages: "A Hunter team", "All Hunters" |
+| `holds` | The thing that gives a team this role. Only one team can hold it, so a card played on this role asks for no team. One role at most has it |
+| `near` | The `kind` of a GPS rule that measures to that thing |
+| `immunity` | What protects a team for a while after it takes the thing. A card can be made to wait it out |
+
+Packs can play a card on a role, pay it, or limit a channel to the one team that holds something. For
+the other roles they can also say `all_<plural>`, such as `all_hunters`, for every team at once.
+
+The file only names the sides. [`src/server/gps_tag.rs`](../src/server/gps_tag.rs) says which team
+is on which, from who holds The Box.
+
+## Channels
+
+`[channels.<id>]` is a channel every pack has unless it changes it, written as a pack writes one
+(see [Card Packs](CARD_PACKS.md)).
+
 ## Trying a type out
 
 - **Card Lab** plays GPS Tag's types and one more, *Trap*, which only exists in

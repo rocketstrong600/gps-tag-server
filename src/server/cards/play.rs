@@ -183,18 +183,24 @@ pub(super) async fn loose_cards(conn: &mut sqlx::SqliteConnection, game: i64, te
     .await?)
 }
 
-/// Every other team with a confirmed player, which a backfire can pick.
-pub(super) async fn other_teams(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
+/// Every team with a confirmed player.
+pub(super) async fn playing_teams(conn: &mut sqlx::SqliteConnection, game: i64) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
-        "SELECT t.id FROM teams t WHERE t.game_id = ? AND t.id <> ? AND EXISTS (
+        "SELECT t.id FROM teams t WHERE t.game_id = ? AND EXISTS (
             SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id
             AND p.number_confirmed = 1)
          ORDER BY t.id",
     )
     .bind(game)
-    .bind(team)
     .fetch_all(conn)
     .await?)
+}
+
+/// Every other playing team, which a backfire can pick.
+pub(super) async fn other_teams(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
+    let mut teams = playing_teams(conn, game).await?;
+    teams.retain(|&other| other != team);
+    Ok(teams)
 }
 
 /// The bearing from `fix` to the signature, as a player reads it.
@@ -206,7 +212,7 @@ pub(crate) fn bearing_text(fix: Position, signature: Position) -> (f64, String) 
 }
 
 impl Turn<'_, '_> {
-    pub(super) async fn play(&mut self, req: &PlayRequest, field: &Field, role: TeamRole) -> Result<()> {
+    pub(super) async fn play(&mut self, req: &PlayRequest, field: &Field, role: Role) -> Result<()> {
         let held = self.held(req.instance_id).await?;
         if held.closed.is_some() || held.location != "held" {
             return Err(ServerFnError::new("This card can't be played now"));
@@ -305,16 +311,16 @@ impl Turn<'_, '_> {
     }
 
     /// A standing card's proof, sent at `sent`, was approved: play it on the
-    /// Hunted, if the play still lands. The team's own copy stays in the
-    /// hand, and the Hunted get a copy of their own. Returns what the team is
-    /// told, which the card shows with the approved attempt.
+    /// team holding The Box, if the play still lands. The player's own copy
+    /// stays in the hand, and the target gets a copy of its own. Returns what
+    /// the team is told, which the card shows with the approved attempt.
     pub(super) async fn play_proved(&mut self, held: &Held, sent: i64) -> Result<String> {
         let card = held.card.clone();
         let session = self.session().await?;
         let waits = Waits::load(self.tx, &session, self.team, self.now).await?;
         let mut late = waits.blocked(&card).map(|block| block.outcome());
-        if let (None, Some(hunted)) = (&late, session.hunted_team_id) {
-            late = standing::too_late(self.tx, self.game, &card, hunted, sent, self.now).await?;
+        if let (None, Some(holder)) = (&late, gps_tag::holder(&session)) {
+            late = standing::too_late(self.tx, self.game, &card, holder, sent, self.now).await?;
         }
         if let Some(reason) = late {
             return Ok(format!("Approved, but it didn't land: {reason}."));
@@ -473,9 +479,10 @@ impl Turn<'_, '_> {
                 None
             };
             let note = if blocks_claim {
+                let thing = held_thing();
                 Some(match target_sector {
-                    Some(sector) => format!("Go to the marked spot in {sector} (open Map to see it) before claiming The Box."),
-                    None => "Complete this card before claiming The Box.".to_string(),
+                    Some(sector) => format!("Go to the marked spot in {sector} (open Map to see it) before claiming {thing}."),
+                    None => format!("Complete this card before claiming {thing}."),
                 })
             } else {
                 None
@@ -498,9 +505,10 @@ impl Turn<'_, '_> {
                 true => " The card comes back to you with what they send.",
                 false => "",
             };
+            let thing = held_thing();
             play.messages.push(match (targets.len(), clock) {
-                (1, Clock::Open) => format!("{} sent. They can't claim The Box until they complete it.{back}", card.title),
-                (n, Clock::Open) => format!("{} sent to {n} teams. They can't claim The Box until they complete it.{back}", card.title),
+                (1, Clock::Open) => format!("{} sent. They can't claim {thing} until they complete it.{back}", card.title),
+                (n, Clock::Open) => format!("{} sent to {n} teams. They can't claim {thing} until they complete it.{back}", card.title),
                 (1, _) => format!("{} sent. Their clock starts once they've seen it.{back}", card.title),
                 (n, _) => format!("{} sent to {n} teams. Each clock starts once that team has seen it.{back}", card.title),
             });
@@ -535,13 +543,15 @@ impl Turn<'_, '_> {
             let messaged = self.run_actions(&hook, &card.on_play).await?;
             if let (Some(team), Some(effect)) = (target, notice) {
                 if !messaged.contains(&team) {
+                    let game = &card_game().name;
                     let text = match (card.deadline_secs(), card.blocks_claim()) {
                         (None, true) => format!(
-                            "GPS Tag · {}: open the game — you can't claim The Box until you complete it.",
-                            card.title
+                            "{game} · {}: open the game — you can't claim {} until you complete it.",
+                            card.title,
+                            held_thing()
                         ),
                         (secs, _) => format!(
-                            "GPS Tag · {}: open the game and send your proof within {}.",
+                            "{game} · {}: open the game and send your proof within {}.",
                             card.title,
                             format_duration(i64::from(secs.unwrap_or(180)))
                         ),
@@ -887,22 +897,24 @@ impl Turn<'_, '_> {
     }
 
     async fn targets(&mut self, card: &CardDef, requested: Option<i64>, session: &GameSession) -> Result<Vec<i64>> {
-        let hunted = session.hunted_team_id;
         let chosen = |what: &str| requested.ok_or_else(|| ServerFnError::new(format!("Choose {what} to play it on")));
         let team = match card.target() {
             TargetKind::None => return Ok(Vec::new()),
-            TargetKind::AllHunters => {
-                let hunters: Vec<i64> = self.hunters().await?.into_iter().filter(|&t| t != self.team).collect();
-                if hunters.is_empty() {
-                    return Err(ServerFnError::new("There are no Hunters to play it on"));
+            TargetKind::Every(role) => {
+                let mut teams = self.teams_in(role).await?;
+                teams.retain(|&team| team != self.team);
+                if teams.is_empty() {
+                    return Err(ServerFnError::new(format!("There are no {} to play it on", role.plural)));
                 }
-                return Ok(hunters);
+                return Ok(teams);
             }
-            TargetKind::Hunted => hunted.ok_or_else(|| ServerFnError::new("Nobody holds The Box right now"))?,
-            TargetKind::Hunter => {
-                let team = chosen("a Hunter team")?;
-                if hunted == Some(team) {
-                    return Err(ServerFnError::new("Choose a Hunter team, not the Hunted"));
+            TargetKind::Role(role) if role.is_holder() => gps_tag::holder(session)
+                .ok_or_else(|| ServerFnError::new(format!("Nobody holds {} right now", role.thing())))?,
+            TargetKind::Role(role) => {
+                let team = chosen(&format!("a {} team", role.name))?;
+                let other = gps_tag::role_of(session, team);
+                if other != role {
+                    return Err(ServerFnError::new(format!("Choose a {} team, not the {}", role.name, other.name)));
                 }
                 team
             }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use card_studio::{
     card_type::one_of,
     card_table::{HandOver, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
-    schema::{PlayInputSpec, PlayInputType, TargetKind},
+    schema::{PlayInputSpec, PlayInputType, Role, TargetKind},
 };
 use leptos::prelude::*;
 
@@ -25,14 +25,17 @@ use crate::{
 pub struct Rival {
     pub id: i64,
     pub name: String,
-    pub hunted: bool,
+    pub role: Role,
 }
 
 /// The teams the player can choose to play a card on.
 fn candidates(shape: &PlayShape, rivals: &[Rival]) -> Vec<Rival> {
     rivals
         .iter()
-        .filter(|r| shape.target != TargetKind::Hunter || !r.hunted)
+        .filter(|r| match shape.target {
+            TargetKind::Role(role) if !role.is_holder() => r.role == role,
+            _ => true,
+        })
         .cloned()
         .collect()
 }
@@ -303,10 +306,10 @@ pub fn PlayTray(
                             let request = request.clone();
                             teams.get().into_iter().map(move |rival| {
                                 let request = request.clone();
-                                let (rid, hunted) = (rival.id, rival.hunted);
+                                let (rid, role) = (rival.id, rival.role);
                                 let status = move || match wait(rid) {
                                     Some(wait) => wait.text(now.get()),
-                                    None => if hunted { "Has The Box".into() } else { String::new() },
+                                    None => if role.is_holder() { format!("Has {}", role.thing()) } else { String::new() },
                                 };
                                 view! {
                                     <button type="button" class:waiting=move || !free(rid) role=(!direct).then_some("radio")

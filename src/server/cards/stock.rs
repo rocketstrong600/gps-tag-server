@@ -227,7 +227,7 @@ impl Turn<'_, '_> {
         &mut self,
         kind: CardKind,
         shop: &MysteryOdds,
-        role: TeamRole,
+        role: Role,
         order: Order,
     ) -> Result<Option<i64>> {
         self.refill(kind).await?;

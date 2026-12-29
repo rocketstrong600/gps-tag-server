@@ -764,7 +764,6 @@ pub fn null_param(card: &CardDef) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::Recipient;
 
     /// One of each variant. The `match` stops compiling when a variant is added, as a
     /// reminder to give it a registry row.
@@ -870,18 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn recipient_values_cover_the_enum() {
-        for r in [
-            Recipient::SelfTeam,
-            Recipient::Target,
-            Recipient::Hunted,
-            Recipient::AllHunters,
-        ] {
-            assert!(json(r).is_string());
-        }
-    }
-
-    #[test]
     fn new_play_input_keys_are_unique() {
         let first = new_play_input(PlayInputType::Direction, &[]);
         let second = new_play_input(PlayInputType::Direction, &[first.clone()]);
@@ -906,7 +893,7 @@ mod tests {
         }))
         .unwrap();
         card.targeting = Some(TargetingSpec {
-            target: TargetKind::Hunted,
+            target: TargetKind::one_team()[0],
             deadline_secs: Some(60),
             ..TargetingSpec::default()
         });

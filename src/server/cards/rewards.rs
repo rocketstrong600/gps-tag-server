@@ -14,7 +14,7 @@ impl Turn<'_, '_> {
         completion_option: Option<&str>,
         approver: Approver,
         settings: &GameSettings,
-        role: TeamRole,
+        role: Role,
     ) -> Result<()> {
         let held = self.held(id).await?;
         if held.closed.as_deref() == Some("completed") {
@@ -122,7 +122,7 @@ impl Turn<'_, '_> {
         reason: &str,
         payout: Payout,
         settings: &GameSettings,
-        role: TeamRole,
+        role: Role,
     ) -> Result<()> {
         if payout.cash != 0 {
             record_ledger_tx(
@@ -169,7 +169,7 @@ impl Turn<'_, '_> {
         &mut self,
         grants: Vec<CardGrant>,
         settings: &GameSettings,
-        role: TeamRole,
+        role: Role,
         reason: &str,
     ) -> Result<()> {
         let before = self.changes.shortfalls.len();

@@ -9,7 +9,10 @@ use card_studio::card_table::{
     TableActions, TableCard, TableSelection, TableState, Throw,
 };
 use card_studio::card_type::{CardKind, CardType};
-use card_studio::schema::{TargetKind, SINGLE_STEP_CHECKPOINT};
+use card_studio::{
+    role::{held_thing, Role},
+    schema::SINGLE_STEP_CHECKPOINT,
+};
 use leptos::{context::Provider, prelude::*};
 
 use crate::{
@@ -976,8 +979,10 @@ fn card_hint(state: &TableState, card: &TableCard, now: i64) -> Option<AnyView> 
         }
         None if active => (spoken, format!("This {} is working for your team.", kind.one()).into()),
         None if def.standing => (visible, "This card stays in your hand.".into()),
-        None if kind.hostile && def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => {
-            (if def.category == "Hunted" { spoken } else { visible }, "It plays on the team with The Box.".into())
+        None if kind.hostile && def.play.as_ref().is_some_and(|p| p.target.is_holder()) => {
+            // The card may say so already, as its category.
+            let said = Role::holder().is_some_and(|role| def.category == role.name);
+            (if said { spoken } else { visible }, format!("It plays on the team with {}.", held_thing()).into())
         }
         None => return None,
     };

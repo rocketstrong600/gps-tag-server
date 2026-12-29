@@ -13,6 +13,7 @@ pub mod decision;
 pub mod errors;
 pub mod gps;
 pub mod registry;
+pub mod role;
 pub mod rules;
 pub mod schema;
 #[cfg(feature = "ssr")]

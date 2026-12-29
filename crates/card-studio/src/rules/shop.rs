@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     card_type::{CardKind, CardType},
-    schema::{CardDef, TeamRole},
+    schema::{CardDef, Role},
 };
 
 /// The most steps a game's odds can have.
@@ -166,7 +166,7 @@ impl MysteryOdds {
         &self,
         kind: CardKind,
         spend: i64,
-        buyer: TeamRole,
+        buyer: Role,
         deck: &[DeckEntry<'_, K>],
         rng: &mut impl Rng,
     ) -> Result<MysteryDraw<K>, ShopError> {
@@ -351,7 +351,7 @@ fn pick<T>(distribution: Vec<(T, f64)>, rng: &mut impl Rng) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::test_card;
+    use crate::{role::tests::role, rules::test_card};
     use rand::{rngs::StdRng, SeedableRng};
 
     fn kind() -> CardKind {
@@ -475,18 +475,18 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(7);
         assert_eq!(
-            shop.draw(kind(), 49, TeamRole::Hunter, &deck, &mut rng),
+            shop.draw(kind(), 49, role("hunter"), &deck, &mut rng),
             Err(ShopError::BelowMinimum(50))
         );
         assert_eq!(
-            shop.draw(kind(), 351, TeamRole::Hunter, &deck, &mut rng),
+            shop.draw(kind(), 351, role("hunter"), &deck, &mut rng),
             Err(ShopError::AboveMaximum(350))
         );
         // A certain backfire on a Hunter can only be Lethargy.
         let always = self::shop(&[(50, 20.0, 1.0)]);
         for _ in 0..200 {
             assert_eq!(
-                always.draw(kind(), 50, TeamRole::Hunter, &deck, &mut rng),
+                always.draw(kind(), 50, role("hunter"), &deck, &mut rng),
                 Ok(MysteryDraw::Backfire("lethargy"))
             );
         }
@@ -494,7 +494,7 @@ mod tests {
         let only_hunted = [deck[0], deck[2]];
         for _ in 0..200 {
             assert!(matches!(
-                always.draw(kind(), 50, TeamRole::Hunter, &only_hunted, &mut rng),
+                always.draw(kind(), 50, role("hunter"), &only_hunted, &mut rng),
                 Ok(MysteryDraw::Card(_))
             ));
         }
@@ -502,7 +502,7 @@ mod tests {
         let mut cursed = deck;
         cursed[1].can_hit_buyer = false;
         assert!(matches!(
-            always.draw(kind(), 50, TeamRole::Hunter, &cursed, &mut rng),
+            always.draw(kind(), 50, role("hunter"), &cursed, &mut rng),
             Ok(MysteryDraw::Card(_))
         ));
         let empty = deck.map(|e| DeckEntry {
@@ -510,7 +510,7 @@ mod tests {
             ..e
         });
         assert_eq!(
-            shop.draw(kind(), 50, TeamRole::Hunter, &empty, &mut rng),
+            shop.draw(kind(), 50, role("hunter"), &empty, &mut rng),
             Err(ShopError::OutOfStock(kind()))
         );
     }
@@ -539,7 +539,7 @@ mod tests {
             let draws = 4_000;
             let rare = (0..draws)
                 .filter(|_| {
-                    shop.draw(kind(), spend, TeamRole::Hunter, &deck, &mut rng)
+                    shop.draw(kind(), spend, role("hunter"), &deck, &mut rng)
                         == Ok(MysteryDraw::Card(1))
                 })
                 .count();
@@ -575,7 +575,7 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         for _ in 0..50 {
             assert!(shop
-                .draw(kind(), 50, TeamRole::Hunter, &deck, &mut rng)
+                .draw(kind(), 50, role("hunter"), &deck, &mut rng)
                 .is_ok());
         }
         let always = MysteryOdds {
@@ -583,7 +583,7 @@ mod tests {
             ..shop
         };
         assert_eq!(
-            always.draw(kind(), 50, TeamRole::Hunter, &deck, &mut rng),
+            always.draw(kind(), 50, role("hunter"), &deck, &mut rng),
             Ok(MysteryDraw::Backfire("rare"))
         );
     }

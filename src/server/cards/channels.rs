@@ -9,7 +9,10 @@ use card_studio::{
 use sqlx::SqliteConnection;
 
 use super::effect::{Clock, NewEffect, CHANNEL_COOLDOWN};
-use crate::{models::TimedEffectKind, server::pack_snapshot::scope_from_db};
+use crate::{
+    models::{GameSession, TimedEffectKind},
+    server::pack_snapshot::scope_from_db,
+};
 
 struct Channel {
     name: String,
@@ -31,15 +34,6 @@ async fn channel(conn: &mut SqliteConnection, game: i64, key: &str) -> Result<Op
         scope: scope_from_db(&scope),
         cooldown_secs,
     }))
-}
-
-/// Whether a channel's limit protects `team` while `hunted` holds The Box.
-fn protects(scope: ChannelScope, team: i64, hunted: Option<i64>) -> bool {
-    match scope {
-        ChannelScope::None => false,
-        ChannelScope::All => true,
-        ChannelScope::Hunted => hunted == Some(team),
-    }
 }
 
 /// Curses in effect on `team` in channel `key`, one per card.
@@ -68,7 +62,7 @@ pub(crate) async fn cool_down(tx: &mut Tx<'_>, game: i64, team: i64, key: &str, 
     let live = matches!(session.status, GameStatus::Running | GameStatus::Paused);
     if !live
         || ch.cooldown_secs <= 0
-        || !protects(ch.scope, team, session.hunted_team_id)
+        || !ch.scope.protects(gps_tag::role_of(&session, team))
         || active(tx, game, team, key).await? > 0
     {
         return Ok(false);
@@ -111,12 +105,12 @@ struct OneChannel {
 }
 
 impl ChannelWaits {
-    pub(super) async fn load(conn: &mut SqliteConnection, game: i64, hunted: Option<i64>, now: i64) -> Result<Self> {
+    pub(super) async fn load(conn: &mut SqliteConnection, game: &GameSession, now: i64) -> Result<Self> {
         let channels: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
             "SELECT channel_key, name, applies_to, max_active, cooldown_secs FROM game_curse_channels
              WHERE game_id = ?",
         )
-        .bind(game)
+        .bind(game.id)
         .fetch_all(&mut *conn)
         .await?;
         let effects: Vec<ChannelEffect> = sqlx::query_as(
@@ -126,7 +120,7 @@ impl ChannelWaits {
              WHERE game_id = ? AND status = 'active' AND target_team_id IS NOT NULL
              AND channel_key IS NOT NULL AND kind IN ('curse', 'channel_cooldown')",
         )
-        .bind(game)
+        .bind(game.id)
         .fetch_all(&mut *conn)
         .await?;
         Ok(Self(
@@ -135,7 +129,8 @@ impl ChannelWaits {
                 .map(|(key, name, scope, max_active, cooldown_secs)| {
                     let scope = scope_from_db(&scope);
                     let mut on_team = BTreeMap::<i64, Vec<&ChannelEffect>>::new();
-                    for effect in effects.iter().filter(|e| e.channel_key == key && protects(scope, e.team, hunted)) {
+                    let limits = |team| scope.protects(gps_tag::role_of(game, team));
+                    for effect in effects.iter().filter(|e| e.channel_key == key && limits(e.team)) {
                         on_team.entry(effect.team).or_default().push(effect);
                     }
                     let teams = on_team

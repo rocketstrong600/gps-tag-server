@@ -8,11 +8,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::card_type::CardKind;
+pub use crate::{
+    card_type::CardKind,
+    role::{Choice, ChannelScope, EvidenceShareMode, Near, Recipient, Role, TargetKind, UsedBy},
+};
 use crate::{
+    card_game::card_game,
     card_type::{one_of, those, CardType, Source, TargetRule},
     decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
     gps::HeatScale,
+    role::any_of,
 };
 
 pub const PACK_SCHEMA_VERSION: u32 = 1;
@@ -36,8 +41,8 @@ fn default_schema_version() -> u32 {
 }
 
 impl PackManifest {
-    /// Merge built-in default channels (`box_movement`, `task_prompt`, `disruption`)
-    /// with any overrides or custom channels declared in `pack.toml`.
+    /// The game's own channels, with any overrides or custom channels declared
+    /// in `pack.toml`.
     pub fn effective_channels(&self) -> BTreeMap<String, ChannelDef> {
         let mut out = default_channels();
         for (key, def) in &self.channels {
@@ -86,18 +91,6 @@ fn default_font_style_str() -> String {
     "normal".to_string()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelScope {
-    /// Protect every team in the game.
-    #[default]
-    All,
-    /// Protect only the Hunted team.
-    Hunted,
-    /// Disable channel cap & cooldown.
-    None,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelDef {
     pub name: String,
@@ -113,9 +106,9 @@ pub struct ChannelDef {
     pub max_active: u8,
     #[serde(default = "default_channel_cooldown")]
     pub cooldown_secs: u32,
-    /// End this channel's cards on the old Hunted, and reset its cooldown, when
-    /// The Box changes hands, so the new Hunted never inherit them. Use it for
-    /// channels whose cards restrict how The Box moves.
+    /// End this channel's cards on the old holder, and reset its cooldown, when
+    /// what they hold changes hands, so the new holder never inherits them. Use
+    /// it for channels whose cards restrict what's held.
     #[serde(default, skip_serializing_if = "is_false")]
     pub clears_on_handoff: bool,
 }
@@ -132,50 +125,13 @@ fn default_channel_cooldown() -> u32 {
     120
 }
 
-/// Built-in default channels available to every pack unless overridden in `pack.toml`.
+/// The channels every pack has, unless its `pack.toml` changes them.
 pub fn default_channels() -> BTreeMap<String, ChannelDef> {
-    let mut map = BTreeMap::new();
-    map.insert(
-        "box_movement".to_string(),
-        ChannelDef {
-            name: "Box Movement".to_string(),
-            description: "Restricts how the Hunted team can move or handle The Box.".to_string(),
-            icon: Some("box".to_string()),
-            color: "#ef4444".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 180,
-            clears_on_handoff: true,
-        },
-    );
-    map.insert(
-        "task_prompt".to_string(),
-        ChannelDef {
-            name: "Photo & Task".to_string(),
-            description: "Requires the target to complete a timed photo, video, or location prompt."
-                .to_string(),
-            icon: Some("camera".to_string()),
-            color: "#f59e0b".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 120,
-            clears_on_handoff: false,
-        },
-    );
-    map.insert(
-        "disruption".to_string(),
-        ChannelDef {
-            name: "Disruption".to_string(),
-            description: "Interferes with power-ups, cards, or team actions.".to_string(),
-            icon: Some("bolt".to_string()),
-            color: "#a855f7".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 90,
-            clears_on_handoff: false,
-        },
-    );
-    map
+    let read = |(key, def): (&String, &serde_json::Value)| match serde_json::from_value(def.clone()) {
+        Ok(def) => (key.clone(), def),
+        Err(e) => panic!("the game's channel '{key}': {e}"),
+    };
+    card_game().channels.iter().map(read).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -414,9 +370,9 @@ pub struct CardDef {
     /// deck, the card is in every team's hand for the whole game, when the
     /// game includes it. It's played
     /// by sending its `[cards.verify]` proof, and its effects land on the
-    /// Hunted once the proof is approved, if the same team has held The Box
-    /// since the proof was sent. Playing it doesn't use it up. It has
-    /// no stock, rarity or price, never backfires and doesn't count
+    /// [holder](Role::holder) once the proof is approved, if the same team has
+    /// been the holder since the proof was sent. Playing it doesn't use it up.
+    /// It has no stock, rarity or price, never backfires and doesn't count
     /// toward hand limits. See [`CardDef::proof_to_play`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub standing: bool,
@@ -425,7 +381,7 @@ pub struct CardDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_verb: Option<String>,
     /// How long indicators this card adds to the game map stay visible, in
-    /// seconds (`None` = stay for the current Box hold / game, `Some(0)` =
+    /// seconds (`None` = stay for the current hold / game, `Some(0)` =
     /// don't show on the map, `Some(n)` = fade after `n` seconds). Active
     /// effect indicators (*Decoy*, *Projection*) always follow their effect's
     /// duration.
@@ -479,33 +435,6 @@ fn is_false(b: &bool) -> bool {
 
 fn is_one(n: &u16) -> bool {
     *n == 1
-}
-
-/// The two sides a team can be on at any moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TeamRole {
-    Hunted,
-    Hunter,
-}
-
-/// Which side can use a card (the Hunter / Hunted / Mixed headings in the rules).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UsedBy {
-    Hunter,
-    Hunted,
-    Any,
-}
-
-impl UsedBy {
-    pub fn allows(self, role: TeamRole) -> bool {
-        match self {
-            UsedBy::Any => true,
-            UsedBy::Hunter => role == TeamRole::Hunter,
-            UsedBy::Hunted => role == TeamRole::Hunted,
-        }
-    }
 }
 
 /// The checkpoint ID of a card verified by a single `[cards.verify]`, so
@@ -585,9 +514,9 @@ impl CardDef {
         self.play_verb.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Play")
     }
 
-    /// Whether the card can't be played on the Hunted while tag immunity runs.
+    /// Whether the card can't be played on the holder while their immunity runs.
     pub fn waits_out_tag_immunity(&self) -> bool {
-        self.target() == TargetKind::Hunted
+        self.target().is_holder()
             && self.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity)
     }
 
@@ -601,13 +530,13 @@ impl CardDef {
         })
     }
 
-    /// Whether the player picks the team a play lands on: a card aimed at one
-    /// Hunter or any team, or one whose effect works
-    /// against another team (*Change of Plans*), unless that's the Hunted.
+    /// Whether the player picks the team a play lands on: a card aimed at a
+    /// team of their choice, or one whose effect works against another team
+    /// (*Change of Plans*), unless only one team can be meant.
     pub fn chooses_team(&self) -> bool {
-        matches!(self.target(), TargetKind::Hunter | TargetKind::AnyTeam)
+        self.target().is_picked()
             || self.play_inputs.iter().any(|i| i.input_type == PlayInputType::TargetTeam)
-            || (self.target() != TargetKind::Hunted
+            || (!self.target().is_holder()
                 && self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {})))
     }
 
@@ -615,25 +544,20 @@ impl CardDef {
         self.targeting.as_ref().and_then(|t| t.deadline_secs)
     }
 
-    /// Whether an active play of this card blocks the target team from claiming The Box.
+    /// Whether an active play of this card blocks the target team from becoming the holder.
     pub fn blocks_claim(&self) -> bool {
         self.targeting.as_ref().is_some_and(|t| t.blocks_claim)
     }
 
     /// Whether this card can be played on (or, for backfires, hit) a team in `role`.
-    pub fn can_target_role(&self, role: TeamRole) -> bool {
-        match self.target() {
-            TargetKind::None => false,
-            TargetKind::Hunted => role == TeamRole::Hunted,
-            TargetKind::Hunter | TargetKind::AllHunters => role == TeamRole::Hunter,
-            TargetKind::AnyTeam => true,
-        }
+    pub fn can_target_role(&self, role: Role) -> bool {
+        self.target().includes(role)
     }
 
     /// Whether a mystery buy of this card may land on a buyer currently in
     /// `buyer_role`: only cards that can affect the buyer's side, whose choices
     /// can be made at random, and never opted-out ones.
-    pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
+    pub fn backfire_eligible(&self, buyer_role: Role) -> bool {
         self.kind.is_mystery()
             && !self.standing
             && self.can_backfire
@@ -667,7 +591,7 @@ impl CardDef {
 
     /// Whether a team in `role` can use this card. Only types that go by role
     /// are restricted.
-    pub fn usable_by(&self, role: TeamRole) -> bool {
+    pub fn usable_by(&self, role: Role) -> bool {
         !self.kind.by_role || self.used_by.is_some_and(|u| u.allows(role))
     }
 
@@ -829,15 +753,6 @@ pub enum ReviewerMode {
     Honor,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceShareMode {
-    #[default]
-    None,
-    Caster,
-    AllHunters,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GpsRuleSpec {
@@ -847,7 +762,7 @@ pub enum GpsRuleSpec {
         radius_m: f64,
     },
     Relative {
-        kind: RelativeGpsKind,
+        kind: Near,
         radius_m: f64,
     },
     /// Within `radius_m` of a map spot chosen when the card was played (stored
@@ -856,14 +771,6 @@ pub enum GpsRuleSpec {
         input: String,
         radius_m: f64,
     },
-}
-
-/// What a relative GPS rule measures the distance to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelativeGpsKind {
-    /// Within `radius_m` of The Box's real location (not its signature).
-    WithinBoxM,
 }
 
 /// One yes/no question the Decision Model answers about the evidence (a Decisions
@@ -1042,23 +949,6 @@ pub struct CheckpointDef {
     pub verify: VerifySpec,
 }
 
-/// Which team a card is played on (the Hunted / Hunter / Mixed headings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TargetKind {
-    /// No target team: the card only helps the player's own.
-    #[default]
-    None,
-    /// Whoever holds The Box.
-    Hunted,
-    /// A Hunter team the player chooses.
-    Hunter,
-    /// Any other team the player chooses (Mixed).
-    AnyTeam,
-    /// Every Hunter team at once (power-ups only, e.g. *Radar*).
-    AllHunters,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TargetingSpec {
     #[serde(default)]
@@ -1067,42 +957,14 @@ pub struct TargetingSpec {
     /// The countdown starts once the team has seen the notice (see `PLAN.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_secs: Option<u32>,
-    /// With `target = "hunted"`: the card can't be played while the Hunted's
-    /// tag immunity runs, as if it were a tag.
+    /// Played on the [holder](Role::holder): the card can't be played while
+    /// their immunity runs, as if it were a tag.
     #[serde(default, skip_serializing_if = "is_false")]
     pub not_during_tag_immunity: bool,
-    /// While this card is active on the target team, that team cannot claim
-    /// The Box until the card is completed, expires, or is cleared.
+    /// While this card is active on the target team, that team can't become
+    /// the holder until the card is completed, expires, or is cleared.
     #[serde(default, skip_serializing_if = "is_false")]
     pub blocks_claim: bool,
-}
-
-/// Who an action pays or penalises, relative to the play rather than to whoever
-/// holds a role when it resolves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Recipient {
-    /// The team that holds, completed or played the card.
-    #[serde(rename = "self")]
-    SelfTeam,
-    /// The team the card was played on (each one, for `all_hunters`).
-    Target,
-    /// Whoever holds The Box when the action runs.
-    Hunted,
-    /// Every Hunter team when the action runs.
-    AllHunters,
-}
-
-impl Recipient {
-    /// The team in words, as in "Pay $50 to the Hunted".
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::SelfTeam => "the team",
-            Self::Target => "the target",
-            Self::Hunted => "the Hunted",
-            Self::AllHunters => "every Hunter",
-        }
-    }
 }
 
 /// When an action list runs.
@@ -1987,7 +1849,8 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
     }
     if kind.by_role && card.used_by.is_none() {
         report.errors.push(format!(
-            "{name} '{id}' must set used_by = \"hunter\", \"hunted\" or \"any\""
+            "{name} '{id}' must set used_by = {}",
+            any_of(&UsedBy::all())
         ));
     }
     if !kind.runs_out() && card.copies != 1 {
@@ -2016,13 +1879,13 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "{name} '{id}' can't have [cards.targeting]: {many} aren't played on a team"
         )),
         (TargetRule::Required, None) => report.errors.push(format!(
-            "{name} '{id}' needs [cards.targeting] target = \"hunted\", \"hunter\" or \"any_team\""
+            "{name} '{id}' needs [cards.targeting] target = {}",
+            any_of(&TargetKind::one_team())
         )),
-        (TargetRule::Required, Some(t)) if matches!(t.target, TargetKind::None | TargetKind::AllHunters) => {
-            report.errors.push(format!(
-                "{name} '{id}' target must be \"hunted\", \"hunter\" or \"any_team\""
-            ))
-        }
+        (TargetRule::Required, Some(t)) if !t.target.is_one_team() => report.errors.push(format!(
+            "{name} '{id}' target must be {}",
+            any_of(&TargetKind::one_team())
+        )),
         _ => {}
     }
 
@@ -2103,9 +1966,10 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}': lands_within_secs only applies to the proof of a standing card"
         ));
     }
-    if card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity) && card.target() != TargetKind::Hunted {
+    if card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity) && !card.target().is_holder() {
         report.warnings.push(format!(
-            "Card '{id}': not_during_tag_immunity only applies to cards that target the Hunted"
+            "Card '{id}': not_during_tag_immunity only applies to cards that target {}",
+            the_holder()
         ));
     }
     match card.play_verb.as_deref().map(str::trim) {
@@ -2152,10 +2016,14 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
         ));
     }
     // The proof flow can't ask whom to play it on, or for more than one proof.
-    if card.target() != TargetKind::Hunted {
-        report.errors.push(format!(
-            "Standing card '{id}' must target the Hunted (targeting.target = \"hunted\"): sending its proof can't choose a team"
-        ));
+    if !card.target().is_holder() {
+        report.errors.push(match Role::holder() {
+            Some(role) => format!(
+                "Standing card '{id}' must target the {} (targeting.target = \"{}\"): sending its proof can't choose a team",
+                role.name, role.id
+            ),
+            None => format!("Card '{id}' can't be standing: this game has no role that only one team has"),
+        });
     }
     if !card.checkpoints.is_empty() {
         report.errors.push(format!(
@@ -2169,7 +2037,8 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
     }
     if card.effects.is_empty() && card.on_play.is_empty() {
         report.errors.push(format!(
-            "Standing card '{id}' needs effects or on_play actions to put on the Hunted once its proof is approved"
+            "Standing card '{id}' needs effects or on_play actions to put on {} once its proof is approved",
+            the_holder()
         ));
     }
     let pays = card.economy.as_ref().is_some_and(|e| e.reward_cash != 0 || e.reward_time_secs != 0);
@@ -2178,6 +2047,11 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
             "Standing card '{id}' can't have a reward, on_complete actions or a verify choice: approving its proof plays it, and pays nothing"
         ));
     }
+}
+
+/// The one team that some rules are about, in words: "the Hunted".
+fn the_holder() -> String {
+    Role::holder().map_or_else(|| "a role that only one team has".into(), |role| Recipient::Role(role).describe())
 }
 
 /// Played, a card does what its effects, its proof and its `on_play` say; with
@@ -2197,10 +2071,6 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' {DOES_NOTHING}: give it an effect, proof to send or an on_play action"
         ));
     }
-    let single_target = matches!(
-        target,
-        TargetKind::Hunted | TargetKind::Hunter | TargetKind::AnyTeam
-    );
     for eff in &card.effects {
         let name = eff.type_name();
         if !card.kind.is_played() {
@@ -2319,7 +2189,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
         }
 
         // Effects that only make sense for one side or need one target team.
-        if eff.is_box_curse() && !(card.kind.hostile && target == TargetKind::Hunted) {
+        if eff.is_box_curse() && !(card.kind.hostile && target.is_holder()) {
             report.errors.push(format!(
                 "Card '{id}' {name} needs The Box, so it must be a {} with targeting.target = \"hunted\"",
                 one_of(|t| t.hostile)
@@ -2329,7 +2199,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             eff,
             CardEffectSpec::BoxProjection { .. } | CardEffectSpec::BoxDecoy { .. }
         );
-        if moves_signature && card.used_by != Some(UsedBy::Hunted) {
+        if moves_signature && !matches!(card.used_by, Some(UsedBy::Role(role)) if role.is_holder()) {
             report.warnings.push(format!(
                 "Card '{id}' {name} moves the Hunted's signature; set used_by = \"hunted\""
             ));
@@ -2355,9 +2225,10 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
                 | CardEffectSpec::AssignChallenge { .. }
                 | CardEffectSpec::ReplaceHandCardBlocker { .. }
         );
-        if needs_single_target && !single_target {
+        if needs_single_target && !target.is_one_team() {
             report.errors.push(format!(
-                "Card '{id}' {name} needs one target team (hunted, hunter or any_team)"
+                "Card '{id}' {name} needs one target team ({})",
+                any_of(&TargetKind::one_team()).replace('"', "")
             ));
         }
     }
@@ -2801,6 +2672,7 @@ pub fn parse_aspect_ratio(raw: &str) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::role::tests::role;
 
     #[test]
     fn evidence_summary_names_the_capture_and_its_length() {
@@ -2885,7 +2757,7 @@ mod tests {
         let (card, report) = check(serde_json::json!({}));
         assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
         assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_tag_immunity());
-        assert!(!card.backfire_eligible(TeamRole::Hunted));
+        assert!(!card.backfire_eligible(role("hunted")));
         assert_eq!((card.stock_summary().as_str(), card.verb()), ("Always in hand", "Tag"));
 
         // Any proof will do, and the card says what lands.

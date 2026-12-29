@@ -115,15 +115,14 @@ impl Turn<'_, '_> {
             let mut shown: BTreeSet<i64> = match share {
                 EvidenceShareMode::None => BTreeSet::new(),
                 EvidenceShareMode::Caster => casters.keys().copied().collect(),
-                EvidenceShareMode::AllHunters => sqlx::query_scalar(
-                    "SELECT t.id FROM teams t JOIN game_sessions g ON g.id = t.game_id
-                     WHERE t.game_id = ? AND t.id IS NOT g.hunted_team_id",
-                )
-                .bind(self.game)
-                .fetch_all(&mut **self.tx)
-                .await?
-                .into_iter()
-                .collect(),
+                EvidenceShareMode::Every(role) => {
+                    let session = self.session().await?;
+                    let teams: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams WHERE game_id = ?")
+                        .bind(self.game)
+                        .fetch_all(&mut **self.tx)
+                        .await?;
+                    teams.into_iter().filter(|&team| gps_tag::role_of(&session, team) == role).collect()
+                }
             };
             shown.remove(&self.team);
             let summary = match step {

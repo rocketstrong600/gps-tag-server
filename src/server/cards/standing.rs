@@ -25,42 +25,24 @@ pub(crate) async fn require_playable(conn: &mut SqliteConnection, game: i64, tea
 }
 
 /// Why an approved proof of standing card `card`, sent at `sent`, no longer
-/// lands on `hunted`, if it doesn't: The Box has changed hands since the
+/// lands on `holder`, if it doesn't: another team has taken The Box since the
 /// proof, or the approval came later than the card allows.
 pub(super) async fn too_late(
     conn: &mut SqliteConnection,
     game: i64,
     card: &CardDef,
-    hunted: i64,
+    holder: i64,
     sent: i64,
     now: i64,
 ) -> Result<Option<String>> {
-    // The current hold, ignoring the restarts a pause makes.
-    let hold: Option<(i64, i64)> = sqlx::query_as(
-        "SELECT team_id, started_at FROM box_holds
-         WHERE game_id = ? AND start_reason != 'resume' ORDER BY id DESC LIMIT 1",
-    )
-    .bind(game)
-    .fetch_optional(&mut *conn)
-    .await?;
-    if !hold.is_some_and(|(team, started)| team == hunted && started <= sent) {
-        return Ok(Some("The Box changed hands after the proof was sent".into()));
+    let taken = gps_tag::last_taken(conn, game).await?;
+    if !taken.is_some_and(|(team, at)| team == holder && at <= sent) {
+        return Ok(Some(format!("{} changed hands after the proof was sent", held_thing())));
     }
     let Some(window) = card.verify.as_ref().and_then(|v| v.lands_within_secs) else {
         return Ok(None);
     };
-    // Game time since the proof: holds stop while the game is paused.
-    let running: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(max(0, min(coalesce(ended_at, ?), ?) - max(started_at, ?))), 0)
-         FROM box_holds WHERE game_id = ?",
-    )
-    .bind(now)
-    .bind(now)
-    .bind(sent)
-    .bind(game)
-    .fetch_one(&mut *conn)
-    .await?;
-    if running > i64::from(window) {
+    if gps_tag::secs_played(conn, game, sent, now).await? > i64::from(window) {
         return Ok(Some(format!(
             "It was approved more than {} after the proof was sent",
             format_window(window)

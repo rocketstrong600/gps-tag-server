@@ -121,23 +121,11 @@ impl Turn<'_, '_> {
         Ok(match to {
             Recipient::SelfTeam => hook.player.into_iter().collect(),
             Recipient::Target => hook.target.into_iter().collect(),
-            Recipient::Hunted => self.session().await?.hunted_team_id.into_iter().collect(),
-            Recipient::AllHunters => self.hunters().await?,
+            Recipient::Role(role) if role.is_holder() => {
+                gps_tag::holder(&self.session().await?).into_iter().collect()
+            }
+            Recipient::Role(role) => self.teams_in(role).await?,
         })
-    }
-
-    /// Every playing team that doesn't hold The Box.
-    pub(super) async fn hunters(&mut self) -> Result<Vec<i64>> {
-        Ok(sqlx::query_scalar(
-            "SELECT t.id FROM teams t JOIN game_sessions g ON g.id = t.game_id
-             WHERE t.game_id = ? AND t.id IS NOT g.hunted_team_id AND EXISTS (
-                SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id
-                AND p.number_confirmed = 1)
-             ORDER BY t.id",
-        )
-        .bind(self.game)
-        .fetch_all(&mut **self.tx)
-        .await?)
     }
 
     /// A card never takes a team below no cash.
@@ -176,23 +164,24 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// Fill a message's `{vars}`, plus `{team_name}` and `{hunted_team_name}`.
+    /// Fill a message's `{vars}`, plus `{team_name}` and the holder's name:
+    /// `{hunted_team_name}`, after its role.
     async fn fill(&mut self, text: &str, team: i64, hook: &Hook<'_>) -> Result<String> {
         let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, team_name FROM teams WHERE game_id = ?")
             .bind(self.game)
             .fetch_all(&mut **self.tx)
             .await?;
-        let hunted = self.session().await?.hunted_team_id;
+        let holder = gps_tag::holder(&self.session().await?);
         let name = |id: Option<i64>| {
             id.and_then(|id| names.iter().find(|(t, _)| *t == id))
                 .map(|(_, name)| name.clone())
         };
         let mut vars = hook.vars.clone();
         vars.insert("team_name".into(), name(Some(team)).unwrap_or_default());
-        vars.insert(
-            "hunted_team_name".into(),
-            name(hunted).unwrap_or_else(|| "the Hunted".into()),
-        );
+        if let Some(role) = Role::holder() {
+            let nobody = || format!("the {}", role.name);
+            vars.insert(role.team_name_var(), name(holder).unwrap_or_else(nobody));
+        }
         Ok(interpolate_vars(text, &vars))
     }
 

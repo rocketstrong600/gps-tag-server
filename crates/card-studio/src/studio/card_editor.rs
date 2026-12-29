@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::controls::{sample_vars, EditorToolbar, FlipButton};
+use super::controls::{options, sample_vars, EditorToolbar, FlipButton};
 use super::registry_editor::{blank_items, ListBinding, RegistryList};
 use leptos::prelude::*;
 
@@ -12,10 +12,10 @@ use crate::{
     registry,
     schema::{
         ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec,
-        CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
-        GpsRuleSpec, LoadedPack, PlayInputSpec, PlayInputType, Recipient, RelativeGpsKind,
-        ReviewerMode, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
-        VerifyChoiceSpec, VerifySpec,
+        CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, Choice, EvidenceShareMode,
+        GpsRuleSpec, LoadedPack, Near, PlayInputSpec, PlayInputType, ReviewerMode, Role,
+        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption, VerifyChoiceSpec,
+        VerifySpec,
     },
 };
 
@@ -32,15 +32,6 @@ fn default_deadline(c: &mut CardDef, asked_before: bool) {
     }
 }
 
-fn recipient_label(r: Recipient) -> &'static str {
-    match r {
-        Recipient::SelfTeam => "your team",
-        Recipient::Target => "the target team",
-        Recipient::Hunted => "whoever holds The Box",
-        Recipient::AllHunters => "every Hunter team",
-    }
-}
-
 /// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing`.
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let set: std::collections::HashSet<&'a str> = existing.collect();
@@ -51,6 +42,16 @@ fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> 
             return candidate;
         }
         n += 1;
+    }
+}
+
+const FIXED_POINT: GpsRuleSpec = GpsRuleSpec::Point { lat: -33.8688, lon: 151.2093, radius_m: 50.0 };
+
+/// The rule a GPS check starts with.
+fn default_gps_rule() -> GpsRuleSpec {
+    match Near::all().first() {
+        Some(&kind) => GpsRuleSpec::Relative { kind, radius_m: 100.0 },
+        None => FIXED_POINT,
     }
 }
 
@@ -252,7 +253,7 @@ fn fit_to_kind(c: &mut CardDef) {
         c.standing = false;
     }
     if kind.by_role {
-        c.used_by.get_or_insert(UsedBy::Hunter);
+        c.used_by.get_or_insert(UsedBy::all()[0]);
     } else {
         c.used_by = None;
     }
@@ -261,8 +262,8 @@ fn fit_to_kind(c: &mut CardDef) {
         TargetRule::Optional => {}
         TargetRule::Required => {
             let t = c.targeting.get_or_insert_with(TargetingSpec::default);
-            if matches!(t.target, TargetKind::None | TargetKind::AllHunters) {
-                t.target = TargetKind::Hunted;
+            if !t.target.is_one_team() {
+                t.target = TargetKind::one_team()[0];
             }
         }
     }
@@ -273,8 +274,8 @@ fn fit_to_kind(c: &mut CardDef) {
 }
 
 /// Make a card one that every team holds all game, or put it back in the deck.
-/// A standing card drops the shop's fields it doesn't use, and is aimed at the Hunted
-/// with a proof to play it by. Checkpoints stay until the author picks a
+/// A standing card drops the shop's fields it doesn't use, and is aimed at the one
+/// team that needs no choosing, with a proof to play it by. Checkpoints stay until the author picks a
 /// single step, so nothing is lost. Back in the deck, the proof is the
 /// target's to send, against a deadline.
 fn set_standing(c: &mut CardDef, standing: bool) {
@@ -288,7 +289,7 @@ fn set_standing(c: &mut CardDef, standing: bool) {
             c.verify.get_or_insert_with(default_verify);
         }
         let t = c.targeting.get_or_insert_with(TargetingSpec::default);
-        t.target = TargetKind::Hunted;
+        t.target = TargetKind::one_team()[0];
         t.deadline_secs = None;
     } else {
         c.rarity.get_or_insert(25);
@@ -297,26 +298,6 @@ fn set_standing(c: &mut CardDef, standing: bool) {
         }
         // Becoming standing cleared the deadline, so put one back if needed.
         default_deadline(c, false);
-    }
-}
-
-fn target_to_str(t: TargetKind) -> &'static str {
-    match t {
-        TargetKind::None => "none",
-        TargetKind::Hunted => "hunted",
-        TargetKind::Hunter => "hunter",
-        TargetKind::AnyTeam => "any_team",
-        TargetKind::AllHunters => "all_hunters",
-    }
-}
-
-fn target_from_str(s: &str) -> TargetKind {
-    match s {
-        "hunted" => TargetKind::Hunted,
-        "hunter" => TargetKind::Hunter,
-        "any_team" => TargetKind::AnyTeam,
-        "all_hunters" => TargetKind::AllHunters,
-        _ => TargetKind::None,
     }
 }
 
@@ -899,26 +880,14 @@ pub fn PackCardEditor(
                                                     "Used by"
                                                     <select form="studio-save"
                                                         class="input"
-                                                        prop:value=match card.used_by {
-                                                            Some(UsedBy::Hunter) => "hunter",
-                                                            Some(UsedBy::Hunted) => "hunted",
-                                                            Some(UsedBy::Any) => "any",
-                                                            None => "",
-                                                        }
+                                                        prop:value=card.used_by.map(Choice::id).unwrap_or_default()
                                                         on:change=move |ev| {
-                                                            let u = match event_target_value(&ev).as_str() {
-                                                                "hunter" => Some(UsedBy::Hunter),
-                                                                "hunted" => Some(UsedBy::Hunted),
-                                                                "any" => Some(UsedBy::Any),
-                                                                _ => None,
-                                                            };
+                                                            let u = UsedBy::find(&event_target_value(&ev));
                                                             update_selected(Box::new(move |c| c.used_by = u));
                                                         }
                                                     >
                                                         <option value="">"Choose…"</option>
-                                                        <option value="hunter">"Hunters"</option>
-                                                        <option value="hunted">"The Hunted"</option>
-                                                        <option value="any">"Either side"</option>
+                                                        {options(&UsedBy::all())}
                                                     </select>
                                                 </label>
                                             })}
@@ -1007,42 +976,28 @@ pub fn PackCardEditor(
                                             let can_block_claim = (!assigns && card.asks_target_for_proof()) || blocks_claim;
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
                                             let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
-                                            let options: &[(TargetKind, &str)] = if card.standing {
-                                                // Sending its proof can't choose a team.
-                                                &[(TargetKind::Hunted, "The Hunted")]
-                                            } else if needs_team {
-                                                &[
-                                                    (TargetKind::Hunted, "The Hunted"),
-                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
-                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
-                                                ]
-                                            } else {
-                                                &[
-                                                    (TargetKind::None, "Nobody (helps the player's team)"),
-                                                    (TargetKind::Hunted, "The Hunted"),
-                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
-                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
-                                                    (TargetKind::AllHunters, "Every Hunter team"),
-                                                ]
+                                            let mut targets = match needs_team {
+                                                true => TargetKind::one_team(),
+                                                false => TargetKind::all(),
                                             };
+                                            if card.standing {
+                                                // Sending its proof can't choose a team.
+                                                targets.retain(|t| t.is_holder());
+                                            }
+                                            let holder = Role::holder();
                                             view! {
                                                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-start">
                                                     <label class="field-label">
                                                         "Played on"
                                                         <select form="studio-save"
                                                             class="input"
-                                                            prop:value=target_to_str(target)
+                                                            prop:value=target.id()
                                                             on:change=move |ev| {
-                                                                let t = target_from_str(&event_target_value(&ev));
+                                                                let t = TargetKind::find(&event_target_value(&ev)).unwrap_or_default();
                                                                 update_selected(Box::new(move |c| set_target(c, t)));
                                                             }
                                                         >
-                                                            {options
-                                                                .iter()
-                                                                .map(|(t, label)| view! {
-                                                                    <option value=target_to_str(*t)>{*label}</option>
-                                                                })
-                                                                .collect_view()}
+                                                            {options(&targets)}
                                                         </select>
                                                     </label>
 
@@ -1072,9 +1027,9 @@ pub fn PackCardEditor(
                                                                 }}
                                                             </span>
                                                         </label>
-                                                        {can_block_claim.then(|| view! {
+                                                        {holder.filter(|_| can_block_claim).map(|role| view! {
                                                             <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
-                                                                title="The target team can't claim The Box until this card is completed or cleared">
+                                                                title=format!("The target team can't claim {} until this card is completed or cleared", role.thing())>
                                                                 <input form="studio-save"
                                                                     type="checkbox"
                                                                     prop:checked=blocks_claim
@@ -1085,14 +1040,14 @@ pub fn PackCardEditor(
                                                                         }));
                                                                     }
                                                                 />
-                                                                "Blocks claiming The Box"
+                                                                {format!("Blocks claiming {}", role.thing())}
                                                             </label>
                                                         })}
                                                     })}
 
-                                                    {(target == TargetKind::Hunted || immunity).then(|| view! {
+                                                    {holder.filter(|_| target.is_holder() || immunity).and_then(|role| Some((role, role.immunity.clone()?))).map(|(role, protection)| view! {
                                                         <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
-                                                            title="Like a tag, it waits until the Hunted's tag immunity runs out">
+                                                            title=format!("It waits until the {}'s {protection} runs out", role.name)>
                                                             <input form="studio-save"
                                                                 type="checkbox"
                                                                 prop:checked=immunity
@@ -1103,7 +1058,7 @@ pub fn PackCardEditor(
                                                                     }));
                                                                 }
                                                             />
-                                                            "Not during tag immunity"
+                                                            {format!("Not during {protection}")}
                                                         </label>
                                                     })}
                                                 </div>
@@ -1377,7 +1332,10 @@ pub fn PackCardEditor(
                                                                 />
                                                             </label>
                                                             <p class="text-xs text-slate-400 sm:col-span-2 sm:pt-6">
-                                                                "The player's proof plays this card. Approved later than this, or after The Box has changed hands, it doesn't land. Time paused doesn't count."
+                                                                {format!(
+                                                                    "The player's proof plays this card. Approved later than this, or after {} has changed hands, it doesn't land. Time paused doesn't count.",
+                                                                    Role::holder().map_or("the role", Role::thing)
+                                                                )}
                                                             </p>
                                                         </div>
                                                     })}
@@ -1614,7 +1572,7 @@ pub fn PackCardEditor(
                                                     c.verify = None;
                                                     c.checkpoints.clear();
                                                     c.targeting = Some(TargetingSpec {
-                                                        target: TargetKind::Hunted,
+                                                        target: TargetKind::one_team()[0],
                                                         deadline_secs: None,
                                                         ..TargetingSpec::default()
                                                     });
@@ -1795,7 +1753,6 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         });
         key
     });
-    let default_to = |hook: ActionHook| recipient_label(hook.default_recipient(target));
 
     let effects = ListBinding::new(cards, idx, |c| &c.effects, |c, v| {
         let asked = c.asks_target_for_proof();
@@ -1852,7 +1809,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
             };
             view! {
                 <RegistryList title help add_label="+ Add action" entries=registry::ACTIONS
-                    card_kind=kind list play_inputs add_play_input default_to=default_to(hook) />
+                    card_kind=kind list play_inputs add_play_input default_to=hook.default_recipient(target) />
             }
         })
         .collect_view();
@@ -2048,10 +2005,7 @@ fn VerifyEditor(
                                 v.reviewer = r;
                                 if r == ReviewerMode::AutoGps && v.gps_rule.is_none() {
                                     v.require_gps = true;
-                                    v.gps_rule = Some(GpsRuleSpec::Relative {
-                                        kind: RelativeGpsKind::WithinBoxM,
-                                        radius_m: 100.0,
-                                    });
+                                    v.gps_rule = Some(default_gps_rule());
                                 }
                             }));
                         }
@@ -2067,23 +2021,13 @@ fn VerifyEditor(
                     "Share evidence with"
                     <select form="studio-save"
                         class="input"
-                        prop:value=match verify.share_evidence_with {
-                            EvidenceShareMode::None => "none",
-                            EvidenceShareMode::Caster => "caster",
-                            EvidenceShareMode::AllHunters => "all_hunters",
-                        }
+                        prop:value=verify.share_evidence_with.id()
                         on:change=move |ev| {
-                            let s = match event_target_value(&ev).as_str() {
-                                "caster" => EvidenceShareMode::Caster,
-                                "all_hunters" => EvidenceShareMode::AllHunters,
-                                _ => EvidenceShareMode::None,
-                            };
+                            let s = EvidenceShareMode::find(&event_target_value(&ev)).unwrap_or_default();
                             update_selected.run(Box::new(move |v| v.share_evidence_with = s));
                         }
                     >
-                        <option value="none">"Team and Gamemaster only"</option>
-                        <option value="caster">"Forward to caster (scrying)"</option>
-                        <option value="all_hunters">"All Hunters"</option>
+                        {options(&EvidenceShareMode::all())}
                     </select>
                 </label>
             </div>
@@ -2188,10 +2132,7 @@ fn VerifyEditor(
 
             // Auto GPS / Geofence Rule Editor
             {(verify.reviewer == ReviewerMode::AutoGps || verify.gps_rule.is_some()).then(|| {
-                let rule = verify.gps_rule.clone().unwrap_or(GpsRuleSpec::Relative {
-                    kind: RelativeGpsKind::WithinBoxM,
-                    radius_m: 100.0,
-                });
+                let rule = verify.gps_rule.clone().unwrap_or_else(default_gps_rule);
                 let is_point = matches!(rule, GpsRuleSpec::Point { .. });
                 let is_relative = matches!(rule, GpsRuleSpec::Relative { .. });
                 let is_chosen = matches!(rule, GpsRuleSpec::ChosenPoint { .. });
@@ -2206,31 +2147,26 @@ fn VerifyEditor(
                                     class=if is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
-                                            v.gps_rule = Some(GpsRuleSpec::Point {
-                                                lat: -33.8688,
-                                                lon: 151.2093,
-                                                radius_m: 50.0,
-                                            });
+                                            v.gps_rule = Some(FIXED_POINT);
                                         }));
                                     }
                                 >
                                     "Fixed point"
                                 </button>
-                                <button
-                                    type="button"
-                                    aria-pressed=is_relative.to_string()
-                                    class=if is_relative { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
-                                    on:click=move |_| {
-                                        update_selected.run(Box::new(|v| {
-                                            v.gps_rule = Some(GpsRuleSpec::Relative {
-                                                kind: RelativeGpsKind::WithinBoxM,
-                                                radius_m: 100.0,
-                                            });
-                                        }));
-                                    }
-                                >
-                                    "Relative to Box"
-                                </button>
+                                {Near::all().into_iter().map(|near| view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=is_relative.to_string()
+                                        class=if is_relative { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                        on:click=move |_| {
+                                            update_selected.run(Box::new(move |v| {
+                                                v.gps_rule = Some(GpsRuleSpec::Relative { kind: near, radius_m: 100.0 });
+                                            }));
+                                        }
+                                    >
+                                        {format!("Relative to {}", near.label())}
+                                    </button>
+                                }).collect_view()}
                                 {(allow_chosen_point || is_chosen).then(|| view! {
                                     <button
                                         type="button"
@@ -2320,11 +2256,11 @@ fn VerifyEditor(
                                 </div>
                             }
                             .into_any(),
-                            GpsRuleSpec::Relative { radius_m, .. } => view! {
+                            GpsRuleSpec::Relative { radius_m, kind } => view! {
                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <p class="field-label">
                                         "Measured from"
-                                        <span class="block pt-2 text-sm text-slate-300">"The Box's real location"</span>
+                                        <span class="block pt-2 text-sm text-slate-300">{format!("{}'s real location", kind.label())}</span>
                                     </p>
                                     <label class="field-label">
                                         "Radius (m)"

@@ -115,11 +115,7 @@ pub(crate) async fn settle_tx(
             .execute(&mut **tx)
             .await?;
             let (settings, _, _) = games::settings::load(tx, &session).await?;
-            let role = if session.hunted_team_id == Some(team) {
-                TeamRole::Hunted
-            } else {
-                TeamRole::Hunter
-            };
+            let role = gps_tag::role_of(&session, team);
             let mut turn = Turn::new(tx, rng, game, team, now);
             let held = turn.held(instance).await?;
             if held.card.proof_to_play() {

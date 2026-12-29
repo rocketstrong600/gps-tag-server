@@ -199,7 +199,7 @@ fn proof(verify: &VerifySpec) -> Option<String> {
     }
     match verify.share_evidence_with {
         EvidenceShareMode::Caster => parts.push("shared with the team that played it".into()),
-        EvidenceShareMode::AllHunters => parts.push("shared with all Hunters".into()),
+        EvidenceShareMode::Every(role) => parts.push(format!("shared with all {}", role.plural)),
         EvidenceShareMode::None => {}
     }
     Some(parts.join(" · "))

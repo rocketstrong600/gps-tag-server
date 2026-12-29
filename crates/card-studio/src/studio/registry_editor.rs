@@ -12,8 +12,10 @@ use serde_json::{Map, Value};
 use crate::{
     card_type::CardKind,
     registry::{self, find_null, type_of, EntryDef, FieldDef, FieldKind},
-    schema::{CardDef, PlayInputSpec, PlayInputType},
+    schema::{CardDef, Choice, PlayInputSpec, PlayInputType, Recipient},
 };
+
+use super::controls::options;
 
 /// One list on the selected card, as JSON, and a way to replace it.
 #[derive(Clone, Copy)]
@@ -91,7 +93,7 @@ struct Ctx {
     error: RwSignal<Option<String>>,
     play_inputs: Memo<Vec<PlayInputSpec>>,
     add_play_input: Callback<PlayInputType, String>,
-    default_to: Option<&'static str>,
+    default_to: Option<Recipient>,
 }
 
 impl Ctx {
@@ -272,7 +274,7 @@ pub(super) fn RegistryList(
     add_play_input: Callback<PlayInputType, String>,
     /// For actions: who an action without `to` goes to.
     #[prop(optional)]
-    default_to: Option<&'static str>,
+    default_to: Option<Recipient>,
 ) -> impl IntoView {
     let ctx = Ctx {
         entries,
@@ -484,10 +486,7 @@ fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
             .into_any()
         }
         FieldKind::Recipient => {
-            let default_label = format!(
-                "Default: {}",
-                ctx.default_to.unwrap_or("the card's usual team")
-            );
+            let usual = ctx.default_to.map_or("the card's usual team".into(), |to| to.label().to_lowercase());
             view! {
                 <label class="field-label">
                     {f.label}
@@ -498,11 +497,8 @@ fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
                             ctx.set(i, f.key, (!v.is_empty()).then_some(Value::String(v)));
                         }
                     >
-                        <option value="">{default_label}</option>
-                        <option value="self">"Your team"</option>
-                        <option value="target">"The target team"</option>
-                        <option value="hunted">"Whoever holds The Box"</option>
-                        <option value="all_hunters">"Every Hunter team"</option>
+                        <option value="">{format!("Default: {usual}")}</option>
+                        {options(&Recipient::all())}
                     </select>
                     {hint(f.help)}
                 </label>

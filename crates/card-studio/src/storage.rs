@@ -1660,7 +1660,7 @@ reject = true
                 description: String::new(),
                 icon: None,
                 color: "#ef4444; background: url(evil)".to_string(),
-                applies_to: crate::schema::ChannelScope::Hunted,
+                applies_to: crate::schema::ChannelScope::Holder(crate::role::tests::role("hunted")),
                 max_active: 1,
                 cooldown_secs: 60,
                 clears_on_handoff: false,
@@ -1924,7 +1924,7 @@ body = "Find plate {{{{plate}}}}."
 
     #[test]
     fn who_can_play_and_be_hit_follows_the_rules() {
-        use crate::schema::{ActionHook, Recipient, TeamRole};
+        use crate::{role::tests::role, schema::{ActionHook, Recipient}};
         let cards = starter_cards();
         let fragile = cards.iter().find(|c| c.id == "curse-fragile-box").unwrap();
         let scrying = cards.iter().find(|c| c.id == "powerup-scrying").unwrap();
@@ -1932,16 +1932,16 @@ body = "Find plate {{{{plate}}}}."
         let statue = cards.iter().find(|c| c.id == "tourist-statue-selfie").unwrap();
 
         // A Box curse can only backfire on a buyer who is currently Hunted.
-        assert!(fragile.backfire_eligible(TeamRole::Hunted));
-        assert!(!fragile.backfire_eligible(TeamRole::Hunter));
+        assert!(fragile.backfire_eligible(role("hunted")));
+        assert!(!fragile.backfire_eligible(role("hunter")));
         let mut opted_out = fragile.clone();
         opted_out.can_backfire = false;
-        assert!(!opted_out.backfire_eligible(TeamRole::Hunted));
-        assert!(!scrying.backfire_eligible(TeamRole::Hunted), "only curses backfire");
+        assert!(!opted_out.backfire_eligible(role("hunted")));
+        assert!(!scrying.backfire_eligible(role("hunted")), "only curses backfire");
 
-        assert!(scrying.usable_by(TeamRole::Hunter) && !scrying.usable_by(TeamRole::Hunted));
-        assert!(projection.usable_by(TeamRole::Hunted) && !projection.usable_by(TeamRole::Hunter));
-        assert!(statue.usable_by(TeamRole::Hunter) && statue.usable_by(TeamRole::Hunted));
+        assert!(scrying.usable_by(role("hunter")) && !scrying.usable_by(role("hunted")));
+        assert!(projection.usable_by(role("hunted")) && !projection.usable_by(role("hunter")));
+        assert!(statue.usable_by(role("hunter")) && statue.usable_by(role("hunted")));
 
         // Penalties land on the team the card was played on, rewards on its own team.
         assert_eq!(ActionHook::OnExpire.default_recipient(scrying.target()), Recipient::Target);
@@ -2005,10 +2005,10 @@ options = [
 
     #[test]
     fn a_channel_protects_everyone_unless_it_says_otherwise() {
-        use crate::schema::{default_channels, ChannelScope, ChannelDef};
+        use crate::{role::tests::role, schema::{default_channels, ChannelScope, ChannelDef}};
         let custom: ChannelDef = toml::from_str("name = \"Custom\"").unwrap();
         let hunted: ChannelDef = toml::from_str("name = \"Custom\"\napplies_to = \"hunted\"").unwrap();
-        assert_eq!((custom.applies_to, hunted.applies_to), (ChannelScope::All, ChannelScope::Hunted));
+        assert_eq!((custom.applies_to, hunted.applies_to), (ChannelScope::All, ChannelScope::Holder(role("hunted"))));
         for pack in [include_str!("../../../packs/cairns-city/pack.toml"), include_str!("../../../packs/starter-pack/pack.toml")] {
             let pack: PackManifest = toml::from_str(pack).unwrap();
             assert!(pack.effective_channels().values().all(|c| c.applies_to == ChannelScope::All));

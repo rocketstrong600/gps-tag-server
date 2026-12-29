@@ -102,7 +102,7 @@ pub async fn table(
     team: i64,
 ) -> Result<TableState> {
     let (revision, shop_revision, settings) = settings(conn, game).await?;
-    let role = role(game, team);
+    let role = gps_tag::role_of(game, team);
     let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
         "SELECT i.id, i.acquired_via, i.vars_json, d.pack_id, d.definition_json, c.location
          FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
@@ -514,14 +514,6 @@ pub async fn mystery_preview(
     })
 }
 
-fn role(game: &GameSession, team: i64) -> TeamRole {
-    if game.hunted_team_id == Some(team) {
-        TeamRole::Hunted
-    } else {
-        TeamRole::Hunter
-    }
-}
-
 /// The table's settings and the game-wide card revision, read together.
 async fn settings(
     conn: &mut SqliteConnection,
@@ -541,7 +533,7 @@ async fn offers(
     conn: &mut SqliteConnection,
     game: i64,
     kind: CardKind,
-    role: TeamRole,
+    role: Role,
 ) -> Result<Vec<ShopOffer>> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, pack_id, definition_json FROM game_cards

@@ -1,27 +1,11 @@
-use super::controls::{ColorField, EditorToolbar, ManifestDraft};
+use super::controls::{options, ColorField, EditorToolbar, ManifestDraft};
 use leptos::prelude::*;
 
 use crate::{
     card_type::{those, CardKind},
     card_view::safe_css_color,
-    schema::{ChannelDef, ChannelScope, LoadedPack},
+    schema::{ChannelDef, ChannelScope, Choice, LoadedPack, Role},
 };
-
-fn scope_to_str(s: ChannelScope) -> &'static str {
-    match s {
-        ChannelScope::Hunted => "hunted",
-        ChannelScope::All => "all",
-        ChannelScope::None => "none",
-    }
-}
-
-fn scope_from_str(s: &str) -> ChannelScope {
-    match s {
-        "all" => ChannelScope::All,
-        "none" => ChannelScope::None,
-        _ => ChannelScope::Hunted,
-    }
-}
 
 #[component]
 pub fn PackMetaAndChannelsEditor(
@@ -267,9 +251,9 @@ pub fn PackMetaAndChannelsEditor(
                                                             "Protects"
                                                             <select form="studio-save"
                                                                 class="input"
-                                                                prop:value=move || manifest_sig.get().channels.get(&k_scope_r).map(|c| scope_to_str(c.applies_to)).unwrap_or("all")
+                                                                prop:value=move || manifest_sig.get().channels.get(&k_scope_r).map(|c| c.applies_to).unwrap_or_default().id()
                                                                 on:change=move |ev| {
-                                                                    let v = scope_from_str(&event_target_value(&ev));
+                                                                    let v = ChannelScope::find(&event_target_value(&ev)).unwrap_or_default();
                                                                     manifest_sig.update(|m| {
                                                                         if let Some(c) = m.channels.get_mut(&k_scope_w) {
                                                                             c.applies_to = v;
@@ -277,9 +261,7 @@ pub fn PackMetaAndChannelsEditor(
                                                                     });
                                                                 }
                                                             >
-                                                                <option value="all">"Everyone"</option>
-                                                                <option value="hunted">"Hunted only"</option>
-                                                                <option value="none">"Nobody (no limit)"</option>
+                                                                {options(&ChannelScope::all())}
                                                             </select>
                                                         </label>
 
@@ -325,7 +307,7 @@ pub fn PackMetaAndChannelsEditor(
                                                         </label>
                                                     </div>
 
-                                                    <label class="inline-flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
+                                                    {Role::holder().map(|role| view! { <label class="inline-flex items-center gap-2 text-sm text-slate-300 cursor-pointer">
                                                         <input form="studio-save"
                                                             type="checkbox"
                                                             prop:checked=move || manifest_sig.with(|m| {
@@ -340,8 +322,8 @@ pub fn PackMetaAndChannelsEditor(
                                                                 });
                                                             }
                                                         />
-                                                        {format!("End these {} and reset the cooldown when The Box changes hands", those(|t| t.channels))}
-                                                    </label>
+                                                        {format!("End these {} and reset the cooldown when {} changes hands", those(|t| t.channels), role.thing())}
+                                                    </label> })}
                                                 </div>
                                             }
                                         })

@@ -9,6 +9,7 @@ pub mod cookies;
 pub mod effects;
 pub mod events;
 pub mod games;
+pub mod gps_tag;
 pub mod ledger;
 pub mod login;
 pub mod magnetic;

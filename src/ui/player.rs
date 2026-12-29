@@ -2,7 +2,7 @@ pub mod auth;
 pub mod hud;
 pub mod lobby;
 
-use card_studio::card_table::InstanceId;
+use card_studio::{card_table::InstanceId, role::Role};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -254,7 +254,7 @@ fn GameRunningUI(
                 .map(|t| Rival {
                     id: t.team_id,
                     name: t.team_name.clone(),
-                    hunted: t.is_hunted,
+                    role: Role::of_team(t.is_hunted),
                 })
                 .collect::<Vec<_>>()
         })

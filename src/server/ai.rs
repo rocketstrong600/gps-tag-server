@@ -19,7 +19,7 @@ use card_studio::{
         CHOICE_QUESTION_KEY,
     },
     gps::{judge, Position},
-    schema::{CardDef, GpsRuleSpec, RelativeGpsKind, ReviewerMode, VerifySpec},
+    schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
 };
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
@@ -412,10 +412,7 @@ fn far_from_box(
     box_fix: impl FnOnce() -> Option<(Position, i64)>,
     ruling: Ruling,
 ) -> Ruling {
-    let Some(GpsRuleSpec::Relative {
-        kind: RelativeGpsKind::WithinBoxM,
-        radius_m,
-    }) = &spec.gps_rule
+    let Some(GpsRuleSpec::Relative { radius_m, .. }) = &spec.gps_rule
     else {
         return ruling;
     };
@@ -467,10 +464,7 @@ fn rule_gps(
             };
             (pos, *radius_m, false)
         }
-        Some(GpsRuleSpec::Relative {
-            kind: RelativeGpsKind::WithinBoxM,
-            radius_m,
-        }) => match box_fix() {
+        Some(GpsRuleSpec::Relative { radius_m, .. }) => match box_fix() {
             Some((target, at)) if (at - located_at).abs() <= BOX_FIX_MAX_GAP_SECS => {
                 (target, *radius_m, true)
             }

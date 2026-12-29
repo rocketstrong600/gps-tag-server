@@ -36,9 +36,11 @@ mod waits;
 mod tests;
 
 use card_studio::{
+    card_game::card_game,
     card_type::{one_of, CardType},
+    role::held_thing,
     rules::{CardGrant, Payout},
-    schema::{CardActionSpec, CardDef, CardKind, TeamRole},
+    schema::{CardActionSpec, CardDef, CardKind, Role},
 };
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
@@ -47,7 +49,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use super::{
     cookies::SESSION_MAX_AGE_SECS,
-    games,
+    games, gps_tag,
     ledger::{record_ledger_tx, record_time_delta_tx},
     state::AppState,
     unix_now,
@@ -353,11 +355,7 @@ async fn execute_with_rng(
         ));
     }
     let (settings, _, _) = games::settings::load(&mut tx, &session).await?;
-    let role = if session.hunted_team_id == Some(team) {
-        TeamRole::Hunted
-    } else {
-        TeamRole::Hunter
-    };
+    let role = gps_tag::role_of(&session, team);
     let mut turn = Turn::new(&mut tx, rng, game, team, now);
     use Action::*;
     match action {
@@ -563,11 +561,16 @@ impl<'a, 'db> Turn<'a, 'db> {
             .ok_or_else(|| ServerFnError::new("Game not found"))
     }
 
-    async fn role(&mut self) -> Result<TeamRole> {
-        Ok(match self.session().await?.hunted_team_id == Some(self.team) {
-            true => TeamRole::Hunted,
-            false => TeamRole::Hunter,
-        })
+    async fn role(&mut self) -> Result<Role> {
+        Ok(gps_tag::role_of(&self.session().await?, self.team))
+    }
+
+    /// Every playing team in `role`.
+    async fn teams_in(&mut self, role: Role) -> Result<Vec<i64>> {
+        let session = self.session().await?;
+        let mut teams = play::playing_teams(self.tx, self.game).await?;
+        teams.retain(|&team| gps_tag::role_of(&session, team) == role);
+        Ok(teams)
     }
 
     async fn capacity(&mut self, kind: CardKind, settings: &GameSettings) -> Result<()> {

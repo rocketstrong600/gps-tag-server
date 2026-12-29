@@ -17,27 +17,16 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::{
     card_packs::{
-        default_channels, CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, CheckpointMode,
+        default_channels, CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, CheckpointMode, Choice,
         LoadedPack, PackFontDef,
     },
     models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
     server::{box_ota::hex_sha256, packs, state::AppState},
 };
 
-pub fn scope_to_db(scope: ChannelScope) -> &'static str {
-    match scope {
-        ChannelScope::Hunted => "hunted",
-        ChannelScope::All => "all",
-        ChannelScope::None => "none",
-    }
-}
-
+/// A channel's scope from the database, which only holds the game's own.
 pub fn scope_from_db(raw: &str) -> ChannelScope {
-    match raw {
-        "all" => ChannelScope::All,
-        "none" => ChannelScope::None,
-        _ => ChannelScope::Hunted,
-    }
+    ChannelScope::find(raw).unwrap_or_default()
 }
 
 /// Enable every valid pack with `enabled_by_default = true` when a new game is created.
@@ -293,7 +282,7 @@ async fn insert_channel(
     .bind(&ch.description)
     .bind(&ch.icon)
     .bind(&ch.color)
-    .bind(scope_to_db(ch.applies_to))
+    .bind(ch.applies_to.id())
     .bind(ch.max_active as i64)
     .bind(ch.cooldown_secs as i64)
     .bind(ch.clears_on_handoff)

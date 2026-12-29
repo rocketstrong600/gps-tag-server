@@ -4,6 +4,7 @@ use super::controls::{sample_vars, ColorField, EditorToolbar, FlipButton, Manife
 use leptos::prelude::*;
 
 use crate::{
+    card_game::card_game,
     card_table::{ChecklistSample, PlayerCard, PlayerCheckpoint},
     card_type::CardKind,
     card_view::{CardView, PackFontsStyle},
@@ -110,7 +111,7 @@ fn fallback_sample_card(tpl_key: &str) -> CardDef {
         id: "preview-sample".to_string(),
         kind: CardKind::first_or_any(|_| true),
         category: "Tourist".to_string(),
-        channel: Some("box_movement".to_string()),
+        channel: card_game().channels.keys().next().cloned(),
         template: tpl_key.to_string(),
         front_image: None,
         back_image: None,
