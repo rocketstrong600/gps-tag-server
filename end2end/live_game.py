@@ -347,7 +347,7 @@ def exercise(url, password, database):
     for control in ('aria-label="Game sections"', ">Pause<", "Card Studio"):
         assert control in management and control not in active_page and control not in spectator_page
     gm.call("admin_pause_game", game_id=gid)
-    assert "Nobody earns time while the game is paused" in hunter.get("/")
+    assert "Time, claims and plays resume with the game." in hunter.get("/")
     paused = log(hunter)["active_effects"][0]
     assert paused["started_at"] is None and paused["remaining_secs"] > 0
     gm.call("admin_set_hunted", game_id=gid, team_id=caster)
