@@ -48,7 +48,7 @@ impl Waits {
     pub(super) fn landing(&self, card: &CardDef, on: i64) -> Option<PlayBlock> {
         let immunity = self
             .immunity
-            .filter(|_| card.waits_out_tag_immunity() && gps_tag::holder(&self.session) == Some(on))
+            .filter(|_| card.waits_out_immunity() && gps_tag::holder(&self.session) == Some(on))
             .map(|wait| PlayBlock {
                 reason: immunity_name(),
                 wait: Some(wait),

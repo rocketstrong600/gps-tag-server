@@ -79,7 +79,7 @@ Use the shared [CardView](../crates/card-studio/src/card_view.rs) and its contro
 
 - Use stable hand instance IDs. Two copies of one definition can have different rolled values and progress. Key a reveal by the acquisition or effect instance so the action response and subsequent SSE refresh can't animate it twice.
 - Start a purchase reveal only after server confirmation. A failed purchase leaves the deck and balance untouched. Use team-scoped invalidation and authorized reads for teammate updates. On initial load, reconnect or return from the background, show the current state without replaying old deals.
-- Render only what the viewer is allowed to know. For live timed challenges, withhold the task and proof details on the server until the team accepts. The development lab uses local sample data. A face-down card still has a front in the DOM. Never send private GM notes, another team's hand or a hidden caster to the client. Other teams get the anonymous active-curse indicator.
+- Render only what the viewer is allowed to know. For live timed challenges, withhold the task and proof details on the server until the team accepts. The development lab uses local sample data. A face-down card still has a front in the DOM. Never send private GM notes, another team's hand or a hidden caster to the client. Other teams get the anonymous active-hostile indicator.
 - Apply balances, locks, instructions and timers immediately. Gameplay never waits for an animation callback. Future notice acknowledgements must reflect a visible, readable prompt, even when motion is skipped.
 
 ## Mobile checks before rollout

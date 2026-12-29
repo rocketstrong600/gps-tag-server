@@ -18,7 +18,7 @@ use crate::{
     card_type::{one_of, those, CardType, Source, TargetRule},
     decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
     effect::Does,
-    registry::{FieldDef, FieldKind},
+    registry::{self, FieldDef, FieldKind},
     role::{any_of, held_thing},
 };
 
@@ -385,8 +385,7 @@ pub struct CardDef {
     /// How long indicators this card adds to the game map stay visible, in
     /// seconds (`None` = stay for the current hold / game, `Some(0)` =
     /// don't show on the map, `Some(n)` = fade after `n` seconds). Active
-    /// effect indicators (*Decoy*, *Projection*) always follow their effect's
-    /// duration.
+    /// effects' own indicators always follow their effect's duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_indicator_secs: Option<u32>,
     /// Types that go [by role](CardType::by_role) only: which side can use the card.
@@ -521,7 +520,7 @@ impl CardDef {
     }
 
     /// Whether the card can't be played on the holder while their immunity runs.
-    pub fn waits_out_tag_immunity(&self) -> bool {
+    pub fn waits_out_immunity(&self) -> bool {
         self.target().is_holder()
             && self.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity)
     }
@@ -1140,6 +1139,11 @@ impl<'de> Deserialize<'de> for CardActionSpec {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
         let name = value.get("type").and_then(serde_json::Value::as_str);
+        if let Some(name) = name.filter(|name| registry::find(registry::actions(), name).is_none()) {
+            let known: Vec<_> = registry::actions().iter().map(|entry| &*entry.type_name).collect();
+            let problem = format!("there's no action \"{name}\" in this game, which has {}", known.join(", "));
+            return Err(serde::de::Error::custom(problem));
+        }
         let granted = CardKind::all().find(|kind| kind.is_mystery() && name == Some(&grant_name(*kind)));
         match granted {
             Some(deck) => serde_json::from_value(value).map(|Grant { risk_free, rarity_min, rarity_max, .. }| {
@@ -2365,7 +2369,7 @@ fn validate_verify(
             card_id
         ));
     }
-    // With no gps_rule, auto_gps accepts any fresh fix (e.g. *Radar*), so it needs one.
+    // With no gps_rule, auto_gps accepts any fresh fix, so it needs one.
     if v.reviewer == ReviewerMode::AutoGps && v.capture != CaptureMode::Gps && !v.require_gps {
         report.errors.push(format!(
             "Card '{}' {scope}: reviewer = \"auto_gps\" needs a GPS fix (capture = \"gps\" or require_gps = true)",
@@ -2569,7 +2573,7 @@ mod tests {
         };
         let (card, report) = check(serde_json::json!({}));
         assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
-        assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_tag_immunity());
+        assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_immunity());
         assert!(!card.backfire_eligible(role("hunted")));
         assert_eq!((card.stock_summary().as_str(), card.verb()), ("Always in hand", "Tag"));
 

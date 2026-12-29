@@ -183,6 +183,12 @@ A recipe is a button in Card Studio that fills a new card in. `kind` is the type
 - **Card Studio** on its own reads the file in `CARD_GAME` (this repo's by default), and seeds an
   empty packs folder from the pack in `STARTER_PACK`.
 
+## Keeping it that way
+
+`card_game.rs` has a test that fails if the card code names one of GPS Tag's types, roles or
+effects, or The Box. [`another_game.rs`](../crates/card-studio/tests/another_game.rs) runs the card
+code with a game that shares nothing with GPS Tag.
+
 ## What still needs code
 
 - A new way to get or use cards, such as an auction. Every type can then use it.

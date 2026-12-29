@@ -57,7 +57,7 @@ test("Studio labels, lock and checkpoint symbols stay on the card", async ({ pag
   await dialog.getByText(/View incoming curse/).tap();
   await expect(dialog).toHaveCount(0);
   await expect(triangle.locator(".done")).toHaveCount(1);
-  await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
+  await expect(page.locator(".fan-track .active-hostile")).toHaveCount(1);
 });
 
 for (const [width, height] of [[375, 812], [320, 568]]) {
@@ -137,7 +137,7 @@ test("decline leaves stock intact, backfire only applies one active curse", asyn
   await expect(page.locator(".wallet")).toHaveText("$168");
   await expect(page.locator("#curse-stack i")).toHaveCount(2);
   await expect(page.locator(".card-slot")).toHaveCount(4);
-  await expect(page.locator(".fan-track .active-curse")).toHaveCount(1);
+  await expect(page.locator(".fan-track .active-hostile")).toHaveCount(1);
   await expect(page.locator(".fan-track")).not.toContainText("Stranded");
   await expect(page.locator(".fan-track")).toContainText("Slow Down");
   await expect(page.locator(".pile-action").first()).toContainText("3/5");
@@ -202,7 +202,7 @@ test("a normal curse purchase gives a playable card", async ({ page }) => {
   await expect(page.locator(".wallet")).toHaveText("$170");
   await expect(page.locator(".card-slot")).toHaveCount(4);
   await expect(page.locator(".card-slot").last()).toContainText("Stranded");
-  await expect(page.locator(".card-slot .active-curse")).toHaveCount(0);
+  await expect(page.locator(".card-slot .active-hostile")).toHaveCount(0);
   await expect(page.locator("#curse-stack i")).toHaveCount(2);
 });
 

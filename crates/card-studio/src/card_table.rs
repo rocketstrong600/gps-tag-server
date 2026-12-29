@@ -475,7 +475,7 @@ fn MandatoryPick(table: Table) -> impl IntoView {
     let sent = RwSignal::new(None::<InstanceId>);
     let sending = Signal::derive(move || sent.with(Option::is_some));
     let asked = move |s: &TableState| s.pick_pending().then_some(s.claim_lock?.id);
-    // The Box changing hands again asks anew, even if the team has answered in
+    // A new holder asks anew, even if the team has answered in
     // between, so what was chosen here never carries over.
     let lock = table.state.with_untracked(asked);
     Effect::new(move |_| {
@@ -847,7 +847,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     let spoken = move || table.state.with(|s| s.spoken(id, table.now.get()));
     view! {
         <CardSlot anchor=anchor arrival=arrival>
-            <div aria-hidden="true" inert=drawn class:active-curse=is_hostile(status)>
+            <div aria-hidden="true" inert=drawn class:active-hostile=is_hostile(status)>
                 <CardFaceView face=face drawing=photo />
                 <Markers table=table id=id front=Signal::stored(!drawn) fan=true />
             </div>
@@ -1182,7 +1182,7 @@ fn CardInspector(
     let standing_capture = card.proof.as_ref().filter(|_| standing).map(|proof| proof.capture);
     let sealed = status.with_untracked(|s| s.seal.is_some());
     let provable = match standing {
-        // The player's own copy; the one in play on the Hunted asks nothing.
+        // The player's own copy; the one in play on the holder asks nothing.
         true => !sealed,
         false => card.kind.is_proved() || sealed,
     };
@@ -1342,7 +1342,7 @@ fn CardInspector(
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
-                class:active-curse=is_hostile(status)
+                class:active-hostile=is_hostile(status)
                 on:click=move |ev| {
                     if !on_control(&ev) {
                         if back.get_untracked() {

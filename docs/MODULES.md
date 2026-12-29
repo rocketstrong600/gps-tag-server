@@ -1,7 +1,7 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Step 1 is built: [`CARD_GAME.md`](CARD_GAME.md) describes
-the result. Step 2 is next.**
+**Status: approved 29 December 2026. Steps 1 and 2 are built: [`CARD_GAME.md`](CARD_GAME.md)
+describes the result. Step 3 is next.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -111,16 +111,18 @@ A definition also holds the type's name, plural, colour and plain card art. They
 
 ### Effects and actions
 
-Effects are a fixed list too, and it includes The Box. Card Studio already builds its forms from a
-table of effects (`registry.rs`). That table becomes something a game can add to:
+Effects were a fixed list too, and it included The Box. Now the game lists them in its file, with
+the fields a pack fills in. Card Studio builds its forms from that. The card engine runs the ones
+that only move cards about, and the game has the code for its own:
 
 - **Built into Cards:** swap hands, assign a card, block a type of card, fill a hand slot, pay
   or charge, draw cards.
 - **Added by GPS Tag:** the Box curses, *Projection*, *Decoy*, *Stranded*, and the location
   cards that read The Box.
 
-Effects that name a type today take it as a setting. *Lethargy* becomes "block cards of this type",
-set to power-ups.
+Effects that named a type take it as a setting. *Lethargy* is "block cards of this type", set to
+power-ups. GPS Tag's answers to section 2 for cards, and the code for its effects, are in
+[`src/server/gps_tag.rs`](../src/server/gps_tag.rs) and the folder beside it.
 
 ---
 
@@ -132,7 +134,7 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 | | Step | Size | What you get |
 |---|---|---|---|
 | 1 | Card types become data (done) | Large | New card types without code, in GPS Tag too |
-| 2 | The game supplies roles, targets and effects | Medium | Cards stops knowing about Hunters and The Box |
+| 2 | The game supplies roles, targets and effects (done) | Medium | Cards stops knowing about Hunters and The Box |
 | 3 | Flow's core moves out | Large | Games, teams, sign-in, timers and score for any game |
 | 4 | Proof moves out | Medium | Photo, video, GPS and AI checks for any game |
 | 5 | The rest of Cards moves out | Medium | The full card game as one part |
@@ -152,9 +154,8 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
    card code names a GPS Tag type.
 
 **2. The game supplies roles, targets and effects.** `TeamRole`, `TargetKind`, `Recipient` and the
-effect list become names the game registers, with its code behind them. `signature()` in
-`src/server/cards/play.rs` is already the one place that says where location cards point, so
-it becomes the game's answer.
+effect list become names the game registers, with its code behind them. `signature()`, the one
+place that says where location cards point, becomes the game's answer.
 *Done when* the test from step 1 also covers The Box, Hunter and Hunted.
 
 **3. Flow's core moves out.** It goes before Proof and Cards because nearly every table links to a

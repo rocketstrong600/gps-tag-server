@@ -38,7 +38,7 @@ pub struct Reading {
 }
 
 /// Judge `fix` against `radius_m` around `target`. Both positions' accuracy
-/// counts, so a target that is itself a GPS fix (The Box) widens the doubt.
+/// counts, so a target that is itself a GPS fix widens the doubt.
 pub fn judge(fix: Position, target: Position, radius_m: f64) -> Reading {
     let distance = distance_m(fix, target);
     let doubt = fix.accuracy_m + target.accuracy_m;
@@ -181,7 +181,7 @@ pub fn device_heading_deg(alpha: f64, beta: f64, gamma: f64, screen: f64) -> f64
     normalise_deg(east.atan2(north).to_degrees())
 }
 
-/// How warm a *Thermometer* reads, coldest first.
+/// How near a reading says something is, coldest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Heat {

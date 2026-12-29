@@ -253,8 +253,8 @@ pub struct TableState {
     /// A mandatory card blocking the team's claims.
     #[serde(default)]
     pub claim_lock: Option<ClaimLock>,
-    /// An active card that stops this team from claiming The Box until
-    /// completed or cleared.
+    /// An active card that stops this team from claiming what the
+    /// holder has until it's completed or cleared.
     #[serde(default)]
     pub claim_blocked_by: Option<InstanceId>,
 }
@@ -603,8 +603,8 @@ pub struct CardStatus {
     /// What a card in play still lets its holder do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_play: Option<InPlay>,
-    /// Why a held card can't be played on anyone right now, such as a photo
-    /// tag while the Hunted are immune.
+    /// Why a held card can't be played on anyone right now, such as while
+    /// the holder is immune.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<PlayBlock>,
     /// For a card whose player chooses the team: the teams it can't land on
@@ -746,7 +746,7 @@ pub enum WaitKind {
     Busy,
     /// The channel's cooldown is running.
     Cooldown,
-    /// The Hunted's tag immunity is running.
+    /// The holder's immunity is running.
     Immunity,
 }
 
@@ -812,7 +812,7 @@ impl Wait {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InPlay {
-    /// *Dowsing*: read the bearing to the signature while it lasts.
+    /// Read the bearing to whatever it points at while it lasts.
     Bearing,
     /// Presses used out of `total`, and the wait before the next one.
     Charges {
@@ -840,8 +840,8 @@ pub struct SharedProof {
     pub media: Option<(i64, CaptureMode)>,
     /// What they typed.
     pub answer: Option<String>,
-    /// Where it was sent from. Never from a team that held The Box then,
-    /// whose phone was where The Box was.
+    /// Where it was sent from. Never from the team that was the holder
+    /// then, whose phone was where the thing it held was.
     pub fix: Option<Position>,
 }
 
@@ -1197,7 +1197,7 @@ impl Countdown {
     }
 }
 
-/// A team that has to finish a card before it can claim The Box.
+/// A team that has to finish a card before it can claim what the holder has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimLock {
     /// Tells this lock from the ones before and after it.

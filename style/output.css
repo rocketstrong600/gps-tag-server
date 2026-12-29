@@ -1556,7 +1556,7 @@
   .check-mark:is(.done, .refused) svg {
     stroke: white;
   }
-  :is(.active-curse, .card-flight.incoming) .game-card-face {
+  :is(.active-hostile, .card-flight.incoming) .game-card-face {
     border-radius: 14px;
     box-shadow: 0 0 0 3px #ff7386, 0 0 16px 5px #ff275bdd, 0 0 42px 7px #ff164655;
   }

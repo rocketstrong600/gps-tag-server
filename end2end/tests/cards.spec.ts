@@ -133,12 +133,12 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(draw).toBeEnabled();
     await draw.tap();
     await expect(red.locator(".hud-cash")).toContainText("$647");
-    await expect(red.locator(".card-slot .active-curse")).toHaveCount(1);
-    await expect(mate.locator(".card-slot .active-curse")).toHaveCount(1);
+    await expect(red.locator(".card-slot .active-hostile")).toHaveCount(1);
+    await expect(mate.locator(".card-slot .active-hostile")).toHaveCount(1);
     await expect.poll(flights).toBeGreaterThan(0);
     await changeHolder(holder);
-    await expect(red.locator(".card-slot .active-curse")).toHaveCount(0);
-    await expect(mate.locator(".card-slot .active-curse")).toHaveCount(0);
+    await expect(red.locator(".card-slot .active-hostile")).toHaveCount(0);
+    await expect(mate.locator(".card-slot .active-hostile")).toHaveCount(0);
 
     await red.setViewportSize({width: 844, height: 390});
     await expect(red.locator(".fan-nav")).toBeInViewport({ ratio: 0.95 });

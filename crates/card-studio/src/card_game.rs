@@ -137,32 +137,33 @@ pub(crate) mod tests {
         CardGame::parse(&file.replacen(from, to, 1))
     }
 
-    /// What a card can do still names some types: `docs/MODULES.md` step 2
-    /// makes those settings of the effects.
-    const STILL_NAMED: [&str; 9] = [
-        "GrantCurseCard",
-        "grant_curse_card",
-        "AssignChallenge",
-        "assign_challenge",
-        "assigns_challenge",
-        "is_box_curse",
-        "a Box curse or stranded",
-        "Interferes with power-ups",
-        "active-curse",
-    ];
+    /// The pack format's own word for it, which packs already use.
+    const PACK_FORMAT: &str = "not_during_tag_immunity";
+    /// Effects whose ids are everyday words of map code.
+    const MAP_WORDS: [&str; 2] = ["bearing", "sector"];
+
+    /// Everything the file names that only this game would.
+    fn named_by_the_game() -> Vec<String> {
+        let game = card_game();
+        let types = game.types.iter().flat_map(|t| [&t.id, &t.name]);
+        let roles = game.roles.iter().flat_map(|r| [&r.id, &r.name].into_iter().chain(&r.holds).chain(&r.near).chain(&r.immunity));
+        let effects = game.effects.iter().filter(|e| e.does.is_none() && !MAP_WORDS.contains(&&*e.id)).map(|e| &e.id);
+        types.chain(roles).chain(effects).map(|word| plain(word)).collect()
+    }
+
+    fn plain(words: &str) -> String {
+        words.to_lowercase().replace(['-', '_', ' '], "")
+    }
 
     #[test]
-    fn the_card_code_names_no_type_of_a_game() {
+    fn the_card_code_names_nothing_of_a_game() {
+        let words = named_by_the_game();
         let mut named = Vec::new();
         let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
         while let Some(dir) = dirs.pop() {
             for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
                 if path.is_dir() {
                     dirs.push(path);
-                    continue;
-                }
-                // The effects and what Card Studio says about them.
-                if path.ends_with("src/registry.rs") {
                     continue;
                 }
                 let mut test_code = false;
@@ -172,23 +173,19 @@ pub(crate) mod tests {
                         continue;
                     }
                     test_code = line == "#[cfg(test)]";
-                    let code = line.split("//").next().unwrap();
-                    let code = STILL_NAMED.iter().fold(code.to_string(), |code, name| code.replace(name, ""));
-                    let code = code.to_lowercase().replace(['-', '_', ' '], "");
-                    let words = card_game().types.iter().flat_map(|t| [&t.id, &t.name]);
-                    if words.map(|w| w.to_lowercase().replace('-', "")).any(|word| code.contains(&word)) {
+                    let code = plain(&line.split("//").next().unwrap().replace(PACK_FORMAT, ""));
+                    if words.iter().any(|word| code.contains(word)) {
                         named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
                     }
                 }
             }
         }
-        assert!(named.is_empty(), "ask the type what it's like instead:\n{}", named.join("\n"));
+        assert!(named.is_empty(), "ask the game what it's like instead:\n{}", named.join("\n"));
     }
 
     #[test]
     fn the_browser_gets_the_same_game() {
         let json = serde_json::to_string(&sample()).unwrap();
         assert_eq!(serde_json::from_str::<CardGame>(&json).unwrap(), sample());
-    
     }
 }
