@@ -89,6 +89,10 @@ impl Role {
         Self::all().filter(|role| !role.is_holder())
     }
 
+    pub fn name(self) -> &'static str {
+        &self.def().name
+    }
+
     /// What its team holds.
     pub fn thing(self) -> &'static str {
         let role = self.def();

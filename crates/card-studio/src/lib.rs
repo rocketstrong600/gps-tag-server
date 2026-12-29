@@ -10,6 +10,7 @@ pub mod card_table;
 pub mod card_type;
 pub mod card_view;
 pub mod decision;
+pub mod effect;
 pub mod errors;
 pub mod gps;
 pub mod registry;

@@ -1,4 +1,4 @@
-use card_studio::schema::BREAKABLE;
+use card_studio::effect::EffectKind;
 use leptos::prelude::*;
 
 use crate::{
@@ -136,7 +136,7 @@ pub fn GameLogUI(
                                                         .into_iter()
                                                         .map(|eff| {
                                                             let eff_id = eff.id;
-                                                            let can_be_broken = BREAKABLE.contains(&eff.effect_type.as_str());
+                                                            let can_be_broken = EffectKind::find(&eff.effect_type).is_some_and(|e| e.breakable);
                                                             let label = eff.label.clone();
                                                             let rem_base = eff.remaining_secs;
                                                             let started_at = eff.started_at;

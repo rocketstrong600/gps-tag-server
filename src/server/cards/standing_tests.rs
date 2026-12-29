@@ -2,6 +2,7 @@
 //! tag is one: a photo of the Hunted with The Box, approved within two
 //! minutes, outside tag immunity. Blue holds The Box, and has for ten minutes.
 use super::*;
+use crate::server::gps_tag::{BoxOp, Field};
 use card_studio::{
     card_table::{AttemptStage, Countdown, PlayBlock, TableState, Wait, WaitKind},
     schema::SINGLE_STEP_CHECKPOINT,

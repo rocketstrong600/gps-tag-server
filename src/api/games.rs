@@ -14,7 +14,7 @@ use crate::{
     card_packs::CardKind,
     models::{CardTypeSettings, GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
-        cards::{box_curses::BoxReport, BoxOp},
+        gps_tag::{BoxOp, BoxReport},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
         games::{
             active_game_on, game_columns, game_on, generate_claim_code, generate_spectator_code,

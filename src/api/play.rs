@@ -20,8 +20,9 @@ use crate::{
     models::{Finding, GameStatus, ServerEvent},
     server::{
         ai::latest_box_fix,
-        cards::{self, Action, BoxFix, Field},
+        cards::{self, Action},
         games::game_on,
+        gps_tag::{self, BoxFix, Field},
         places, unix_now,
     },
 };
@@ -67,8 +68,7 @@ async fn act(seat: &Seat, action: Action) -> Result<PlayOutcome, ServerFnError> 
 /// signature, so look it up before the play's write transaction. The play
 /// checks everything again.
 #[cfg(feature = "ssr")]
-async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -> Result<Option<cards::Place>, ServerFnError> {
-    use card_studio::schema::{CardDef, CardEffectSpec};
+async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -> Result<Option<gps_tag::Place>, ServerFnError> {
     let mut tx = db()?.begin().await?;
     let json: Option<String> = sqlx::query_scalar(
         "SELECT d.definition_json FROM game_card_instances i
@@ -81,27 +81,22 @@ async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -
     .fetch_optional(&mut *tx)
     .await?;
     let Some(json) = json else { return Ok(None) };
-    let card: CardDef = serde_json::from_str(&json)?;
-    let Some(kind) = card.effects.iter().find_map(|e| match e {
-        CardEffectSpec::NearestPlace { place_type } => Some(place_type.clone()),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
+    let card: card_studio::schema::CardDef = serde_json::from_str(&json)?;
+    let Some(kind) = gps_tag::place_type(&card) else { return Ok(None) };
     let game = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
     if game.status != GameStatus::Running {
         return Err(ServerFnError::new("Cards can only change while the active game is running"));
     }
-    let signature = cards::signature(&mut tx, &game, box_fix, unix_now()).await?;
+    let signature = gps_tag::signature(&mut tx, &game, box_fix, unix_now()).await?;
     drop(tx);
     let state = app_state()?;
     let near = signature.position;
-    let found = places::nearest(&state.pool, &state.server_config, near, &kind)
+    let found = places::nearest(&state.pool, &state.server_config, near, kind)
         .await
         .map_err(ServerFnError::new)?;
-    Ok(Some(cards::Place { found, near }))
+    Ok(Some(gps_tag::Place { found, near }))
 }
 
 /// Play a curse or power-up from the calling player's hand.
@@ -149,7 +144,7 @@ pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<Bear
     let game = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let reading = cards::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await?;
+    let reading = gps_tag::dowse(&mut tx, &game, seat.team, instance_id, fix, box_fix, unix_now()).await?;
     tx.commit().await?;
     events()?.emit_team_and_admins(
         seat.game,

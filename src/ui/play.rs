@@ -553,16 +553,16 @@ pub fn InPlayButtons(
     /// What a change to the table announces.
     hand_events: Vec<crate::models::ServerEvent>,
 ) -> impl IntoView {
-    // Lethargy stops a power-up in play being used, as it stops one played.
+    // What stops a card being played stops one in play being used.
     let state = table.state();
-    let lethargic = move || state.with(|s| s.card(id).is_some_and(|c| s.supply(c.face.card().kind).blocked));
+    let blocked_by = move || state.with(|s| s.supply(s.card(id)?.face.card().kind).blocked.clone());
     match in_play {
         // The compass on the card reads itself, and an answer is swiped away.
         InPlay::Bearing | InPlay::Returned { .. } => ().into_any(),
         InPlay::Charges { used, total, next, .. } => {
             let waiting = move || next.and_then(|c| c.remaining(now.get())).filter(|&s| s > 0);
             let spent = used >= total;
-            let off = move || blocked.get() || lethargic() || spent || waiting().is_some();
+            let off = move || blocked.get() || blocked_by().is_some() || spent || waiting().is_some();
             view! {
                 <button disabled=off
                     aria-label=move || (!off()).then(|| format!("Take a reading · {} left", total - used))
@@ -582,8 +582,10 @@ pub fn InPlayButtons(
                     {move || match waiting() {
                         Some(secs) => format!("Next reading in {}", crate::duration::format_duration(secs)),
                         None if spent => "No readings left".into(),
-                        None if lethargic() => "Lethargy blocks readings".into(),
-                        None => "Take a reading".into(),
+                        None => match blocked_by() {
+                            Some(by) => format!("{by} blocks readings"),
+                            None => "Take a reading".into(),
+                        },
                     }}
                 </button>
             }

@@ -11,7 +11,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::{card_type::CardType, role::RoleDef, schema::default_channels};
+use crate::{card_type::CardType, effect::EffectDef, role::RoleDef, schema::default_channels};
 
 /// What the card code knows about a game.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -27,6 +27,23 @@ pub struct CardGame {
     pub(crate) channels: BTreeMap<String, serde_json::Value>,
     /// Its card types, in the order piles, hands and lists show them.
     pub types: Vec<CardType>,
+    /// What a played card can do, in the order Card Studio lists them.
+    #[serde(default)]
+    pub effects: Vec<EffectDef>,
+    /// Cards that Card Studio can fill in at a press.
+    #[serde(default)]
+    pub recipes: Vec<Recipe>,
+}
+
+/// A card's usual settings, for Card Studio.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recipe {
+    pub name: String,
+    /// The id of the card type it makes.
+    pub kind: String,
+    /// The settings, as a pack writes them.
+    pub card: serde_json::Map<String, serde_json::Value>,
 }
 
 impl CardGame {
@@ -52,7 +69,10 @@ impl CardGame {
                 return Err(format!("There are two card types called '{}'", t.id));
             }
         }
-        Ok(())
+        if let Some(recipe) = self.recipes.iter().find(|r| self.types.iter().all(|t| t.id != r.kind)) {
+            return Err(format!("Recipe '{}' is for a card type the game doesn't have", recipe.name));
+        }
+        crate::effect::check(&self.effects, &self.types, &self.roles)
     }
 }
 

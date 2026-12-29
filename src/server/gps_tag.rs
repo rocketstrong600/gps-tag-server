@@ -1,13 +1,40 @@
 //! What GPS Tag tells the card engine (`cards.rs`): who's on which of the
-//! sides `card-game.toml` names, and what holding The Box means for a card.
+//! sides `card-game.toml` names, what holding The Box means for a card, and
+//! the code for the effects that are this game's own.
+pub(crate) mod box_curses;
+mod effects;
+mod readings;
+mod signature;
+
 use card_studio::schema::Role;
 use leptos::prelude::ServerFnError;
 use sqlx::SqliteConnection;
 
 pub(crate) use super::ledger::immunity_secs;
+pub(crate) use box_curses::{BoxOp, BoxReport};
+pub(crate) use effects::{in_play, lasts, seal, start};
+pub(crate) use readings::{dowse, place_type, press, BearingState, Place, BEARING};
+pub(crate) use signature::{signature, BoxFix, Spoof, SPOOFS};
+use super::{cards::Changes, state::AppState};
 use crate::models::GameSession;
 
 type Result<T> = std::result::Result<T, ServerFnError>;
+
+/// What the server knows beyond the database when a card is played, looked up
+/// before its transaction: The Box's position and, for *Take-Out*, the
+/// nearest place to the signature.
+#[derive(Clone, Debug, Default)]
+pub struct Field {
+    pub box_fix: Option<BoxFix>,
+    pub place: Option<Place>,
+}
+
+/// Tell The Box what a committed card change means for it.
+pub(crate) fn publish(state: &AppState, changes: &Changes) {
+    if !changes.boxes.is_empty() {
+        state.boxes.report(BoxReport::Curses(changes.boxes.clone()));
+    }
+}
 
 /// The team holding The Box, which makes it the Hunted.
 pub(crate) fn holder(game: &GameSession) -> Option<i64> {

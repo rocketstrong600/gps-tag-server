@@ -6,18 +6,20 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use crate::{
     card_type::CardKind,
+    effect::{CardEffectSpec, EffectKind, NumberOrInput},
     role::{Choice, ChannelScope, EvidenceShareMode, Near, Recipient, Role, TargetKind, UsedBy},
 };
 use crate::{
     card_game::card_game,
     card_type::{one_of, those, CardType, Source, TargetRule},
     decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
-    gps::HeatScale,
-    role::any_of,
+    effect::Does,
+    registry::{FieldDef, FieldKind},
+    role::{any_of, held_thing},
 };
 
 pub const PACK_SCHEMA_VERSION: u32 = 1;
@@ -459,11 +461,15 @@ impl CardDef {
         self.targeting.as_ref().map_or(TargetKind::None, |t| t.target)
     }
 
-    /// Whether this card assigns one of the caster's own challenges to the target.
-    pub fn assigns_challenge(&self) -> bool {
-        self.effects
-            .iter()
-            .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+    /// The effect that passes one of the player's own cards to the target,
+    /// against the clock.
+    pub fn passes_card(&self) -> Option<EffectKind> {
+        self.effects.iter().map(|e| e.kind).find(|kind| kind.does == Some(Does::PassCard))
+    }
+
+    /// Whether an effect trades hands with another team.
+    fn swaps_hands(&self) -> bool {
+        self.effects.iter().any(|e| e.kind.does == Some(Does::SwapHands))
     }
 
     /// A played card whose target team must send proof (photos, a GPS fix,
@@ -471,7 +477,7 @@ impl CardDef {
     pub fn asks_target_for_proof(&self) -> bool {
         self.kind.is_played()
             && !self.proof_to_play()
-            && (self.verify.is_some() || !self.checkpoints.is_empty() || self.assigns_challenge())
+            && (self.verify.is_some() || !self.checkpoints.is_empty() || self.passes_card().is_some())
     }
 
     /// The seconds and cash its target loses by letting its deadline run out.
@@ -522,12 +528,7 @@ impl CardDef {
 
     /// Whether playing this card measures from the player's own position.
     pub fn reads_position(&self) -> bool {
-        self.effects.iter().any(|e| {
-            matches!(
-                e,
-                CardEffectSpec::Bearing { .. } | CardEffectSpec::WithinRadius { .. } | CardEffectSpec::HotterColder { .. }
-            )
-        })
+        self.effects.iter().any(|e| e.kind.reads_position)
     }
 
     /// Whether the player picks the team a play lands on: a card aimed at a
@@ -536,8 +537,7 @@ impl CardDef {
     pub fn chooses_team(&self) -> bool {
         self.target().is_picked()
             || self.play_inputs.iter().any(|i| i.input_type == PlayInputType::TargetTeam)
-            || (!self.target().is_holder()
-                && self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {})))
+            || (!self.target().is_holder() && self.swaps_hands())
     }
 
     pub fn deadline_secs(&self) -> Option<u32> {
@@ -579,13 +579,8 @@ impl CardDef {
                 PlayInputType::OwnHandCard => picks.own_card = true,
             }
         }
-        for effect in &self.effects {
-            match effect {
-                CardEffectSpec::SwapHands {} => picks.other_team = true,
-                CardEffectSpec::AssignChallenge { .. } => picks.own_card = true,
-                _ => {}
-            }
-        }
+        picks.other_team |= self.swaps_hands();
+        picks.own_card |= self.passes_card().is_some();
         Some(picks)
     }
 
@@ -812,7 +807,7 @@ pub struct VerifyChoiceOption {
     /// Use one as a catch-all, since a choice always picks some option.
     #[serde(default)]
     pub reject: bool,
-    /// Rewards or actions executed when this option is selected (e.g. `add_cash`, `grant_curse_card`).
+    /// Rewards or actions executed when this option is selected (e.g. `add_cash`, `draw_cards`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_choose: Vec<CardActionSpec>,
 }
@@ -1010,6 +1005,23 @@ pub enum PlayInputType {
     Text,
 }
 
+impl PlayInputType {
+    pub const ALL: [Self; 6] =
+        [Self::Direction, Self::Distance, Self::Location, Self::TargetTeam, Self::OwnHandCard, Self::Text];
+
+    /// What packs call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Direction => "direction",
+            Self::Distance => "distance",
+            Self::Location => "location",
+            Self::TargetTeam => "target_team",
+            Self::OwnHandCard => "own_hand_card",
+            Self::Text => "text",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayInputSpec {
     pub key: String,
@@ -1025,9 +1037,9 @@ pub struct PlayInputSpec {
 /// What a backfire picks at random beyond directions and distances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BackfirePicks {
-    /// One of the buyer's loose challenges (*Not It*).
+    /// One of the buyer's own cards that can be passed on.
     pub own_card: bool,
-    /// Another team (*Change of Plans*).
+    /// Another team.
     pub other_team: bool,
 }
 
@@ -1040,176 +1052,10 @@ pub struct CardUsageSpec {
     pub expires_after_secs: Option<u32>,
 }
 
+/// A one-off thing a card does. Packs write [`GrantCard`](Self::GrantCard)
+/// with the type's name in it: `grant_curse_card`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum CardEffectSpec {
-    BoxFragile {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        #[serde(default = "default_fragile_accel")]
-        max_accel_mg: u16,
-        #[serde(default)]
-        max_gyro_dps: u16,
-        /// End the curse at the first violation (default off: every bump costs).
-        #[serde(default)]
-        ends_on_violation: bool,
-    },
-    BoxDontMove {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        #[serde(default = "default_dont_move_accel")]
-        max_accel_mg: u16,
-        #[serde(default = "default_dont_move_gyro")]
-        max_gyro_dps: u16,
-        /// End the curse at the first violation (default on).
-        #[serde(default = "default_true")]
-        ends_on_violation: bool,
-    },
-    BoxSpeedLimit {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        max_speed_mps: f32,
-        #[serde(default = "default_speed_window")]
-        window_secs: u16,
-        /// End the curse at the first violation (default off).
-        #[serde(default)]
-        ends_on_violation: bool,
-    },
-    /// *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg`.
-    BoxProjection {
-        duration_secs: u32,
-        bearing_deg: NumberOrInput,
-        distance_m: NumberOrInput,
-    },
-    /// *Decoy*: a false signature heads off `distance_m` in direction `bearing_deg` at
-    /// `speed_mps` (default walking pace) and stays there until `duration_secs` ends.
-    BoxDecoy {
-        duration_secs: u32,
-        bearing_deg: NumberOrInput,
-        distance_m: NumberOrInput,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        speed_mps: Option<f32>,
-    },
-    /// *Dowsing*: the bearing from the player to the signature, live for `duration_secs`.
-    Bearing {
-        duration_secs: u32,
-    },
-    /// *Echo*: which of the sectors the Gamemaster drew on the game's map
-    /// holds the signature. (Older packs give a `sectors` count, which is ignored.)
-    Sector {},
-    /// *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player.
-    WithinRadius {
-        radius_m: f64,
-    },
-    /// *Thermometer*: how hot or cold the player is, from the distance to the
-    /// signature, at each press (pair with `[cards.usage]`).
-    HotterColder {
-        #[serde(flatten)]
-        scale: HeatScale,
-    },
-    /// *Take-Out*: the name of the nearest `place_type` (e.g. `"restaurant"`) to the signature.
-    NearestPlace {
-        place_type: String,
-    },
-    /// *Change of Plans*: swap challenge hands with the target team.
-    SwapHands {},
-    /// *Not It*: the target must complete the player's challenge chosen in the
-    /// `own_hand_card` play input `input`, within `targeting.deadline_secs`.
-    AssignChallenge {
-        input: String,
-    },
-    Lethargy {
-        duration_secs: u32,
-    },
-    Stranded {
-        duration_secs: u32,
-        /// How long a team that crosses a road has to go back before the curse
-        /// is broken, as The Box's GPS sees it. 0: the Gamemaster is the judge.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        get_back_secs: u32,
-    },
-    ReplaceHandCardBlocker {
-        remove_cost_cash: i64,
-    },
-    Custom {
-        handler: String,
-        #[serde(default)]
-        params: BTreeMap<String, serde_json::Value>,
-    },
-}
-
-/// A fixed number, or the value the player gives for a play input (`{ input = "key" }`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum NumberOrInput {
-    Number(f64),
-    Input { input: String },
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
-/// The effects that set a rule the target can break, which runs the card's
-/// `on_violation`. The Box reports it for its own curses. For the rest, and
-/// for anything The Box missed, the Gamemaster says so.
-pub const BREAKABLE: [&str; 4] = ["box_fragile", "box_dont_move", "box_speed_limit", "stranded"];
-
-impl CardEffectSpec {
-    pub fn can_be_broken(&self) -> bool {
-        BREAKABLE.contains(&self.type_name())
-    }
-
-    /// Box curse effects: tied to whoever holds The Box.
-    pub fn is_box_curse(&self) -> bool {
-        matches!(
-            self,
-            CardEffectSpec::BoxFragile { .. }
-                | CardEffectSpec::BoxDontMove { .. }
-                | CardEffectSpec::BoxSpeedLimit { .. }
-        )
-    }
-
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            CardEffectSpec::BoxFragile { .. } => "box_fragile",
-            CardEffectSpec::BoxDontMove { .. } => "box_dont_move",
-            CardEffectSpec::BoxSpeedLimit { .. } => "box_speed_limit",
-            CardEffectSpec::BoxProjection { .. } => "box_projection",
-            CardEffectSpec::BoxDecoy { .. } => "box_decoy",
-            CardEffectSpec::Bearing { .. } => "bearing",
-            CardEffectSpec::Sector {} => "sector",
-            CardEffectSpec::WithinRadius { .. } => "within_radius",
-            CardEffectSpec::HotterColder { .. } => "hotter_colder",
-            CardEffectSpec::NearestPlace { .. } => "nearest_place",
-            CardEffectSpec::SwapHands {} => "swap_hands",
-            CardEffectSpec::AssignChallenge { .. } => "assign_challenge",
-            CardEffectSpec::Lethargy { .. } => "lethargy",
-            CardEffectSpec::Stranded { .. } => "stranded",
-            CardEffectSpec::ReplaceHandCardBlocker { .. } => "replace_hand_card_blocker",
-            CardEffectSpec::Custom { .. } => "custom",
-        }
-    }
-}
-
-fn default_fragile_accel() -> u16 {
-    1200
-}
-fn default_dont_move_accel() -> u16 {
-    250
-}
-fn default_dont_move_gyro() -> u16 {
-    45
-}
-fn default_speed_window() -> u16 {
-    15
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "type", rename_all = "snake_case")]
 pub enum CardActionSpec {
     AddCash {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1230,12 +1076,12 @@ pub enum CardActionSpec {
         #[serde(default = "default_draw_count")]
         count: u16,
     },
-    GrantCurseCard {
-        #[serde(default = "default_true")]
+    /// A card of a type that's bought unseen, for nothing.
+    #[serde(skip)]
+    GrantCard {
+        deck: CardKind,
         risk_free: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         rarity_min: Option<u8>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         rarity_max: Option<u8>,
     },
     PlaceCall {
@@ -1261,6 +1107,50 @@ fn default_draw_count() -> u16 {
     1
 }
 
+/// [`CardActionSpec::GrantCard`] as a pack writes it.
+#[derive(Serialize, Deserialize)]
+struct Grant {
+    #[serde(rename = "type")]
+    name: String,
+    #[serde(default = "default_true")]
+    risk_free: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rarity_min: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rarity_max: Option<u8>,
+}
+
+/// The `type` of an action that grants a card of `kind`.
+fn grant_name(kind: CardKind) -> String {
+    format!("grant_{}_card", kind.id)
+}
+
+impl Serialize for CardActionSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::GrantCard { deck, risk_free, rarity_min, rarity_max } => {
+                Grant { name: grant_name(deck), risk_free, rarity_min, rarity_max }.serialize(serializer)
+            }
+            _ => Self::serialize(self, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CardActionSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let name = value.get("type").and_then(serde_json::Value::as_str);
+        let granted = CardKind::all().find(|kind| kind.is_mystery() && name == Some(&grant_name(*kind)));
+        match granted {
+            Some(deck) => serde_json::from_value(value).map(|Grant { risk_free, rarity_min, rarity_max, .. }| {
+                Self::GrantCard { deck, risk_free, rarity_min, rarity_max }
+            }),
+            None => Self::deserialize(value),
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 impl CardActionSpec {
     /// What the action does, in words for a Gamemaster running it by hand. An
     /// unset `to` is the team that completed the card, as for rewards.
@@ -1282,9 +1172,7 @@ impl CardActionSpec {
             Self::DrawCards { deck, count } => {
                 format!("{} draws {count} {} card(s)", to(None), deck.one())
             }
-            Self::GrantCurseCard { .. } => {
-                format!("Give {} a {} card", to(None), one_of(CardType::is_mystery))
-            }
+            Self::GrantCard { deck, .. } => format!("Give {} a {} card", to(None), deck.one()),
             Self::PlaceCall { to: who, clip, .. } => format!("Call {} with \"{clip}\"", to(*who)),
             Self::SendSms { to: who, body } => format!("Text {}: \"{body}\"", to(*who)),
             Self::Custom { handler, .. } => format!("Run \"{handler}\""),
@@ -1672,11 +1560,15 @@ pub fn validate_pack(
                 Some(def)
                     if card.kind.channels
                         && !def.clears_on_handoff
-                        && card.effects.iter().any(CardEffectSpec::is_box_curse) =>
+                        && card.effects.iter().any(|e| e.kind.on_holder) =>
                 {
                     report.warnings.push(format!(
-                        "{} '{}' restricts The Box but channel '{}' doesn't clear on handoff, so the next Hunted would inherit it (set clears_on_handoff = true on the channel)",
-                        card.kind.name, card.id, ch
+                        "{} '{}' restricts {} but channel '{}' doesn't clear on handoff, so the next {} would inherit it (set clears_on_handoff = true on the channel)",
+                        card.kind.name,
+                        card.id,
+                        held_thing(),
+                        ch,
+                        Role::holder().map_or("team", |role| role.name())
                     ))
                 }
                 Some(_) => {}
@@ -1903,7 +1795,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 "Card '{id}' asks for proof but has no target team to give it (set targeting.target)"
             ));
         }
-        if deadline.is_none() && (!card.blocks_claim() || card.assigns_challenge()) {
+        if deadline.is_none() && (!card.blocks_claim() || card.passes_card().is_some()) {
             report.errors.push(format!(
                 "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs (or targeting.blocks_claim)"
             ));
@@ -1917,9 +1809,10 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
     }
-    if card.blocks_claim() && card.assigns_challenge() {
+    if let Some(passes) = card.passes_card().filter(|_| card.blocks_claim()) {
         report.errors.push(format!(
-            "Card '{id}': targeting.blocks_claim can't be used with assign_challenge"
+            "Card '{id}': targeting.blocks_claim can't be used with {}",
+            passes.id
         ));
     } else if card.blocks_claim() && !card.asks_target_for_proof() {
         report.warnings.push(format!(
@@ -2072,7 +1965,7 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
         ));
     }
     for eff in &card.effects {
-        let name = eff.type_name();
+        let name = &eff.kind.id;
         if !card.kind.is_played() {
             report.errors.push(format!(
                 "{} '{id}' can't have effects ({name}); put rewards in on_complete",
@@ -2080,152 +1973,33 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             ));
             continue;
         }
-        let positive_duration = |report: &mut ValidationReport, secs: u32| {
-            if secs == 0 {
-                report
-                    .errors
-                    .push(format!("Card '{id}' {name} duration_secs must be > 0"));
-            }
-        };
-        match eff {
-            CardEffectSpec::BoxFragile { duration_secs, .. }
-            | CardEffectSpec::BoxDontMove { duration_secs, .. } => {
-                positive_duration(report, *duration_secs);
-            }
-            CardEffectSpec::BoxSpeedLimit {
-                duration_secs,
-                max_speed_mps,
-                window_secs,
-                ..
-            } => {
-                positive_duration(report, *duration_secs);
-                if !max_speed_mps.is_finite() || *max_speed_mps <= 0.0 {
-                    report.errors.push(format!(
-                        "Card '{id}' box_speed_limit max_speed_mps must be finite and > 0"
-                    ));
-                }
-                if *window_secs == 0 {
-                    report.errors.push(format!(
-                        "Card '{id}' box_speed_limit window_secs must be > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::BoxProjection {
-                duration_secs,
-                bearing_deg,
-                distance_m,
-            } => {
-                positive_duration(report, *duration_secs);
-                check_bearing(card, report, name, bearing_deg);
-                check_distance(card, report, name, distance_m);
-            }
-            CardEffectSpec::BoxDecoy {
-                duration_secs,
-                bearing_deg,
-                distance_m,
-                speed_mps,
-            } => {
-                positive_duration(report, *duration_secs);
-                check_bearing(card, report, name, bearing_deg);
-                check_distance(card, report, name, distance_m);
-                if speed_mps.is_some_and(|s| !s.is_finite() || s <= 0.0) {
-                    report.errors.push(format!(
-                        "Card '{id}' box_decoy speed_mps must be finite and > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::Bearing { duration_secs }
-            | CardEffectSpec::Lethargy { duration_secs }
-            | CardEffectSpec::Stranded { duration_secs, .. } => {
-                positive_duration(report, *duration_secs);
-            }
-            CardEffectSpec::WithinRadius { radius_m } => {
-                if !radius_m.is_finite() || *radius_m <= 0.0 {
-                    report.errors.push(format!(
-                        "Card '{id}' within_radius radius_m must be finite and > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::NearestPlace { place_type } => {
-                if place_type.trim().is_empty() {
-                    report.errors.push(format!(
-                        "Card '{id}' nearest_place needs a place_type (e.g. \"restaurant\")"
-                    ));
-                }
-            }
-            CardEffectSpec::AssignChallenge { input } => {
-                let ok = card
-                    .play_inputs
-                    .iter()
-                    .any(|i| i.key == *input && i.input_type == PlayInputType::OwnHandCard);
-                if !ok {
-                    report.errors.push(format!(
-                        "Card '{id}' assign_challenge input '{input}' must be an own_hand_card play input"
-                    ));
-                }
-            }
-            CardEffectSpec::ReplaceHandCardBlocker { remove_cost_cash } => {
-                if *remove_cost_cash < 0 {
-                    report.errors.push(format!(
-                        "Card '{id}' replace_hand_card_blocker remove_cost_cash must be >= 0"
-                    ));
-                }
-            }
-            CardEffectSpec::Custom { handler, .. } => {
-                if handler.trim().is_empty() {
-                    report
-                        .errors
-                        .push(format!("Card '{id}' custom effect needs a handler"));
-                }
-            }
-            CardEffectSpec::HotterColder { scale } => {
-                if !scale.is_valid() {
-                    report.errors.push(format!(
-                        "Card '{id}' hotter_colder hottest_m must be > 0 and less than coldest_m, and vary_pct at most 100"
-                    ));
-                }
-            }
-            CardEffectSpec::SwapHands {} | CardEffectSpec::Sector {} => {}
+        for (field, value) in eff.fields() {
+            check_field(card, report, eff, field, value);
         }
 
         // Effects that only make sense for one side or need one target team.
-        if eff.is_box_curse() && !(card.kind.hostile && target.is_holder()) {
+        if eff.kind.on_holder && !(card.kind.hostile && target.is_holder()) {
             report.errors.push(format!(
-                "Card '{id}' {name} needs The Box, so it must be a {} with targeting.target = \"hunted\"",
-                one_of(|t| t.hostile)
+                "Card '{id}' {name} needs {}, so it must be a {} with targeting.target = \"{}\"",
+                held_thing(),
+                one_of(|t| t.hostile),
+                Role::holder().map_or_else(String::new, |role| role.id.clone())
             ));
-        }
-        let moves_signature = matches!(
-            eff,
-            CardEffectSpec::BoxProjection { .. } | CardEffectSpec::BoxDecoy { .. }
-        );
-        if moves_signature && !matches!(card.used_by, Some(UsedBy::Role(role)) if role.is_holder()) {
+        } else if let Some(helps) = eff.kind.helps.as_ref().filter(|helps| {
+            !matches!(card.used_by, Some(UsedBy::Role(role)) if role.id == helps.role)
+        }) {
             report.warnings.push(format!(
-                "Card '{id}' {name} moves the Hunted's signature; set used_by = \"hunted\""
+                "Card '{id}' {name} {}; set used_by = \"{}\"",
+                helps.why, helps.role
             ));
-        }
-        let reads_signature = matches!(
-            eff,
-            CardEffectSpec::Bearing { .. }
-                | CardEffectSpec::Sector {}
-                | CardEffectSpec::WithinRadius { .. }
-                | CardEffectSpec::HotterColder { .. }
-                | CardEffectSpec::NearestPlace { .. }
-        );
-        if reads_signature && !card.kind.is_helpful() {
+        } else if !eff.kind.fits.allows(&card.kind) {
             report.warnings.push(format!(
                 "Card '{id}' {name} is a {} effect but the card is a {}",
-                one_of(CardType::is_helpful),
+                one_of(|t| eff.kind.fits.allows(t)),
                 card.kind.name
             ));
         }
-        let needs_single_target = matches!(
-            eff,
-            CardEffectSpec::SwapHands {}
-                | CardEffectSpec::AssignChallenge { .. }
-                | CardEffectSpec::ReplaceHandCardBlocker { .. }
-        );
-        if needs_single_target && !target.is_one_team() {
+        if eff.kind.needs_one_team() && !target.is_one_team() {
             report.errors.push(format!(
                 "Card '{id}' {name} needs one target team ({})",
                 any_of(&TargetKind::one_team()).replace('"', "")
@@ -2234,35 +2008,75 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
     }
 }
 
-fn check_bearing(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
-    match v {
-        NumberOrInput::Number(n) => {
-            if !n.is_finite() || !(0.0..360.0).contains(n) {
-                report.errors.push(format!(
-                    "Card '{}' {effect} bearing_deg ({n}) must be in 0..360",
-                    card.id
-                ));
+/// Check what a pack filled in for one field of an effect.
+fn check_field(
+    card: &CardDef,
+    report: &mut ValidationReport,
+    eff: &CardEffectSpec,
+    field: &FieldDef,
+    value: &serde_json::Value,
+) {
+    let (name, key) = (&eff.kind.id, &*field.key);
+    let about = format!("Card '{}' {name} {key}", card.id);
+    let text = value.as_str().unwrap_or_default();
+    match field.kind {
+        FieldKind::Seconds | FieldKind::Integer | FieldKind::Number => {
+            let Some(n) = value.as_f64() else { return };
+            let (min, max) = field.bounds();
+            if let Some(min) = min.filter(|&min| n < min) {
+                let least = match field.kind {
+                    FieldKind::Seconds if min == 1.0 => "> 0".to_string(),
+                    _ => format!(">= {min}"),
+                };
+                report.errors.push(format!("{about} must be {least}"));
+            } else if let Some(max) = max.filter(|&max| n > max) {
+                report.errors.push(format!("{about} must be <= {max}"));
+            }
+            let limit = field.below.as_deref().and_then(|other| Some((other, eff.number(other)?)));
+            if let Some((other, _)) = limit.filter(|&(_, limit)| n >= limit) {
+                report.errors.push(format!("{about} must be less than {other}"));
             }
         }
-        NumberOrInput::Input { input } => {
-            check_input_ref(card, report, effect, "bearing_deg", input, PlayInputType::Direction)
+        FieldKind::Direction => check_bearing(card, report, name, key, value),
+        FieldKind::Distance => check_distance(card, report, name, key, value),
+        FieldKind::Text | FieldKind::LongText if !field.optional && text.trim().is_empty() => {
+            let example = match field.example.is_empty() {
+                true => String::new(),
+                false => format!(" (e.g. \"{}\")", field.example),
+            };
+            report.errors.push(format!("Card '{}' {name} needs a {key}{example}", card.id));
         }
+        FieldKind::HandCard => {
+            let want = PlayInputType::OwnHandCard;
+            if !card.play_inputs.iter().any(|i| i.key == text && i.input_type == want) {
+                report.errors.push(format!("{about} '{text}' must be an {} play input", want.id()));
+            }
+        }
+        _ => {}
     }
 }
 
-fn check_distance(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
-    match v {
-        NumberOrInput::Number(n) => {
-            if !n.is_finite() || *n <= 0.0 {
-                report.errors.push(format!(
-                    "Card '{}' {effect} distance_m ({n}) must be finite and > 0",
-                    card.id
-                ));
-            }
+fn check_bearing(card: &CardDef, report: &mut ValidationReport, effect: &str, field: &str, v: &serde_json::Value) {
+    match NumberOrInput::deserialize(v) {
+        Ok(NumberOrInput::Number(n)) if !(0.0..360.0).contains(&n) => {
+            report.errors.push(format!("Card '{}' {effect} {field} ({n}) must be in 0..360", card.id));
         }
-        NumberOrInput::Input { input } => {
-            check_input_ref(card, report, effect, "distance_m", input, PlayInputType::Distance)
+        Ok(NumberOrInput::Input { input }) => {
+            check_input_ref(card, report, effect, field, &input, PlayInputType::Direction)
         }
+        _ => {}
+    }
+}
+
+fn check_distance(card: &CardDef, report: &mut ValidationReport, effect: &str, field: &str, v: &serde_json::Value) {
+    match NumberOrInput::deserialize(v) {
+        Ok(NumberOrInput::Number(n)) if n <= 0.0 => {
+            report.errors.push(format!("Card '{}' {effect} {field} ({n}) must be finite and > 0", card.id));
+        }
+        Ok(NumberOrInput::Input { input }) => {
+            check_input_ref(card, report, effect, field, &input, PlayInputType::Distance)
+        }
+        _ => {}
     }
 }
 
@@ -2332,9 +2146,11 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' on_expire only runs when a deadline passes, but the card has no targeting.deadline_secs"
         ));
     }
-    if !card.on_violation.is_empty() && !card.effects.iter().any(CardEffectSpec::can_be_broken) {
+    if !card.on_violation.is_empty() && !card.effects.iter().any(|e| e.kind.breakable) {
+        let breakable: Vec<_> = EffectKind::all().filter(|kind| kind.breakable).map(|kind| kind.id.clone()).collect();
         report.warnings.push(format!(
-            "Card '{id}' on_violation only runs for a Box curse or stranded, but the card has neither"
+            "Card '{id}' on_violation only runs for an effect the target can break ({}), but the card has none",
+            breakable.join(", ")
         ));
     }
 
@@ -2369,26 +2185,23 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
                         ));
                     }
                 }
-                CardActionSpec::GrantCurseCard {
+                CardActionSpec::GrantCard {
+                    deck,
                     rarity_min,
                     rarity_max,
                     ..
                 } => {
-                    if CardKind::first(CardType::is_mystery).is_none() {
-                        report.errors.push(format!(
-                            "Card '{id}' {field} grant_curse_card needs a card type that's bought unseen, and this game has none"
-                        ));
-                    }
+                    let name = grant_name(*deck);
                     let in_range = |r: &Option<u8>| r.is_none_or(|r| (1..=100).contains(&r));
                     if !in_range(rarity_min) || !in_range(rarity_max) {
                         report.errors.push(format!(
-                            "Card '{id}' {field} grant_curse_card rarity bounds must be in 1..=100"
+                            "Card '{id}' {field} {name} rarity bounds must be in 1..=100"
                         ));
                     }
                     if let (Some(lo), Some(hi)) = (rarity_min, rarity_max) {
                         if lo > hi {
                             report.errors.push(format!(
-                                "Card '{id}' {field} grant_curse_card rarity_min ({lo}) > rarity_max ({hi})"
+                                "Card '{id}' {field} {name} rarity_min ({lo}) > rarity_max ({hi})"
                             ));
                         }
                     }

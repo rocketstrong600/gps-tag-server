@@ -7,7 +7,8 @@ use tokio::sync::Notify;
 use crate::{
     models::{TimedEffectKind, TimedEffectStatus, TimedEffectView},
     server::{
-        cards::{self, BoxOp, Changes},
+        cards::{self, Changes},
+        gps_tag::{BoxOp, SPOOFS},
         state::AppState,
         unix_now,
     },
@@ -219,8 +220,7 @@ pub enum EffectViewer {
 /// was moved to tells a Hunter where The Box really was. Only its team and
 /// the Gamemasters see it until the game is over.
 pub fn effect_hidden(row: &TimedEffectRow, viewer: EffectViewer) -> bool {
-    let spoof = matches!(row.effect_type.as_str(), "box_projection" | "box_decoy");
-    spoof
+    SPOOFS.contains(&row.effect_type.as_str())
         && match viewer {
             EffectViewer::Admin | EffectViewer::PublicCompleted => false,
             EffectViewer::Spectator => true,

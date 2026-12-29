@@ -8,6 +8,7 @@ use card_studio::{
         CheckpointState, ClaimLock, Countdown, InPlay, InstanceId, Missed, OddsQuote, PackStyle,
         Seal, SealKind, ShopOffer, Supply, TableCard, TableState,
     },
+    effect::EffectKind,
     rules::DeckEntry,
     schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
 };
@@ -150,17 +151,14 @@ pub async fn table(
     .fetch_all(&mut *conn)
     .await?;
     let missed = missed(conn, game.id, team).await?;
-    let blocked: Vec<(String,)> = sqlx::query_as(
-        "SELECT effect_type FROM timed_effects WHERE game_id = ? AND target_team_id = ?
-         AND status = 'active' AND effect_type IN (?, ?)",
+    let on_team: Vec<String> = sqlx::query_scalar(
+        "SELECT effect_type FROM timed_effects WHERE game_id = ? AND target_team_id = ? AND status = 'active'",
     )
     .bind(game.id)
     .bind(team)
-    .bind(effect::LETHARGY)
-    .bind(effect::BLOCKER)
     .fetch_all(&mut *conn)
     .await?;
-    let blockers = blocked.iter().filter(|(t,)| t == effect::BLOCKER).count() as u32;
+    let blockers = on_team.iter().filter(|t| *t == effect::BLOCKER).count() as u32;
 
     let now = unix_now();
     let waits = Waits::load(conn, game, team, now).await?;
@@ -293,7 +291,6 @@ pub async fn table(
     .await?;
     // The discard pile is reshuffled as soon as the deck runs out, so it counts.
     let left = |kind: CardKind| stock.iter().find(|s| s.0 == kind.id).map_or(0, |s| s.1 as u32);
-    let lethargic = blocked.iter().any(|(t,)| t == effect::LETHARGY);
     let mut supplies = Vec::new();
     for set in settings.cards {
         let kind = set.kind;
@@ -304,7 +301,7 @@ pub async fn table(
             limit: set.hand_limit.map(|n| n.max(0) as u32),
             left: kind.runs_out().then(|| left(kind)),
             discard_fee: set.fee(),
-            blocked: lethargic && kind.is_helpful(),
+            blocked: EffectKind::blocking(kind).find(|e| on_team.contains(&e.id)).map(|e| e.label.clone()),
             offers: match kind.is_sold() {
                 true => offers(conn, game.id, kind, role).await?,
                 false => Vec::new(),
@@ -369,10 +366,9 @@ fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
     else {
         return Ok(None);
     };
-    // Only while it runs: a pause forgets that they crossed.
-    if primary.effect_type == "stranded" && primary.started_at.is_some() {
-        if let Some(ends_at) = effect::params::<effect::RoadRule>(&primary.params_json)?.back_by {
-            return Ok(Some(Seal::new(SealKind::GetBack, Countdown::Running { ends_at })));
+    if primary.started_at.is_some() {
+        if let Some(seal) = gps_tag::seal(&primary.effect_type, &primary.params_json)? {
+            return Ok(Some(seal));
         }
     }
     let kind = match primary.effect_type.as_str() {
@@ -438,32 +434,15 @@ async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTr
 
 /// What the holder can still do with a card in play.
 fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
+    let next = effects.iter().find(|e| e.effect_type == effect::CHARGE_COOLDOWN).map(|e| e.countdown());
     for e in effects {
-        match e.effect_type.as_str() {
-            effect::BEARING => return Ok(Some(InPlay::Bearing)),
-            effect::BLOCKER => {
-                let blocker: effect::Blocker = effect::params(&e.params_json)?;
-                return Ok(Some(InPlay::Blocker {
-                    cost: blocker.remove_cost_cash,
-                }));
-            }
-            effect::HOTTER_COLDER => {
-                let Ok(charges) = serde_json::from_str::<effect::Charges>(&e.params_json) else {
-                    continue;
-                };
-                let next = effects
-                    .iter()
-                    .find(|c| c.effect_type == effect::CHARGE_COOLDOWN)
-                    .map(|c| c.countdown());
-                return Ok(Some(InPlay::Charges {
-                    used: charges.used,
-                    total: charges.total,
-                    next,
-                    heats: charges.heats,
-                    said: charges.said,
-                }));
-            }
-            _ => {}
+        if e.effect_type == effect::BLOCKER {
+            let blocker: effect::Blocker = effect::params(&e.params_json)?;
+            return Ok(Some(InPlay::Blocker { cost: blocker.remove_cost_cash }));
+        }
+        let in_play = gps_tag::in_play(&e.effect_type, &e.params_json, next);
+        if in_play.is_some() {
+            return Ok(in_play);
         }
     }
     Ok(None)

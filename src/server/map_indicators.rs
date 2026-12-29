@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use card_studio::{
     decision::CheckOutcome,
-    gps::{self, Heat, Position, Spoof},
+    gps::{self, Heat, Position},
     schema::{CardDef, GpsRuleSpec},
 };
 use leptos::prelude::ServerFnError;
@@ -29,11 +29,9 @@ use sqlx::SqliteConnection;
 use crate::{
     models::{GameStatus, IndicatorKind, IndicatorShape, MapIndicator, MapView, Sector},
     server::{
-        cards::{
-            effect::{self, BearingState},
-            BoxFix,
-        },
+        cards::effect,
         games::game_on,
+        gps_tag::{BearingState, BoxFix, Spoof, BEARING},
         sectors,
     },
 };
@@ -591,7 +589,7 @@ async fn load_active_bearings(
          ORDER BY e.id DESC",
     )
     .bind(game_id)
-    .bind(effect::BEARING)
+    .bind(BEARING)
     .bind(audience.team())
     .bind(now)
     .fetch_all(conn)
@@ -1067,8 +1065,8 @@ mod tests {
         {
             let mut tx = pool.begin().await.unwrap();
             let game = game_on(&mut *tx, 1).await.unwrap().unwrap();
-            crate::server::cards::dowse(&mut tx, &game, 2, 30, HUNTER_POS, fix, 1020).await.unwrap();
-            crate::server::cards::dowse(&mut tx, &game, 2, 31, HUNTER_POS, fix, 1020).await.unwrap();
+            crate::server::gps_tag::dowse(&mut tx, &game, 2, 30, HUNTER_POS, fix, 1020).await.unwrap();
+            crate::server::gps_tag::dowse(&mut tx, &game, 2, 31, HUNTER_POS, fix, 1020).await.unwrap();
             tx.commit().await.unwrap();
         }
 

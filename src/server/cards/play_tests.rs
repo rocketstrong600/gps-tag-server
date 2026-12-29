@@ -3,7 +3,10 @@
 use super::*;
 use crate::{
     models::{Finding, GooglePlace, IntelReport},
-    server::places::Found,
+    server::{
+        gps_tag::{self, dowse, signature, BoxFix, BoxOp, Field, Place},
+        places::Found,
+    },
 };
 use card_studio::{
     card_table::{AcquiredVia, Countdown, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
@@ -207,7 +210,7 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     let second = game.grant(GREEN, "fragile").await;
     let changes = game.play(RED, play(first, Some(BLUE))).await.unwrap();
     let mut conn = game.pool.acquire().await.unwrap();
-    let jobs = crate::server::cards::box_curses::jobs_for(&mut conn, None, unix_now()).await.unwrap();
+    let jobs = gps_tag::box_curses::jobs_for(&mut conn, None, unix_now()).await.unwrap();
     drop(conn);
     assert!(matches!((changes.boxes.as_slice(), jobs.as_slice()),
         ([BoxOp::Start(id)], [job]) if *id == job.curse_id && job.warmup_secs == 10));
@@ -414,10 +417,10 @@ async fn lethargy_not_it_blockers_and_swaps() {
     let lethargy = game.grant(BLUE, "lethargy").await;
     let radius = game.grant(RED, "radius").await;
     game.play(BLUE, play(lethargy, Some(RED))).await.unwrap();
-    assert!(game.table_of(RED).await.supply(kind("powerup")).blocked);
+    assert_eq!(game.table_of(RED).await.supply(kind("powerup")).blocked.as_deref(), Some("Lethargy"));
     game.play_refused(RED, located(radius, THE_BOX), "Lethargy").await;
     game.run_clock(61).await;
-    assert!(!game.table_of(RED).await.supply(kind("powerup")).blocked);
+    assert_eq!(game.table_of(RED).await.supply(kind("powerup")).blocked, None);
     let answer = game.played(RED, located(radius, THE_BOX)).await;
     assert!(answer.starts_with("Yes"), "{answer}");
     assert_eq!(game.intel(RED).await, [answer]);
@@ -839,7 +842,7 @@ async fn a_backfire_plays_the_curse_on_its_buyer() {
         .unwrap();
     assert_eq!(source, None);
     assert_eq!(game.cash(RED).await, 140);
-    assert!(game.table_of(RED).await.supply(kind("powerup")).blocked);
+    assert_eq!(game.table_of(RED).await.supply(kind("powerup")).blocked.as_deref(), Some("Lethargy"));
 }
 
 #[tokio::test]
@@ -1779,7 +1782,7 @@ mod box_curses {
     //! What The Box reports about its curses, and keeping its list in step.
     use super::*;
     use crate::server::{
-        cards::box_curses::{jobs_for, violation_tx},
+        gps_tag::box_curses::{jobs_for, violation_tx, BoxCurse},
         effects::{pause_game_effects_tx, resume_game_effects_tx},
     };
 
@@ -1813,7 +1816,7 @@ mod box_curses {
                 .fetch_one(&self.pool)
                 .await
                 .unwrap();
-            serde_json::from_str::<effect::BoxCurse>(&json).unwrap().violations
+            serde_json::from_str::<BoxCurse>(&json).unwrap().violations
         }
     }
 
@@ -2126,7 +2129,7 @@ mod box_curses {
 
     #[tokio::test]
     async fn a_stored_box_event_is_applied_once() {
-        use crate::server::cards::box_curses::apply_event_tx;
+        use crate::server::gps_tag::box_curses::apply_event_tx;
 
         let game = start(&[fragile("fragile", false)], SEED_TIME).await;
         let fragile = game.grant(RED, "fragile").await;
@@ -2248,12 +2251,6 @@ async fn a_team_left_with_nothing_to_pick_draws_its_lock_or_is_let_off() {
     let swap = game.grant(BLUE, "swap").await;
     game.play(BLUE, play(swap, Some(RED))).await.unwrap();
     assert_eq!(game.lock(RED).await, None);
-}
-
-#[test]
-fn a_bearing_just_short_of_north_reads_as_zero() {
-    let (_, text) = play::bearing_text(THE_BOX, at(THE_BOX.lat + 1.0, THE_BOX.lon - 0.002));
-    assert_eq!(text, "0° N");
 }
 
 #[tokio::test]

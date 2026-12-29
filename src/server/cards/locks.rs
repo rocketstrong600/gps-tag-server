@@ -70,8 +70,8 @@ pub(crate) async fn handoff_tx(
     )
     .bind(game)
     .bind(game)
-    .bind(effect::SPOOFS[0])
-    .bind(effect::SPOOFS[1])
+    .bind(gps_tag::SPOOFS[0])
+    .bind(gps_tag::SPOOFS[1])
     .bind(holder)
     .fetch_all(&mut **tx)
     .await?;

@@ -24,7 +24,7 @@ use crate::{
     models::ServerEvent,
     server::{
         box_keys::BoxKeys,
-        cards::box_curses::{self, BoxReport},
+        gps_tag::{box_curses, BoxReport},
         config::ServerConfig,
         events::EventBus,
         state::AppState,

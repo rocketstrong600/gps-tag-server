@@ -22,16 +22,19 @@ use std::{
 
 use card_studio::gps::{distance_m, Position};
 use rand::{rngs::StdRng, SeedableRng};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{
     ai::latest_box_fix,
-    cards::{self, effect::RoadRule, Changes, Ending},
+    cards::{self, Changes, Ending},
     places::{answer, client, hundredth},
     state::AppState,
     unix_now,
 };
+
+/// The effect's id in `card-game.toml`.
+pub(crate) const STRANDED: &str = "stranded";
 
 /// How far around The Box streets are saved, and how close to the edge it may
 /// get before they're saved again.
@@ -226,6 +229,18 @@ fn countdown(secs: i64) -> String {
     format!("back:d=16,o=7,b=60:{}", beats.join(","))
 }
 
+/// A curse against crossing a road (*Stranded*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoadRule {
+    /// How long a team that crosses has to go back. 0: only the Gamemaster
+    /// says a road was crossed.
+    #[serde(default)]
+    pub get_back_secs: u32,
+    /// When that time runs out, while they're across.
+    #[serde(default)]
+    pub back_by: Option<i64>,
+}
+
 /// A running curse that The Box watches the roads for.
 #[derive(sqlx::FromRow)]
 struct Curse {
@@ -256,10 +271,11 @@ pub(crate) async fn judge(
     let curses: Vec<Curse> = sqlx::query_as(
         "SELECT e.id, e.game_id, e.target_team_id, e.started_at, e.params_json
          FROM timed_effects e JOIN game_sessions g ON g.id = e.game_id
-         WHERE g.is_active = 1 AND g.status = 'running' AND e.status = 'active' AND e.effect_type = 'stranded'
+         WHERE g.is_active = 1 AND g.status = 'running' AND e.status = 'active' AND e.effect_type = ?
          AND e.started_at IS NOT NULL AND e.target_team_id = g.hunted_team_id
          AND json_extract(e.params_json, '$.get_back_secs') > 0",
     )
+    .bind(STRANDED)
     .fetch_all(pool)
     .await?;
     // A pause forgets where home was, so nobody is chased for what they did in it.

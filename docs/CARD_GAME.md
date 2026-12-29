@@ -99,6 +99,83 @@ is on which, from who holds The Box.
 `[channels.<id>]` is a channel every pack has unless it changes it, written as a pack writes one
 (see [Card Packs](CARD_PACKS.md)).
 
+## Effects
+
+An effect is one thing a played card can do. Each `[[effects]]` block names one and the fields a
+pack fills in for it. Card Studio's form, the validator's limits and the pack format all come from
+the block.
+
+```toml
+[[effects]]
+id = "stranded"
+label = "Stranded"
+summary = "The target can't cross a road."
+breakable = true
+fields = [
+    { key = "duration_secs", label = "Duration (seconds)", kind = "seconds", start = 300 },
+]
+
+[[effects]]
+id = "lethargy"
+label = "Lethargy"
+summary = "The target can't use power-ups."
+does = { block_cards = "powerup" }
+```
+
+| Setting | What it means |
+|---|---|
+| `id` | The `type` packs and the database use. Don't change it once a pack uses it |
+| `label`, `summary` | What Card Studio and messages call it, and one line on what it does |
+| `fits` | The cards it belongs on: `played` (the default), `hostile`, `helpful` or `any` |
+| `does` | What the card engine does for it (below). Without it, the game has the code |
+| `on_holder` | `true`: it works on the thing one team holds, so its card has to be a hostile one played on that team |
+| `helps` | `{ role, why }`: the one side it's any use to. Card Studio warns when a card leaves that side out |
+| `breakable` | `true`: the target can break it, which runs the card's `on_violation`. The Gamemaster can always say so |
+| `reads_position` | `true`: it measures from where the player is, so playing it asks for their location |
+| `compass` | `true`: the card points the way with the phone's compass |
+| `on_map` | `true`: what it finds shows on the map |
+| `fields` | What a pack fills in |
+
+### What the card engine can do
+
+An effect with one of these needs no code, and brings its own fields:
+
+| `does` | What happens | Fields |
+|---|---|---|
+| `"swap_hands"` | The two teams trade the cards that can be passed on | |
+| `"pass_card"` | A card from the player's hand goes to the target, against the clock | `input` |
+| `{ block_cards = "<type>" }` | The target can't use cards of that type for a while | `duration_secs` |
+| `"fill_slot"` | Takes the place of one of the target's cards until it's paid off | `remove_cost_cash` |
+| `"by_hand"` | The Gamemaster is told what it says, and does it | `handler`, `params` |
+
+Paying, charging, drawing cards and sending messages aren't effects. They're
+[actions](CARD_PACKS.md), which every game has.
+
+### Fields
+
+| Setting | What it means |
+|---|---|
+| `key` | Its name in a pack |
+| `label`, `help`, `example` | What Card Studio shows |
+| `kind` | `seconds`, `integer`, `number`, `yes_no`, `text`, `long_text`, `direction`, `distance`, `hand_card` or `params`. A `direction` or `distance` can also be `{ input = "key" }`, for the player to choose |
+| `min`, `max` | The limits of a number |
+| `below` | The key of another field this one has to stay below |
+| `default` | What it is when a card leaves it out |
+| `optional` | `true`: a card can leave it blank. Card Studio leaves it out of the pack too when it's at its `default` |
+| `start` | What a new one starts as in Card Studio, if that isn't the `default` |
+
+### The code for an effect
+
+GPS Tag's own effects are in [`src/server/gps_tag/`](../src/server/gps_tag/effects.rs): the Box
+curses, *Projection*, *Decoy*, *Stranded* and the location cards. `Effect` there has a variant for
+each, with the fields its block lists. A test plays through the file and fails if an effect has
+neither `does` nor code.
+
+## Recipes
+
+A recipe is a button in Card Studio that fills a new card in. `kind` is the type it's for, and
+`[recipes.card]` is written as a pack writes a card.
+
 ## Trying a type out
 
 - **Card Lab** plays GPS Tag's types and one more, *Trap*, which only exists in
@@ -109,6 +186,4 @@ is on which, from who holds The Box.
 ## What still needs code
 
 - A new way to get or use cards, such as an auction. Every type can then use it.
-- A new effect. Some effects still name GPS Tag's types and The Box, such as `grant_curse_card`.
-  [Step 2 of the plan](MODULES.md) makes those settings. A test in `card_game.rs` lists what's left
-  and fails if any other card code names a type.
+- A new effect that the card engine can't already do.

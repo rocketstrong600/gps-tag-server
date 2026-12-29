@@ -252,7 +252,7 @@ pub(crate) async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
 
 impl Turn<'_, '_> {
     /// End effects as part of this turn.
-    pub(super) async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
+    pub(crate) async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
         let changes = end(self.tx, self.rng, self.game, self.now, ids, ending).await?;
         self.changes.absorb(None, changes);
         Ok(())
@@ -275,11 +275,7 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
         .execute(&mut **turn.tx)
         .await?;
     }
-    // The Box ends a curse when its own clock runs out, but the Gamemaster
-    // can end one early, so always tell it.
-    if effect::BOX_CURSES.contains(&ended.effect_type.as_str()) {
-        turn.changes.boxes.push(BoxOp::Cancel(ended.id));
-    }
+    turn.changes.boxes.extend(gps_tag::box_curses::ended(ended.id, &ended.effect_type));
     let missed = ending == Ending::Expired
         && [effect::DEADLINE, effect::ASSIGNED].contains(&ended.effect_type.as_str());
     if missed {
@@ -326,7 +322,7 @@ async fn hook(turn: &mut Ender<'_, '_>, ended: &Ended, hook: ActionHook) -> Resu
 }
 
 /// A hook a card's effect runs outside the turn that played it.
-pub(super) struct Hooked {
+pub(crate) struct Hooked {
     /// The played card whose actions run.
     pub card: i64,
     pub caster: Option<i64>,
@@ -338,7 +334,7 @@ pub(super) struct Hooked {
 /// Run `hooked`'s actions as the team that played the card, or as its
 /// target when nobody did (a backfire). Only a caster is `self`: a backfire
 /// rewards nobody.
-pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooked: Hooked) -> Result<Changes> {
+pub(crate) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooked: Hooked) -> Result<Changes> {
     let (json, vars): (String, String) = sqlx::query_as(
         "SELECT d.definition_json, i.vars_json FROM game_card_instances i
          JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id

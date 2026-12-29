@@ -15,7 +15,6 @@ macro_rules! in_draw_pile {
 }
 
 mod actions;
-pub(crate) mod box_curses;
 pub(crate) mod channels;
 pub(crate) mod effect;
 mod end;
@@ -37,7 +36,7 @@ mod tests;
 
 use card_studio::{
     card_game::card_game,
-    card_type::{one_of, CardType},
+    card_type::{one_of, sentence_start, CardType},
     role::held_thing,
     rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, Role},
@@ -62,18 +61,17 @@ use locks::open_lock_row;
 pub(crate) use locks::{claim_block, handoff_tx, open_lock, Lock};
 pub(crate) use standing::require_playable;
 pub(crate) use stock::{deal_standing_tx, deal_tx};
-pub(crate) use end::{end, expire_due, games_due, next_due, Ending};
-pub use in_play::dowse;
+pub(crate) use end::{end, expire_due, games_due, next_due, run_hook, Ending, Hooked};
+pub(crate) use in_play::{live, Live};
 pub use intel::{google_place_id, reports};
 pub use card_studio::card_table::PlayRequest;
-pub use play::{BoxFix, Field, Place};
-pub(crate) use play::signature;
+pub(crate) use play::{require_unblocked, Playing};
 pub(crate) use prompt::{
     UPLOAD_GRACE_SECS,
     notice, notice_tx, require_appeal_in_time, require_in_time, Notice,
 };
 pub use table::{backfires, catalog, definitions, game_cards, mystery_preview, table};
-type Tx<'a> = Transaction<'a, Sqlite>;
+pub(crate) type Tx<'a> = Transaction<'a, Sqlite>;
 type Result<T> = std::result::Result<T, ServerFnError>;
 
 /// IDs name game snapshot rows for purchases and grants, draw instances for
@@ -109,12 +107,12 @@ pub enum Action {
         completion_option: Option<String>,
     },
     /// Play a card from the hand.
-    Play(PlayRequest, Field),
-    /// Press a card with charges again (*Thermometer*).
+    Play(PlayRequest, gps_tag::Field),
+    /// Press a card with charges again.
     Press {
         instance_id: i64,
         fix: card_studio::gps::Position,
-        field: Field,
+        field: gps_tag::Field,
     },
     /// Pay to clear a blocker out of the hand.
     ClearBlocker {
@@ -124,19 +122,6 @@ pub enum Action {
     PutAway {
         instance_id: i64,
     },
-}
-
-/// What to tell The Box once the change commits. The Box curse worker
-/// sends them in order, with the curses as they are when it does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BoxOp {
-    /// Box curse effect `id` began.
-    Start(i64),
-    /// Box curse effect `id` ended.
-    Cancel(i64),
-    /// Replace every Box's curses with the active game's running ones: a
-    /// game paused, resumed or ended.
-    Resync,
 }
 
 /// Who approved a checkpoint, and the submission that earned it.
@@ -170,7 +155,8 @@ pub struct Changes {
     pub deferred: Vec<CardActionSpec>,
     /// Messages were queued for phones.
     pub comms: bool,
-    pub boxes: Vec<BoxOp>,
+    /// What The Box has to hear.
+    pub boxes: Vec<gps_tag::BoxOp>,
     /// Other teams whose hands changed.
     pub teams: BTreeSet<i64>,
     /// Teams with new intel reports.
@@ -181,22 +167,24 @@ pub struct Changes {
     pub learned: Option<i64>,
 }
 
-struct Turn<'a, 'db> {
-    tx: &'a mut Tx<'db>,
-    rng: &'a mut StdRng,
-    game: i64,
-    team: i64,
-    now: i64,
-    changes: Changes,
+/// One team's change in progress.
+pub(crate) struct Turn<'a, 'db> {
+    pub tx: &'a mut Tx<'db>,
+    pub rng: &'a mut StdRng,
+    pub game: i64,
+    pub team: i64,
+    pub now: i64,
+    pub changes: Changes,
     /// Teams a card has taken cards to do from, settled by `finish`.
     robbed: BTreeSet<i64>,
 }
 
-struct Held {
-    id: i64,
-    team: i64,
+/// A card a team has or had.
+pub(crate) struct Held {
+    pub id: i64,
+    pub team: i64,
     copy: i64,
-    card: CardDef,
+    pub card: CardDef,
     vars: BTreeMap<String, String>,
     location: String,
     closed: Option<String>,
@@ -288,9 +276,7 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
     if changes.comms {
         state.comms.notify_changed();
     }
-    if !changes.boxes.is_empty() {
-        state.boxes.report(box_curses::BoxReport::Curses(changes.boxes.clone()));
-    }
+    gps_tag::publish(state, changes);
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
         state
             .events
@@ -418,7 +404,7 @@ async fn execute_with_rng(
             instance_id,
             fix,
             field,
-        } => turn.press(instance_id, fix, &field).await?,
+        } => gps_tag::press(&mut turn, instance_id, fix, &field).await?,
         ClearBlocker { instance_id } => turn.clear_blocker(instance_id).await?,
         PutAway { instance_id } => turn.put_away(instance_id).await?,
         Approve {
@@ -492,7 +478,7 @@ impl<'a, 'db> Turn<'a, 'db> {
         Ok(self.changes)
     }
 
-    async fn held(&mut self, id: i64) -> Result<Held> {
+    pub(crate) async fn held(&mut self, id: i64) -> Result<Held> {
         Held::load(self.tx, self.game, self.team, id).await
     }
 
@@ -555,7 +541,7 @@ impl<'a, 'db> Turn<'a, 'db> {
         Ok(())
     }
 
-    async fn session(&mut self) -> Result<crate::models::GameSession> {
+    pub(crate) async fn session(&mut self) -> Result<crate::models::GameSession> {
         games::game_on(&mut **self.tx, self.game)
             .await?
             .ok_or_else(|| ServerFnError::new("Game not found"))

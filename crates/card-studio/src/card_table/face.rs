@@ -9,7 +9,7 @@ use crate::{
     card_view::interpolate_vars,
     rules::{CardGrant, Payout, PayoutError},
     schema::{
-        CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec,
+        CameraFacing, CaptureMode, CardActionSpec, CardDef,
         EvidenceShareMode, PlayInputSpec, PlayInputType, TargetKind, VerifySpec,
         SINGLE_STEP_CHECKPOINT,
     },
@@ -149,7 +149,7 @@ impl PlayerCard {
             target: card.target(),
             chooses_team: card.chooses_team(),
             reads_position: card.reads_position(),
-            compass: card.effects.iter().any(|e| matches!(e, CardEffectSpec::Bearing { .. })),
+            compass: card.effects.iter().any(|e| e.kind.compass),
             verb: card.verb().to_string(),
             inputs: card
                 .play_inputs
@@ -267,80 +267,9 @@ pub fn payout_text(value: &Payout) -> String {
 fn public_action(action: &CardActionSpec) -> Option<String> {
     use CardActionSpec::*;
     match action {
-        AddCash { .. } | AddTimeSecs { .. } | DrawCards { .. } | GrantCurseCard { .. } => {
+        AddCash { .. } | AddTimeSecs { .. } | DrawCards { .. } | GrantCard { .. } => {
             Some(action.describe())
         }
         PlaceCall { .. } | SendSms { .. } | Custom { .. } => None,
     }
-}
-
-/// Also used in the live GM effect feed.
-pub fn effect_details(card: &CardDef) -> Vec<String> {
-    use CardEffectSpec::*;
-    let mut lines = Vec::new();
-    for effect in &card.effects {
-        let movement = |warmup, duration, ends: bool| {
-            let end = if ends {
-                "Ends on the first violation"
-            } else {
-                "Each violation counts"
-            };
-            format!("{warmup} s warning · {duration} s active · {end}")
-        };
-        match *effect {
-            BoxFragile {
-                warmup_secs,
-                duration_secs,
-                max_accel_mg,
-                max_gyro_dps,
-                ends_on_violation,
-            }
-            | BoxDontMove {
-                warmup_secs,
-                duration_secs,
-                max_accel_mg,
-                max_gyro_dps,
-                ends_on_violation,
-            } => {
-                lines.push(movement(warmup_secs, duration_secs, ends_on_violation));
-                if max_accel_mg > 0 {
-                    lines.push(format!("Acceleration limit · {max_accel_mg} mg"));
-                }
-                if max_gyro_dps > 0 {
-                    lines.push(format!("Rotation limit · {max_gyro_dps}°/s"));
-                }
-            }
-            BoxSpeedLimit {
-                warmup_secs,
-                duration_secs,
-                max_speed_mps,
-                window_secs,
-                ends_on_violation,
-            } => {
-                lines.push(movement(warmup_secs, duration_secs, ends_on_violation));
-                lines.push(format!(
-                    "Speed limit · {max_speed_mps} m/s over {window_secs} s"
-                ));
-            }
-            ReplaceHandCardBlocker { remove_cost_cash } => {
-                lines.push(format!("Pay ${remove_cost_cash} to remove"))
-            }
-            BoxProjection { duration_secs, .. }
-            | BoxDecoy { duration_secs, .. }
-            | Bearing { duration_secs }
-            | Lethargy { duration_secs }
-            | Stranded { duration_secs, .. } => lines.push(format!("Duration · {duration_secs} s")),
-            _ => {}
-        }
-    }
-    for (label, actions) in [
-        ("On play", &card.on_play),
-        ("On violation", &card.on_violation),
-        ("On expiry", &card.on_expire),
-    ] {
-        for action in actions.iter().filter_map(public_action) {
-            lines.push(format!("{label} · {action}"));
-        }
-    }
-    lines
 }

@@ -6,15 +6,108 @@
 //!
 //! One worker does all of it, in order, reading the game as it is when each
 //! job runs, so a reconnect's list can't land after a pause emptied it.
-use box_proto::{BoxEvent, CurseJob};
-use card_studio::schema::ActionHook;
+use box_proto::{BoxCurseKind, BoxEvent, CurseJob};
+use card_studio::{card_table::format_duration, schema::ActionHook};
+use rand::{rngs::StdRng, SeedableRng};
+use serde::{Deserialize, Serialize};
+use sqlx::SqlitePool;
 use tokio::sync::mpsc::UnboundedReceiver;
 
-use super::*;
-use super::{
-    effect::{self, BoxCurse},
-    end::{run_hook, Hooked},
+use super::Result;
+use crate::{
+    models::TimedEffectKind,
+    server::{
+        cards::{
+            bump,
+            effect::{self, Clock},
+            end, publish_game, run_hook, Changes, Ending, Hooked, Playing, Turn, Tx,
+        },
+        state::AppState,
+        unix_now,
+    },
 };
+
+/// Run on The Box itself.
+const BOX_CURSES: [&str; 3] = ["box_fragile", "box_dont_move", "box_speed_limit"];
+
+/// What to tell The Box once the change commits. The Box curse worker
+/// sends them in order, with the curses as they are when it does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoxOp {
+    /// Box curse effect `id` began.
+    Start(i64),
+    /// Box curse effect `id` ended.
+    Cancel(i64),
+    /// Replace every Box's curses with the active game's running ones: a
+    /// game paused, resumed or ended.
+    Resync,
+}
+
+/// How long The Box watches for a curse, as the card's effect says.
+#[derive(Debug, Deserialize)]
+pub(super) struct Watch {
+    pub warmup_secs: u32,
+    pub duration_secs: u32,
+    pub ends_on_violation: bool,
+}
+
+/// A curse The Box enforces.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct BoxCurse {
+    pub rule: BoxCurseKind,
+    pub warmup_secs: u32,
+    pub ends_on_violation: bool,
+    #[serde(default)]
+    pub violations: u32,
+}
+
+impl BoxCurse {
+    /// The job for The Box, ending `remaining_secs` after `now`. A curse with
+    /// less time left than its warm-up still warms up first.
+    pub fn job(&self, curse_id: i64, remaining_secs: i64, now: i64) -> CurseJob {
+        let remaining = remaining_secs.max(1);
+        CurseJob {
+            curse_id,
+            kind: self.rule.clone(),
+            warmup_secs: self.warmup_secs.min(remaining as u32),
+            duration_secs: (remaining as u32).saturating_sub(self.warmup_secs).max(1),
+            expires_at_unix: now + remaining,
+        }
+    }
+}
+
+/// Put a curse on The Box for the card in `play`.
+pub(super) async fn start(
+    turn: &mut Turn<'_, '_>,
+    play: &mut Playing<'_>,
+    effect_type: &str,
+    rule: BoxCurseKind,
+    watch: Watch,
+) -> Result<()> {
+    let Watch { warmup_secs, duration_secs, ends_on_violation } = watch;
+    let (team, instance) = play.seat()?;
+    let total = i64::from(warmup_secs) + i64::from(duration_secs);
+    let curse = BoxCurse { rule, warmup_secs, ends_on_violation, violations: 0 };
+    let mut e = play.effect(TimedEffectKind::Hostile, effect_type, Clock::Runs(total));
+    e.target = Some(team);
+    e.instance = Some(instance);
+    e.params = serde_json::to_value(&curse)?;
+    let id = turn.start(e).await?;
+    turn.changes.boxes.push(BoxOp::Start(id));
+    play.messages.push(format!(
+        "{} is on The Box: {} to settle, then {}.",
+        play.card.title,
+        format_duration(i64::from(warmup_secs)),
+        format_duration(i64::from(duration_secs))
+    ));
+    Ok(())
+}
+
+/// What The Box hears when effect `id` ends. It ends a curse when its own
+/// clock runs out, but the Gamemaster can end one early, so always tell it.
+pub(crate) fn ended(id: i64, effect_type: &str) -> Option<BoxOp> {
+    BOX_CURSES.contains(&effect_type).then_some(BoxOp::Cancel(id))
+}
 
 /// Work for the Box curse worker.
 #[derive(Clone, Debug)]
@@ -152,9 +245,9 @@ pub(crate) async fn jobs_for(conn: &mut sqlx::SqliteConnection, game: Option<i64
     )
     .bind(game)
     .bind(game)
-    .bind(effect::BOX_CURSES[0])
-    .bind(effect::BOX_CURSES[1])
-    .bind(effect::BOX_CURSES[2])
+    .bind(BOX_CURSES[0])
+    .bind(BOX_CURSES[1])
+    .bind(BOX_CURSES[2])
     .fetch_all(conn)
     .await?;
     // One unreadable curse mustn't keep the rest off The Box, or stop a resume.
@@ -220,7 +313,7 @@ pub(crate) async fn violation_tx(
     .bind(curse)
     .fetch_optional(&mut **tx)
     .await?;
-    let Some(caught) = caught.filter(|c| effect::BOX_CURSES.contains(&c.effect_type.as_str())) else {
+    let Some(caught) = caught.filter(|c| BOX_CURSES.contains(&c.effect_type.as_str())) else {
         return Ok(None);
     };
     if !caught.on_at(at) || paused_at(tx, caught.game_id, at).await? {

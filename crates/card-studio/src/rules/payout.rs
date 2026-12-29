@@ -1,10 +1,7 @@
 //! What a team earns for an approved checkpoint or a completed card. Rewards add
 //! up: a checkpoint's `reward_cash` when that stop is approved, then `economy`,
 //! the chosen option's `on_choose` and `on_complete` when the card is complete.
-use crate::{
-    card_type::CardType,
-    schema::{CardActionSpec, CardDef, CardKind, Recipient, VerifySpec},
-};
+use crate::schema::{CardActionSpec, CardDef, CardKind, Recipient, VerifySpec};
 use serde::{Deserialize, Serialize};
 
 /// One payment, ready for the ledger and the deck.
@@ -74,23 +71,23 @@ impl Payout {
     fn add(&mut self, actions: &[CardActionSpec]) {
         for action in actions {
             let to_self = matches!(action.recipient(), None | Some(Recipient::SelfTeam));
-            let mystery = CardKind::first(CardType::is_mystery);
             match *action {
                 CardActionSpec::AddCash { delta, .. } if to_self => self.cash += delta,
                 CardActionSpec::AddTimeSecs { delta, .. } if to_self => self.time_secs += delta,
                 CardActionSpec::DrawCards { deck, count } => {
                     self.grants.push(CardGrant::Draw { deck, count })
                 }
-                CardActionSpec::GrantCurseCard {
-                    risk_free,
-                    rarity_min,
-                    rarity_max,
-                } if mystery.is_some() => self.grants.extend(mystery.map(|deck| CardGrant::Mystery {
+                CardActionSpec::GrantCard {
                     deck,
                     risk_free,
                     rarity_min,
                     rarity_max,
-                })),
+                } => self.grants.push(CardGrant::Mystery {
+                    deck,
+                    risk_free,
+                    rarity_min,
+                    rarity_max,
+                }),
                 _ => self.deferred.push(action.clone()),
             }
         }

@@ -10,7 +10,7 @@ use crate::models::{MapView, Sector};
 use crate::{
     api::{app_state, auth::require_admin, db, events, hand::seat},
     models::{GameStatus, ServerEvent},
-    server::{ai::latest_box_fix, cards::BoxFix, games::game_on, map_indicators, sectors, unix_now},
+    server::{ai::latest_box_fix, games::game_on, gps_tag::BoxFix, map_indicators, sectors, unix_now},
 };
 
 /// What the Gamemaster's map opens with.

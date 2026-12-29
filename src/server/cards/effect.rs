@@ -1,146 +1,25 @@
 //! Timed effects that cards start, and the state each kind keeps.
 //!
-//! `effect_type` is the card effect's `type_name()` (`box_fragile`,
-//! `lethargy`, …) or one of the engine's own kinds below. A kind with state
-//! keeps it in `params_json` as one of the typed structs here.
+//! `effect_type` is the id of one of the game's effects or one of the engine's
+//! own kinds below. A kind with state keeps it in `params_json` as a typed
+//! struct, here or with the game's code.
 use super::*;
-use box_proto::{BoxCurseKind, CurseJob};
-use card_studio::{
-    gps::{self, Heat, HeatChange, HeatScale, Position},
-    schema::CardUsageSpec,
-};
 use serde::{Deserialize, Serialize};
 
 use crate::models::TimedEffectKind;
 
 /// Proof a played card asks its target for, against the clock.
 pub(crate) const DEADLINE: &str = "deadline";
-/// *Not It*: a challenge passed to the target, against the clock.
+/// A card passed to the target to do, against the clock.
 pub(crate) const ASSIGNED: &str = "assign_challenge";
 /// The wait between two presses of a power-up with charges.
 pub(crate) const CHARGE_COOLDOWN: &str = "charge_cooldown";
 /// The wait after a channel's last curse on a team ends.
 pub(crate) const CHANNEL_COOLDOWN: &str = "channel_cooldown";
+/// A card that fills a slot in the target's hand.
 pub(crate) const BLOCKER: &str = "replace_hand_card_blocker";
-pub(crate) const HOTTER_COLDER: &str = "hotter_colder";
-pub(crate) const BEARING: &str = "bearing";
-pub(crate) const LETHARGY: &str = "lethargy";
 /// A timer the Gamemaster started by hand. It only counts down.
 pub(crate) const MANUAL_TIMER: &str = "manual_timer";
-/// Run on The Box itself.
-pub(crate) const BOX_CURSES: [&str; 3] = ["box_fragile", "box_dont_move", "box_speed_limit"];
-/// Move the signature The Box reports to Hunters.
-pub(crate) const SPOOFS: [&str; 2] = ["box_projection", "box_decoy"];
-
-/// A curse The Box enforces.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BoxCurse {
-    pub rule: BoxCurseKind,
-    pub warmup_secs: u32,
-    pub ends_on_violation: bool,
-    #[serde(default)]
-    pub violations: u32,
-}
-
-impl BoxCurse {
-    /// The job for The Box, ending `remaining_secs` after `now`. A curse with
-    /// less time left than its warm-up still warms up first.
-    pub fn job(&self, curse_id: i64, remaining_secs: i64, now: i64) -> CurseJob {
-        let remaining = remaining_secs.max(1);
-        CurseJob {
-            curse_id,
-            kind: self.rule.clone(),
-            warmup_secs: self.warmup_secs.min(remaining as u32),
-            duration_secs: (remaining as u32).saturating_sub(self.warmup_secs).max(1),
-            expires_at_unix: now + remaining,
-        }
-    }
-}
-
-/// A curse against crossing a road (*Stranded*), as `server::roads` judges it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct RoadRule {
-    /// How long a team that crosses has to go back. 0: only the Gamemaster
-    /// says a road was crossed.
-    #[serde(default)]
-    pub get_back_secs: u32,
-    /// When that time runs out, while they're across.
-    #[serde(default)]
-    pub back_by: Option<i64>,
-}
-
-/// The latest reading from an active *Dowsing* card, so the map can draw its ray.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct BearingState {
-    pub at: Position,
-    pub bearing_deg: f64,
-    pub read_at: i64,
-}
-
-/// A power-up used a press at a time (*Thermometer*).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Charges {
-    pub used: u16,
-    pub total: u16,
-    pub cooldown_secs: u32,
-    /// The scale this card rolled at its first press. It stays on the server.
-    #[serde(default)]
-    pub scale: HeatScale,
-    /// The distance to the signature at the last press, and how sure it was.
-    pub last_m: f64,
-    pub last_accuracy_m: f64,
-    /// Every reading so far, and the last one in words, for the card to show.
-    #[serde(default)]
-    pub heats: Vec<Heat>,
-    #[serde(default)]
-    pub said: String,
-}
-
-impl Charges {
-    /// Before the first press. `scale` is this card's own from here on.
-    pub fn new(usage: &CardUsageSpec, scale: HeatScale) -> Self {
-        Self {
-            used: 0,
-            total: usage.charges,
-            cooldown_secs: usage.cooldown_secs,
-            scale,
-            last_m: 0.0,
-            last_accuracy_m: 0.0,
-            heats: Vec::new(),
-            said: String::new(),
-        }
-    }
-
-    /// Take the next reading, from `fix`, and give it in words.
-    pub fn read(&mut self, fix: Position, signature: Position) -> String {
-        let distance_m = gps::distance_m(fix, signature);
-        let accuracy_m = fix.accuracy_m + signature.accuracy_m;
-        // Never hotter than the two fixes can be sure of together.
-        let heat = self.scale.heat(distance_m.max(fix.accuracy_m.hypot(signature.accuracy_m)));
-        let change = match self.heats.last() {
-            _ if self.used == 0 => None,
-            Some(&last) if heat > last => Some(HeatChange::Warmer),
-            Some(&last) if heat < last => Some(HeatChange::Colder),
-            _ => Some(HeatChange::between(self.last_m, distance_m, accuracy_m.max(self.last_accuracy_m))),
-        };
-        self.used += 1;
-        self.last_m = distance_m;
-        self.last_accuracy_m = accuracy_m;
-        self.heats.push(heat);
-        let than_last = change.map(|c| format!(", {}", c.than_last())).unwrap_or_default();
-        format!("{}: reading {} of {}{than_last}.", heat.label(), self.used, self.total)
-    }
-
-    /// The readings so far, plus where this press was taken (`at`), for the report.
-    pub fn payload(&self, at: Position, box_fixed_at: i64) -> serde_json::Value {
-        serde_json::json!({
-            "at": at,
-            "heats": self.heats,
-            "total": self.total,
-            "box_fixed_at": box_fixed_at,
-        })
-    }
-}
 
 /// Proof asked of another team.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,7 +28,8 @@ pub(crate) struct Deadline {
     /// with the proof.
     #[serde(default)]
     pub played: Option<i64>,
-    /// While active, this card stops its target team from claiming The Box.
+    /// While active, this card stops its target team from claiming
+    /// what the holder has.
     #[serde(default)]
     pub blocks_claim: bool,
 }
@@ -257,39 +137,3 @@ pub(crate) fn running_secs(duration: i64, remaining: i64, started: Option<i64>, 
     (duration - left.max(0)).max(0)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const THE_BOX: Position = Position { lat: -16.92, lon: 145.7781, accuracy_m: 5.0 };
-
-    fn south(distance_m: f64, accuracy_m: f64) -> Position {
-        Position { accuracy_m, ..gps::destination(THE_BOX, 180.0, distance_m) }
-    }
-
-    #[test]
-    fn a_reading_says_how_hot_and_which_way_it_went() {
-        let usage = CardUsageSpec { charges: 6, cooldown_secs: 0, expires_after_secs: None };
-        let mut charges = Charges::new(&usage, HeatScale::default());
-        let mut read = |distance_m, accuracy_m| charges.read(south(distance_m, accuracy_m), THE_BOX);
-        assert_eq!(read(500.0, 5.0), "Warm: reading 1 of 6.");
-        assert_eq!(read(400.0, 5.0), "Warm: reading 2 of 6, warmer than the last one.");
-        assert_eq!(read(396.0, 5.0), "Warm: reading 3 of 6, about the same as the last one.");
-        assert_eq!(read(20.0, 30.0), "You're on fire: reading 4 of 6, warmer than the last one.");
-        // Standing on it with a fix this poor can't say it's that close.
-        assert_eq!(read(0.0, 100.0), "Really hot: reading 5 of 6, colder than the last one.");
-        assert_eq!(read(3000.0, 5.0), "Really cold: reading 6 of 6, colder than the last one.");
-        use Heat::*;
-        assert_eq!(charges.heats, [Warm, Warm, Warm, OnFire, ReallyHot, ReallyCold]);
-    }
-
-    #[test]
-    fn a_thermometer_from_before_the_scale_carries_on() {
-        let mut charges: Charges = params(
-            r#"{"used":1,"total":4,"cooldown_secs":0,"last_m":300.0,"last_accuracy_m":10.0,"trail":["start"],"said":"Starting reading taken."}"#,
-        )
-        .unwrap();
-        assert_eq!(charges.read(south(200.0, 5.0), THE_BOX), "Hot: reading 2 of 4, warmer than the last one.");
-        assert_eq!(charges.heats, [Heat::Hot]);
-    }
-}

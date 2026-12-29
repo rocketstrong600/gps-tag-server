@@ -99,7 +99,7 @@ impl Turn<'_, '_> {
                         }
                     }
                 }
-                CardActionSpec::DrawCards { .. } | CardActionSpec::GrantCurseCard { .. } => {
+                CardActionSpec::DrawCards { .. } | CardActionSpec::GrantCard { .. } => {
                     // Cards go to the team that played this one, like a
                     // reward, so a backfire gives none.
                     if hook.player.is_none() {

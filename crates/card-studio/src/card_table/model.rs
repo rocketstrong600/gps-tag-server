@@ -164,9 +164,9 @@ pub struct Supply {
     /// What throwing one away costs, or `None` when they can't be thrown away.
     #[serde(default)]
     pub discard_fee: Option<i64>,
-    /// A card in play stops the team using these.
+    /// The effect that stops the team using these, while it runs.
     #[serde(default)]
-    pub blocked: bool,
+    pub blocked: Option<String>,
     /// What each spend is worth, for a mystery type.
     #[serde(default)]
     pub odds: Option<MysteryOdds>,
@@ -184,7 +184,7 @@ impl Supply {
             limit: kind.hand_limit.and_then(|n| n.try_into().ok()),
             left: kind.runs_out().then_some(0),
             discard_fee: kind.discard_fee,
-            blocked: false,
+            blocked: None,
             odds: kind.odds.clone(),
             offers: Vec::new(),
         }
@@ -443,11 +443,11 @@ impl TableState {
             _ if hands_over && self.passable().is_empty() => {
                 Err(PlayBlock::new(format!("No {} to pass on", one_of(|t| t.can_pass))))
             }
-            _ if self.supply(kind).blocked => {
-                Err(PlayBlock::new(format!("Lethargy: {} are blocked", kind.many())))
-            }
-            Some(block) => Err(block),
-            None => Ok(()),
+            block => match (self.supply(kind).blocked, block) {
+                (Some(by), _) => Err(PlayBlock::new(format!("{by}: {} are blocked", kind.many()))),
+                (None, Some(block)) => Err(block),
+                (None, None) => Ok(()),
+            },
         })
     }
 
@@ -1427,7 +1427,7 @@ mod tests {
         assert_eq!(state.play_check(2, 0), Some(Ok(())));
         assert_eq!(state.play_check(3, 0), Some(Ok(())));
         assert_eq!(state.play_check(4, 0), None, "a card in play isn't played again");
-        state.supply_mut(kind("powerup")).blocked = true;
+        state.supply_mut(kind("powerup")).blocked = Some("Lethargy".into());
         assert!(matches!(state.play_check(3, 0), Some(Err(_))));
         assert_eq!(state.play_check(2, 0), Some(Ok(())), "Lethargy leaves curses alone");
 
@@ -1618,7 +1618,7 @@ mod tests {
                     }),
                 },
             }],
-            supplies: vec![Supply { blocked: true, ..Supply::new(kind("powerup")) }],
+            supplies: vec![Supply { blocked: Some("Lethargy".into()), ..Supply::new(kind("powerup")) }],
             claim_lock: Some(ClaimLock {
                 id: 3,
                 instance_id: Some(7),
@@ -1712,7 +1712,7 @@ mod tests {
                 acquired_via: AcquiredVia::Returned,
                 status: CardStatus { in_play: Some(InPlay::Returned { proofs }), ..CardStatus::default() },
             }],
-            supplies: vec![Supply { blocked: true, ..Supply::new(kind("powerup")) }],
+            supplies: vec![Supply { blocked: Some("Lethargy".into()), ..Supply::new(kind("powerup")) }],
             ..TableState::default()
         };
         let photo = table(vec![proof(CaptureMode::Photo, None)]);

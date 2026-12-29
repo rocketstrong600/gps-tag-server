@@ -8,7 +8,7 @@ use card_studio::{
     card_type::CardType,
     card_view::interpolate_vars,
     rules::{CardGrant, Payout},
-    schema::{CardDef, CardEffectSpec, CardKind, LoadedPack},
+    schema::{CardDef, CardKind, LoadedPack},
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -461,10 +461,8 @@ impl Lab {
 
     fn activate(self, id: InstanceId, sample: Sample) -> bool {
         for effect in sample.card(self).effects {
-            if let CardEffectSpec::Lethargy { duration_secs }
-            | CardEffectSpec::Bearing { duration_secs } = effect
-            {
-                self.start(id, TimerKind::Effect, duration_secs);
+            if let Some(secs) = effect.whole("duration_secs") {
+                self.start(id, TimerKind::Effect, secs as u32);
                 return true;
             }
         }

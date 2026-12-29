@@ -3,16 +3,18 @@ use std::collections::BTreeMap;
 use super::controls::{options, sample_vars, EditorToolbar, FlipButton};
 use super::registry_editor::{blank_items, ListBinding, RegistryList};
 use leptos::prelude::*;
+use serde_json::Value;
 
 use crate::{
     api::StudioSavePackCards,
+    card_game::{card_game, Recipe},
     card_type::{those, CardKind, CardType, TargetRule},
     card_view::{CardView, PackFontsStyle},
     decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
     registry,
     schema::{
-        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec,
-        CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, Choice, EvidenceShareMode,
+        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardUsageSpec,
+        CardVarSpec, CheckpointDef, CheckpointMode, Choice, EvidenceShareMode,
         GpsRuleSpec, LoadedPack, Near, PlayInputSpec, PlayInputType, ReviewerMode, Role,
         TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption, VerifyChoiceSpec,
         VerifySpec,
@@ -166,15 +168,15 @@ fn form_shape(card: &CardDef) -> CardDef {
         *r = 0;
     }
     // These lists redraw themselves (see `registry_editor`); only their types matter here.
-    blank_items(registry::EFFECTS, &mut c.effects);
-    blank_items(registry::PLAY_INPUTS, &mut c.play_inputs);
+    blank_items(registry::effects(), &mut c.effects);
+    blank_items(registry::play_inputs(), &mut c.play_inputs);
     for list in [
         &mut c.on_play,
         &mut c.on_complete,
         &mut c.on_violation,
         &mut c.on_expire,
     ] {
-        blank_items(registry::ACTIONS, list);
+        blank_items(registry::actions(), list);
     }
     c
 }
@@ -232,6 +234,28 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
     if c.kind != kind {
         c.kind = kind;
         fit_to_kind(c);
+    }
+}
+
+/// Turn `c` into the card `recipe` describes. It keeps its text, and the
+/// effects and actions it already has.
+fn apply_recipe(c: &mut CardDef, kind: CardKind, recipe: &Recipe) {
+    set_card_kind(c, kind);
+    c.badge = None;
+    c.economy = None;
+    c.verify = None;
+    c.checkpoints.clear();
+    let Ok(Value::Object(mut card)) = serde_json::to_value(&*c) else { return };
+    for (key, value) in &recipe.card {
+        let mut value = value.clone();
+        if let (Some(Value::Array(has)), Value::Array(adds)) = (card.get(key), &mut value) {
+            adds.retain(|new| has.iter().all(|old| registry::type_of(old) != registry::type_of(new)));
+            adds.splice(0..0, has.iter().cloned());
+        }
+        card.insert(key.clone(), value);
+    }
+    if let Ok(card) = serde_json::from_value(Value::Object(card)) {
+        *c = card;
     }
 }
 
@@ -972,7 +996,7 @@ pub fn PackCardEditor(
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
                                             let blocks_claim = card.blocks_claim();
-                                            let assigns = card.assigns_challenge();
+                                            let assigns = card.passes_card().is_some();
                                             let can_block_claim = (!assigns && card.asks_target_for_proof()) || blocks_claim;
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
                                             let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
@@ -1551,52 +1575,28 @@ pub fn PackCardEditor(
                                     </div>
 
                                     <fieldset class="flex flex-wrap gap-1.5" disabled=editing_json>
-                                        <button
-                                            type="button"
-                                            class="badge-rose cursor-pointer"
-                                            on:click=move |_| {
-                                                let Some(kind) = CardKind::first(|t| t.hostile) else { return };
-                                                let template = format!("{}_default", kind.id);
-                                                let has_template = manifest
-                                                    .with_value(|m| m.templates.contains_key(&template));
-                                                update_selected(Box::new(move |c| {
-                                                    // Complete, role-appropriate Fragile Box recipe.
-                                                    set_card_kind(c, kind);
-                                                    c.rarity = Some(75);
-                                                    c.badge = None;
-                                                    if has_template {
-                                                        c.template = template;
+                                        {card_game().recipes.iter().filter_map(|recipe| {
+                                            let kind = CardKind::find(&recipe.kind)?;
+                                            Some(view! {
+                                                <button
+                                                    type="button"
+                                                    class=format!("{} cursor-pointer", kind.colour.badge())
+                                                    on:click=move |_| {
+                                                        let template = format!("{}_default", kind.id);
+                                                        let has_template = manifest
+                                                            .with_value(|m| m.templates.contains_key(&template));
+                                                        update_selected(Box::new(move |c| {
+                                                            apply_recipe(c, kind, recipe);
+                                                            if has_template {
+                                                                c.template = template;
+                                                            }
+                                                        }));
                                                     }
-                                                    c.channel = Some("box_movement".to_string());
-                                                    c.economy = None;
-                                                    c.verify = None;
-                                                    c.checkpoints.clear();
-                                                    c.targeting = Some(TargetingSpec {
-                                                        target: TargetKind::one_team()[0],
-                                                        deadline_secs: None,
-                                                        ..TargetingSpec::default()
-                                                    });
-                                                    if !c.effects.iter().any(|e| matches!(e, CardEffectSpec::BoxFragile { .. })) {
-                                                        c.effects.push(CardEffectSpec::BoxFragile {
-                                                            warmup_secs: 15,
-                                                            duration_secs: 300,
-                                                            max_accel_mg: 1200,
-                                                            max_gyro_dps: 0,
-                                                            ends_on_violation: false,
-                                                        });
-                                                    }
-                                                    if c.on_violation.is_empty() {
-                                                        c.on_violation.push(CardActionSpec::AddTimeSecs {
-                                                            to: None,
-                                                            delta: -120,
-                                                            reason: Some("Fragile Box shock violation".to_string()),
-                                                        });
-                                                    }
-                                                }));
-                                            }
-                                        >
-                                            {format!("Recipe: Fragile Box {}", CardKind::first_or_any(|t| t.hostile).name)}
-                                        </button>
+                                                >
+                                                    {format!("Recipe: {} {}", recipe.name, kind.name)}
+                                                </button>
+                                            })
+                                        }).collect_view()}
                                         <button
                                             type="button"
                                             class="badge-cyan cursor-pointer"
@@ -1736,7 +1736,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
     let kind = card.kind;
     let played = kind.is_played();
     let target = card.target();
-    let can_be_broken = card.effects.iter().any(CardEffectSpec::can_be_broken);
+    let can_be_broken = card.effects.iter().any(|e| e.kind.breakable);
     let asks_proof = card.asks_target_for_proof();
 
     let play_inputs = Memo::new(move |_| {
@@ -1783,7 +1783,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         (
             ActionHook::OnViolation,
             "On each violation",
-            format!("Runs when the target breaks the {}, as reported by The Box or the Gamemaster.", kind.one()),
+            format!("Runs each time the target breaks the {}. The Gamemaster can say so too.", kind.one()),
             can_be_broken || !card.on_violation.is_empty(),
         ),
         (
@@ -1808,7 +1808,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
                 _ => ListBinding::new(cards, idx, |c| &c.on_expire, |c, v| c.on_expire = v),
             };
             view! {
-                <RegistryList title help add_label="+ Add action" entries=registry::ACTIONS
+                <RegistryList title help add_label="+ Add action" entries=registry::actions()
                     card_kind=kind list play_inputs add_play_input default_to=hook.default_recipient(target) />
             }
         })
@@ -1886,10 +1886,10 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         <section class="card space-y-6">
             <p class="field-label">{if played { "Effects and actions" } else { "Completion actions" }}</p>
             {played.then(|| view! {
-                <RegistryList title="Effects" add_label="+ Add effect" entries=registry::EFFECTS
+                <RegistryList title="Effects" add_label="+ Add effect" entries=registry::effects()
                     help="What the card does while it is active."
                     card_kind=kind list=effects play_inputs add_play_input />
-                <RegistryList title="Play inputs" add_label="+ Add input" entries=registry::PLAY_INPUTS
+                <RegistryList title="Play inputs" add_label="+ Add input" entries=registry::play_inputs()
                     help="What the player chooses when they play the card. Effects can use these values."
                     card_kind=kind list=inputs play_inputs add_play_input />
             })}
@@ -1922,16 +1922,7 @@ fn has_map_indicator(card: &CardDef) -> bool {
     if !card.kind.is_played() {
         return false;
     }
-    let has_intel_effect = card.effects.iter().any(|e| {
-        matches!(
-            e,
-            CardEffectSpec::Sector {}
-                | CardEffectSpec::WithinRadius { .. }
-                | CardEffectSpec::Bearing { .. }
-                | CardEffectSpec::HotterColder { .. }
-        )
-    });
-    if has_intel_effect {
+    if card.effects.iter().any(|e| e.kind.on_map) {
         return true;
     }
     card.verify
@@ -2887,6 +2878,20 @@ mod tests {
     use super::*;
     use crate::rules::test_card;
     use serde_json::json;
+
+    #[test]
+    fn a_recipe_fills_in_a_card() {
+        for recipe in &card_game().recipes {
+            let mut card = test_card(json!({ "kind": "challenge", "title": "Mine", "economy": { "reward_cash": 5 } }));
+            apply_recipe(&mut card, CardKind::find(&recipe.kind).unwrap(), recipe);
+            assert_eq!((card.kind.id.as_str(), card.title.as_str()), (recipe.kind.as_str(), "Mine"));
+            assert!(card.economy.is_none() && card.effects.len() == 1 && card.on_violation.len() == 1);
+            // What the card already does stays, and isn't there twice.
+            let before = card.clone();
+            apply_recipe(&mut card, before.kind, recipe);
+            assert_eq!(card, before);
+        }
+    }
 
     #[test]
     fn has_map_indicator_gates_purely_by_card_capabilities() {

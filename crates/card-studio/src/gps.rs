@@ -4,11 +4,8 @@
 //! A fix is a circle, not a point. [`judge`] mirrors the Decision Model's
 //! confidence limits: it passes when the fix is inside the radius and precise
 //! enough to tell, fails only when even the most favourable reading is outside,
-//! and leaves everything between undecided. Power-ups that measure The Box use
-//! its **signature**, the position it reports to Hunters, which *Projection*
-//! and *Decoy* can move ([`Spoof`]).
+//! and leaves everything between undecided.
 
-use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::decision::CheckOutcome;
@@ -184,48 +181,6 @@ pub fn device_heading_deg(alpha: f64, beta: f64, gamma: f64, screen: f64) -> f64
     normalise_deg(east.atan2(north).to_degrees())
 }
 
-/// Walking pace, the speed a *Decoy* travels at unless its card says otherwise.
-pub const WALKING_MPS: f64 = 1.4;
-
-/// A Hunted power-up that moves The Box's signature away from The Box.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Spoof {
-    /// *Projection*: the signature stays `distance_m` from The Box along
-    /// `bearing_deg`, wherever The Box goes.
-    Projection { bearing_deg: f64, distance_m: f64 },
-    /// *Decoy*: the signature leaves `origin` along `bearing_deg` at
-    /// `speed_mps` and stops after `distance_m`.
-    Decoy {
-        origin: Position,
-        bearing_deg: f64,
-        distance_m: f64,
-        speed_mps: f64,
-    },
-}
-
-impl Spoof {
-    /// The signature The Box reports from `real` after `running_secs` of the
-    /// effect's own (pause-aware) running time.
-    pub fn signature(&self, real: Position, running_secs: i64) -> Position {
-        match *self {
-            Self::Projection {
-                bearing_deg,
-                distance_m,
-            } => destination(real, bearing_deg, distance_m.max(0.0)),
-            Self::Decoy {
-                origin,
-                bearing_deg,
-                distance_m,
-                speed_mps,
-            } => {
-                let travelled = running_secs.max(0) as f64 * speed_mps.max(0.0);
-                destination(origin, bearing_deg, travelled.min(distance_m.max(0.0)))
-            }
-        }
-    }
-}
-
 /// How warm a *Thermometer* reads, coldest first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -262,88 +217,6 @@ impl Heat {
             Self::ReallyHot => "Really hot",
             Self::Burning => "Burning",
             Self::OnFire => "You're on fire",
-        }
-    }
-}
-
-/// The distances a *Thermometer*'s levels are spread between. Each level in
-/// between ends the same fraction closer than the one before, so the words
-/// change more often as you close in.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct HeatScale {
-    /// On fire at this distance or nearer.
-    pub hottest_m: f64,
-    /// Really cold beyond this one.
-    pub coldest_m: f64,
-    /// How much further or nearer both can be on any one card, in percent, so
-    /// a level doesn't give away an exact distance. See [`HeatScale::rolled`].
-    pub vary_pct: u8,
-}
-
-impl Default for HeatScale {
-    fn default() -> Self {
-        Self { hottest_m: 40.0, coldest_m: 2000.0, vary_pct: 50 }
-    }
-}
-
-impl HeatScale {
-    pub fn is_valid(self) -> bool {
-        self.coldest_m.is_finite() && self.hottest_m > 0.0 && self.hottest_m < self.coldest_m && self.vary_pct <= 100
-    }
-
-    /// The scale for one card, to keep for all its readings. Both ends move
-    /// by the same share, up to `vary_pct`, so the levels stay in step.
-    pub fn rolled(self, rng: &mut impl Rng) -> Self {
-        let most = 1.0 + f64::from(self.vary_pct) / 100.0;
-        let stretch = most.powf(rng.random_range(-1.0..=1.0));
-        Self {
-            hottest_m: self.hottest_m * stretch,
-            coldest_m: self.coldest_m * stretch,
-            vary_pct: 0,
-        }
-    }
-
-    pub fn heat(self, distance_m: f64) -> Heat {
-        let edges = Heat::ALL.len() - 1;
-        let ratio = self.coldest_m / self.hottest_m;
-        // The furthest each level reaches, hottest first.
-        let reaches = |i: usize| self.hottest_m * ratio.powf(i as f64 / (edges - 1) as f64);
-        let level = (0..edges).find(|&i| distance_m <= reaches(i)).unwrap_or(edges);
-        Heat::ALL[edges - level]
-    }
-}
-
-/// A *Thermometer* reading against the one before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HeatChange {
-    /// Closer to the signature than last time.
-    Warmer,
-    Colder,
-    /// Too small a change for the fixes to tell apart.
-    Same,
-}
-
-impl HeatChange {
-    /// Compare two distances to the signature. A change smaller than the
-    /// fixes' accuracy (and never less than 5 m) is too small to call.
-    pub fn between(previous_m: f64, current_m: f64, accuracy_m: f64) -> Self {
-        let change = current_m - previous_m;
-        let doubt = accuracy_m.max(5.0);
-        if change < -doubt {
-            Self::Warmer
-        } else if change > doubt {
-            Self::Colder
-        } else {
-            Self::Same
-        }
-    }
-
-    pub fn than_last(self) -> &'static str {
-        match self {
-            Self::Warmer => "warmer than the last one",
-            Self::Colder => "colder than the last one",
-            Self::Same => "about the same as the last one",
         }
     }
 }
@@ -490,7 +363,6 @@ fn segments_meet(a: LonLat, b: LonLat, c: LonLat, d: LonLat) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rand::{rngs::StdRng, SeedableRng};
 
     const LAGOON: Position = Position {
         lat: -16.9190,
@@ -572,70 +444,6 @@ mod tests {
         for (deg, point) in points {
             assert_eq!(compass_point(deg), point, "{deg}");
         }
-    }
-
-    #[test]
-    fn projection_follows_the_box_and_a_decoy_walks_then_stops() {
-        let projection = Spoof::Projection {
-            bearing_deg: 90.0,
-            distance_m: 300.0,
-        };
-        let moved = at(200.0, 8.0);
-        let shown = projection.signature(moved, 0);
-        assert!((distance_m(moved, shown) - 300.0).abs() < 0.5);
-        assert_eq!(shown.accuracy_m, 8.0);
-
-        let decoy = Spoof::Decoy {
-            origin: LAGOON,
-            bearing_deg: 180.0,
-            distance_m: 100.0,
-            speed_mps: 2.0,
-        };
-        // The Box's own position no longer matters.
-        assert!(distance_m(LAGOON, decoy.signature(moved, 0)) < 0.1);
-        assert!((distance_m(LAGOON, decoy.signature(moved, 30)) - 60.0).abs() < 0.5);
-        assert!((distance_m(LAGOON, decoy.signature(moved, 600)) - 100.0).abs() < 0.5);
-    }
-
-    #[test]
-    fn small_changes_read_the_same() {
-        use HeatChange::*;
-        assert_eq!(HeatChange::between(400.0, 300.0, 10.0), Warmer);
-        assert_eq!(HeatChange::between(300.0, 400.0, 10.0), Colder);
-        assert_eq!(HeatChange::between(300.0, 292.0, 10.0), Same);
-        // Never finer than 5 m, however precise the fixes claim to be.
-        assert_eq!(HeatChange::between(300.0, 296.0, 0.0), Same);
-        assert_eq!(HeatChange::between(300.0, 294.0, 0.0), Warmer);
-    }
-
-    #[test]
-    fn it_gets_hotter_all_the_way_in() {
-        let scale = HeatScale::default();
-        let levels = [5000.0, 1500.0, 800.0, 400.0, 200.0, 100.0, 60.0, 10.0].map(|m| scale.heat(m));
-        assert_eq!(levels, Heat::ALL);
-        assert!(Heat::ALL.is_sorted());
-        // The ends are the card's own distances.
-        assert_eq!((scale.heat(40.0), scale.heat(41.0)), (Heat::OnFire, Heat::Burning));
-        assert_eq!((scale.heat(1999.0), scale.heat(2001.0)), (Heat::Cold, Heat::ReallyCold));
-        let small = HeatScale { hottest_m: 10.0, coldest_m: 200.0, vary_pct: 0 };
-        assert_eq!((small.heat(9.0), small.heat(40.0), small.heat(300.0)), (Heat::OnFire, Heat::Hot, Heat::ReallyCold));
-    }
-
-    #[test]
-    fn each_card_rolls_a_scale_of_its_own() {
-        let mut rng = StdRng::seed_from_u64(7);
-        let card = HeatScale::default();
-        let rolled: Vec<HeatScale> = (0..500).map(|_| card.rolled(&mut rng)).collect();
-        for scale in &rolled {
-            assert!((40.0 / 1.5..=40.0 * 1.5).contains(&scale.hottest_m), "{scale:?}");
-            assert!((scale.coldest_m / scale.hottest_m - 50.0).abs() < 1e-6 && scale.is_valid());
-        }
-        // It goes both ways, and the same spot reads differently between cards.
-        assert!(rolled.iter().any(|s| s.hottest_m < 30.0) && rolled.iter().any(|s| s.hottest_m > 55.0));
-        let at_200: std::collections::HashSet<_> = rolled.iter().map(|s| s.heat(200.0).label()).collect();
-        assert!(at_200.len() > 1, "{at_200:?}");
-        let fixed = HeatScale { vary_pct: 0, ..card };
-        assert_eq!(fixed.rolled(&mut rng), fixed);
     }
 
     #[test]

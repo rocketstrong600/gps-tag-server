@@ -78,7 +78,7 @@ where
             continue;
         };
         if let Some(blank) = registry::find(entries, type_of(&v))
-            .and_then(|e| serde_json::from_value::<T>((e.default)()).ok())
+            .and_then(|e| serde_json::from_value::<T>(e.start.clone()).ok())
         {
             *item = blank;
         }
@@ -130,11 +130,9 @@ impl Ctx {
     /// Point every play-input field of `v` at an input of the right type, making one
     /// if the card has none.
     fn link_inputs(self, entry: &EntryDef, v: &mut Value) {
-        for f in entry.fields {
-            let FieldKind::InputRef(t) = f.kind else {
-                continue;
-            };
-            let current = v.get(f.key).and_then(Value::as_str);
+        for f in &entry.fields {
+            let Some(t) = f.kind.needs_input() else { continue };
+            let current = v.get(&*f.key).and_then(Value::as_str);
             let inputs = self.play_inputs.get_untracked();
             if current.is_some_and(|k| inputs.iter().any(|i| i.key == k && i.input_type == t)) {
                 continue;
@@ -144,7 +142,7 @@ impl Ctx {
                 .find(|i| i.input_type == t)
                 .map(|i| i.key.clone())
                 .unwrap_or_else(|| self.add_play_input.run(t));
-            set_key(v, f.key, Some(Value::String(key)));
+            set_key(v, &f.key, Some(Value::String(key)));
         }
     }
 
@@ -152,7 +150,7 @@ impl Ctx {
         let Some(entry) = registry::find(self.entries, type_name) else {
             return;
         };
-        let mut v = (entry.default)();
+        let mut v = entry.start.clone();
         self.link_inputs(entry, &mut v);
         let mut items = self.list.items.get_untracked();
         items.push(v);
@@ -169,13 +167,13 @@ impl Ctx {
             return;
         };
         let old_entry = registry::find(self.entries, type_of(old));
-        let mut v = (entry.default)();
-        for f in entry.fields {
+        let mut v = entry.start.clone();
+        for f in &entry.fields {
             let same_kind = old_entry
-                .and_then(|e| e.field(f.key))
+                .and_then(|e| e.field(&f.key))
                 .is_some_and(|of| of.kind == f.kind);
-            if let (true, Some(old_value)) = (same_kind, old.get(f.key)) {
-                set_key(&mut v, f.key, Some(old_value.clone()));
+            if let (true, Some(old_value)) = (same_kind, old.get(&*f.key)) {
+                set_key(&mut v, &f.key, Some(old_value.clone()));
             }
         }
         self.link_inputs(entry, &mut v);
@@ -218,9 +216,9 @@ fn layout_key(entries: &'static [EntryDef], v: &Value) -> String {
     let ty = type_of(v);
     let mut key = ty.to_string();
     if let Some(entry) = registry::find(entries, ty) {
-        for f in entry.fields {
-            if matches!(f.kind, FieldKind::NumberOrInput { .. }) {
-                key.push(if v.get(f.key).is_some_and(Value::is_object) {
+        for f in &entry.fields {
+            if f.kind.number_input().is_some() {
+                key.push(if v.get(&*f.key).is_some_and(Value::is_object) {
                     'i'
                 } else {
                     'n'
@@ -233,18 +231,13 @@ fn layout_key(entries: &'static [EntryDef], v: &Value) -> String {
 
 fn uses_play_inputs(entries: &'static [EntryDef]) -> bool {
     entries.iter().any(|e| {
-        e.fields.iter().any(|f| {
-            matches!(
-                f.kind,
-                FieldKind::NumberOrInput { .. } | FieldKind::InputRef(_)
-            )
-        })
+        e.fields.iter().any(|f| f.kind.number_input().or(f.kind.needs_input()).is_some())
     })
 }
 
 fn input_type_label(t: PlayInputType) -> &'static str {
-    registry::find(registry::PLAY_INPUTS, registry::play_input_type_name(t))
-        .map(|e| e.label)
+    registry::find(registry::play_inputs(), t.id())
+        .map(|e| &*e.label)
         .unwrap_or("play")
 }
 
@@ -323,8 +316,8 @@ pub(super) fn RegistryList(
                         <option value="">{add_label}</option>
                         {entries
                             .iter()
-                            .filter(|e| (e.fits)(&card_kind))
-                            .map(|e| view! { <option value=e.type_name>{e.label}</option> })
+                            .filter(|e| e.fits.allows(&card_kind))
+                            .map(|e| view! { <option value=&*e.type_name>{&*e.label}</option> })
                             .collect_view()}
                     </select>
                 </label>
@@ -355,8 +348,8 @@ fn item_row(ctx: Ctx, i: usize, count: usize, type_name: String) -> impl IntoVie
     let options = ctx
         .entries
         .iter()
-        .filter(|e| (e.fits)(&ctx.card_kind) || e.type_name == type_name)
-        .map(|e| view! { <option value=e.type_name>{e.label}</option> })
+        .filter(|e| e.fits.allows(&ctx.card_kind) || e.type_name == type_name)
+        .map(|e| view! { <option value=&*e.type_name>{&*e.label}</option> })
         .collect_view();
     let unknown_option = entry
         .is_none()
@@ -370,8 +363,8 @@ fn item_row(ctx: Ctx, i: usize, count: usize, type_name: String) -> impl IntoVie
             </p>
         }
     });
-    let summary = entry.map(|e| e.summary).unwrap_or_default();
-    let fits = entry.is_none_or(|e| (e.fits)(&ctx.card_kind));
+    let summary = entry.map(|e| &*e.summary).unwrap_or_default();
+    let fits = entry.is_none_or(|e| e.fits.allows(&ctx.card_kind));
     let fields = entry
         .filter(|e| !e.fields.is_empty())
         .map(|e| e.fields.iter().map(|f| field_view(ctx, i, f)).collect_view())
@@ -418,56 +411,52 @@ fn hint(text: &'static str) -> Option<impl IntoView> {
 
 fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
     match f.kind {
-        FieldKind::Secs => number_field(ctx, i, f, Some(0.0), Some(u32::MAX as f64), false),
-        FieldKind::Int { min, max } => {
-            let bound = |b: i64| (b != i64::MIN && b != i64::MAX).then_some(b as f64);
-            number_field(ctx, i, f, bound(min), bound(max), false)
-        }
-        FieldKind::Float { min } => number_field(ctx, i, f, Some(min), None, true),
-        FieldKind::Bool => view! {
+        FieldKind::Seconds | FieldKind::Integer => number_field(ctx, i, f, false),
+        FieldKind::Number => number_field(ctx, i, f, true),
+        FieldKind::YesNo => view! {
             <label class="inline-flex items-start gap-2 text-sm text-slate-300 cursor-pointer sm:pt-6">
                 <input form="studio-save" type="checkbox" class="mt-1"
-                    prop:checked=move || ctx.get(i, f.key).and_then(|v| v.as_bool()).unwrap_or(false)
-                    on:change=move |ev| ctx.set(i, f.key, Some(Value::Bool(event_target_checked(&ev))))
+                    prop:checked=move || ctx.get(i, &f.key).and_then(|v| v.as_bool()).unwrap_or(false)
+                    on:change=move |ev| ctx.set(i, &f.key, Some(Value::Bool(event_target_checked(&ev))))
                 />
-                <span>{f.label}{hint(f.help)}</span>
+                <span>{&*f.label}{hint(&f.help)}</span>
             </label>
         }
         .into_any(),
-        FieldKind::Text { placeholder } => view! {
+        FieldKind::Text => view! {
             <label class="field-label">
-                {f.label}
-                <input form="studio-save" type="text" class="input" placeholder=placeholder
+                {&*f.label}
+                <input form="studio-save" type="text" class="input" placeholder=&*f.example
                     required=!f.optional
-                    prop:value=move || text_of(ctx.get(i, f.key))
-                    on:input=move |ev| ctx.set(i, f.key, text_value(f, event_target_value(&ev)))
+                    prop:value=move || text_of(ctx.get(i, &f.key))
+                    on:input=move |ev| ctx.set(i, &f.key, text_value(f, event_target_value(&ev)))
                 />
-                {hint(f.help)}
+                {hint(&f.help)}
             </label>
         }
         .into_any(),
         FieldKind::LongText => view! {
             <label class="field-label sm:col-span-2">
-                {f.label}
+                {&*f.label}
                 <textarea form="studio-save" class="textarea min-h-16" required=!f.optional
-                    prop:value=move || text_of(ctx.get(i, f.key))
-                    on:input=move |ev| ctx.set(i, f.key, text_value(f, event_target_value(&ev)))
+                    prop:value=move || text_of(ctx.get(i, &f.key))
+                    on:input=move |ev| ctx.set(i, &f.key, text_value(f, event_target_value(&ev)))
                 ></textarea>
-                {hint(f.help)}
+                {hint(&f.help)}
             </label>
         }
         .into_any(),
-        FieldKind::NumberOrInput { input, min, max } => {
-            number_or_input(ctx, i, f, input, min, max)
-        }
-        FieldKind::InputRef(t) => {
+        FieldKind::Direction => number_or_input(ctx, i, f, PlayInputType::Direction),
+        FieldKind::Distance => number_or_input(ctx, i, f, PlayInputType::Distance),
+        FieldKind::HandCard => {
+            let t = PlayInputType::OwnHandCard;
             let current = ctx
-                .peek(i, f.key)
+                .peek(i, &f.key)
                 .and_then(|v| v.as_str().map(str::to_string));
             let selected = current.clone().unwrap_or_default();
             view! {
                 <label class="field-label">
-                    {f.label}
+                    {&*f.label}
                     <select form="studio-save" class="input" required
                         prop:value=selected
                         on:change=move |ev| {
@@ -475,12 +464,12 @@ fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
                                 "__new" => ctx.add_play_input.run(t),
                                 key => key.to_string(),
                             };
-                            ctx.set(i, f.key, Some(Value::String(key)));
+                            ctx.set(i, &f.key, Some(Value::String(key)));
                         }
                     >
                         {input_options(ctx, t, current)}
                     </select>
-                    {hint(f.help)}
+                    {hint(&f.help)}
                 </label>
             }
             .into_any()
@@ -489,35 +478,35 @@ fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
             let usual = ctx.default_to.map_or("the card's usual team".into(), |to| to.label().to_lowercase());
             view! {
                 <label class="field-label">
-                    {f.label}
+                    {&*f.label}
                     <select form="studio-save" class="input"
-                        prop:value=move || text_of(ctx.get(i, f.key))
+                        prop:value=move || text_of(ctx.get(i, &f.key))
                         on:change=move |ev| {
                             let v = event_target_value(&ev);
-                            ctx.set(i, f.key, (!v.is_empty()).then_some(Value::String(v)));
+                            ctx.set(i, &f.key, (!v.is_empty()).then_some(Value::String(v)));
                         }
                     >
                         <option value="">{format!("Default: {usual}")}</option>
                         {options(&Recipient::all())}
                     </select>
-                    {hint(f.help)}
+                    {hint(&f.help)}
                 </label>
             }
             .into_any()
         }
         FieldKind::Deck => view! {
             <label class="field-label">
-                {f.label}
+                {&*f.label}
                 <select form="studio-save" class="input"
-                    prop:value=move || text_of(ctx.get(i, f.key))
-                    on:change=move |ev| ctx.set(i, f.key, Some(Value::String(event_target_value(&ev))))
+                    prop:value=move || text_of(ctx.get(i, &f.key))
+                    on:change=move |ev| ctx.set(i, &f.key, Some(Value::String(event_target_value(&ev))))
                 >
                     {CardKind::all()
                         .filter(|kind| kind.runs_out())
                         .map(|kind| view! { <option value=kind.id.clone()>{kind.plural.clone()}</option> })
                         .collect_view()}
                 </select>
-                {hint(f.help)}
+                {hint(&f.help)}
             </label>
         }
         .into_any(),
@@ -534,19 +523,12 @@ fn text_value(f: &FieldDef, raw: String) -> Option<Value> {
     (!(f.optional && raw.trim().is_empty())).then_some(Value::String(raw))
 }
 
-fn number_field(
-    ctx: Ctx,
-    i: usize,
-    f: &'static FieldDef,
-    min: Option<f64>,
-    max: Option<f64>,
-    decimal: bool,
-) -> AnyView {
+fn number_field(ctx: Ctx, i: usize, f: &'static FieldDef, decimal: bool) -> AnyView {
     view! {
         <label class="field-label">
-            {f.label}
-            {number_input(ctx, i, f.key, f.optional, min, max, decimal)}
-            {hint(f.help)}
+            {&*f.label}
+            {number_input(ctx, i, f, decimal)}
+            {hint(&f.help)}
         </label>
     }
     .into_any()
@@ -554,15 +536,9 @@ fn number_field(
 
 /// A number input that keeps what the user typed (`0.0`, `1.50`) while it still means
 /// the stored number, and shows the stored number after outside changes.
-fn number_input(
-    ctx: Ctx,
-    i: usize,
-    key: &'static str,
-    optional: bool,
-    min: Option<f64>,
-    max: Option<f64>,
-    decimal: bool,
-) -> impl IntoView {
+fn number_input(ctx: Ctx, i: usize, f: &'static FieldDef, decimal: bool) -> impl IntoView {
+    let (key, optional) = (&*f.key, f.optional);
+    let (min, max) = f.bounds();
     let typed = RwSignal::new(None::<String>);
     view! {
         <input form="studio-save" type="number" class="input font-mono"
@@ -634,16 +610,9 @@ fn input_options(ctx: Ctx, t: PlayInputType, current: Option<String>) -> impl In
     }
 }
 
-fn number_or_input(
-    ctx: Ctx,
-    i: usize,
-    f: &'static FieldDef,
-    t: PlayInputType,
-    min: f64,
-    max: f64,
-) -> AnyView {
+fn number_or_input(ctx: Ctx, i: usize, f: &'static FieldDef, t: PlayInputType) -> AnyView {
     let input_key = ctx
-        .peek(i, f.key)
+        .peek(i, &f.key)
         .as_ref()
         .and_then(|v| v.get("input"))
         .and_then(Value::as_str)
@@ -655,11 +624,11 @@ fn number_or_input(
         .items
         .with_untracked(|items| items.get(i).map(|v| type_of(v).to_string()))
         .and_then(|ty| registry::find(ctx.entries, &ty))
-        .and_then(|e| (e.default)().get(f.key).filter(|v| v.is_number()).cloned())
-        .unwrap_or_else(|| Value::from(min));
+        .and_then(|e| e.start.get(&*f.key).filter(|v| v.is_number()).cloned())
+        .unwrap_or_else(|| Value::from(f.bounds().0));
     view! {
         <div class="field-label space-y-1">
-            <span>{f.label}</span>
+            <span>{&*f.label}</span>
             <select form="studio-save" class="input" aria-label=format!("{} source", f.label)
                 prop:value=mode
                 on:change=move |ev| {
@@ -668,14 +637,14 @@ fn number_or_input(
                         "__new" => input_ref(ctx.add_play_input.run(t)),
                         key => input_ref(key.to_string()),
                     };
-                    ctx.set(i, f.key, Some(value));
+                    ctx.set(i, &f.key, Some(value));
                 }
             >
                 <option value="__fixed">"A fixed value"</option>
                 {input_options(ctx, t, input_key)}
             </select>
-            {fixed.then(|| number_input(ctx, i, f.key, false, Some(min), Some(max), true))}
-            {hint(f.help)}
+            {fixed.then(|| number_input(ctx, i, f, true))}
+            {hint(&f.help)}
         </div>
     }
     .into_any()
@@ -694,10 +663,10 @@ fn params_field(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
     let problem = RwSignal::new(None::<String>);
     view! {
         <label class="field-label sm:col-span-2">
-            {f.label}
+            {&*f.label}
             <textarea form="studio-save" class="textarea min-h-20 font-mono" placeholder="{ }"
                 prop:value=move || {
-                    let stored = ctx.get(i, f.key);
+                    let stored = ctx.get(i, &f.key);
                     draft.get_untracked().unwrap_or_else(|| {
                         stored
                             .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
@@ -710,17 +679,17 @@ fn params_field(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
                     draft.set(Some(raw.clone()));
                     if raw.trim().is_empty() {
                         problem.set(None);
-                        ctx.set(i, f.key, None);
+                        ctx.set(i, &f.key, None);
                         return;
                     }
                     match serde_json::from_str::<Value>(&raw) {
-                        Ok(v @ Value::Object(_)) => match find_null(&v, f.key) {
+                        Ok(v @ Value::Object(_)) => match find_null(&v, &f.key) {
                             Some(path) => problem.set(Some(format!(
                                 "{path} is null; TOML has no null. Remove it or give it a value."
                             ))),
                             None => {
                                 problem.set(None);
-                                ctx.set(i, f.key, Some(v));
+                                ctx.set(i, &f.key, Some(v));
                             }
                         },
                         Ok(_) => problem.set(Some(
@@ -731,7 +700,7 @@ fn params_field(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
                 }
             ></textarea>
             {move || problem.get().map(|p| view! { <span class="field-hint text-amber-300">{p}</span> })}
-            {hint(f.help)}
+            {hint(&f.help)}
         </label>
     }
     .into_any()
