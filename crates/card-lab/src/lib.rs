@@ -7,11 +7,12 @@ use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 mod lab;
 mod state;
 
-/// The lab plays with GPS Tag's card types.
+/// GPS Tag's card types, and one more that only the lab has.
 #[cfg(feature = "ssr")]
 pub fn install_card_types() {
     use card_studio::card_type::{install, CardTypes};
-    install(CardTypes::parse(include_str!("../../../card-types.toml")).expect("card-types.toml"));
+    let types = concat!(include_str!("../../../card-types.toml"), include_str!("card-types.toml"));
+    install(CardTypes::parse(types).expect("the lab's card types"));
 }
 
 /// Load the illustrated sample pack combined with local lab test scenarios.
@@ -29,6 +30,11 @@ pub async fn lab_samples() -> Result<LoadedPack, ServerFnError> {
             .retain(|r| r != "category" && r != "title");
     }
     pack.cards.extend(scenarios.cards);
+    // A type the pack has no artwork for gets its plain cards.
+    for kind in card_studio::schema::CardKind::all() {
+        let plain = || card_studio::storage::plain_template(kind);
+        pack.manifest.templates.entry(kind.id.clone()).or_insert_with(plain);
+    }
     Ok(pack)
 }
 

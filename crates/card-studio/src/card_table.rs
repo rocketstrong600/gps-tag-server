@@ -868,10 +868,12 @@ fn Pile(table: Table, kind: CardKind) -> impl IntoView {
     } else {
         table.actions.draw.is_some()
     };
+    // "Draw" says enough while there's one pile to draw from.
+    let named = mystery || CardKind::all().filter(|kind| kind.is_drawn()).count() > 1;
     let title = move || match (pile.with(Supply::state), usable) {
         (PileState::Empty, _) => "Empty",
         (PileState::AtLimit, _) => "Full",
-        (PileState::Ready, true) if mystery => kind.card_type().name.as_str(),
+        (PileState::Ready, true) if named => kind.card_type().name.as_str(),
         (PileState::Ready, true) => "Draw",
         (PileState::Ready, false) => kind.card_type().plural.as_str(),
     };

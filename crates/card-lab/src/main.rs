@@ -8,7 +8,10 @@ async fn main() {
         Extension, Router,
     };
     use card_lab::{shell, CardLabApp};
-    use card_studio::storage::{asset_handler, CardStudioState};
+    use card_studio::{
+        card_type::CardKind,
+        storage::{asset_handler, plain_art, CardStudioState},
+    };
     use leptos::prelude::*;
     use leptos_axum::{generate_route_list, LeptosRoutes};
 
@@ -32,7 +35,15 @@ async fn main() {
 
     let routes = generate_route_list(CardLabApp);
 
-    let app = Router::new()
+    // The plain cards of a type the artwork leaves out.
+    let pack_dir = std::path::Path::new(&canonical_artwork).join("gps-tag-art");
+    let plain = CardKind::all().flat_map(plain_art).filter(|(path, _)| !pack_dir.join(path).exists());
+    let art = plain.fold(Router::new(), |art, (path, svg)| {
+        let image = ([(header::CONTENT_TYPE, "image/svg+xml")], svg);
+        art.route(&format!("/art/gps-tag-art/{path}"), get(|| async { image }))
+    });
+
+    let app = art
         .route(
             "/lab.css",
             get(|| async {
