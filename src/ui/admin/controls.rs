@@ -244,7 +244,7 @@ pub fn TimerForm(
     let action = ServerAction::<AdminCreateTimedEffect>::new();
     live.after_write(action.value(), ServerEvent::EffectsChanged { game_id });
     let pending = action.pending();
-    let kind = RwSignal::new(TimedEffectKind::Curse);
+    let kind = RwSignal::new(TimedEffectKind::Hostile);
     let label = RwSignal::new(String::new());
     let duration = RwSignal::new("3".to_string());
     let caster = RwSignal::new(None::<i64>);
@@ -275,8 +275,8 @@ pub fn TimerForm(
         });
     };
     let kinds = [
-        (TimedEffectKind::Curse, "Curse"),
-        (TimedEffectKind::Powerup, "Power-up"),
+        (TimedEffectKind::Hostile, TimedEffectKind::Hostile.label()),
+        (TimedEffectKind::Helpful, TimedEffectKind::Helpful.label()),
         (TimedEffectKind::Other, "Other"),
     ];
 

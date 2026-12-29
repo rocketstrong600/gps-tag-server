@@ -8,7 +8,7 @@ use sqlx::SqliteConnection;
 use super::{
     effect::{self, Blocker, Charges},
     end::Ending,
-    play::{bearing_text, signature, BoxFix, Field},
+    play::{bearing_text, lethargy, signature, BoxFix, Field},
 };
 use crate::{
     models::{BearingReading, GameSession},
@@ -43,8 +43,8 @@ async fn live(
 impl Turn<'_, '_> {
     /// Another *Thermometer* reading.
     pub(super) async fn press(&mut self, instance: i64, fix: Position, field: &Field) -> Result<()> {
-        if self.powerups_blocked().await? {
-            return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
+        if self.lethargic().await? {
+            return Err(lethargy(self.held(instance).await?.card.kind));
         }
         if !fix.is_valid() {
             return Err(ServerFnError::new("Share your location to take a reading"));
@@ -86,8 +86,8 @@ impl Turn<'_, '_> {
             .ok_or_else(|| ServerFnError::new("Nothing to clear here"))?;
         let Blocker { remove_cost_cash } = effect::params(&json)?;
         self.require_cash(remove_cost_cash).await?;
-        self.charge(instance, remove_cost_cash, &format!("Cleared {label}"), LedgerSourceType::Curse)
-            .await?;
+        let source = LedgerSourceType::Card(self.held(instance).await?.card.kind);
+        self.charge(instance, remove_cost_cash, &format!("Cleared {label}"), source).await?;
         self.end(&[id], Ending::Cleared).await?;
         self.changes.played = Some(format!("{label} cleared."));
         Ok(())
@@ -133,8 +133,8 @@ pub async fn dowse(
     if !fix.is_valid() {
         return Err(ServerFnError::new("Share your location to read the bearing"));
     }
-    if super::play::powerups_blocked(conn, game.id, team, now).await? {
-        return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"));
+    if super::play::lethargic(conn, game.id, team, now).await? {
+        return Err(lethargy(Held::load(conn, game.id, team, instance).await?.card.kind));
     }
     let (effect_id, _, _) = live(conn, game.id, team, instance, effect::BEARING, now)
         .await?

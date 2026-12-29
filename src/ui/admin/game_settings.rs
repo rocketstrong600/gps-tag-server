@@ -1,9 +1,12 @@
-use card_studio::rules::{CurseStep, ShopSettings, MAX_CURSE_STEPS};
+use card_studio::{
+    card_type::CardKind,
+    rules::{MysteryOdds, MysteryStep, MAX_MYSTERY_STEPS},
+};
 use leptos::{html, prelude::*};
 
 use crate::{
     api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
-    models::{GameSettings, ServerEvent},
+    models::{CardTypeSettings, GameSettings, ServerEvent},
     ui::{
         admin::unsaved::{Edit, SaveButton, Unsaved},
         alert, error_text,
@@ -13,22 +16,115 @@ use crate::{
 
 /// A numeric setting keeps its input text while the GM edits it, including a
 /// temporarily empty field or a partially typed decimal.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Field {
-    label: &'static str,
+    label: String,
     text: Edit<String>,
 }
 
 impl Field {
-    fn new(label: &'static str, settings: Memo<GameSettings>, text: fn(&GameSettings) -> String) -> Self {
+    /// A number in the game's settings for `kind`.
+    fn new(label: String, settings: Memo<GameSettings>, kind: CardKind, text: fn(&CardTypeSettings) -> String) -> Self {
         Self {
             label,
-            text: Edit::new(move || settings.with(text)),
+            text: Edit::new(move || settings.with(|s| text(&s.of(kind)))),
         }
     }
 
-    fn parse<T: std::str::FromStr>(self) -> Result<T, String> {
-        self.text.value.with(|v| parse(self.label, v))
+    fn parse<T: std::str::FromStr>(&self) -> Result<T, String> {
+        self.text.value.with(|v| parse(&self.label, v))
+    }
+}
+
+/// The boxes for one card type's numbers. A type has only those it uses.
+#[derive(Clone)]
+struct TypeFields {
+    kind: CardKind,
+    limit: Field,
+    starting: Option<Field>,
+    fee: Option<Field>,
+    shop: Option<ShopFields>,
+}
+
+/// The odds of a type bought unseen.
+#[derive(Clone)]
+struct ShopFields {
+    steps: Edit<Vec<StepText>>,
+    spread: Field,
+}
+
+impl TypeFields {
+    fn new(kind: CardKind, settings: Memo<GameSettings>) -> Self {
+        let field = |label, text| Field::new(label, settings, kind, text);
+        let limit = if kind.runs_out() { "hand limit" } else { "limit" };
+        Self {
+            kind,
+            limit: field(format!("{} {limit}", kind.name), |s| {
+                s.hand_limit.map(|n| n.to_string()).unwrap_or_default()
+            }),
+            starting: kind
+                .is_drawn()
+                .then(|| field(format!("Starting {}", kind.many()), |s| s.starting.to_string())),
+            fee: kind.discard_fee.map(|_| {
+                field(format!("{} discard fee ($)", kind.name), |s| {
+                    s.discard_fee.map(|n| n.to_string()).unwrap_or_default()
+                })
+            }),
+            shop: kind.is_mystery().then(|| ShopFields {
+                steps: Edit::new(move || {
+                    settings.with(|s| s.of(kind).odds.iter().flat_map(|odds| &odds.steps).map(step_text).collect())
+                }),
+                spread: field("Rarity spread".into(), |s| {
+                    s.odds.as_ref().map(|odds| odds.rarity_sigma.to_string()).unwrap_or_default()
+                }),
+            }),
+        }
+    }
+
+    /// What a type may go without: only one that never runs out can be held
+    /// without limit.
+    fn no_limit(&self) -> Option<&'static str> {
+        (!self.kind.runs_out()).then_some("No limit")
+    }
+
+    fn read(&self) -> Result<CardTypeSettings, String> {
+        let odds = self.shop.as_ref().map(ShopFields::read).transpose()?;
+        if let Some(odds) = &odds {
+            odds.validate(&self.kind)?;
+        }
+        let limitless = self.no_limit().is_some() && self.limit.text.value.with(String::is_empty);
+        Ok(CardTypeSettings {
+            kind: self.kind,
+            hand_limit: if limitless { None } else { Some(self.limit.parse()?) },
+            starting: self.starting.as_ref().map_or(Ok(0), Field::parse)?,
+            discard_fee: self.fee.as_ref().map(Field::parse).transpose()?,
+            odds,
+        })
+    }
+
+    fn texts(&self) -> impl Iterator<Item = Edit<String>> {
+        let spread = self.shop.as_ref().map(|shop| &shop.spread);
+        let fields = [Some(&self.limit), self.starting.as_ref(), self.fee.as_ref(), spread];
+        fields.into_iter().flatten().map(|field| field.text).collect::<Vec<_>>().into_iter()
+    }
+
+    fn sent(&self) {
+        self.texts().for_each(Edit::sent);
+        self.shop.iter().for_each(|shop| shop.steps.sent());
+    }
+
+    fn refused(&self) {
+        self.texts().for_each(Edit::refused);
+        self.shop.iter().for_each(|shop| shop.steps.refused());
+    }
+}
+
+impl ShopFields {
+    fn read(&self) -> Result<MysteryOdds, String> {
+        Ok(MysteryOdds {
+            steps: self.steps.value.with(|rows| read_steps(rows))?,
+            rarity_sigma: self.spread.parse()?,
+        })
     }
 }
 
@@ -38,11 +134,11 @@ fn parse<T: std::str::FromStr>(label: &str, text: &str) -> Result<T, String> {
 
 const STEP_COLUMNS: [&str; 3] = ["Spend ($)", "Rarity", "Backfire (%)"];
 
-/// One step of the Curse Shop's odds as the GM types it, in the order of
+/// One step of a mystery shop's odds as the GM types it, in the order of
 /// [`STEP_COLUMNS`].
 type StepText = [String; 3];
 
-fn step_text(step: &CurseStep) -> StepText {
+fn step_text(step: &MysteryStep) -> StepText {
     [
         step.spend.to_string(),
         tidy(&step.rarity.to_string()),
@@ -51,11 +147,11 @@ fn step_text(step: &CurseStep) -> StepText {
 }
 
 /// The steps as typed, cheapest first whatever order they were added in.
-fn read_steps(rows: &[StepText]) -> Result<Vec<CurseStep>, String> {
+fn read_steps(rows: &[StepText]) -> Result<Vec<MysteryStep>, String> {
     let mut steps = rows
         .iter()
         .map(|[spend, rarity, backfire]| {
-            Ok(CurseStep {
+            Ok(MysteryStep {
                 spend: parse(STEP_COLUMNS[0], spend)?,
                 rarity: parse(STEP_COLUMNS[1], rarity)?,
                 backfire: parse::<f64>(STEP_COLUMNS[2], backfire)? / 100.0,
@@ -66,15 +162,15 @@ fn read_steps(rows: &[StepText]) -> Result<Vec<CurseStep>, String> {
     Ok(steps)
 }
 
-/// The Curse Shop's odds as a small table: what each spend is worth.
+/// A mystery shop's odds as a small table: what each spend is worth.
 #[component]
-fn CurseSteps(rows: RwSignal<Vec<StepText>>, setup: bool) -> impl IntoView {
+fn OddsSteps(kind: CardKind, rows: RwSignal<Vec<StepText>>, setup: bool) -> impl IntoView {
     let count = Memo::new(move |_| rows.with(Vec::len));
     let cell = move |row: usize, column: usize| {
         rows.with(|rows| rows.get(row).map(|r| r[column].clone()).unwrap_or_default())
     };
     view! {
-        <table class="curse-steps" aria-label="Curse Shop odds">
+        <table class="odds-steps" aria-label=format!("{} Shop odds", kind.name)>
             <thead><tr>
                 {STEP_COLUMNS.map(|column| view! {
                     <th scope="col">{if setup { column } else { without_unit(column) }}</th>
@@ -111,7 +207,7 @@ fn CurseSteps(rows: RwSignal<Vec<StepText>>, setup: bool) -> impl IntoView {
             </tbody>
         </table>
         {setup.then(|| view! {
-            <button type="button" class="btn-ghost text-xs" disabled={move || count.get() >= MAX_CURSE_STEPS}
+            <button type="button" class="btn-ghost text-xs" disabled={move || count.get() >= MAX_MYSTERY_STEPS}
                 on:click=move |_| rows.update(|rows| {
                     let [_, rarity, backfire] = rows.last().cloned().unwrap_or_default();
                     rows.push([String::new(), rarity, backfire]);
@@ -127,7 +223,7 @@ fn NumberSetting(
     #[prop(default = 0)] min: i64,
     #[prop(optional)] max: Option<i64>,
     #[prop(optional)] decimal: bool,
-    #[prop(optional)] placeholder: Option<&'static str>,
+    #[prop(default = None)] placeholder: Option<&'static str>,
     /// How a locked value reads, such as "$20" for a fee.
     #[prop(optional)]
     show: Option<fn(&str) -> String>,
@@ -156,10 +252,10 @@ fn NumberSetting(
 /// A setting once the game has started: its name over its value. The units
 /// move from the label onto the value.
 #[component]
-fn Locked(label: &'static str, value: String) -> impl IntoView {
+fn Locked(#[prop(into)] label: String, value: String) -> impl IntoView {
     view! {
         <div class="setting-tile">
-            <span class="setting-label">{without_unit(label)}</span>
+            <span class="setting-label">{without_unit(&label).to_string()}</span>
             <span class="setting-value">{value}</span>
         </div>
     }
@@ -204,39 +300,19 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSett
     let save = ServerAction::<AdminUpdateGameSettings>::new();
     live.after_write(save.value(), ServerEvent::GameChanged { game_id });
 
-    let field = |label, text| Field::new(label, settings, text);
-    let challenge = field("Challenge hand limit", |s| s.challenge_hand_limit.to_string());
-    let curse = field("Curse hand limit", |s| s.curse_hand_limit.to_string());
-    let powerup = field("Power-up limit", |s| s.powerup_hand_limit.map(|n| n.to_string()).unwrap_or_default());
-    let zone = field("Time zone", |s| s.time_zone.clone().unwrap_or_default());
-    let time_zone = zone.text.value;
-    let starting = field("Starting challenges", |s| s.starting_challenges.to_string());
-    let fee = field("Challenge discard fee ($)", |s| s.challenge_discard_fee.to_string());
-    let curse_fee = field("Curse discard fee ($)", |s| s.curse_discard_fee.to_string());
-    let spread = field("Rarity spread", |s| s.shop.curse_rarity_sigma.to_string());
-    let steps = Edit::new(move || settings.with(|s| s.shop.curse_steps.iter().map(step_text).collect::<Vec<_>>()));
+    let types: Vec<_> = CardKind::all().map(|kind| TypeFields::new(kind, settings)).collect();
+    let zone = Edit::new(move || settings.with(|s| s.time_zone.clone().unwrap_or_default()));
+    let time_zone = zone.value;
     let parse_err = RwSignal::new(None::<String>);
 
-    let read = move || -> Result<GameSettings, String> {
-        let shop = ShopSettings {
-            curse_steps: steps.value.with(|rows| read_steps(rows))?,
-            curse_rarity_sigma: spread.parse()?,
-        };
-        shop.validate()?;
-        Ok(GameSettings {
-            challenge_hand_limit: challenge.parse()?,
-            curse_hand_limit: curse.parse()?,
-            powerup_hand_limit: if powerup.text.value.get().is_empty() {
-                None
-            } else {
-                Some(powerup.parse()?)
-            },
-            time_zone: Some(time_zone.get().trim().to_string()).filter(|zone| !zone.is_empty()),
-            starting_challenges: starting.parse()?,
-            challenge_discard_fee: fee.parse()?,
-            curse_discard_fee: curse_fee.parse()?,
-            shop,
-        })
+    let read = {
+        let types = types.clone();
+        move || -> Result<GameSettings, String> {
+            Ok(GameSettings {
+                time_zone: Some(time_zone.get().trim().to_string()).filter(|zone| !zone.is_empty()),
+                cards: types.iter().map(TypeFields::read).collect::<Result<_, _>>()?,
+            })
+        }
     };
     let draft = Memo::new(move |_| read());
     // What was sent counts as saved from the server's yes until the settings
@@ -247,49 +323,60 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSett
         sent.set_value(None);
         saved.set(settings.get());
     });
-    let fields = [challenge, curse, powerup, zone, starting, fee, curse_fee, spread];
-    Effect::new(move |_| match save.value().get() {
-        Some(Ok(())) => {
-            if let Some(sent) = sent.try_update_value(Option::take).flatten() {
-                saved.set(sent);
+    Effect::new({
+        let types = types.clone();
+        move |_| match save.value().get() {
+            Some(Ok(())) => {
+                if let Some(sent) = sent.try_update_value(Option::take).flatten() {
+                    saved.set(sent);
+                }
             }
+            Some(Err(_)) => {
+                types.iter().for_each(TypeFields::refused);
+                zone.refused();
+            }
+            None => {}
         }
-        Some(Err(_)) => {
-            fields.into_iter().for_each(|field| field.text.refused());
-            steps.refused();
-        }
-        None => {}
     });
     let changed = Memo::new(move |_| draft.with(|draft| saved.with(|saved| draft.as_ref() != Ok(saved))));
     if setup {
         Unsaved::track("Game settings".into(), changed);
     }
-    let on_submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        if !setup || save.pending().get_untracked() {
-            return;
-        }
-        match draft.get_untracked() {
-            Ok(settings) => {
-                parse_err.set(None);
-                sent.set_value(Some(settings.clone()));
-                fields.into_iter().for_each(|field| field.text.sent());
-                steps.sent();
-                save.dispatch(AdminUpdateGameSettings { game_id, settings });
+    let on_submit = {
+        let types = types.clone();
+        move |ev: leptos::ev::SubmitEvent| {
+            ev.prevent_default();
+            if !setup || save.pending().get_untracked() {
+                return;
             }
-            Err(e) => parse_err.set(Some(e)),
+            match draft.get_untracked() {
+                Ok(settings) => {
+                    parse_err.set(None);
+                    sent.set_value(Some(settings.clone()));
+                    types.iter().for_each(TypeFields::sent);
+                    zone.sent();
+                    save.dispatch(AdminUpdateGameSettings { game_id, settings });
+                }
+                Err(e) => parse_err.set(Some(e)),
+            }
         }
     };
 
+    let shops = types.iter().filter_map(|t| Some((t.kind, t.shop.clone()?))).collect::<Vec<_>>();
     // A browser can't point at a bad field in a closed section: it would
     // refuse to save and say nothing.
-    let shop_section = NodeRef::<html::Details>::new();
-    let show_bad_field = move |_| {
-        #[cfg(feature = "hydrate")]
-        if let Some(section) = shop_section.get_untracked() {
-            if matches!(section.query_selector(":invalid"), Ok(Some(_))) {
-                section.set_open(true);
+    let sections: Vec<_> = shops.iter().map(|_| NodeRef::<html::Details>::new()).collect();
+    let show_bad_field = {
+        let sections = sections.clone();
+        move |_| {
+            #[cfg(feature = "hydrate")]
+            for section in sections.iter().filter_map(|section| section.get_untracked()) {
+                if matches!(section.query_selector(":invalid"), Ok(Some(_))) {
+                    section.set_open(true);
+                }
             }
+            #[cfg(not(feature = "hydrate"))]
+            let _ = &sections;
         }
     };
 
@@ -303,9 +390,9 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSett
             </div>
             <form class="space-y-3" on:submit=on_submit>
                 <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <NumberSetting field=challenge setup=setup min=1 max=MAX_HAND_LIMIT />
-                    <NumberSetting field=curse setup=setup min=1 max=MAX_HAND_LIMIT />
-                    <NumberSetting field=powerup setup=setup min=1 max=MAX_HAND_LIMIT placeholder="No limit" />
+                    {types.iter().map(|t| view! {
+                        <NumberSetting field=t.limit.clone() setup=setup min=1 max=MAX_HAND_LIMIT placeholder=t.no_limit() />
+                    }).collect_view()}
                     {if setup {
                         view! {
                             <label class="field-label">
@@ -321,9 +408,12 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSett
                         let zone = if zone.is_empty() { "Server default".into() } else { zone.replace('_', " ") };
                         view! { <Locked label="Time zone" value=zone /> }.into_any()
                     }}
-                    <NumberSetting field=starting setup=setup max=MAX_HAND_LIMIT />
-                    <NumberSetting field=fee setup=setup min=-1 show=fee_text />
-                    <NumberSetting field=curse_fee setup=setup min=-1 show=fee_text />
+                    {types.iter().filter_map(|t| t.starting.clone()).map(|field| view! {
+                        <NumberSetting field=field setup=setup max=MAX_HAND_LIMIT />
+                    }).collect_view()}
+                    {types.iter().filter_map(|t| t.fee.clone()).map(|field| view! {
+                        <NumberSetting field=field setup=setup min=-1 show=fee_text />
+                    }).collect_view()}
                 </div>
                 <p class="text-xs text-slate-400">
                     {if setup {
@@ -332,19 +422,21 @@ pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSett
                         "Rewards can exceed hand limits."
                     }}
                 </p>
-                <details class="space-y-3" node_ref=shop_section>
-                    <summary class="disclosure">"Curse Shop"</summary>
-                    <CurseSteps rows=steps.value setup=setup />
-                    <p class="text-xs text-slate-400" hidden=!setup>
-                        "The lowest spend is the minimum. Odds change evenly between steps and stay the same after the last one."
-                    </p>
-                    <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                        <NumberSetting field=spread setup=setup decimal=true />
-                    </div>
-                    <p class="text-xs text-slate-400" hidden=!setup>
-                        "How far a draw can stray from its rarity. Higher gives more surprises."
-                    </p>
-                </details>
+                {shops.into_iter().zip(sections).map(|((kind, shop), section)| view! {
+                    <details class="space-y-3" node_ref=section>
+                        <summary class="disclosure">{format!("{} Shop", kind.name)}</summary>
+                        <OddsSteps kind=kind rows=shop.steps.value setup=setup />
+                        <p class="text-xs text-slate-400" hidden=!setup>
+                            "The lowest spend is the minimum. Odds change evenly between steps and stay the same after the last one."
+                        </p>
+                        <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                            <NumberSetting field=shop.spread setup=setup decimal=true />
+                        </div>
+                        <p class="text-xs text-slate-400" hidden=!setup>
+                            "How far a draw can stray from its rarity. Higher gives more surprises."
+                        </p>
+                    </details>
+                }).collect_view()}
                 {setup.then(|| view! {
                     {move || {
                         let error = parse_err.get().or_else(|| save.value().get()?.err().map(|e| error_text(&e)));
@@ -365,13 +457,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn curse_steps_read_back_as_they_were_typed() {
-        let steps = ShopSettings::default().curse_steps;
+    fn odds_read_back_as_they_were_typed() {
+        crate::card_packs::install_card_types();
+        let curses = CardKind::first(|kind| kind.is_mystery()).unwrap();
+        let steps = curses.odds.clone().unwrap().steps;
         let mut rows: Vec<_> = steps.iter().map(step_text).collect();
         assert_eq!(rows[0], ["50", "20", "40"]);
         assert_eq!(read_steps(&rows), Ok(steps));
         // 0.07 × 100 has float noise, which neither shows nor sticks.
-        let odd = CurseStep {
+        let odd = MysteryStep {
             spend: 75,
             rarity: 33.5,
             backfire: 0.07,

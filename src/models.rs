@@ -4,11 +4,12 @@ use card_studio::{
     card_table::{CardFace, SharedProof},
     decision::CheckOutcome,
     gps::Heat,
+    rules::MysteryOdds,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::card_packs::{
-    CardDef, CardTemplateDef, ChannelScope, CurseChannelDef, PackFontDef, PackSummary,
+    CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, PackFontDef, PackSummary,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,10 +45,6 @@ pub struct GameSession {
     pub hunted_team_id: Option<i64>,
     pub tag_immunity_secs: i64,
     pub starting_cash: i64,
-    pub challenge_hand_limit: i64,
-    pub curse_hand_limit: i64,
-    /// `None` = no power-up limit.
-    pub powerup_hand_limit: Option<i64>,
     /// IANA zone for the game clock; `None` = `Config.toml` `time_zone`.
     pub time_zone: Option<String>,
 }
@@ -138,14 +135,49 @@ pub enum AdminHomeState {
 /// Setup-only controls for the GM. Keep the shop curve out of public game data.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
-    pub challenge_hand_limit: i64,
-    pub curse_hand_limit: i64,
-    pub powerup_hand_limit: Option<i64>,
     pub time_zone: Option<String>,
-    pub starting_challenges: i64,
-    pub challenge_discard_fee: i64,
-    pub curse_discard_fee: i64,
-    pub shop: card_studio::rules::ShopSettings,
+    /// One for each of the game's card types, in its order.
+    pub cards: Vec<CardTypeSettings>,
+}
+
+impl GameSettings {
+    /// The game's numbers for one type.
+    pub fn of(&self, kind: CardKind) -> CardTypeSettings {
+        let set = self.cards.iter().find(|s| s.kind == kind);
+        set.cloned().unwrap_or_else(|| CardTypeSettings::new(kind))
+    }
+}
+
+/// One game's numbers for one card type. They start as the type's own.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardTypeSettings {
+    pub kind: CardKind,
+    /// `None` = no limit.
+    pub hand_limit: Option<i64>,
+    /// How many each team is dealt as the game starts.
+    pub starting: i64,
+    /// What throwing one away costs. -1 turns that off for the game, `None`
+    /// means the type never can be.
+    pub discard_fee: Option<i64>,
+    /// What each spend is worth, for a type bought unseen.
+    pub odds: Option<MysteryOdds>,
+}
+
+impl CardTypeSettings {
+    pub fn new(kind: CardKind) -> Self {
+        Self {
+            kind,
+            hand_limit: kind.hand_limit,
+            starting: kind.starting,
+            discard_fee: kind.discard_fee,
+            odds: kind.odds.clone(),
+        }
+    }
+
+    /// What throwing one away costs, if it can go at all.
+    pub fn fee(&self) -> Option<i64> {
+        self.discard_fee.filter(|&fee| fee >= 0)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -305,19 +337,58 @@ pub struct LedgerAdjustment {
     pub applied: i64,
 }
 
+/// What a ledger entry was for, stored and sent as one word: the ones below,
+/// or a card type's id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
 pub enum LedgerSourceType {
     StartingCash,
-    Challenge,
-    Curse,
-    Powerup,
     Radar,
     Shop,
     Discard,
     Admin,
+    /// A card of this type did it.
+    Card(CardKind),
+}
+
+impl LedgerSourceType {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StartingCash => "starting_cash",
+            Self::Radar => "radar",
+            Self::Shop => "shop",
+            Self::Discard => "discard",
+            Self::Admin => "admin",
+            Self::Card(kind) => &kind.card_type().id,
+        }
+    }
+
+    /// The entry's badge in the log.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StartingCash => "Start",
+            Self::Radar => "Radar",
+            Self::Shop => "Shop",
+            Self::Discard => "Discard",
+            Self::Admin => "Gamemaster",
+            Self::Card(kind) => &kind.card_type().name,
+        }
+    }
+}
+
+impl From<LedgerSourceType> for String {
+    fn from(source: LedgerSourceType) -> Self {
+        source.as_str().into()
+    }
+}
+
+impl TryFrom<String> for LedgerSourceType {
+    type Error = String;
+    fn try_from(word: String) -> Result<Self, String> {
+        let fixed = [Self::StartingCash, Self::Radar, Self::Shop, Self::Discard, Self::Admin];
+        let mut known = fixed.into_iter().chain(CardKind::all().map(Self::Card));
+        known.find(|source| source.as_str() == word).ok_or_else(|| format!("Unknown ledger source '{word}'"))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -329,6 +400,7 @@ pub struct TeamLedgerEntry {
     pub currency: LedgerCurrency,
     pub delta: i64,
     pub reason: String,
+    #[cfg_attr(feature = "ssr", sqlx(try_from = "String"))]
     pub source_type: LedgerSourceType,
     pub source_id: Option<i64>,
     pub created_at: i64,
@@ -339,11 +411,37 @@ pub struct TeamLedgerEntry {
 #[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
 #[serde(rename_all = "snake_case")]
 pub enum TimedEffectKind {
-    Curse,
-    Powerup,
+    /// From a card played against the team it's on. Who played it stays
+    /// secret until it ends.
+    #[cfg_attr(feature = "ssr", sqlx(rename = "curse"))]
+    #[serde(rename = "curse")]
+    Hostile,
+    /// From a card its own team is using.
+    #[cfg_attr(feature = "ssr", sqlx(rename = "powerup"))]
+    #[serde(rename = "powerup")]
+    Helpful,
     ChannelCooldown,
     Immunity,
     Other,
+}
+
+impl TimedEffectKind {
+    /// What `card`'s own effects are.
+    pub fn of(card: CardKind) -> Self {
+        if card.hostile { Self::Hostile } else { Self::Helpful }
+    }
+
+    /// Its badge: the name of the game's type for such cards, if it has one.
+    pub fn label(self) -> &'static str {
+        let named = |kind: Option<CardKind>| kind.map_or("Effect", |kind| &kind.card_type().name);
+        match self {
+            Self::Hostile => named(CardKind::first(|t| t.hostile)),
+            Self::Helpful => named(CardKind::first(|t| t.is_helpful())),
+            Self::ChannelCooldown => "Cooldown",
+            Self::Immunity => "Reminder",
+            Self::Other => "Effect",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -641,7 +739,7 @@ pub struct SnapshottedCardItem {
     pub card: CardDef,
     pub template: CardTemplateDef,
     pub fonts: BTreeMap<String, PackFontDef>,
-    pub channel: Option<CurseChannelDef>,
+    pub channel: Option<ChannelDef>,
 }
 
 /// What refreshing a running game's packs changed.
@@ -655,9 +753,8 @@ pub struct PackRefresh {
 pub struct GamePackSnapshot {
     pub game_id: i64,
     pub pack_ids: Vec<String>,
-    pub challenge_count: i64,
-    pub curse_count: i64,
-    pub powerup_count: i64,
+    /// How many cards it has of each type.
+    pub kinds: BTreeMap<CardKind, usize>,
     pub channels: Vec<GameChannelConfig>,
     pub cards: Vec<SnapshottedCardItem>,
 }

@@ -2,20 +2,21 @@
 //! tables below it; [`LiveTable`] keeps one team's table in step with the
 //! server; [`PlayerHand`] is the player's Hand pane. The Gamemaster's panel
 //! reuses the first two with its own actions.
-use std::{future::Future, time::Duration};
+use std::{borrow::Cow, future::Future, time::Duration};
 
 use card_studio::card_table::{
     CardCatalog, CatalogFonts, Countdown, HandOrder, HandTable, InPlay, InstanceId, PlayRequest, PlayShape, SealKind,
     TableActions, TableCard, TableSelection, TableState, Throw,
 };
-use card_studio::schema::{CardKind, TargetKind, SINGLE_STEP_CHECKPOINT};
+use card_studio::card_type::{CardKind, CardType};
+use card_studio::schema::{TargetKind, SINGLE_STEP_CHECKPOINT};
 use leptos::{context::Provider, prelude::*};
 
 use crate::{
     api::{
         hand::{
-            buy_curse, buy_power_up, discard_card, draw_challenge, get_card_catalog,
-            get_team_table, pick_mandatory_challenge, preview_curse_odds, put_away_card, GmTable,
+            buy_card, buy_unseen, discard_card, draw_card, get_card_catalog, get_team_table,
+            pick_mandatory_challenge, preview_odds, put_away_card, GmTable,
         },
         play::play_card,
         submissions::appeal_submission,
@@ -387,7 +388,7 @@ fn PlayerTable(
     });
     // Whoever leaves the shop before the reply has nothing in the way.
     let shopping = |s: &Option<TableSelection>| {
-        matches!(s, Some(TableSelection::CurseShop(_) | TableSelection::PowerShop(_)))
+        matches!(s, Some(TableSelection::Mystery(..) | TableSelection::Shop(..)))
     };
     Effect::new(move |_| {
         if !selection.with(shopping) && table.busy.get_untracked() {
@@ -504,19 +505,19 @@ fn PlayerTable(
     let actions = TableActions {
         draw: Some(Callback::new({
             let events = vec![hand.clone(), decks.clone()];
-            move |()| table.run(draw_challenge(), |t| t, events.clone())
+            move |kind| table.run(draw_card(kind), |t| t, events.clone())
         })),
-        buy_curse: Some(Callback::new({
+        buy_unseen: Some(Callback::new({
             let events = vec![hand.clone(), decks.clone(), scores.clone()];
-            move |spend| {
-                if let Some(current) = quote.get_untracked().filter(|q| q.spend == spend) {
-                    table.buy(buy_curse(current), leave_shop, events.clone());
+            move |(kind, spend)| {
+                if let Some(current) = quote.get_untracked().filter(|q| (q.kind, q.spend) == (kind, spend)) {
+                    table.buy(buy_unseen(current), leave_shop, events.clone());
                 }
             }
         })),
-        buy_power: Some(Callback::new({
+        buy: Some(Callback::new({
             let events = vec![hand.clone(), scores.clone()];
-            move |card_id| table.buy(buy_power_up(card_id), leave_shop, events.clone())
+            move |card_id| table.buy(buy_card(card_id), leave_shop, events.clone())
         })),
         checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {
             match state.with_untracked(|s| evidence_for(s, id, &key)) {
@@ -540,18 +541,22 @@ fn PlayerTable(
     // The shop's odds come from the live deck, quoted once the spend settles
     // and again whenever the table moves on; the shop shows only a quote that
     // matches both.
-    let spend = RwSignal::new(state.with_untracked(|s| s.shop.min_spend()));
+    let least = move |kind| state.with_untracked(|s| s.supply(kind).spends().0);
+    let spend = RwSignal::new(CardKind::first(CardType::is_mystery).map_or(0, least));
     let settled = debounced(spend.into(), Duration::from_millis(250));
-    let shop_open = move || matches!(selection.get(), Some(TableSelection::CurseShop(_)));
+    let shop_open = move || match selection.get() {
+        Some(TableSelection::Mystery(kind, _)) => Some(kind),
+        _ => None,
+    };
     let shop_revision = Memo::new(move |_| state.with(|s| s.shop_revision));
     let preview = LocalResource::new(move || {
         shop_revision.track();
-        let spend = shop_open()
-            .then(|| settled.get())
-            .filter(|&amount| amount >= state.with_untracked(|s| s.shop.min_spend()));
+        let asked = shop_open()
+            .map(|kind| (kind, settled.get()))
+            .filter(|&(kind, amount)| amount >= least(kind));
         async move {
-            match spend {
-                Some(spend) => Some(preview_curse_odds(spend).await),
+            match asked {
+                Some((kind, spend)) => Some(preview_odds(kind, spend).await),
                 None => None,
             }
         }
@@ -694,7 +699,7 @@ fn PlayerTable(
         }) />
         <HandTable balance=balance state=state actions=actions selection=selection error=table.error
             paused=Signal::derive(move || paused.get() || table.busy.get())
-            now=now baseline=table.baseline spend=spend curse_odds=quote.into() reveal=reveal
+            now=now baseline=table.baseline spend=spend odds=quote.into() reveal=reveal
             card_actions=card_actions reading=reading inspector_extra=inspector_extra order=order throw=throw
             choice_front=choice_front
             on_close=Callback::new(move |()| {
@@ -825,7 +830,7 @@ fn acknowledge_on_screen(
                     Some(TableSelection::Card(held, _)) => *held == id,
                     // One dealt while the team chooses may be off the side.
                     Some(TableSelection::Mandatory) => choice_front.get() == Some(id),
-                    Some(TableSelection::CurseShop(_) | TableSelection::PowerShop(_)) => false,
+                    Some(TableSelection::Mystery(..) | TableSelection::Shop(..)) => false,
                 });
                 if !on_screen {
                     continue;
@@ -932,7 +937,7 @@ fn card_hint(state: &TableState, card: &TableCard, now: i64) -> Option<AnyView> 
     let asks_proof = (def.proof.is_some() || !def.checkpoints.is_empty()) && !def.standing;
     let visible = "inspect-hint";
     let spoken = "sr-only";
-    let uncounted = (def.kind == CardKind::Challenge && state.pick_pending())
+    let uncounted = (def.kind.is_proved() && state.pick_pending())
         .then(|| view! { <p class=visible>"This won't unlock claims unless you lock it in."</p> });
     // If a GPS destination has no live map indicator (hidden or expired),
     // still surface its sector and radius right on the card.
@@ -949,28 +954,32 @@ fn card_hint(state: &TableState, card: &TableCard, now: i64) -> Option<AnyView> 
     if let Some(story) = story {
         return Some(view! { {static_dest}<p class=visible>{story}</p>{uncounted} }.into_any());
     }
-    let (class, text) = match (def.kind, &card.status.in_play) {
+    let kind = def.kind;
+    let (class, text): (_, Cow<str>) = match &card.status.in_play {
         _ if seal.is_some_and(|s| s.countdown == Countdown::AwaitingVerdict) => {
-            (spoken, "Your proof is being checked. The clock waits for the verdict.")
+            (spoken, "Your proof is being checked. The clock waits for the verdict.".into())
         }
-        (_, Some(InPlay::Blocker { .. })) => (visible, "This curse fills a challenge slot until you pay to clear it."),
-        (_, Some(InPlay::Returned { .. })) => (visible, "A copy stays in your Log."),
-        (_, Some(InPlay::Bearing | InPlay::Charges { .. })) => return None,
-        (CardKind::Curse | CardKind::Powerup, None) if active && asks_proof => {
-            (spoken, "Send your proof before the clock runs out.")
+        Some(InPlay::Blocker { .. }) => {
+            let slot = CardKind::first_or_any(CardType::is_proved).one();
+            (visible, format!("This {} fills a {slot} slot until you pay to clear it.", kind.one()).into())
         }
-        (CardKind::Challenge, _) if !def.checkpoints.is_empty() => (spoken, "Send each checkpoint's proof as you finish it."),
-        (CardKind::Challenge, _) if def.proof.is_some() => (spoken, "Send your proof when it's done to collect the reward."),
-        (CardKind::Challenge, _) => (visible, "Show the Gamemaster when it's done to collect the reward."),
-        (CardKind::Curse, _) if active => (spoken, "This curse is on your team. Stick to it until it ends."),
-        (CardKind::Curse, _) if def.standing => {
-            (visible, "This card stays in your hand.")
+        Some(InPlay::Returned { .. }) => (visible, "A copy stays in your Log.".into()),
+        Some(InPlay::Bearing | InPlay::Charges { .. }) => return None,
+        None if kind.is_proved() => match (def.checkpoints.is_empty(), &def.proof) {
+            (false, _) => (spoken, "Send each checkpoint's proof as you finish it.".into()),
+            (true, Some(_)) => (spoken, "Send your proof when it's done to collect the reward.".into()),
+            (true, None) => (visible, "Show the Gamemaster when it's done to collect the reward.".into()),
+        },
+        None if active && asks_proof => (spoken, "Send your proof before the clock runs out.".into()),
+        None if active && kind.hostile => {
+            (spoken, format!("This {} is on your team. Stick to it until it ends.", kind.one()).into())
         }
-        (CardKind::Powerup, _) if active => (spoken, "This power-up is working for your team."),
-        (CardKind::Curse, _) if def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => {
-            (if def.category == "Hunted" { spoken } else { visible }, "It plays on the team with The Box.")
+        None if active => (spoken, format!("This {} is working for your team.", kind.one()).into()),
+        None if def.standing => (visible, "This card stays in your hand.".into()),
+        None if kind.hostile && def.play.as_ref().is_some_and(|p| p.target == TargetKind::Hunted) => {
+            (if def.category == "Hunted" { spoken } else { visible }, "It plays on the team with The Box.".into())
         }
-        (CardKind::Curse | CardKind::Powerup, _) => return None,
+        None => return None,
     };
     Some(view! { {static_dest}<p class=class>{text}</p>{uncounted} }.into_any())
 }
@@ -1002,7 +1011,8 @@ pub fn ActiveCards(
                         return None;
                     }
                     let seal = card.status.seal.clone()?;
-                    Some((card.instance_id, card.face.card().title.clone(), seal))
+                    let face = card.face.card();
+                    Some((card.instance_id, face.title.clone(), face.kind, seal))
                 })
                 .collect::<Vec<_>>()
         })
@@ -1011,15 +1021,15 @@ pub fn ActiveCards(
         active
             .get()
             .into_iter()
-            .map(|(id, title, seal)| {
+            .map(|(id, title, kind, seal)| {
                 let countdown = seal.countdown;
-                let label = format!("Show {title}, {}", seal.kind.spoken());
+                let label = format!("Show {title}, {}", seal.kind.spoken(kind));
                 let title = if seal.kind == SealKind::GetBack { "Go back across the road".into() } else { title };
                 view! {
                     <button type="button" class="hud-card" aria-label=move || format!("{label}, {}", countdown.text(now.get()))
-                        class:curse=seal.kind.is_curse() class:benefit=seal.kind == SealKind::Benefit
+                        class:curse=seal.kind.is_hostile() class:benefit=seal.kind == SealKind::Benefit
                         on:click=move |_| reveal.set(Some(id))>
-                        <span class="hud-card-title">{seal.kind.is_curse().then_some("ϟ ")}{title}</span>
+                        <span class="hud-card-title">{seal.kind.is_hostile().then_some("ϟ ")}{title}</span>
                         <span class="timer" role="timer">{move || countdown.text(now.get())}</span>
                     </button>
                 }

@@ -3,7 +3,7 @@
 //! the card buttons and the test controls.
 use card_studio::{
     card_table::{format_duration, CardCatalog, CatalogFonts, HandTable},
-    schema::{CardKind, LoadedPack},
+    schema::LoadedPack,
 };
 use leptos::prelude::*;
 
@@ -33,8 +33,8 @@ fn CardAction(lab: Lab, item: Held) -> impl IntoView {
     let sample = item.sample;
     let card = sample.card(lab);
     let paused = move || lab.paused.get().is_some();
-    match card.kind {
-        CardKind::Challenge if card.checkpoints.is_empty() => view! {
+    match card.kind.is_proved() && card.checkpoints.is_empty() {
+        true => view! {
             <button disabled=paused on:click=move |_| {
                 if item.awaiting_acceptance(lab) { lab.accept(item); }
                 else { lab.approve(item,None); }
@@ -44,7 +44,7 @@ fn CardAction(lab: Lab, item: Held) -> impl IntoView {
                 _ => "Submit photo",
             }}</button>
         }.into_any(),
-        _ => ().into_any(),
+        false => ().into_any(),
     }
 }
 

@@ -83,7 +83,7 @@ pub(crate) async fn record_ledger_tx(
     .bind(currency)
     .bind(delta)
     .bind(reason)
-    .bind(source_type)
+    .bind(source_type.as_str())
     .bind(source_id)
     .bind(now)
     .fetch_one(&mut **tx)

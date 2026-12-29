@@ -101,22 +101,28 @@ pub(crate) async fn handoff_tx(
 }
 
 impl Turn<'_, '_> {
-    async fn has_challenge(&mut self, excluding: Option<i64>) -> Result<bool> {
+    /// Whether the team holds a card to do, which can be its mandatory one.
+    async fn has_card_to_do(&mut self, excluding: Option<i64>) -> Result<bool> {
         Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
-            WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = 'challenge'
+            WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+            AND c.kind IN (SELECT value FROM json_each(?))
             AND c.location = 'held' AND i.id IS NOT ?)")
-            .bind(self.game).bind(self.team).bind(excluding).fetch_one(&mut **self.tx).await?)
+            .bind(self.game).bind(self.team).bind(kinds_like(CardType::is_proved)).bind(excluding)
+            .fetch_one(&mut **self.tx).await?)
     }
 
     async fn next_lock(&mut self, excluding: Option<i64>) -> Result<Option<Lock>> {
-        if self.has_challenge(excluding).await? {
+        if self.has_card_to_do(excluding).await? {
             return Ok(Some(Lock::Pending));
         }
-        Ok(self.draw("challenge", "draw").await?.map(Lock::Picked))
+        let Some(kind) = CardKind::first(|t| t.is_proved() && t.is_drawn()) else {
+            return Ok(None);
+        };
+        Ok(self.draw(kind, "draw").await?.map(Lock::Picked))
     }
 
     /// Move the team's open lock on to `next`, or clear it. A cleared one
-    /// keeps the challenge it was on.
+    /// keeps the card it was on.
     async fn set_lock(&mut self, next: Option<Lock>) -> Result<()> {
         let (cleared, picked) = match next {
             None => (Some(self.now), None),
@@ -138,9 +144,9 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// After a turn took challenges out of `team`'s hand: if the team still
+    /// After a turn took cards out of `team`'s hand: if the team still
     /// owed a pick and has nothing left to pick from, it draws its mandatory
-    /// challenge, or is let off when there's nothing to draw.
+    /// card, or is let off when there's nothing to draw.
     pub(super) async fn repick(&mut self, team: i64) -> Result<()> {
         if open_lock(self.tx, self.game, team).await? != Some(Lock::Pending) {
             return Ok(());
@@ -155,53 +161,52 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// Lock in the challenge that lets the team claim again. The first
+    /// Lock in the card that lets the team claim again. The first
     /// teammate's choice stands, and one that was held up on its way never
     /// answers a later handoff.
     pub(super) async fn pick(&mut self, id: i64, lock_id: i64) -> Result<()> {
-        self.held(id).await?.require_challenge()?;
+        self.held(id).await?.require_to_do()?;
         match open_lock_row(self.tx, self.game, self.team).await? {
             Some((open, Lock::Pending)) if open == lock_id => self.set_lock(Some(Lock::Picked(id))).await,
             Some((_, Lock::Pending)) => Err(ServerFnError::new("The Box has changed hands since. Choose again")),
             Some((_, Lock::Picked(_))) => Err(ServerFnError::new("Your team has already locked one in")),
-            None => Err(ServerFnError::new("Your team doesn't owe a mandatory challenge")),
+            None => Err(ServerFnError::new(format!("Your team doesn't owe a mandatory {}", one_of(CardType::is_proved)))),
         }
     }
 
-    /// Throw away a challenge or an unplayed curse, for what that kind costs.
-    pub(super) async fn discard(&mut self, id: i64, challenge_fee: i64, curse_fee: i64) -> Result<()> {
+    /// Throw away a card the team doesn't have to do, or hasn't played, for
+    /// what its type costs.
+    pub(super) async fn discard(&mut self, id: i64, settings: &GameSettings) -> Result<()> {
         let held = self.held(id).await?;
-        let (fee, reason) = if held.card.kind == CardKind::Curse {
-            held.require_unplayed_curse()?;
-            (curse_fee, "Discard curse")
+        let kind = held.card.kind;
+        if kind.is_proved() {
+            self.may_leave_undone(&held).await?;
         } else {
-            self.may_discard_challenge(&held).await?;
-            (challenge_fee, "Discard challenge")
-        };
-        if fee < 0 {
-            return Err(ServerFnError::new("Discarding is disabled"));
+            held.require_unplayed()?;
         }
+        let fee = settings.of(kind).fee().ok_or_else(|| ServerFnError::new("Discarding is disabled"))?;
         self.require_cash(fee).await?;
-        self.charge(id, fee, reason, LedgerSourceType::Discard).await?;
+        self.charge(id, fee, &format!("Discard {}", kind.one()), LedgerSourceType::Discard).await?;
         self.close(&held, "discarded").await
     }
 
-    /// Refuse a challenge the team has to do.
-    async fn may_discard_challenge(&mut self, held: &Held) -> Result<()> {
-        held.require_challenge()?;
+    /// Refuse a card the team has to do.
+    async fn may_leave_undone(&mut self, held: &Held) -> Result<()> {
+        held.require_to_do()?;
+        let kind = held.card.kind.one();
         match open_lock(self.tx, self.game, self.team).await? {
             Some(Lock::Pending) => {
-                return Err(ServerFnError::new("Pick a mandatory challenge first"))
+                return Err(ServerFnError::new(format!("Pick a mandatory {kind} first")))
             }
             Some(Lock::Picked(picked)) if picked == held.id => {
-                return Err(ServerFnError::new("Mandatory challenge"))
+                return Err(ServerFnError::new(format!("Mandatory {kind}")))
             }
             _ => {}
         }
         let assigned: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active')")
             .bind(held.id).fetch_one(&mut **self.tx).await?;
         if assigned {
-            return Err(ServerFnError::new("Assigned challenge"));
+            return Err(ServerFnError::new(format!("Assigned {kind}")));
         }
         Ok(())
     }
@@ -216,7 +221,7 @@ impl Turn<'_, '_> {
                 "Every team holds this card all game; switch it off in Setup to leave it out",
             ));
         }
-        if held.card.kind == CardKind::Challenge {
+        if held.card.kind.is_proved() {
             let lock = open_lock(self.tx, self.game, self.team).await?;
             if lock == Some(Lock::Picked(id)) || lock == Some(Lock::Pending) {
                 // Find a replacement before discarding, so removal can't instantly

@@ -11,7 +11,8 @@ use crate::{
         boxes, db, effects_mgr, events,
         srv_cfg,
     },
-    models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
+    card_packs::CardKind,
+    models::{CardTypeSettings, GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
         cards::{box_curses::BoxReport, BoxOp},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
@@ -78,6 +79,7 @@ pub async fn create_game(
     .fetch_one(&mut *tx)
     .await?;
 
+    settings::store(&mut tx, game.id, CardKind::all().map(CardTypeSettings::new)).await?;
     seed_default_enabled_packs_tx(&mut tx, game.id, &cfg.packs_dir).await?;
     tx.commit().await?;
 

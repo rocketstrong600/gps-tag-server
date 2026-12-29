@@ -45,31 +45,6 @@ fn hold_end_verb(reason: HoldEndReason) -> &'static str {
     }
 }
 
-#[cfg(feature = "ssr")]
-fn source_type_badge(src: LedgerSourceType) -> &'static str {
-    match src {
-        LedgerSourceType::StartingCash => "Start",
-        LedgerSourceType::Challenge => "Challenge",
-        LedgerSourceType::Curse => "Curse",
-        LedgerSourceType::Powerup => "Power-up",
-        LedgerSourceType::Radar => "Radar",
-        LedgerSourceType::Shop => "Shop",
-        LedgerSourceType::Discard => "Discard",
-        LedgerSourceType::Admin => "Gamemaster",
-    }
-}
-
-#[cfg(feature = "ssr")]
-fn kind_label(kind: TimedEffectKind) -> &'static str {
-    match kind {
-        TimedEffectKind::Curse => "Curse",
-        TimedEffectKind::Powerup => "Power-up",
-        TimedEffectKind::ChannelCooldown => "Cooldown",
-        TimedEffectKind::Immunity => "Reminder",
-        TimedEffectKind::Other => "Effect",
-    }
-}
-
 /// Resolve the requested role and membership in the same snapshot as the visible data.
 #[cfg(feature = "ssr")]
 pub(crate) async fn game_view(
@@ -140,7 +115,7 @@ enum CurseEntry {
 fn curse_entry(row: &TeamLedgerEntry, live: &[LiveCurse], viewer: EffectViewer) -> CurseEntry {
     let effects: Vec<&LiveCurse> = live
         .iter()
-        .filter(|(card, _, _)| row.source_type == LedgerSourceType::Curse && row.source_id == Some(*card))
+        .filter(|(card, _, _)| matches!(row.source_type, LedgerSourceType::Card(kind) if kind.hostile) && row.source_id == Some(*card))
         .collect();
     let viewer_team = match viewer {
         EffectViewer::Admin | EffectViewer::PublicCompleted => return CurseEntry::Shown,
@@ -358,7 +333,7 @@ pub async fn get_game_log(
             key: format!("ledger-{}", row.id),
             timestamp: row.created_at,
             category: GameLogCategory::Economy,
-            badge: source_type_badge(row.source_type).to_string(),
+            badge: row.source_type.label().to_string(),
             title: format!("{tname} {amount}"),
             detail,
             tone: tone.to_string(),
@@ -381,7 +356,7 @@ pub async fn get_game_log(
             key: format!("eff-start-{}", eff.id),
             timestamp: eff.created_at,
             category: GameLogCategory::Effect,
-            badge: kind_label(eff.kind).to_string(),
+            badge: eff.kind.label().to_string(),
             title: format!("{} on {target_label}", eff.label),
             detail: format!(
                 "{}{}",
@@ -392,7 +367,7 @@ pub async fn get_game_log(
                 },
                 caster_suffix
             ),
-            tone: if eff.kind == TimedEffectKind::Curse {
+            tone: if eff.kind == TimedEffectKind::Hostile {
                 "rose".to_string()
             } else {
                 "cyan".to_string()
@@ -406,7 +381,7 @@ pub async fn get_game_log(
                 TimedEffectStatus::Cancelled => "cancelled",
                 TimedEffectStatus::Active => "active",
             };
-            let reveal_note = if eff.kind == TimedEffectKind::Curse {
+            let reveal_note = if eff.kind == TimedEffectKind::Hostile {
                 match &eff.source_team_name {
                     Some(src) => format!("Revealed: cast by {src}"),
                     None => "Curse ended".to_string(),
@@ -465,7 +440,7 @@ pub async fn admin_create_timed_effect(
             "Tag immunity comes from the game settings and starts on capture",
         ));
     }
-    if kind == TimedEffectKind::Curse && target_team_id.is_none() {
+    if kind == TimedEffectKind::Hostile && target_team_id.is_none() {
         return Err(ServerFnError::new("Select a team for this curse"));
     }
     let clean_label = label.trim();
@@ -601,7 +576,7 @@ mod tests {
             currency: LedgerCurrency::TimeSecs,
             delta: -30,
             reason: "Fragile Box shock violation".into(),
-            source_type: LedgerSourceType::Curse,
+            source_type: LedgerSourceType::Card(crate::card_packs::CardKind::find("curse").unwrap()),
             source_id: Some(card),
             created_at: 0,
         }
@@ -609,6 +584,7 @@ mod tests {
 
     #[test]
     fn a_curse_in_play_keeps_its_ledger_entries_anonymous() {
+        crate::card_packs::install_card_types();
         // Red cursed Blue with card 7; it pays Red for each break.
         let live = [(7, Some(BLUE), Some(RED))];
         let player = |team| EffectViewer::Player { team_id: Some(team) };

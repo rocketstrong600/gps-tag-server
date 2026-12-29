@@ -251,7 +251,7 @@ pub fn project_effect_view(
         .and_then(|id| team_names.get(&id).cloned());
 
     let is_active_curse =
-        row.kind == TimedEffectKind::Curse && row.status == TimedEffectStatus::Active;
+        row.kind == TimedEffectKind::Hostile && row.status == TimedEffectStatus::Active;
 
     let (redact_identity, redact_caster) = if !is_active_curse {
         (false, false)
@@ -340,7 +340,7 @@ mod tests {
     #[test]
     fn a_spoof_is_only_seen_by_its_team_until_the_game_is_over() {
         let mut row = sample_curse_row(TimedEffectStatus::Expired);
-        row.kind = TimedEffectKind::Powerup;
+        row.kind = TimedEffectKind::Helpful;
         row.effect_type = "box_projection".into();
         let player = |team| EffectViewer::Player { team_id: Some(team) };
         assert!(!effect_hidden(&row, player(100)));
@@ -369,7 +369,7 @@ mod tests {
         TimedEffectRow {
             id: 1,
             game_id: 10,
-            kind: TimedEffectKind::Curse,
+            kind: TimedEffectKind::Hostile,
             effect_type: "box_fragile".to_string(),
             label: "Fragile Box".to_string(),
             instructions: Some("Walk only".into()),

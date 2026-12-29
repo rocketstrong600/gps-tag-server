@@ -276,7 +276,7 @@ def seed(binary, password):
     # Hands are granted below rather than dealt, so the showcase team gets one
     # card of each kind instead of a random deal.
     with contextlib.closing(sqlite3.connect(STATE / "game.db")) as db, db:
-        db.execute("UPDATE game_sessions SET starting_challenges = 0 WHERE id = ?", (game,))
+        db.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge' AND game_id = ?", (game,))
     hunted = gm.call("admin_start_game", game_id=game)["hunted_team_id"]
     showcase = next(name for name in TEAMS if teams[name] != hunted)
 

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use card_studio::{
     card_table::{CardCatalog, InstanceId, OddsQuote, TableState},
     rules::CardGrant,
-    schema::{CardActionSpec, CardDef},
+    schema::{CardActionSpec, CardDef, CardKind},
 };
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -58,11 +58,11 @@ pub struct GameCard {
     pub game_card_id: i64,
     pub pack_id: String,
     pub card: CardDef,
-    /// Copies in the deck or discard pile. Power-ups are unlimited.
+    /// Copies in the deck or discard pile, for a type that runs out.
     pub available: u32,
 }
 
-/// A backfire curse still in play on the team that bought it.
+/// A backfire still in play on the team that bought it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfireAlert {
     pub team_id: i64,
@@ -188,29 +188,30 @@ pub async fn get_team_table() -> Result<Option<TableState>, ServerFnError> {
     read_table(seat.game, seat.team).await
 }
 
-/// Draw one free challenge.
+/// Draw one card of `kind` from its pile, for free.
 #[server]
-pub async fn draw_challenge() -> Result<TableState, ServerFnError> {
-    act(Action::Draw).await
+pub async fn draw_card(kind: CardKind) -> Result<TableState, ServerFnError> {
+    act(Action::Draw(kind)).await
 }
 
-/// Spend `spend` on a mystery curse from the Curse Shop.
+/// Buy a card unseen, for the spend and at the odds quoted.
 #[server(input = leptos::server_fn::codec::Json)]
-pub async fn buy_curse(quote: OddsQuote) -> Result<TableState, ServerFnError> {
-    act(Action::BuyCurse(quote)).await
+pub async fn buy_unseen(quote: OddsQuote) -> Result<TableState, ServerFnError> {
+    act(Action::BuyUnseen(quote)).await
 }
 
-/// Buy a power-up. `card_id` is a `PowerOffer::card_id` from the team's table.
+/// Buy a card face up. `card_id` is a `ShopOffer::card_id` from the team's
+/// table.
 #[server]
-pub async fn buy_power_up(card_id: String) -> Result<TableState, ServerFnError> {
+pub async fn buy_card(card_id: String) -> Result<TableState, ServerFnError> {
     let game_card_id = card_id
         .parse()
-        .map_err(|_| ServerFnError::new("Unknown power-up"))?;
-    act(Action::BuyPower { game_card_id }).await
+        .map_err(|_| ServerFnError::new("Unknown card"))?;
+    act(Action::Buy { game_card_id }).await
 }
 
-/// Throw away a challenge, or a curse the team hasn't played, for the game's
-/// fee for that kind.
+/// Throw away a card the team doesn't have to do, or hasn't played, for the
+/// game's fee for its type.
 #[server]
 pub async fn discard_card(instance_id: InstanceId) -> Result<TableState, ServerFnError> {
     act(Action::Discard { instance_id }).await
@@ -233,17 +234,17 @@ pub async fn pick_mandatory_challenge(
     act(Action::PickMandatory { instance_id, lock_id }).await
 }
 
-/// The Curse Shop's rarity and backfire bands for `spend` against the live
+/// A mystery shop's rarity and backfire bands for `spend` against the live
 /// deck, pricing anything below the minimum at the minimum, quoted with the
 /// spend and the shop revision they hold for.
 #[server]
-pub async fn preview_curse_odds(spend: i64) -> Result<OddsQuote, ServerFnError> {
+pub async fn preview_odds(kind: CardKind, spend: i64) -> Result<OddsQuote, ServerFnError> {
     let seat = seat().await?;
     let mut tx = db()?.begin().await?;
     let session = game_on(&mut *tx, seat.game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    cards::curse_preview(&mut tx, &session, seat.team, spend).await
+    cards::mystery_preview(&mut tx, &session, seat.team, kind, spend).await
 }
 
 /// Any team's table with the full card definitions, or `None` before the game
@@ -293,7 +294,7 @@ pub async fn admin_acknowledge_card_notice(game_id: i64, id: i64) -> Result<(), 
     Ok(())
 }
 
-/// Backfire curses still in effect on any team.
+/// Backfires still in effect on any team.
 #[server]
 pub async fn admin_list_backfires(game_id: i64) -> Result<Vec<BackfireAlert>, ServerFnError> {
     require_admin().await?;

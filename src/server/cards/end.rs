@@ -118,10 +118,17 @@ pub(crate) async fn end(
         .await?;
         let Some(ended) = ended else { continue };
         ender.changes.effects = true;
-        // A curse's card goes back to the pile when it's over. One the
+        // Its card goes back to the pile, if it came from one. An effect the
         // Gamemaster made up has no card.
-        ender.changes.stock |= ended.kind == TimedEffectKind::Curse
-            && ended.source_instance_id.or(ended.card_instance_id).is_some();
+        ender.changes.stock |= matches!(ended.kind, TimedEffectKind::Hostile | TimedEffectKind::Helpful)
+            && sqlx::query_scalar::<_, bool>(
+                "SELECT NOT g.unlimited FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
+                 JOIN game_cards g ON g.id = c.game_card_id WHERE i.id = ?",
+            )
+            .bind(ended.source_instance_id.or(ended.card_instance_id))
+            .fetch_optional(&mut **ender.tx)
+            .await?
+            .unwrap_or(false);
         ender.changes.teams.extend(ended.target_team_id);
         after(&mut ender, &ended, ending).await?;
     }
@@ -283,7 +290,7 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
     if ending == Ending::Violated {
         hook(turn, ended, ActionHook::OnViolation).await?;
     }
-    if ended.kind == TimedEffectKind::Curse && ending != Ending::Handoff {
+    if ended.kind == TimedEffectKind::Hostile && ending != Ending::Handoff {
         if let (Some(key), Some(team)) = (ended.channel_key.as_deref(), ended.target_team_id) {
             channels::cool_down(turn.tx, turn.game, team, key, ended.ended_at).await?;
         }
@@ -355,10 +362,7 @@ pub(super) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooke
         target_kind: card.target(),
         player: hooked.caster,
         target: hooked.target,
-        source: match card.kind {
-            CardKind::Curse => LedgerSourceType::Curse,
-            _ => LedgerSourceType::Powerup,
-        },
+        source: LedgerSourceType::Card(card.kind),
         source_id: hooked.card,
         notice: None,
         title: &card.title,

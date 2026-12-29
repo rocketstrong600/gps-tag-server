@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    card_type::CardKind,
     card_view::interpolate_vars,
     rules::{CardGrant, Payout, PayoutError},
     schema::{
-        CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
+        CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec,
         EvidenceShareMode, PlayInputSpec, PlayInputType, TargetKind, VerifySpec,
         SINGLE_STEP_CHECKPOINT,
     },
@@ -51,8 +52,8 @@ pub struct PlayerCard {
     /// `"default"` key. `None` when the card asks for no proof.
     #[serde(default)]
     pub proof: Option<PlayerCheckpoint>,
-    /// What playing a curse or power-up asks of the player. `None` for a
-    /// challenge.
+    /// What playing the card asks of the player. `None` for one that isn't
+    /// played.
     #[serde(default)]
     pub play: Option<PlayShape>,
     /// A card every team holds all game, played by sending its `proof`.
@@ -144,7 +145,7 @@ impl PlayerCard {
                 evidence: proof(verify),
                 reward: rewards(Some(verify), |option| card.completion_payout(option)),
             });
-        let play = (card.kind != CardKind::Challenge).then(|| PlayShape {
+        let play = card.kind.is_played().then(|| PlayShape {
             target: card.target(),
             chooses_team: card.chooses_team(),
             reads_position: card.reads_position(),
@@ -236,24 +237,18 @@ pub fn payout_text(value: &Payout) -> String {
     for grant in &value.grants {
         parts.push(match *grant {
             CardGrant::Draw { deck, count } => {
-                let name = match deck {
-                    CardKind::Challenge => "challenge",
-                    CardKind::Curse => "curse",
-                    CardKind::Powerup => "power-up",
-                };
-                format!("{count} {name} card{}", if count == 1 { "" } else { "s" })
+                format!("{count} {} card{}", deck.one(), if count == 1 { "" } else { "s" })
             }
-            CardGrant::Curse {
+            CardGrant::Mystery {
+                deck,
                 risk_free,
                 rarity_min,
                 rarity_max,
             } => {
-                let mut label = if risk_free {
-                    "1 risk-free curse"
-                } else {
-                    "1 curse with backfire risk"
-                }
-                .to_owned();
+                let mut label = match risk_free {
+                    true => format!("1 risk-free {}", deck.one()),
+                    false => format!("1 {} with backfire risk", deck.one()),
+                };
                 if rarity_min.is_some() || rarity_max.is_some() {
                     label.push_str(&format!(
                         " (R{}–{})",

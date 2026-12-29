@@ -1,7 +1,10 @@
 //! What a team earns for an approved checkpoint or a completed card. Rewards add
 //! up: a checkpoint's `reward_cash` when that stop is approved, then `economy`,
 //! the chosen option's `on_choose` and `on_complete` when the card is complete.
-use crate::schema::{CardActionSpec, CardDef, CardKind, Recipient, VerifySpec};
+use crate::{
+    card_type::CardType,
+    schema::{CardActionSpec, CardDef, CardKind, Recipient, VerifySpec},
+};
 use serde::{Deserialize, Serialize};
 
 /// One payment, ready for the ledger and the deck.
@@ -23,7 +26,9 @@ pub enum CardGrant {
         deck: CardKind,
         count: u16,
     },
-    Curse {
+    /// One bought unseen, for nothing.
+    Mystery {
+        deck: CardKind,
         risk_free: bool,
         rarity_min: Option<u8>,
         rarity_max: Option<u8>,
@@ -69,6 +74,7 @@ impl Payout {
     fn add(&mut self, actions: &[CardActionSpec]) {
         for action in actions {
             let to_self = matches!(action.recipient(), None | Some(Recipient::SelfTeam));
+            let mystery = CardKind::first(CardType::is_mystery);
             match *action {
                 CardActionSpec::AddCash { delta, .. } if to_self => self.cash += delta,
                 CardActionSpec::AddTimeSecs { delta, .. } if to_self => self.time_secs += delta,
@@ -79,11 +85,12 @@ impl Payout {
                     risk_free,
                     rarity_min,
                     rarity_max,
-                } => self.grants.push(CardGrant::Curse {
+                } if mystery.is_some() => self.grants.extend(mystery.map(|deck| CardGrant::Mystery {
+                    deck,
                     risk_free,
                     rarity_min,
                     rarity_max,
-                }),
+                })),
                 _ => self.deferred.push(action.clone()),
             }
         }
@@ -157,6 +164,7 @@ impl CardDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card_type::tests::kind;
     use crate::rules::test_card;
     use serde_json::json;
 
@@ -196,10 +204,11 @@ mod tests {
             done.grants,
             [
                 CardGrant::Draw {
-                    deck: CardKind::Challenge,
+                    deck: kind("challenge"),
                     count: 2
                 },
-                CardGrant::Curse {
+                CardGrant::Mystery {
+                    deck: kind("curse"),
                     risk_free: true,
                     rarity_min: None,
                     rarity_max: Some(40)

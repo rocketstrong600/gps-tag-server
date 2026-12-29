@@ -1,0 +1,56 @@
+# GPS Tag's card types. Piles, hands and lists show them in this order.
+# docs/CARD_TYPES.md says what each setting does.
+game = "GPS Tag"
+
+[[types]]
+id = "challenge"
+name = "Challenge"
+plural = "Challenges"
+colour = "cyan"
+get = "draw"
+stock = "limited"
+use = "prove"
+target = "never"
+can_pass = true
+hand_limit = 5
+starting = 3
+discard_fee = 20
+art = { front = ["#0f172a", "#0284c7", "#38bdf8"], back = ["#0c1929", "#0284c7"], category = "#38bdf8", badge = "#34d399" }
+
+[[types]]
+id = "curse"
+name = "Curse"
+plural = "Curses"
+colour = "rose"
+get = "mystery"
+stock = "limited"
+use = "play"
+target = "required"
+hostile = true
+channels = true
+can_stand = true
+hand_limit = 3
+discard_fee = 20
+art = { front = ["#1c0d14", "#be123c", "#fb7185"], back = ["#1a0910", "#e11d48"], category = "#fda4af", badge = "#fb7185" }
+
+# The more a team pays, the rarer the curse and the safer the draw.
+[types.odds]
+rarity_sigma = 22.0
+steps = [
+    { spend = 50, rarity = 20.0, backfire = 0.40 },
+    { spend = 100, rarity = 50.0, backfire = 0.25 },
+    { spend = 200, rarity = 80.0, backfire = 0.10 },
+    { spend = 350, rarity = 95.0, backfire = 0.05 },
+]
+
+[[types]]
+id = "powerup"
+name = "Power-up"
+plural = "Power-ups"
+colour = "amber"
+get = "shop"
+stock = "unlimited"
+use = "play"
+target = "optional"
+by_role = true
+art = { front = ["#17132a", "#d97706", "#fbbf24"], back = ["#131024", "#f59e0b"], category = "#fcd34d", badge = "#22d3ee" }

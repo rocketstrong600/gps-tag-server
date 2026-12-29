@@ -144,9 +144,14 @@ pub(crate) async fn signature(
     })
 }
 
-/// Whether *Lethargy* stops `team` using power-ups at `now`, by its own
-/// clock rather than by whether the sweep has ended it yet.
-pub(super) async fn powerups_blocked(conn: &mut sqlx::SqliteConnection, game: i64, team: i64, now: i64) -> Result<bool> {
+/// Why a team under *Lethargy* can't use its card.
+pub(super) fn lethargy(kind: CardKind) -> ServerFnError {
+    ServerFnError::new(format!("Lethargy: your team can't use {} yet", kind.many()))
+}
+
+/// Whether *Lethargy* stops `team` using the cards that help it at `now`, by
+/// its own clock rather than by whether the sweep has ended it yet.
+pub(super) async fn lethargic(conn: &mut sqlx::SqliteConnection, game: i64, team: i64, now: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE game_id = ? AND target_team_id = ?
          AND status = 'active' AND effect_type = ?
@@ -160,19 +165,20 @@ pub(super) async fn powerups_blocked(conn: &mut sqlx::SqliteConnection, game: i6
     .await?)
 }
 
-/// Challenges a team holds that can change hands or go on the clock: not its
-/// mandatory challenge and none already on the clock.
-pub(super) async fn loose_challenges(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
+/// Cards a team holds that can change hands or go on the clock: not its
+/// mandatory one and none already on the clock.
+pub(super) async fn loose_cards(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(
         "SELECT i.id FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
          WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
-         AND c.kind = 'challenge' AND c.location = 'held'
+         AND c.kind IN (SELECT value FROM json_each(?)) AND c.location = 'held'
          AND NOT EXISTS (SELECT 1 FROM timed_effects e WHERE e.card_instance_id = i.id AND e.status = 'active')
          AND NOT EXISTS (SELECT 1 FROM team_challenge_locks l WHERE l.instance_id = i.id AND l.cleared_at IS NULL)
          ORDER BY i.id",
     )
     .bind(game)
     .bind(team)
+    .bind(kinds_like(|t| t.can_pass))
     .fetch_all(conn)
     .await?)
 }
@@ -209,15 +215,15 @@ impl Turn<'_, '_> {
         if card.proof_to_play() {
             return Err(ServerFnError::new("This card is played by sending its proof"));
         }
-        match card.kind {
-            CardKind::Challenge => return Err(ServerFnError::new("Challenges are done, not played")),
-            CardKind::Powerup if self.powerups_blocked().await? => {
-                return Err(ServerFnError::new("Lethargy: your team can't use power-ups yet"))
-            }
-            CardKind::Powerup if !card.usable_by(role) => {
-                return Err(ServerFnError::new("Your team can't use this power-up in its current role"))
-            }
-            _ => {}
+        let kind = card.kind;
+        if !kind.is_played() {
+            return Err(ServerFnError::new(format!("{} are done, not played", kind.plural)));
+        }
+        if kind.is_helpful() && self.lethargic().await? {
+            return Err(lethargy(kind));
+        }
+        if kind.by_role && !card.usable_by(role) {
+            return Err(ServerFnError::new(format!("Your team can't use this {} in its current role", kind.one())));
         }
         let session = self.session().await?;
         let targets = self.targets(&card, req.target_team_id, &session).await?;
@@ -402,9 +408,9 @@ impl Turn<'_, '_> {
         use rand::{seq::IndexedRandom, Rng};
         let picks = card
             .backfire_picks()
-            .ok_or_else(|| ServerFnError::new("This curse can't backfire"))?;
-        let challenge = match picks.own_challenge {
-            true => loose_challenges(self.tx, self.game, self.team).await?.choose(self.rng).copied(),
+            .ok_or_else(|| ServerFnError::new(format!("This {} can't backfire", card.kind.one())))?;
+        let challenge = match picks.own_card {
+            true => loose_cards(self.tx, self.game, self.team).await?.choose(self.rng).copied(),
             false => None,
         };
         let rival = match picks.other_team {
@@ -431,7 +437,7 @@ impl Turn<'_, '_> {
                 }
                 TargetTeam => rival.map(|t| t.to_string()).unwrap_or_default(),
                 OwnHandCard => challenge.map(|c| c.to_string()).unwrap_or_default(),
-                Text | Location => return Err(ServerFnError::new("This curse can't backfire")),
+                Text | Location => return Err(ServerFnError::new(format!("This {} can't backfire", card.kind.one()))),
             };
             req.inputs.insert(input.key.clone(), value);
         }
@@ -475,7 +481,7 @@ impl Turn<'_, '_> {
                 None
             };
             for &(team, instance) in &play.seats.clone() {
-                let mut deadline = play.effect(self.card_kind(card), effect::DEADLINE, clock);
+                let mut deadline = play.effect(TimedEffectKind::of(card.kind), effect::DEADLINE, clock);
                 deadline.target = Some(team);
                 deadline.instance = Some(instance);
                 if let Some(ref text) = note {
@@ -501,7 +507,7 @@ impl Turn<'_, '_> {
         }
         self.announce(play, targets).await?;
         self.changes.changed = true;
-        self.changes.stock |= card.kind == CardKind::Curse;
+        self.changes.stock |= card.kind.runs_out();
         Ok(())
     }
 
@@ -520,7 +526,7 @@ impl Turn<'_, '_> {
                 target_kind: card.target(),
                 player: play.caster,
                 target,
-                source: self.source(card),
+                source: LedgerSourceType::Card(card.kind),
                 source_id: play.held.id,
                 notice,
                 title: &card.title,
@@ -551,7 +557,7 @@ impl Turn<'_, '_> {
     async fn apply(&mut self, play: &mut Playing<'_>, spec: &CardEffectSpec) -> Result<()> {
         use CardEffectSpec::*;
         let card = play.card;
-        let kind = self.card_kind(card);
+        let kind = TimedEffectKind::of(card.kind);
         match spec {
             BoxFragile { warmup_secs, duration_secs, max_accel_mg, max_gyro_dps, ends_on_violation } => {
                 let rule = BoxCurseKind::FragileBox { max_accel_mg: *max_accel_mg, max_gyro_dps: *max_gyro_dps };
@@ -777,7 +783,7 @@ impl Turn<'_, '_> {
         let (team, instance) = play.seat()?;
         let total = i64::from(warmup_secs) + i64::from(duration_secs);
         let curse = BoxCurse { rule, warmup_secs, ends_on_violation, violations: 0 };
-        let mut e = play.effect(TimedEffectKind::Curse, spec.type_name(), Clock::Runs(total));
+        let mut e = play.effect(TimedEffectKind::Hostile, spec.type_name(), Clock::Runs(total));
         e.target = Some(team);
         e.instance = Some(instance);
         e.params = serde_json::to_value(&curse)?;
@@ -807,7 +813,7 @@ impl Turn<'_, '_> {
             bearing,
             format_duration(i64::from(duration_secs))
         );
-        let mut e = play.effect(TimedEffectKind::Powerup, spec.type_name(), Clock::Runs(i64::from(duration_secs)));
+        let mut e = play.effect(TimedEffectKind::Helpful, spec.type_name(), Clock::Runs(i64::from(duration_secs)));
         e.target = Some(self.team);
         e.instance = Some(instance);
         e.instructions = Some(&summary);
@@ -837,14 +843,14 @@ impl Turn<'_, '_> {
             _ => {}
         }
         let challenge = self.held(chosen).await?;
-        challenge.require_challenge()?;
+        challenge.require_to_do()?;
         if self.sealed(chosen).await? {
             return Err(ServerFnError::new("That challenge is already on the clock"));
         }
         let passed = self.move_card(&challenge, target).await?;
         let secs = i64::from(play.card.deadline_secs().unwrap_or(600));
         let instructions = format!("Complete \"{}\" before the time runs out.", challenge.card.title);
-        let mut e = play.effect(TimedEffectKind::Curse, effect::ASSIGNED, Clock::OnNotice(secs));
+        let mut e = play.effect(TimedEffectKind::Hostile, effect::ASSIGNED, Clock::OnNotice(secs));
         e.target = Some(target);
         e.instance = Some(passed);
         e.played = Some(play.held.id);
@@ -863,10 +869,10 @@ impl Turn<'_, '_> {
     /// the buyer's own loose challenges goes on the clock where it is.
     async fn clock_own_challenge(&mut self, play: &mut Playing<'_>, chosen: i64) -> Result<()> {
         let challenge = self.held(chosen).await?;
-        challenge.require_challenge()?;
+        challenge.require_to_do()?;
         let secs = i64::from(play.card.deadline_secs().unwrap_or(600));
         let instructions = format!("Complete \"{}\" before the time runs out.", challenge.card.title);
-        let mut e = play.effect(TimedEffectKind::Curse, effect::ASSIGNED, Clock::OnNotice(secs));
+        let mut e = play.effect(TimedEffectKind::Hostile, effect::ASSIGNED, Clock::OnNotice(secs));
         e.target = Some(self.team);
         e.instance = Some(chosen);
         e.played = Some(play.held.id);
@@ -992,14 +998,14 @@ impl Turn<'_, '_> {
         .await?)
     }
 
-    async fn loose_challenges(&mut self, team: i64) -> Result<Vec<i64>> {
-        loose_challenges(self.tx, self.game, team).await
+    async fn loose_cards(&mut self, team: i64) -> Result<Vec<i64>> {
+        loose_cards(self.tx, self.game, team).await
     }
 
     /// A blocker takes the place of one of the team's loose challenges.
     async fn replace_random_challenge(&mut self, team: i64) -> Result<()> {
         use rand::seq::IndexedRandom;
-        let loose = self.loose_challenges(team).await?;
+        let loose = self.loose_cards(team).await?;
         if let Some(&id) = loose.choose(self.rng) {
             let held = Held::load(self.tx, self.game, team, id).await?;
             self.close(&held, "discarded").await?;
@@ -1010,8 +1016,8 @@ impl Turn<'_, '_> {
 
     /// *Change of Plans*: the two teams trade their loose challenges.
     async fn swap_challenges(&mut self, other: i64) -> Result<()> {
-        let mine = self.loose_challenges(self.team).await?;
-        let theirs = self.loose_challenges(other).await?;
+        let mine = self.loose_cards(self.team).await?;
+        let theirs = self.loose_cards(other).await?;
         for (from, to, ids) in [(self.team, other, mine), (other, self.team, theirs)] {
             for id in ids {
                 let held = Held::load(self.tx, self.game, from, id).await?;
@@ -1028,7 +1034,7 @@ impl Turn<'_, '_> {
             return Ok(());
         }
         let label = format!("{}: next press", card.title);
-        let mut e = NewEffect::new(TimedEffectKind::Powerup, effect::CHARGE_COOLDOWN, &label, Clock::Runs(i64::from(secs)));
+        let mut e = NewEffect::new(TimedEffectKind::Helpful, effect::CHARGE_COOLDOWN, &label, Clock::Runs(i64::from(secs)));
         e.target = Some(self.team);
         e.instance = Some(instance);
         self.start(e).await?;
@@ -1068,23 +1074,10 @@ impl Turn<'_, '_> {
     }
 
     /// Whether a *Lethargy* is in effect on the team.
-    pub(super) async fn powerups_blocked(&mut self) -> Result<bool> {
-        powerups_blocked(self.tx, self.game, self.team, self.now).await
+    pub(super) async fn lethargic(&mut self) -> Result<bool> {
+        lethargic(self.tx, self.game, self.team, self.now).await
     }
 
-    fn card_kind(&self, card: &CardDef) -> TimedEffectKind {
-        match card.kind {
-            CardKind::Curse => TimedEffectKind::Curse,
-            _ => TimedEffectKind::Powerup,
-        }
-    }
-
-    fn source(&self, card: &CardDef) -> LedgerSourceType {
-        match card.kind {
-            CardKind::Curse => LedgerSourceType::Curse,
-            _ => LedgerSourceType::Powerup,
-        }
-    }
 }
 
 /// One play in progress.
@@ -1114,7 +1107,7 @@ impl<'a> Playing<'a> {
     fn effect(&self, kind: TimedEffectKind, effect_type: &'static str, clock: Clock) -> NewEffect<'_> {
         let mut e = NewEffect::new(kind, effect_type, &self.card.title, clock);
         e.instructions = Some(&self.body);
-        e.channel = self.card.channel.as_deref().filter(|_| kind == TimedEffectKind::Curse);
+        e.channel = self.card.channel.as_deref().filter(|_| kind == TimedEffectKind::Hostile);
         e.source = self.caster;
         e
     }
@@ -1135,7 +1128,7 @@ impl<'a> Playing<'a> {
 
     fn need_fix(&self) -> Result<Position> {
         self.fix
-            .ok_or_else(|| ServerFnError::new("Share your location to use this power-up"))
+            .ok_or_else(|| ServerFnError::new(format!("Share your location to use this {}", self.card.kind.one())))
     }
 }
 

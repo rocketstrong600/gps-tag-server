@@ -14,9 +14,10 @@ use crate::{
     api::{
         studio_get_pack, studio_list_packs, StudioCreatePack, StudioDeletePack, StudioDuplicatePack,
     },
+    card_type::{those, CardKind, CardType},
     card_view::{CardView, PackFontsStyle},
     errors::{error_note, failure},
-    schema::{CardKind, LoadedPack},
+    schema::LoadedPack,
     studio::{
         assets_editor::PackAssetsAndFontsEditor, card_editor::PackCardEditor,
         channels_editor::PackMetaAndChannelsEditor, template_editor::PackTemplateEditor,
@@ -357,7 +358,7 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                 "Description (optional)"
                                 <input
                                     type="text"
-                                    placeholder="Custom challenges & curses"
+                                    placeholder=format!("Custom {}", those(CardType::runs_out))
                                     class="input"
                                     prop:value=move || new_desc.get()
                                     on:input=move |ev| new_desc.set(event_target_value(&ev))
@@ -502,10 +503,8 @@ pub fn CardStudioWorkspace() -> impl IntoView {
                                                             <span class="block text-xs text-slate-400">{p.description}</span>
                                                             <span class="flex flex-wrap items-center justify-between gap-2 pt-1">
                                                                 <span class="meta-text">
-                                                                    {format!(
-                                                                        "{} cards · {} challenges · {} curses · {} power-ups",
-                                                                        p.card_count, p.challenge_count, p.curse_count, p.powerup_count
-                                                                    )}
+                                                                    {format!("{} cards", p.card_count)}
+                                                                    {p.kinds.iter().map(|(kind, n)| format!(" · {n} {}", kind.many())).collect::<String>()}
                                                                 </span>
                                                                 {if p.error_count == 0 {
                                                                     view! { <span class="badge-emerald">"Valid"</span> }.into_any()
@@ -796,9 +795,9 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                             on:change=move |ev| kind_filter.set(event_target_value(&ev))
                         >
                             <option value="all">"All types"</option>
-                            <option value="challenge">"Challenges"</option>
-                            <option value="curse">"Curses"</option>
-                            <option value="powerup">"Power-Ups"</option>
+                            {CardKind::all()
+                                .map(|kind| view! { <option value=kind.id.clone()>{kind.plural.clone()}</option> })
+                                .collect_view()}
                         </select>
                     </label>
 
@@ -825,12 +824,7 @@ fn PackGalleryTab(pack: LoadedPack) -> impl IntoView {
                             let back_sig = flip_all.get();
                             cards
                                 .iter()
-                                .filter(|c| match kf.as_str() {
-                                    "challenge" => c.kind == CardKind::Challenge,
-                                    "curse" => c.kind == CardKind::Curse,
-                                    "powerup" => c.kind == CardKind::Powerup,
-                                    _ => true,
-                                })
+                                .filter(|c| kf == "all" || c.kind.id == kf)
                                 .map(|c| {
                                     let vars = sample_vars(c);
                                     let w_style = width_style.clone();

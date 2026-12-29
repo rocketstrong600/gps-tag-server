@@ -13,7 +13,7 @@ impl Turn<'_, '_> {
         checkpoint_option: Option<&str>,
         completion_option: Option<&str>,
         approver: Approver,
-        shop: &ShopSettings,
+        settings: &GameSettings,
         role: TeamRole,
     ) -> Result<()> {
         let held = self.held(id).await?;
@@ -92,7 +92,7 @@ impl Turn<'_, '_> {
             self.set_location(held.copy, "active").await?;
         }
         if let Some((reason, payout)) = earned.filter(|_| challenge) {
-            self.pay(id, &reason, payout, shop, role).await?;
+            self.pay(&held, &reason, payout, settings, role).await?;
         }
         if !done {
             if checkpoint.is_none() || completion_option.is_some() {
@@ -104,7 +104,7 @@ impl Turn<'_, '_> {
         }
         let payout = card.completion_payout(completion_option)?;
         if challenge {
-            self.pay(id, &card.title, payout, shop, role).await?;
+            self.pay(&held, &card.title, payout, settings, role).await?;
             self.finish_lock(id).await?;
         }
         // Close the card before its deadline ends, so it leaves play as done.
@@ -118,10 +118,10 @@ impl Turn<'_, '_> {
 
     async fn pay(
         &mut self,
-        id: i64,
+        held: &Held,
         reason: &str,
         payout: Payout,
-        shop: &ShopSettings,
+        settings: &GameSettings,
         role: TeamRole,
     ) -> Result<()> {
         if payout.cash != 0 {
@@ -132,8 +132,8 @@ impl Turn<'_, '_> {
                 LedgerCurrency::Cash,
                 payout.cash,
                 reason,
-                LedgerSourceType::Challenge,
-                Some(id),
+                LedgerSourceType::Card(held.card.kind),
+                Some(held.id),
                 self.now,
             )
             .await?;
@@ -146,8 +146,8 @@ impl Turn<'_, '_> {
                 self.team,
                 payout.time_secs,
                 reason,
-                LedgerSourceType::Challenge,
-                Some(id),
+                LedgerSourceType::Card(held.card.kind),
+                Some(held.id),
                 self.now,
             )
             .await?;
@@ -160,7 +160,7 @@ impl Turn<'_, '_> {
             .collect();
         self.changes.deferred.extend(payout.deferred);
         self.notice(reason, messages).await?;
-        self.grant(payout.grants, shop, role, reason).await
+        self.grant(payout.grants, settings, role, reason).await
     }
 
     /// Draw the cards a reward or action grants the team, even past its hand
@@ -168,40 +168,41 @@ impl Turn<'_, '_> {
     pub(super) async fn grant(
         &mut self,
         grants: Vec<CardGrant>,
-        shop: &ShopSettings,
+        settings: &GameSettings,
         role: TeamRole,
         reason: &str,
     ) -> Result<()> {
         let before = self.changes.shortfalls.len();
         for grant in grants {
             match grant {
+                // There's no pile to draw from.
+                CardGrant::Draw { deck, count } if !deck.runs_out() => {
+                    self.changes.shortfalls.push((grant, count));
+                }
                 CardGrant::Draw { deck, count } => {
-                    let kind = match deck {
-                        CardKind::Challenge => "challenge",
-                        CardKind::Curse => "curse",
-                        CardKind::Powerup => {
-                            self.changes.shortfalls.push((grant, count));
-                            continue;
-                        }
-                    };
                     for drawn in 0..count {
-                        if self.draw(kind, "reward").await?.is_none() {
+                        if self.draw(deck, "reward").await?.is_none() {
                             self.changes.shortfalls.push((grant, count - drawn));
                             break;
                         }
                     }
                 }
-                CardGrant::Curse {
+                CardGrant::Mystery {
+                    deck,
                     risk_free,
                     rarity_min,
                     rarity_max,
                 } => {
-                    let order = stock::CurseOrder::Reward {
+                    let order = stock::Order::Reward {
                         risk_free,
                         min: rarity_min,
                         max: rarity_max,
                     };
-                    if self.curse(shop, role, order).await?.is_none() {
+                    let drawn = match settings.of(deck).odds {
+                        Some(odds) => self.unseen(deck, &odds, role, order).await?,
+                        None => None,
+                    };
+                    if drawn.is_none() {
                         self.changes.shortfalls.push((grant, 1));
                     }
                 }
@@ -209,19 +210,10 @@ impl Turn<'_, '_> {
         }
         let mut messages = Vec::new();
         for (grant, missing) in &self.changes.shortfalls[before..] {
-            let kind = match grant {
-                CardGrant::Draw {
-                    deck: CardKind::Challenge,
-                    ..
-                } => "challenge",
-                CardGrant::Draw {
-                    deck: CardKind::Powerup,
-                    ..
-                } => "power-up",
-                _ => "curse",
-            };
+            let (CardGrant::Draw { deck, .. } | CardGrant::Mystery { deck, .. }) = grant;
             messages.push(format!(
-                "Could not draw {missing} {kind} reward card(s). No eligible stock remains."
+                "Could not draw {missing} {} reward card(s). No eligible stock remains.",
+                deck.one()
             ));
         }
         self.notice(reason, messages).await

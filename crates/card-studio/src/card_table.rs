@@ -1,4 +1,4 @@
-//! The card table: the draw piles, the hand fan, the two shops and the card
+//! The card table: the draw piles, the hand fan, the shops and the card
 //! inspector. It renders a [`TableState`] and reports taps through
 //! [`TableActions`]. It never calls the server or keeps game state, so the
 //! game, the GM view and the Card Lab drive the same UI from their own data.
@@ -18,45 +18,47 @@ use std::collections::BTreeSet;
 use crate::{
     card_drawing::CardDrawing,
     card_motion::{centre, hop, Arrival, CardAnchor, CardFan, CardInspection, CardSlot, FanDots, SwipeUp},
+    card_type::{one_of, sentence_start, CardKind, CardType},
     card_view::{build_pack_fonts_css, region_font_vars, CardView},
-    rules::{CurseOdds, ShopSettings},
-    schema::{CaptureMode, CardKind, SINGLE_STEP_CHECKPOINT},
+    rules::OddsBands,
+    schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
 
 /// What the inspector is showing.
 #[derive(Clone, Copy)]
 pub enum TableSelection {
     Card(InstanceId, CardAnchor),
-    CurseShop(CardAnchor),
-    PowerShop(CardAnchor),
-    /// The team's challenges, to lock in the one that lets it claim again.
+    /// Buying one of a type unseen.
+    Mystery(CardKind, CardAnchor),
+    /// Buying one of a type face up.
+    Shop(CardKind, CardAnchor),
+    /// The team's cards to prove, to lock in the one that lets it claim again.
     Mandatory,
 }
 
 /// What the table's viewer can ask for. The caller runs each request and
 /// answers with a new [`TableState`] or a message in the table's `error`
-/// signal. A pile without its action only shows its count, and the power-up
-/// shop only opens with `buy_power`, so the Gamemaster's view of a team
-/// leaves them out.
+/// signal. A pile without its action only shows its count, and a shop is only
+/// there with `buy`, so the Gamemaster's view of a team leaves them out.
 #[derive(Clone, Copy)]
 pub struct TableActions {
-    pub draw: Option<Callback<()>>,
-    /// The spend the player chose.
-    pub buy_curse: Option<Callback<i64>>,
-    /// The `card_id` of a [`PowerOffer`].
-    pub buy_power: Option<Callback<String>>,
+    pub draw: Option<Callback<CardKind>>,
+    /// A mystery type, and the spend the player chose.
+    pub buy_unseen: Option<Callback<(CardKind, i64)>>,
+    /// The `card_id` of a [`ShopOffer`].
+    pub buy: Option<Callback<String>>,
     /// A checkpoint's ID on a held card: `"default"` for a card's single
     /// proof, which only the player's table lists.
     pub checkpoint: Callback<(InstanceId, String)>,
     /// Appeal a rejected attempt, by submission ID. Rejected steps offer it
     /// only when this is set and the card allows appeals.
     pub appeal: Option<Callback<i64>>,
-    /// A held curse or power-up swiped up to play. The host plays it, or
+    /// A held card swiped up to play. The host plays it, or
     /// first asks what to play it on, and reports where the card is through
     /// the table's `throw`. A card that came back with an answer
     /// ([`TableCard::returned`]) is swiped up to trash it.
     pub play: Option<Callback<InstanceId>>,
-    /// Lock in a challenge as the one that lets the team claim again, for the
+    /// Lock in a card as the one that lets the team claim again, for the
     /// [`ClaimLock::id`] the choice opened for. The host opens the choice with
     /// [`TableSelection::Mandatory`]. Once the team has made it, that gives way
     /// to the card, or closes if a teammate did.
@@ -150,6 +152,8 @@ struct Table {
     paused: Signal<bool>,
     now: Signal<i64>,
     spend: RwSignal<i64>,
+    /// The mystery type `spend` is for.
+    spend_on: StoredValue<Option<CardKind>>,
     quote: Option<Signal<Option<OddsQuote>>>,
     balance: Signal<Option<i64>>,
     gm: bool,
@@ -167,6 +171,16 @@ struct Table {
 impl Table {
     fn open(self, selection: TableSelection) {
         self.error.set(String::new());
+        // The amount is for one type's prices, so another starts again.
+        if let TableSelection::Mystery(kind, _) = selection {
+            if self.spend_on.get_value() != Some(kind) {
+                self.spend_on.set_value(Some(kind));
+                let least = self.state.with_untracked(|s| s.supply(kind).spends().0);
+                if self.spend.get_untracked() != least {
+                    self.spend.set(least);
+                }
+            }
+        }
         // A card in play opens at what it has to tell, and one whose proof
         // was turned down at why.
         let tells = matches!(selection, TableSelection::Card(id, _) if self.reading_label(id).is_some());
@@ -232,6 +246,15 @@ impl Table {
         })
     }
 
+    fn supply(self, kind: CardKind) -> Memo<Supply> {
+        Memo::new(move |_| self.state.with(|s| s.supply(kind)))
+    }
+
+    /// The artwork on top of a pile.
+    fn pile_back(self, kind: CardKind) -> String {
+        self.catalog.with_value(|c| c.backs.get(&kind).cloned().unwrap_or_default())
+    }
+
     fn claim_lock(self, id: InstanceId) -> Memo<bool> {
         Memo::new(move |_| self.state.with(|s| s.is_claim_lock(id)))
     }
@@ -276,15 +299,15 @@ pub fn HandTable(
     /// the state it describes.
     #[prop(optional, into)]
     baseline: Signal<u64>,
-    /// The Curse Shop's spend, for a host that previews it against the live
-    /// deck. Starts at the minimum when the table owns it.
+    /// The spend a mystery shop is at, for a host that previews it against the
+    /// live deck. The table starts it at the minimum of the type it opens.
     #[prop(optional)]
     spend: Option<RwSignal<i64>>,
-    /// The host's latest quote of the shop's odds against the live deck. The
+    /// The host's latest quote of the open shop's odds against the live deck. The
     /// shop shows a quote, and sells, only while it matches the spend and the
     /// shop revision. Without a quoting host it shows the formula's bands.
     #[prop(optional)]
-    curse_odds: Option<Signal<Option<OddsQuote>>>,
+    odds: Option<Signal<Option<OddsQuote>>>,
     /// Set to a held card to open it in the inspector, as a link to it would.
     /// The table clears it once the card is open.
     #[prop(optional)]
@@ -296,15 +319,13 @@ pub fn HandTable(
     /// The card being played, from the swipe until the server answers.
     #[prop(optional, into)]
     throw: Signal<Option<Throw>>,
-    /// Follows the card in front in the choice of mandatory challenge, for a
+    /// Follows the card in front in the choice of mandatory card, for a
     /// host that needs to know when the team has seen one.
     #[prop(optional)]
     choice_front: RwSignal<Option<InstanceId>>,
 ) -> impl IntoView {
     let catalog = expect_context::<StoredValue<CardCatalog>>();
     let order = order.unwrap_or_default();
-    let spend =
-        spend.unwrap_or_else(|| RwSignal::new(state.with_untracked(|s| s.shop.min_spend())));
     let table = Table {
         catalog,
         state,
@@ -313,8 +334,9 @@ pub fn HandTable(
         error,
         paused,
         now,
-        spend,
-        quote: curse_odds,
+        spend: spend.unwrap_or_default(),
+        spend_on: StoredValue::new(None),
+        quote: odds,
         balance,
         gm,
         reveal,
@@ -366,35 +388,12 @@ pub fn HandTable(
             }
         }
     });
-    let offers = Memo::new(move |_| state.with(|s| s.power_offers.clone()));
-    let market = CardAnchor::new();
-    let power_limit =
-        Memo::new(move |_| state.with(|s| s.power_limit.map(|limit| (s.power_count(), limit))));
-    let power_full = move || power_limit.get().is_some_and(|(held, limit)| held >= limit);
     view! {
-        <section class="table-piles" aria-label="Decks and shop">
-            <Pile table=table kind=CardKind::Challenge />
-            <Pile table=table kind=CardKind::Curse />
-            <Show when=move || actions.buy_power.is_some() && offers.with(|o| !o.is_empty())>
-                <div class="pile market-pile">
-                    <div node_ref=market id="power-shop" aria-hidden="true">
-                        {move || offers.get().into_iter().take(3).rev().map(|offer| {
-                            render_face(catalog, offer.face, None, None, None, None)
-                        }).collect_view()}
-                    </div>
-                    <button class="pile-action" aria-label=move || match power_limit.get() {
-                        Some((held, limit)) => format!("Shop for power-ups · {held} of {limit}"),
-                        None => "Shop for power-ups".into(),
-                    }
-                        disabled=move || power_full() || table.paused.get()
-                        on:click=move |_| table.open(TableSelection::PowerShop(market))>
-                        <span>{move || if power_full() { "Full" } else { "Power-ups" }}</span>
-                        {move || power_limit.get().map(|(held, limit)| view! {
-                            <span class="pile-value">{format!("{held}/{limit}")}</span>
-                        })}
-                    </button>
-                </div>
-            </Show>
+        <section class="table-piles" aria-label="Decks and shop" style=format!("--piles: {}", CardKind::all().len())>
+            {CardKind::all().map(|kind| match kind.has_pile() {
+                true => view! { <Pile table=table kind=kind /> }.into_any(),
+                false => view! { <ShopPile table=table kind=kind /> }.into_any(),
+            }).collect_view()}
         </section>
         <CardFan initial=initial tools=move || view! { <SortToggle state=state order=order /> }>
             <For each=move || state.with(|s| s.ordered_ids(order.get())) key=|id| *id
@@ -405,20 +404,20 @@ pub fn HandTable(
                 <CardInspector table=table id=id origin=origin card_actions=card_actions
                     extra=inspector_extra.clone() />
             }.into_any(),
-            TableSelection::CurseShop(origin) => view! {
-                <CardInspection label="Mystery curse".to_string() origin=Some(origin)
+            TableSelection::Mystery(kind, origin) => view! {
+                <CardInspection label=format!("Mystery {}", kind.one()) origin=Some(origin)
                     on_close=Callback::new(move |()| table.close())>
-                    <CursePurchase table=table />
+                    <MysteryShop table=table kind=kind />
                 </CardInspection>
             }.into_any(),
-            TableSelection::PowerShop(origin) => view! {
-                <CardInspection label="Power-ups".to_string() origin=Some(origin)
+            TableSelection::Shop(kind, origin) => view! {
+                <CardInspection label=kind.plural.clone() origin=Some(origin)
                     on_close=Callback::new(move |()| table.close())>
-                    <PowerShop table=table />
+                    <FaceUpShop table=table kind=kind />
                 </CardInspection>
             }.into_any(),
             TableSelection::Mandatory => view! {
-                <CardInspection label="Mandatory challenge".to_string()
+                <CardInspection label=mandatory_label()
                     on_close=Callback::new(move |()| table.close())>
                     <MandatoryPick table=table />
                 </CardInspection>
@@ -426,6 +425,10 @@ pub fn HandTable(
         })}
     }
     .into_any()
+}
+
+fn mandatory_label() -> String {
+    format!("Mandatory {}", one_of(CardType::is_proved))
 }
 
 /// The team's own cards that a play can hand to another team, in a fan as in
@@ -458,12 +461,12 @@ pub fn HandOver(
         })).into_any()
     });
     view! {
-        <ChallengeFan label="Challenge to pass on" verb="Pass on" state=state cards=cards blocked=blocked
+        <ChoiceFan label=format!("{} to pass on", sentence_start(&one_of(|t| t.can_pass))) verb="Pass on" state=state cards=cards blocked=blocked
             sending=sending thrown=sending now=now marks=marks on_send=on_send />
     }
 }
 
-/// The team's challenges, to lock in the one that lets it claim again. It's
+/// The team's cards to prove, to lock in the one that lets it claim again. It's
 /// for good and binds the whole team, so no card is chosen to start with, and
 /// one swipe is never enough.
 #[component]
@@ -509,16 +512,16 @@ fn MandatoryPick(table: Table) -> impl IntoView {
             // A refusal takes the heading's place: it's on screen however the phone is held.
             <p class="fan-head" hidden=move || table.error.with(|e| !e.is_empty())>"Only the one you lock in unlocks claims."</p>
             <p class="fan-head refused" role="alert">{move || table.error.get()}</p>
-            <ChallengeFan label="Mandatory challenge" verb="Lock in" choose_first=true state=table.state cards=cards
+            <ChoiceFan label=mandatory_label() verb="Lock in" choose_first=true state=table.state cards=cards
                 blocked=blocked sending=sending now=table.now marks=marks on_send=lock_in front=table.choice_front />
         </div>
     }
 }
 
-/// Some of the team's challenges in a fan as in the shop, to swipe one up.
+/// Some of the team's cards in a fan as in the shop, to swipe one up.
 #[component]
-fn ChallengeFan(
-    label: &'static str,
+fn ChoiceFan(
+    label: String,
     /// What swiping one up does, as its tab says it.
     verb: &'static str,
     /// For a choice that can't be taken back: only the chosen card names what
@@ -794,8 +797,8 @@ fn within(ev: &leptos::ev::MouseEvent, selector: &str) -> bool {
         .is_some()
 }
 
-fn is_curse(status: Memo<CardStatus>) -> impl Fn() -> bool + Copy {
-    move || status.with(|s| s.seal.as_ref().is_some_and(|seal| seal.kind.is_curse()))
+fn is_hostile(status: Memo<CardStatus>) -> impl Fn() -> bool + Copy {
+    move || status.with(|s| s.seal.as_ref().is_some_and(|seal| seal.kind.is_hostile()))
 }
 
 #[component]
@@ -844,7 +847,7 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
     let spoken = move || table.state.with(|s| s.spoken(id, table.now.get()));
     view! {
         <CardSlot anchor=anchor arrival=arrival>
-            <div aria-hidden="true" inert=drawn class:active-curse=is_curse(status)>
+            <div aria-hidden="true" inert=drawn class:active-curse=is_hostile(status)>
                 <CardFaceView face=face drawing=photo />
                 <Markers table=table id=id front=Signal::stored(!drawn) fan=true />
             </div>
@@ -856,58 +859,35 @@ fn HandCard(table: Table, id: InstanceId, arrival: Arrival) -> impl IntoView {
 
 #[component]
 fn Pile(table: Table, kind: CardKind) -> impl IntoView {
-    let curse = kind == CardKind::Curse;
+    let mystery = kind.is_mystery();
     let anchor = CardAnchor::new();
-    let pile = Memo::new(move |_| {
-        table
-            .state
-            .with(|s| if curse { s.curses } else { s.challenges })
-    });
-    let min = Memo::new(move |_| table.state.with(|s| s.shop.min_spend()));
-    let left = move || pile.get().left;
-    let usable = if curse {
-        table.actions.buy_curse.is_some()
+    let pile = table.supply(kind);
+    let left = move || pile.with(|p| p.left.unwrap_or(0));
+    let usable = if mystery {
+        table.actions.buy_unseen.is_some()
     } else {
         table.actions.draw.is_some()
     };
-    let title = move || match (pile.get().state(), curse, usable) {
-        (PileState::Empty, ..) => "Empty",
-        (PileState::AtLimit, ..) => "Full",
-        (PileState::Ready, true, true) => "Curse",
-        (PileState::Ready, false, true) => "Draw",
-        (PileState::Ready, true, false) => "Curses",
-        (PileState::Ready, false, false) => "Challenges",
+    let title = move || match (pile.with(Supply::state), usable) {
+        (PileState::Empty, _) => "Empty",
+        (PileState::AtLimit, _) => "Full",
+        (PileState::Ready, true) if mystery => kind.card_type().name.as_str(),
+        (PileState::Ready, true) => "Draw",
+        (PileState::Ready, false) => kind.card_type().plural.as_str(),
     };
     let label = move || {
-        let p = pile.get();
-        if curse {
-            match p.limit {
-                Some(limit) => format!(
-                    "{} · Mystery curse, {} of {limit} held, {} left",
-                    title(),
-                    p.held,
-                    p.left
-                ),
-                None => format!("{} · Mystery curse, {} left", title(), p.left),
-            }
-        } else {
-            let held = match p.limit {
-                Some(limit) => format!("{} of {limit}", p.held),
-                None => p.held.to_string(),
-            };
-            format!("{} · {held} challenges, {} left", title(), p.left)
-        }
+        let held = pile.with(Supply::spoken_count);
+        let said = match (mystery, pile.with(|p| p.limit)) {
+            (false, _) => format!("{held} {}", kind.many()),
+            (true, Some(_)) => format!("Mystery {}, {held} held", kind.one()),
+            (true, None) => format!("Mystery {}", kind.one()),
+        };
+        format!("{} · {said}, {} left", title(), left())
     };
-    let url = table.catalog.with_value(|c| {
-        if curse {
-            c.backs.curse.clone()
-        } else {
-            c.backs.challenge.clone()
-        }
-    });
+    let url = table.pile_back(kind);
     view! {
         <div class="pile" class:empty=move || left() == 0>
-            <div class="pile-art" node_ref=anchor id=if curse { "curse-stack" } else { "challenge-stack" }>
+            <div class="pile-art" node_ref=anchor id=kind.pile_id()>
                 <div aria-hidden="true" class="pile-edges">
                     {move || (1..left().min(5)).rev().map(|n| view! {
                         <i style=format!("--layer:{n}")></i>
@@ -916,44 +896,76 @@ fn Pile(table: Table, kind: CardKind) -> impl IntoView {
                 <img class="pile-back" src=url alt="" />
             </div>
             <button class="pile-action" aria-label=label
-                disabled=move || !usable || pile.get().state() != PileState::Ready || table.paused.get()
-                on:click=move |_| if curse {
-                    table.open(TableSelection::CurseShop(anchor));
-                } else {
-                    if let Some(draw) = table.actions.draw { draw.run(()); }
+                disabled=move || !usable || pile.with(Supply::state) != PileState::Ready || table.paused.get()
+                on:click=move |_| if mystery {
+                    table.open(TableSelection::Mystery(kind, anchor));
+                } else if let Some(draw) = table.actions.draw {
+                    draw.run(kind);
                 }>
                 <span>{title}</span>
-                <span class="pile-value">{move || if curse && pile.get().limit.is_none() {
-                    format!("${}+", min.get())
-                } else { pile.get().count() }}</span>
+                <span class="pile-value">{move || pile.with(|p| match p.limit {
+                    None if mystery => format!("${}+", p.spends().0),
+                    _ => p.count(),
+                })}</span>
             </button>
         </div>
     }
 }
 
+/// The way into a type's face-up shop, while it has anything for this team.
+#[component]
+fn ShopPile(table: Table, kind: CardKind) -> impl IntoView {
+    let anchor = CardAnchor::new();
+    let shop = table.supply(kind);
+    let offers = Memo::new(move |_| shop.with(|s| s.offers.clone()));
+    let full = move || shop.with(Supply::state) == PileState::AtLimit;
+    view! {
+        <Show when=move || table.actions.buy.is_some() && offers.with(|o| !o.is_empty())>
+            <div class="pile market-pile">
+                <div class="market-faces" node_ref=anchor id=kind.pile_id() aria-hidden="true">
+                    {move || offers.get().into_iter().take(3).rev().map(|offer| {
+                        render_face(table.catalog, offer.face, None, None, None, None)
+                    }).collect_view()}
+                </div>
+                <button class="pile-action" aria-label=move || shop.with(|s| match s.limit {
+                    Some(_) => format!("Shop for {} · {}", kind.many(), s.spoken_count()),
+                    None => format!("Shop for {}", kind.many()),
+                })
+                    disabled=move || full() || table.paused.get()
+                    on:click=move |_| table.open(TableSelection::Shop(kind, anchor))>
+                    <span>{move || if full() { "Full" } else { kind.card_type().plural.as_str() }}</span>
+                    {move || shop.with(|s| s.limit.is_some().then(|| view! {
+                        <span class="pile-value">{s.count()}</span>
+                    }))}
+                </button>
+            </div>
+        </Show>
+    }
+}
+
 /// Only bands reach players; the draw itself uses the exact odds.
 #[component]
-fn CursePurchase(table: Table) -> impl IntoView {
-    let shop = Memo::new(move |_| table.state.with(|s| s.shop.clone()));
+fn MysteryShop(table: Table, kind: CardKind) -> impl IntoView {
+    let shop = table.supply(kind);
     let spend = table.spend;
     // The odds for this spend: `None` while a quote is on its way, then the
-    // odds (or `None` when no curse is left).
+    // odds (or `None` when nothing is left).
     let quoted = Memo::new(move |_| match table.quote {
-        None => Some(Some(shop.with(|s| s.odds(spend.get())))),
+        None => Some(shop.with(|s| Some(s.odds.as_ref()?.odds(spend.get())))),
         Some(quote) => quote
             .get()
             .filter(|q| {
-                q.spend == spend.get() && q.revision == table.state.with(|s| s.shop_revision)
+                q.kind == kind && q.spend == spend.get() && q.revision == table.state.with(|s| s.shop_revision)
             })
             .map(|q| q.odds),
     });
     // While the next quote is on its way, the last odds stay up, dimmed.
-    let shown = Memo::new(move |last: Option<&Option<CurseOdds>>| match quoted.get() {
+    let shown = Memo::new(move |last: Option<&Option<OddsBands>>| match quoted.get() {
         Some(odds) => odds,
         None => last.copied().flatten(),
     });
-    let min = move || shop.with(ShopSettings::min_spend);
-    let max = move || shop.with(ShopSettings::max_spend);
+    let min = move || shop.with(Supply::spends).0;
+    let max = move || shop.with(Supply::spends).1;
     // No quote is asked for below the minimum, so there is nothing to wait for.
     let checking = move || {
         quoted.with(Option::is_none) && table.error.with(String::is_empty) && spend.get() >= min()
@@ -973,10 +985,10 @@ fn CursePurchase(table: Table) -> impl IntoView {
         (min, max) if min == max => format!("${min}"),
         (min, max) => format!("${min} to ${max}"),
     };
-    let url = table.catalog.with_value(|c| c.backs.curse.clone());
+    let url = table.pile_back(kind);
     view! {
         <div class="inspection-face mystery">
-            <img class="pile-back" src=url alt="Curse deck" />
+            <img class="pile-back" src=url alt=format!("{} deck", kind.name) />
         </div>
         <div class="purchase wager">
             <div class="odds" class:stale=move || checking() || !valid() aria-busy=move || checking().to_string()>
@@ -987,7 +999,7 @@ fn CursePurchase(table: Table) -> impl IntoView {
                     }.into_any(),
                     (None, true) => view! { <span>"Checking the odds…"</span> }.into_any(),
                     (None, false) if spend.get() < min() || table.error.with(|e| !e.is_empty()) => ().into_any(),
-                    (None, false) => view! { <span>"No curses left"</span> }.into_any(),
+                    (None, false) => view! { <span>{format!("No {} left", kind.many())}</span> }.into_any(),
                 }}
             </div>
             <label class="spend-amount">
@@ -1007,8 +1019,8 @@ fn CursePurchase(table: Table) -> impl IntoView {
                     table.error.set(String::new());
                 } />
             <button disabled=move || !valid() || table.paused.get() || quoted.with(|q| !matches!(q, Some(Some(_))))
-                    || table.state.with(|s| s.curses.state() != PileState::Ready)
-                on:click=move |_| if let Some(buy) = table.actions.buy_curse { buy.run(spend.get_untracked()); }>
+                    || shop.with(Supply::state) != PileState::Ready
+                on:click=move |_| if let Some(buy) = table.actions.buy_unseen { buy.run((kind, spend.get_untracked())); }>
                 {move || if cash() < min() { "Not enough cash".into() }
                     else if spend.get() > max() { format!("The most is ${}", max()) }
                     else if !valid() { "Enter a valid whole-dollar amount".into() }
@@ -1020,7 +1032,7 @@ fn CursePurchase(table: Table) -> impl IntoView {
 }
 
 #[component]
-fn PowerShop(table: Table) -> impl IntoView {
+fn FaceUpShop(table: Table, kind: CardKind) -> impl IntoView {
     let chosen = RwSignal::new(None::<String>);
     // The chosen card flies off while its purchase is on its way, and falls
     // back if it's refused.
@@ -1029,7 +1041,8 @@ fn PowerShop(table: Table) -> impl IntoView {
         chosen.set(None);
         table.error.set(String::new());
     };
-    let offers = Memo::new(move |_| table.state.with(|s| s.power_offers.clone()));
+    let shop = table.supply(kind);
+    let offers = Memo::new(move |_| shop.with(|s| s.offers.clone()));
     Effect::new(move |_| {
         if chosen.with(|id| {
             id.as_ref()
@@ -1048,9 +1061,9 @@ fn PowerShop(table: Table) -> impl IntoView {
             data-disarm=move || chosen.with(Option::is_some).then_some("")
             on:click=move |_| if chosen.with_untracked(Option::is_some) { cancel(); }>
             <div class="market-browse">
-                <CardFan label="Power-ups" locked=Some(Signal::derive(move || chosen.with(Option::is_some)))>
+                <CardFan label=kind.plural.clone() locked=Some(Signal::derive(move || chosen.with(Option::is_some)))>
                     {move || offers.get().into_iter().map(|offer| {
-                        let PowerOffer { card_id, face, price } = offer;
+                        let ShopOffer { card_id, face, price } = offer;
                         let card = &face.card;
                         let label = format!("Choose {}. {} · ${price}", card.title, card.body);
                         let too_dear = Memo::new(move |_| table.balance.get().is_none_or(|cash| cash < price));
@@ -1064,8 +1077,8 @@ fn PowerShop(table: Table) -> impl IntoView {
                             (picked.get() || chosen.with(Option::is_none)).then(|| "Buy".to_string())
                         });
                         let reason = Memo::new(move |_| {
-                            if table.state.with(TableState::power_full) {
-                                Some("Your power-ups are full".to_string())
+                            if shop.with(Supply::state) == PileState::AtLimit {
+                                Some(format!("Your {} are full", kind.many()))
                             } else if too_dear.get() {
                                 Some("Not enough cash".to_string())
                             } else if table.paused.get() && !buying.get() {
@@ -1078,7 +1091,7 @@ fn PowerShop(table: Table) -> impl IntoView {
                             let id = card_id.clone();
                             move |()| {
                                 chosen.set(Some(id.clone()));
-                                if let (None, Some(buy)) = (reason.get_untracked(), table.actions.buy_power) {
+                                if let (None, Some(buy)) = (reason.get_untracked(), table.actions.buy) {
                                     buying.set(true);
                                     buy.run(id.clone());
                                 }
@@ -1137,7 +1150,7 @@ fn CardInspector(
     let toggle = move |to: Side| side.update(|s| *s = if *s == to { Side::Front } else { to });
     // A card just played turns to what it tells the team, and again with each
     // new reading, and turns back when it has nothing more to say.
-    let reads = table.reading.filter(|_| card.kind != CardKind::Challenge);
+    let reads = table.reading.filter(|_| card.kind.is_played());
     let reading_label = Memo::new(move |_| {
         reads?;
         status.with(|s| s.in_play.as_ref()?.reading())
@@ -1160,8 +1173,8 @@ fn CardInspector(
         content: ViewFn::from(move || read.run(id)),
     });
     let multi = !card.checkpoints.is_empty();
-    // A curse or power-up asks for proof only while it's in play on this
-    // team, not in the hand of the team that plays it, unless the proof is
+    // A played card asks for proof only while it's in play on this team, not
+    // in the hand of the team that plays it, unless the proof is
     // how it's played: a standing card.
     let standing = card.standing;
     let standing_capture = card.proof.as_ref().filter(|_| standing).map(|proof| proof.capture);
@@ -1169,7 +1182,7 @@ fn CardInspector(
     let provable = match standing {
         // The player's own copy; the one in play on the Hunted asks nothing.
         true => !sealed,
-        false => card.kind == CardKind::Challenge || sealed,
+        false => card.kind.is_proved() || sealed,
     };
     let verb = match table.returned(id) {
         true => "Trash".to_string(),
@@ -1242,7 +1255,7 @@ fn CardInspector(
             <Markers table=table id=id front=Signal::derive(move || !back.get() && side.get() == Side::Front) />
         }
     };
-    // A held curse or power-up is played by swiping it up, face up. A
+    // A held card is played by swiping it up, face up. A
     // standing card's swipe opens the camera for the proof that plays it, as
     // any other card's does for the proof it asks for.
     let inspected = match table.actions.play {
@@ -1277,9 +1290,9 @@ fn CardInspector(
             }
             .into_any()
         }
-        // Any challenge, as one can show what it asks for only once it's
+        // Any card to prove, as one can show what it asks for only once it's
         // accepted. Without a tab it doesn't swipe.
-        _ if !table.gm && (has_steps || card.kind == CardKind::Challenge) => {
+        _ if !table.gm && (has_steps || card.kind.is_proved()) => {
             // On the list of steps, each has its own row.
             let action = Signal::derive(move || {
                 if back.get() || (multi && details.get()) {
@@ -1327,7 +1340,7 @@ fn CardInspector(
     view! {
         <CardInspection label=card.title origin=Some(origin) on_close=Callback::new(move |()| table.close())>
             <div class="inspection-face" class:show-details=move || details.get()
-                class:active-curse=is_curse(status)
+                class:active-curse=is_hostile(status)
                 on:click=move |ev| {
                     if !on_control(&ev) {
                         if back.get_untracked() {
@@ -1380,7 +1393,7 @@ fn CardInspector(
     .into_any()
 }
 
-/// A challenge's checkpoints, each a button that asks to complete it, with the
+/// A card's checkpoints, each a button that asks to complete it, with the
 /// latest attempt under it, or the verdict on a card's single proof.
 #[component]
 fn Checklist(

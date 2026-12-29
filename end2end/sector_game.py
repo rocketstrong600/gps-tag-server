@@ -73,8 +73,8 @@ with server() as (url, password, db):
         ).fetchone()[0])
         base_def["map_indicator_secs"] = 300
         conn.execute(
-            "INSERT INTO game_cards(id, game_id, pack_id, card_key, kind, category, template_key, definition_json)"
-            " VALUES (900, ?, 'cairns', 'radar-test', 'powerup', 'Hunted', 'powerup', ?)",
+            "INSERT INTO game_cards(id, game_id, pack_id, card_key, kind, category, template_key, definition_json, unlimited)"
+            " VALUES (900, ?, 'cairns', 'radar-test', 'powerup', 'Hunted', 'powerup', ?, 1)",
             (game, json.dumps(base_def)),
         )
         conn.execute(

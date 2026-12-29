@@ -25,7 +25,7 @@ impl Held {
     /// standing card, or a card in play on this team that's waiting for its
     /// proof.
     pub(super) async fn provable(&self, conn: &mut sqlx::SqliteConnection) -> Result<Proof> {
-        if self.closed.is_none() && self.location == "held" && self.card.kind == CardKind::Challenge {
+        if self.closed.is_none() && self.location == "held" && self.card.kind.is_proved() {
             return Ok(Proof::Challenge);
         }
         if self.closed.is_none() && self.location == "held" && self.card.proof_to_play() {

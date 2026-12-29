@@ -10,11 +10,9 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::{
+    card_type::{CardKind, CardType},
     gps::HeatScale,
-    schema::{
-        CardActionSpec, CardDef, CardEffectSpec, CardKind, NumberOrInput, PlayInputSpec,
-        PlayInputType,
-    },
+    schema::{CardActionSpec, CardDef, CardEffectSpec, NumberOrInput, PlayInputSpec, PlayInputType},
 };
 
 /// The editor widget for one field.
@@ -62,18 +60,14 @@ pub struct EntryDef {
     pub type_name: &'static str,
     pub label: &'static str,
     pub summary: &'static str,
-    /// Card types this belongs on. Empty means any.
-    pub kinds: &'static [CardKind],
+    /// Whether it belongs on cards of a type.
+    pub fits: fn(&CardType) -> bool,
     pub fields: &'static [FieldDef],
     /// A valid starting value, as the card's JSON.
     pub default: fn() -> Value,
 }
 
 impl EntryDef {
-    pub fn fits(&self, kind: CardKind) -> bool {
-        self.kinds.is_empty() || self.kinds.contains(&kind)
-    }
-
     pub fn field(&self, key: &str) -> Option<&'static FieldDef> {
         self.fields.iter().find(|f| f.key == key)
     }
@@ -113,9 +107,12 @@ const fn optional(key: &'static str, label: &'static str, help: &'static str, ki
 }
 
 const U16_MAX: i64 = u16::MAX as i64;
-const CURSE: &[CardKind] = &[CardKind::Curse];
-const POWERUP: &[CardKind] = &[CardKind::Powerup];
-const PLAYED: &[CardKind] = &[CardKind::Curse, CardKind::Powerup];
+/// Played on a team, against it.
+const HOSTILE: fn(&CardType) -> bool = |t| t.hostile;
+/// Played for the good of the team that has it.
+const HELPFUL: fn(&CardType) -> bool = CardType::is_helpful;
+const PLAYED: fn(&CardType) -> bool = CardType::is_played;
+const ANY: fn(&CardType) -> bool = |_| true;
 
 const WARMUP: FieldDef = field(
     "warmup_secs",
@@ -196,13 +193,13 @@ const REASON: FieldDef = optional(
     },
 );
 
-/// `[[cards.effects]]`: what a curse or power-up does while it is active.
+/// `[[cards.effects]]`: what a played card does while it is active.
 pub static EFFECTS: &[EntryDef] = &[
     EntryDef {
         type_name: "box_fragile",
         label: "Fragile Box",
         summary: "Sharp bumps to The Box count as violations.",
-        kinds: CURSE,
+        fits: HOSTILE,
         fields: &[WARMUP, DURATION, ACCEL, GYRO, ENDS_ON_VIOLATION],
         default: || {
             json(CardEffectSpec::BoxFragile {
@@ -218,7 +215,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "box_dont_move",
         label: "Don't Move",
         summary: "The Box must stay still.",
-        kinds: CURSE,
+        fits: HOSTILE,
         fields: &[WARMUP, DURATION, ACCEL, GYRO, ENDS_ON_VIOLATION],
         default: || {
             json(CardEffectSpec::BoxDontMove {
@@ -234,7 +231,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "box_speed_limit",
         label: "Speed limit",
         summary: "The Box must stay under a speed.",
-        kinds: CURSE,
+        fits: HOSTILE,
         fields: &[
             WARMUP,
             DURATION,
@@ -266,7 +263,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "box_projection",
         label: "Projection",
         summary: "The signature Hunters see stays a set distance and direction from the Hunted.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[DURATION, BEARING, DISTANCE],
         default: || {
             json(CardEffectSpec::BoxProjection {
@@ -280,7 +277,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "box_decoy",
         label: "Decoy",
         summary: "A false signature walks off and waits there.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[
             DURATION,
             BEARING,
@@ -305,7 +302,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "bearing",
         label: "Dowsing (bearing)",
         summary: "Shows the bearing from the player to the signature.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[DURATION],
         default: || json(CardEffectSpec::Bearing { duration_secs: 60 }),
     },
@@ -313,7 +310,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "sector",
         label: "Echo (sector)",
         summary: "Names the sector of the game's map that holds the signature. The Gamemaster draws the sectors on the game's Setup tab.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[],
         default: || json(CardEffectSpec::Sector {}),
     },
@@ -321,7 +318,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "within_radius",
         label: "Within radius",
         summary: "Tells the player whether the signature is within a radius of them.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[field(
             "radius_m",
             "Radius (m)",
@@ -334,7 +331,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "hotter_colder",
         label: "Hotter / colder",
         summary: "How hot or cold the player is, in eight steps from really cold to on fire. Give the card usage charges.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[
             field(
                 "hottest_m",
@@ -361,7 +358,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "nearest_place",
         label: "Nearest place",
         summary: "Names the nearest place of a type to the signature.",
-        kinds: POWERUP,
+        fits: HELPFUL,
         fields: &[field(
             "place_type",
             "Place type",
@@ -380,7 +377,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "swap_hands",
         label: "Swap hands",
         summary: "Swap challenge hands with the target team.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[],
         default: || json(CardEffectSpec::SwapHands {}),
     },
@@ -388,7 +385,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "assign_challenge",
         label: "Assign a challenge",
         summary: "The target must complete a challenge the player picks from their hand, before the deadline.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[field(
             "input",
             "Challenge picked by",
@@ -405,7 +402,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "lethargy",
         label: "Lethargy",
         summary: "The target can't use power-ups.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[DURATION],
         default: || json(CardEffectSpec::Lethargy { duration_secs: 300 }),
     },
@@ -413,7 +410,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "stranded",
         label: "Stranded",
         summary: "The target can't cross a road.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[
             DURATION,
             field(
@@ -429,7 +426,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "replace_hand_card_blocker",
         label: "Hand blocker",
         summary: "Takes up a hand slot until the team pays to discard it.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[field(
             "remove_cost_cash",
             "Cost to discard ($)",
@@ -446,7 +443,7 @@ pub static EFFECTS: &[EntryDef] = &[
         type_name: "custom",
         label: "Custom handler",
         summary: "Calls a custom handler with your parameters.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[HANDLER, PARAMS],
         default: || {
             json(CardEffectSpec::Custom {
@@ -463,7 +460,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "add_cash",
         label: "Add cash",
         summary: "Pays or fines a team.",
-        kinds: &[],
+        fits: ANY,
         fields: &[
             TO,
             field(
@@ -486,7 +483,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "add_time_secs",
         label: "Add time",
         summary: "Adds or removes score time.",
-        kinds: &[],
+        fits: ANY,
         fields: &[
             TO,
             field(
@@ -509,14 +506,14 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "draw_cards",
         label: "Draw cards",
         summary: "Deals cards from a deck to the team.",
-        kinds: &[],
+        fits: ANY,
         fields: &[
             field("deck", "Deck", "", FieldKind::Deck),
             field("count", "How many", "", FieldKind::Int { min: 1, max: U16_MAX }),
         ],
         default: || {
             json(CardActionSpec::DrawCards {
-                deck: CardKind::Challenge,
+                deck: CardKind::first_or_any(CardType::is_drawn),
                 count: 1,
             })
         },
@@ -525,7 +522,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "grant_curse_card",
         label: "Grant a curse card",
         summary: "Gives the team a curse card to play.",
-        kinds: &[],
+        fits: ANY,
         fields: &[
             field(
                 "risk_free",
@@ -558,7 +555,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "place_call",
         label: "Phone call",
         summary: "Rings the team and plays an audio clip.",
-        kinds: &[],
+        fits: ANY,
         fields: &[
             TO,
             field(
@@ -588,7 +585,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "send_sms",
         label: "Text message",
         summary: "Sends the team a text.",
-        kinds: &[],
+        fits: ANY,
         fields: &[TO, field("body", "Message", "", FieldKind::LongText)],
         default: || {
             json(CardActionSpec::SendSms {
@@ -601,7 +598,7 @@ pub static ACTIONS: &[EntryDef] = &[
         type_name: "custom",
         label: "Custom handler",
         summary: "Calls a custom handler with your parameters.",
-        kinds: &[],
+        fits: ANY,
         fields: &[HANDLER, PARAMS],
         default: || {
             json(CardActionSpec::Custom {
@@ -641,7 +638,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "direction",
         label: "Direction",
         summary: "A compass bearing.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[INPUT_KEY, INPUT_LABEL],
         default: || play_input("bearing_deg", "Direction", PlayInputType::Direction),
     },
@@ -649,7 +646,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "distance",
         label: "Distance",
         summary: "A distance in metres.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[
             INPUT_KEY,
             INPUT_LABEL,
@@ -662,7 +659,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "location",
         label: "Map location",
         summary: "A spot on the map inside the game's sectors.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[INPUT_KEY, INPUT_LABEL],
         default: || play_input("spot", "Target location", PlayInputType::Location),
     },
@@ -670,7 +667,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "target_team",
         label: "Team",
         summary: "A team the player picks.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[INPUT_KEY, INPUT_LABEL],
         default: || play_input("team", "Team", PlayInputType::TargetTeam),
     },
@@ -678,7 +675,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "own_hand_card",
         label: "Card from hand",
         summary: "A card from the player's own hand.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[INPUT_KEY, INPUT_LABEL],
         default: || play_input("challenge", "Challenge to assign", PlayInputType::OwnHandCard),
     },
@@ -686,7 +683,7 @@ pub static PLAY_INPUTS: &[EntryDef] = &[
         type_name: "text",
         label: "Text",
         summary: "Free text.",
-        kinds: PLAYED,
+        fits: PLAYED,
         fields: &[INPUT_KEY, INPUT_LABEL],
         default: || play_input("note", "Note", PlayInputType::Text),
     },

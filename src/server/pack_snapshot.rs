@@ -17,8 +17,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use crate::{
     card_packs::{
-        default_curse_channels, CardDef, CardKind, CardTemplateDef, ChannelScope, CheckpointMode,
-        CurseChannelDef,
+        default_channels, CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, CheckpointMode,
         LoadedPack, PackFontDef,
     },
     models::{GameChannelConfig, GamePackSnapshot, PackRefresh, SnapshottedCardItem},
@@ -38,14 +37,6 @@ pub fn scope_from_db(raw: &str) -> ChannelScope {
         "all" => ChannelScope::All,
         "none" => ChannelScope::None,
         _ => ChannelScope::Hunted,
-    }
-}
-
-fn kind_to_db(kind: CardKind) -> &'static str {
-    match kind {
-        CardKind::Challenge => "challenge",
-        CardKind::Curse => "curse",
-        CardKind::Powerup => "powerup",
     }
 }
 
@@ -97,7 +88,7 @@ pub async fn build_setup_channels(
     packs_dir: &str,
     enabled_pack_ids: &[String],
 ) -> Result<Vec<GameChannelConfig>, sqlx::Error> {
-    let mut merged = default_curse_channels();
+    let mut merged = default_channels();
     let mut sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for pack_id in enabled_pack_ids {
@@ -209,13 +200,13 @@ async fn load_enabled_packs(
 /// Curse Channels after defaults, the packs and the game's overrides, and
 /// the merge links that send one channel's cards to another.
 struct MergedChannels {
-    channels: BTreeMap<String, CurseChannelDef>,
+    channels: BTreeMap<String, ChannelDef>,
     merge_map: BTreeMap<String, String>,
 }
 
 impl MergedChannels {
     /// The canonical channels: those not merged into another.
-    fn canonical(&self) -> impl Iterator<Item = (&String, &CurseChannelDef)> {
+    fn canonical(&self) -> impl Iterator<Item = (&String, &ChannelDef)> {
         self.channels
             .iter()
             .filter(|(key, _)| !self.merge_map.contains_key(*key))
@@ -237,7 +228,7 @@ async fn merge_channels(
     loaded_packs: &[LoadedPack],
 ) -> Result<MergedChannels, String> {
     // Defaults -> enabled packs -> per-game GM overrides.
-    let mut merged_channels = default_curse_channels();
+    let mut merged_channels = default_channels();
     for pack in loaded_packs {
         for (key, def) in &pack.manifest.channels {
             merged_channels.insert(key.clone(), def.clone());
@@ -288,7 +279,7 @@ async fn insert_channel(
     tx: &mut Transaction<'_, Sqlite>,
     game_id: i64,
     key: &str,
-    ch: &CurseChannelDef,
+    ch: &ChannelDef,
 ) -> Result<(), String> {
     sqlx::query(
         "INSERT INTO game_curse_channels
@@ -393,14 +384,14 @@ async fn insert_card(
     sqlx::query_scalar(
         "INSERT INTO game_cards
              (game_id, pack_id, card_key, kind, category, channel_key,
-              rarity, can_backfire, copies, template_key, definition_json, standing)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              rarity, can_backfire, copies, template_key, definition_json, standing, unlimited)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id",
     )
     .bind(game_id)
     .bind(pack_id)
     .bind(&card.id)
-    .bind(kind_to_db(card.kind))
+    .bind(&card.kind.id)
     .bind(&card.category)
     .bind(&card.channel)
     .bind(card.rarity.map(i64::from))
@@ -409,6 +400,7 @@ async fn insert_card(
     .bind(&card.template)
     .bind(def_json)
     .bind(card.standing)
+    .bind(!card.kind.runs_out())
     .fetch_one(&mut **tx)
     .await
     .map_err(|e| format!("Snapshot card '{pack_id}/{}' failed: {e}", card.id))
@@ -520,9 +512,9 @@ pub async fn refresh_game_packs_tx(
                 continue;
             }
             let card = merged.resolve_card(card)?;
-            let kind = kind_to_db(card.kind);
+            let kind = card.kind.id.as_str();
             // Standing cards are dealt to each team, not stocked.
-            let stocked = card.kind != CardKind::Powerup && !card.standing;
+            let stocked = card.kind.runs_out() && !card.standing;
             match existing.remove(&(pack_id.clone(), card.id.clone())) {
                 Some((_, old_kind, ..)) if old_kind != kind => {
                     refused.push(format!("{} changed type ({old_kind} → {kind})", card.title));
@@ -659,7 +651,7 @@ struct ChannelRow {
 pub(crate) async fn game_channel_defs<'e>(
     conn: impl sqlx::Executor<'e, Database = Sqlite>,
     game_id: i64,
-) -> Result<BTreeMap<String, CurseChannelDef>, String> {
+) -> Result<BTreeMap<String, ChannelDef>, String> {
     let rows: Vec<ChannelRow> = sqlx::query_as(
         "SELECT channel_key, name, description, icon, color, applies_to, max_active, cooldown_secs,
                 clears_on_handoff
@@ -674,7 +666,7 @@ pub(crate) async fn game_channel_defs<'e>(
     Ok(rows
         .into_iter()
         .map(|row| {
-            let def = CurseChannelDef {
+            let def = ChannelDef {
                 name: row.name,
                 description: row.description,
                 icon: row.icon,
@@ -737,7 +729,7 @@ pub async fn load_game_pack_snapshot(
         "SELECT id, pack_id, template_key, definition_json
          FROM game_cards
          WHERE game_id = ?
-         ORDER BY pack_id ASC, kind ASC, id ASC",
+         ORDER BY pack_id ASC, id ASC",
     )
     .bind(game_id)
     .fetch_all(pool)
@@ -745,20 +737,14 @@ pub async fn load_game_pack_snapshot(
     .map_err(|e| format!("Read game_cards failed: {e}"))?;
 
     let mut pack_id_set = BTreeSet::new();
-    let mut challenge_count = 0i64;
-    let mut curse_count = 0i64;
-    let mut powerup_count = 0i64;
+    let mut kinds: BTreeMap<CardKind, usize> = CardKind::all().map(|kind| (kind, 0)).collect();
     let mut cards = Vec::with_capacity(card_rows.len());
 
     for (id, pack_id, template_key, def_json) in card_rows {
         let card: CardDef = serde_json::from_str(&def_json)
             .map_err(|e| format!("Corrupt card JSON for #{id}: {e}"))?;
         pack_id_set.insert(pack_id.clone());
-        match card.kind {
-            CardKind::Challenge => challenge_count += 1,
-            CardKind::Curse => curse_count += 1,
-            CardKind::Powerup => powerup_count += 1,
-        }
+        *kinds.entry(card.kind).or_default() += 1;
         let Some((template, fonts)) = templates_map.get(&(pack_id.clone(), template_key)) else {
             continue;
         };
@@ -777,12 +763,12 @@ pub async fn load_game_pack_snapshot(
         });
     }
 
+    cards.sort_by(|a, b| (&a.pack_id, a.card.kind, a.id).cmp(&(&b.pack_id, b.card.kind, b.id)));
+
     Ok(GamePackSnapshot {
         game_id,
         pack_ids: pack_id_set.into_iter().collect(),
-        challenge_count,
-        curse_count,
-        powerup_count,
+        kinds,
         channels,
         cards,
     })
@@ -905,9 +891,7 @@ mod tests {
         let snap = load_game_pack_snapshot(&pool, 1).await.unwrap();
         assert_eq!(snap.pack_ids, vec!["starter-pack".to_string()]);
         assert_eq!(snap.cards.len(), 7);
-        assert_eq!(snap.challenge_count, 4);
-        assert_eq!(snap.curse_count, 1);
-        assert_eq!(snap.powerup_count, 2);
+        assert_eq!(snap.kinds.into_values().collect::<Vec<_>>(), [4, 1, 2]);
 
         let box_ch = snap
             .channels
@@ -996,7 +980,7 @@ mod tests {
 
         let original = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
         let challenges: Vec<usize> =
-            (0..original.len()).filter(|&i| original[i].kind == CardKind::Challenge).collect();
+            (0..original.len()).filter(|&i| original[i].kind.id == "challenge").collect();
         let (edited, other) = (original[challenges[0]].id.clone(), original[challenges[1]].id.clone());
         let (before_id, _, before_stock) = row(edited.clone()).await;
         let mut cards = original.clone();
@@ -1037,7 +1021,7 @@ mod tests {
         fewer[challenges[0]].copies -= 1;
         assert!(refused(fewer).await.contains("Retitled has fewer copies"));
         let mut swapped = base.clone();
-        let curse = swapped.iter().position(|c| c.kind == CardKind::Curse).unwrap();
+        let curse = swapped.iter().position(|c| c.kind.id == "curse").unwrap();
         let mut challenge = base[challenges[0]].clone();
         challenge.id = swapped[curse].id.clone();
         swapped[curse] = challenge;
@@ -1083,7 +1067,7 @@ mod tests {
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
         let mut cards = packs::load_pack(dir_str, "starter-pack").unwrap().cards;
-        let template = cards.iter().find(|c| c.kind == CardKind::Curse).unwrap().template.clone();
+        let template = cards.iter().find(|c| c.kind.id == "curse").unwrap().template.clone();
         let tag: CardDef = serde_json::from_value(serde_json::json!({
             "id": "photo-tag", "kind": "curse", "category": "Hunted", "channel": "box_movement",
             "template": template, "title": "Photo Tag", "body": "Snap the Hunted with The Box.",

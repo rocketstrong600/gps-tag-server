@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 
 use card_studio::{
+    card_type::one_of,
     card_table::{HandOver, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
     schema::{PlayInputSpec, PlayInputType, TargetKind},
 };
@@ -418,9 +419,10 @@ fn PassOn(
     });
     let blocked = Signal::derive(move || (busy.get() && !sending.get()).then(|| "Paused".to_string()));
     let named = title.clone();
+    let choose = format!("Choose a {} to pass on.", one_of(|t| t.can_pass));
     let label = move || match to.get() {
-        Some(team) => format!("{named} on {team}. Choose a challenge to pass on."),
-        None => format!("{named}. Choose a challenge to pass on."),
+        Some(team) => format!("{named} on {team}. {choose}"),
+        None => format!("{named}. {choose}"),
     };
     view! {
         <div class="pass-on" role="group" aria-label=label tabindex="-1" node_ref=root
@@ -550,7 +552,7 @@ pub fn InPlayButtons(
 ) -> impl IntoView {
     // Lethargy stops a power-up in play being used, as it stops one played.
     let state = table.state();
-    let lethargic = move || state.with(|s| s.powerups_blocked);
+    let lethargic = move || state.with(|s| s.card(id).is_some_and(|c| s.supply(c.face.card().kind).blocked));
     match in_play {
         // The compass on the card reads itself, and an answer is swiped away.
         InPlay::Bearing | InPlay::Returned { .. } => ().into_any(),

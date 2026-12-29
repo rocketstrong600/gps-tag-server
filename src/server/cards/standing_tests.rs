@@ -139,8 +139,8 @@ async fn every_team_holds_photo_tag_outside_the_deck_and_the_hand_limits() {
         let tags: Vec<_> = game.hand(team).await.into_iter().filter(|c| c.1 == "photo-tag").collect();
         assert!(matches!(tags.as_slice(), [(_, _, via, at)] if via == "deal" && at == "held"), "{tags:?}");
         let view = game.view(team).await;
-        assert_eq!(view.curses.held, 0, "a standing card fills no curse slot");
-        assert_eq!(view.curses.left, 1, "only Fragile Box is in the deck");
+        assert_eq!(view.supply(kind("curse")).held, 0, "a standing card fills no curse slot");
+        assert_eq!(view.supply(kind("curse")).left.unwrap(), 1, "only Fragile Box is in the deck");
     }
 
     let photo_tag = game.id_of("photo-tag").await;

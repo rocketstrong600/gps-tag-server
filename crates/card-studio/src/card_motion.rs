@@ -1,46 +1,50 @@
 //! Card motion. The browser runs every animation natively from
 //! `style/card-motion.css`: the fan pose follows the scroll position, and
-//! arrivals, the curse shuffle and inspection play CSS keyframes. The app only
+//! arrivals, the shuffle and inspection play CSS keyframes. The app only
 //! measures a path once, starts the motion and cleans up. Game state never
 //! depends on animation callbacks or the current scroll position.
 use leptos::{html, prelude::*};
+
+use crate::card_type::CardKind;
 
 #[cfg(feature = "hydrate")]
 mod browser;
 
 pub type CardAnchor = NodeRef<html::Div>;
 
-/// Source element IDs refer to the visible face or back of a pile.
+/// How a card reaches the hand. One that names a type comes from its pile.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Arrival {
     #[default]
     Resting,
-    Deal(&'static str),
-    FaceUp(&'static str),
-    Reveal(&'static str),
-    /// From off the table, as a curse another team plays.
+    Deal(CardKind),
+    FaceUp(CardKind),
+    Reveal(CardKind),
+    /// From off the table, as a card another team plays.
     Incoming,
     /// Back from off the table, with an answer.
     Returned,
+    /// Bought unseen, out of a shuffle.
     Lottery {
+        kind: CardKind,
         backfire: bool,
     },
 }
 
 impl Arrival {
     /// The `data-arrival` motion and the `data-source` element it starts from.
-    pub fn motion(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Resting => ("rest", ""),
-            Self::Deal(id) => ("deal", id),
-            Self::FaceUp(id) => ("face-up", id),
-            Self::Reveal(id) => ("reveal", id),
-            Self::Incoming => ("incoming", ""),
-            Self::Returned => ("returned", ""),
-            Self::Lottery { backfire } => {
-                (if backfire { "backfire" } else { "lottery" }, "curse-stack")
-            }
-        }
+    pub fn motion(self) -> (&'static str, String) {
+        let (motion, pile) = match self {
+            Self::Resting => ("rest", None),
+            Self::Deal(kind) => ("deal", Some(kind)),
+            Self::FaceUp(kind) => ("face-up", Some(kind)),
+            Self::Reveal(kind) => ("reveal", Some(kind)),
+            Self::Incoming => ("incoming", None),
+            Self::Returned => ("returned", None),
+            Self::Lottery { kind, backfire: false } => ("lottery", Some(kind)),
+            Self::Lottery { kind, backfire: true } => ("backfire", Some(kind)),
+        };
+        (motion, pile.map(CardKind::pile_id).unwrap_or_default())
     }
 }
 
@@ -60,7 +64,8 @@ pub struct FanDots {
 pub fn CardFan(
     #[prop(optional)] initial: usize,
     #[prop(default = None)] locked: Option<Signal<bool>>,
-    #[prop(default = "Hand")] label: &'static str,
+    #[prop(default = "Hand".to_string())]
+    label: String,
     /// The host's, to follow which card is in front.
     #[prop(optional)]
     dots: RwSignal<FanDots>,

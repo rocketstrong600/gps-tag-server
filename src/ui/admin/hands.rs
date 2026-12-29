@@ -4,7 +4,7 @@
 use card_studio::{
     card_table::payout_text,
     card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
-    schema::{CardDef, CardKind, VerifyChoiceSpec},
+    schema::{CardDef, VerifyChoiceSpec},
 };
 use leptos::prelude::*;
 use leptos_router::{
@@ -239,8 +239,8 @@ fn GmHand(
     };
     let actions = TableActions {
         draw: None,
-        buy_curse: None,
-        buy_power: None,
+        buy_unseen: None,
+        buy: None,
         checkpoint: Callback::new(move |(id, key)| approve(id, Some(key))),
         appeal: None,
         play: None,
@@ -254,7 +254,7 @@ fn GmHand(
                 let card = c.face.card();
                 let prompt = c.status.seal.is_some()
                     && definitions.with_untracked(|d| d.get(&id).is_some_and(CardDef::asks_target_for_proof));
-                card.checkpoints.is_empty() && (card.kind == CardKind::Challenge || prompt)
+                card.checkpoints.is_empty() && (card.kind.is_proved() || prompt)
             })
         });
         // A standing card stays in every hand; one in play on the team can go.
@@ -489,7 +489,7 @@ fn GrantPicker(
             .with(|c| c.as_ref().and_then(|c| c.as_ref().ok()).cloned())
             .unwrap_or_default();
         found.retain(|c| {
-            [c.card.title.as_str(), &c.pack_id, kind_name(c.card.kind)]
+            [c.card.title.as_str(), &c.pack_id, c.card.kind.name.as_str()]
                 .iter()
                 .any(|text| text.to_lowercase().contains(&search))
         });
@@ -514,12 +514,12 @@ fn GrantPicker(
                     <For each=move || found.get() key=|c| (c.game_card_id, c.available) let:card>
                         {
                             let id = card.game_card_id;
-                            let kind = kind_name(card.card.kind);
-                            let left = match card.card.kind {
-                                CardKind::Powerup => kind.to_string(),
-                                _ => format!("{kind} · {} left", card.available),
+                            let kind = card.card.kind;
+                            let left = match kind.runs_out() {
+                                true => format!("{} · {} left", kind.name, card.available),
+                                false => kind.name.clone(),
                             };
-                            let gone = card.card.kind != CardKind::Powerup && card.available == 0;
+                            let gone = kind.runs_out() && card.available == 0;
                             let label = format!("Grant {}", card.card.title);
                             view! {
                                 <li class="panel-row py-2">
@@ -536,13 +536,5 @@ fn GrantPicker(
                 </ul>
             </div>
         </details>
-    }
-}
-
-fn kind_name(kind: CardKind) -> &'static str {
-    match kind {
-        CardKind::Challenge => "Challenge",
-        CardKind::Curse => "Curse",
-        CardKind::Powerup => "Power-up",
     }
 }

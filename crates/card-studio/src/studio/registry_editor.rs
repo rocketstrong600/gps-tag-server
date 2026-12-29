@@ -10,8 +10,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
+    card_type::CardKind,
     registry::{self, find_null, type_of, EntryDef, FieldDef, FieldKind},
-    schema::{CardDef, CardKind, PlayInputSpec, PlayInputType},
+    schema::{CardDef, PlayInputSpec, PlayInputType},
 };
 
 /// One list on the selected card, as JSON, and a way to replace it.
@@ -261,7 +262,7 @@ fn format_number(v: &Value) -> String {
 #[component]
 pub(super) fn RegistryList(
     title: &'static str,
-    help: &'static str,
+    #[prop(into)] help: String,
     add_label: &'static str,
     entries: &'static [EntryDef],
     card_kind: CardKind,
@@ -320,7 +321,7 @@ pub(super) fn RegistryList(
                         <option value="">{add_label}</option>
                         {entries
                             .iter()
-                            .filter(|e| e.fits(card_kind))
+                            .filter(|e| (e.fits)(&card_kind))
                             .map(|e| view! { <option value=e.type_name>{e.label}</option> })
                             .collect_view()}
                     </select>
@@ -352,7 +353,7 @@ fn item_row(ctx: Ctx, i: usize, count: usize, type_name: String) -> impl IntoVie
     let options = ctx
         .entries
         .iter()
-        .filter(|e| e.fits(ctx.card_kind) || e.type_name == type_name)
+        .filter(|e| (e.fits)(&ctx.card_kind) || e.type_name == type_name)
         .map(|e| view! { <option value=e.type_name>{e.label}</option> })
         .collect_view();
     let unknown_option = entry
@@ -368,7 +369,7 @@ fn item_row(ctx: Ctx, i: usize, count: usize, type_name: String) -> impl IntoVie
         }
     });
     let summary = entry.map(|e| e.summary).unwrap_or_default();
-    let fits = entry.is_none_or(|e| e.fits(ctx.card_kind));
+    let fits = entry.is_none_or(|e| (e.fits)(&ctx.card_kind));
     let fields = entry
         .filter(|e| !e.fields.is_empty())
         .map(|e| e.fields.iter().map(|f| field_view(ctx, i, f)).collect_view())
@@ -399,21 +400,13 @@ fn item_row(ctx: Ctx, i: usize, count: usize, type_name: String) -> impl IntoVie
                 <p class="alert-warning text-xs">
                     {format!(
                         "This doesn't belong on a {}; the pack check will flag it.",
-                        kind_name(ctx.card_kind)
+                        ctx.card_kind.one()
                     )}
                 </p>
             })}
             {unknown}
             {fields}
         </div>
-    }
-}
-
-fn kind_name(kind: CardKind) -> &'static str {
-    match kind {
-        CardKind::Challenge => "challenge",
-        CardKind::Curse => "curse",
-        CardKind::Powerup => "power-up",
     }
 }
 
@@ -523,8 +516,10 @@ fn field_view(ctx: Ctx, i: usize, f: &'static FieldDef) -> AnyView {
                     prop:value=move || text_of(ctx.get(i, f.key))
                     on:change=move |ev| ctx.set(i, f.key, Some(Value::String(event_target_value(&ev))))
                 >
-                    <option value="challenge">"Challenges"</option>
-                    <option value="curse">"Curses"</option>
+                    {CardKind::all()
+                        .filter(|kind| kind.runs_out())
+                        .map(|kind| view! { <option value=kind.id.clone()>{kind.plural.clone()}</option> })
+                        .collect_view()}
                 </select>
                 {hint(f.help)}
             </label>

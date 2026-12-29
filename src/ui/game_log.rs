@@ -24,20 +24,10 @@ fn tone_badge_class(tone: &str) -> &'static str {
     }
 }
 
-fn kind_badge_label(kind: TimedEffectKind) -> &'static str {
-    match kind {
-        TimedEffectKind::Curse => "Curse",
-        TimedEffectKind::Powerup => "Power-up",
-        TimedEffectKind::ChannelCooldown => "Cooldown",
-        TimedEffectKind::Immunity => "Reminder",
-        TimedEffectKind::Other => "Effect",
-    }
-}
-
 fn kind_badge_class(kind: TimedEffectKind) -> &'static str {
     match kind {
-        TimedEffectKind::Curse => "badge-rose",
-        TimedEffectKind::Powerup => "badge-cyan",
+        TimedEffectKind::Hostile => "badge-rose",
+        TimedEffectKind::Helpful => "badge-cyan",
         TimedEffectKind::ChannelCooldown => "badge-amber",
         TimedEffectKind::Immunity => "badge-emerald",
         TimedEffectKind::Other => "badge-muted",
@@ -166,7 +156,7 @@ pub fn GameLogUI(
                                                                     <div class="min-w-0 space-y-1">
                                                                         <div class="flex flex-wrap items-center gap-2">
                                                                             <span class=kind_badge_class(eff.kind)>
-                                                                                {kind_badge_label(eff.kind)}
+                                                                                {eff.kind.label()}
                                                                             </span>
                                                                             <span class="font-semibold text-slate-100">
                                                                                 {eff.label}

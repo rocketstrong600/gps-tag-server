@@ -10,8 +10,7 @@ pub(crate) mod settings;
 macro_rules! game_columns {
     () => {
         "id, game_name, is_active, status, team_alloc_rule, max_teams_rule, hunted_team_id, \
-         tag_immunity_secs, starting_cash, challenge_hand_limit, curse_hand_limit, \
-         powerup_hand_limit, time_zone"
+         tag_immunity_secs, starting_cash, time_zone"
     };
 }
 pub(crate) use game_columns;

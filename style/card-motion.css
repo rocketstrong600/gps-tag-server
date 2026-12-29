@@ -299,7 +299,7 @@
         margin-bottom: clamp(.2rem, 1.5dvh, 1rem);
     }
     .pile {
-        width: clamp(4.35rem, min(24vw, 13dvh), 7.8rem);
+        width: clamp(4.35rem, min(72vw / var(--piles, 3), 13dvh), 7.8rem);
         position: relative;
         padding-bottom: 2.6rem;
         isolation: isolate;
@@ -324,9 +324,9 @@
     }
     .pile-back { box-shadow: 0 0 0 1px #ffffff40; }
     /* The power-up pile fans its top three offers. */
-    #power-shop { position: relative; }
-    #power-shop .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
-    #power-shop .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
+    .market-faces { position: relative; }
+    .market-faces .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
+    .market-faces .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
     .pile-action {
         display: flex;
         align-items: flex-end;

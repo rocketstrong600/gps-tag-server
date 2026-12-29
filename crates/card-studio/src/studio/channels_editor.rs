@@ -2,8 +2,9 @@ use super::controls::{ColorField, EditorToolbar, ManifestDraft};
 use leptos::prelude::*;
 
 use crate::{
+    card_type::{those, CardKind},
     card_view::safe_css_color,
-    schema::{ChannelScope, CurseChannelDef, LoadedPack},
+    schema::{ChannelDef, ChannelScope, LoadedPack},
 };
 
 fn scope_to_str(s: ChannelScope) -> &'static str {
@@ -129,11 +130,11 @@ pub fn PackMetaAndChannelsEditor(
                 </label>
             </section>
 
-            // 2. Curse Channels ([channels.*])
+            // 2. Channels ([channels.*])
             <section class="card space-y-5">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div>
-                        <h3 class="mt-0.5 section-title">"Curse channels"</h3>
+                        <h3 class="mt-0.5 section-title">{format!("{} channels", CardKind::first_or_any(|t| t.channels).name)}</h3>
                         <p class="section-subtitle">
                             "Set the default limits and cooldowns. The Gamemaster can override them for each game."
                         </p>
@@ -339,7 +340,7 @@ pub fn PackMetaAndChannelsEditor(
                                                                 });
                                                             }
                                                         />
-                                                        "End these curses and reset the cooldown when The Box changes hands"
+                                                        {format!("End these {} and reset the cooldown when The Box changes hands", those(|t| t.channels))}
                                                     </label>
                                                 </div>
                                             }
@@ -378,7 +379,7 @@ pub fn PackMetaAndChannelsEditor(
                         manifest_sig.update(|m| {
                             m.channels.insert(
                                 key,
-                                CurseChannelDef {
+                                ChannelDef {
                                     name,
                                     description: String::new(),
                                     icon: None,

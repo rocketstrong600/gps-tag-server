@@ -855,8 +855,8 @@ mod tests {
         def_json: &str,
     ) {
         sqlx::query(
-            "INSERT INTO game_cards (id, game_id, pack_id, card_key, kind, category, template_key, definition_json)
-             VALUES (?, 1, 'cairns', ?, 'powerup', 'Test', 'powerup', ?)",
+            "INSERT INTO game_cards (id, game_id, pack_id, card_key, kind, category, template_key, definition_json, unlimited)
+             VALUES (?, 1, 'cairns', ?, 'powerup', 'Test', 'powerup', ?, 1)",
         )
         .bind(card_id)
         .bind(format!("card-{card_id}"))

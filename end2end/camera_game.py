@@ -98,7 +98,7 @@ with server() as (url, password, db):
         team = player.call("create_team", team_name=name)["id"]
         teams.append(dict(team=team, name=name, cookies=cookies(player)))
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
         conn.execute("UPDATE teams SET photo_jpeg = ?", ((ROOT / "end2end/photo.jpg").read_bytes(),))
     gm.call("admin_start_game", game_id=game)
     red = teams[0]

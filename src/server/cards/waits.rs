@@ -52,8 +52,7 @@ impl Waits {
                 reason: "Tag immunity".into(),
                 wait: Some(wait),
             });
-        // Channels only limit curses.
-        let key = card.channel.as_deref().filter(|_| card.kind == CardKind::Curse);
+        let key = card.channel.as_deref().filter(|_| card.kind.channels);
         let channel = self.channels.on(key, on);
         immunity.into_iter().chain(channel).max_by_key(|block| self.length(block))
     }

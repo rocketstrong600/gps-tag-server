@@ -96,7 +96,7 @@ def exercise(url, password, database):
     assert blue.call("get_team_bubbles", game_id=game) == {}
     # The pack has one copy of the card under test, so deal nothing at the start.
     with sqlite3.connect(database) as db:
-        db.execute("UPDATE game_sessions SET starting_challenges = 0")
+        db.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
     gm.call("admin_start_game", game_id=game)
     assert send(red, "PUT", path, portrait, headers)[0] == 409
     assert send(gm, "GET", path)[2] == portrait + b"new"

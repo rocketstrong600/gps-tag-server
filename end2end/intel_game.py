@@ -111,7 +111,7 @@ with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") 
         gm.call("admin_verify_player", player_id=pid)
         teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player, at=PLACES[name])
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0, powerup_hand_limit = NULL")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
         for name, west in (("Esplanade", 145.7761), ("Marina", 145.7801)):
             conn.execute("INSERT INTO game_sectors(game_id, name, outline_json) VALUES (?, ?, ?)",
                          (game, name, outline(west, -16.9206)))

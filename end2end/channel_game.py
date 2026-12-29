@@ -47,7 +47,8 @@ with server() as (url, password, db):
         gm.call("admin_verify_player", player_id=pid)
         teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player)
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0, curse_hand_limit = 9")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
+        conn.execute("UPDATE game_card_types SET hand_limit = 9 WHERE kind = 'curse'")
     blue = teams["Blue"]["team"]
     # Red sees Blue's small team photo in both the scoreboard and target picker.
     player = teams["Blue"]["session"]

@@ -195,7 +195,7 @@ test("whoever buys a curse sees it drawn, on a slow line and as the keyboard clo
     const draw = phone.getByRole("button", { name: "Draw for $120" });
     await expect(draw).toBeEnabled();
     // The news of the purchase gets here well before its reply.
-    await phone.route("**" + routes.buy_curse, async route => {
+    await phone.route("**" + routes.buy_unseen, async route => {
       const response = await route.fetch();
       await new Promise(resolve => setTimeout(resolve, 700));
       await route.fulfill({ response });

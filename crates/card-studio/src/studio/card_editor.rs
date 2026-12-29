@@ -6,11 +6,12 @@ use leptos::prelude::*;
 
 use crate::{
     api::StudioSavePackCards,
+    card_type::{those, CardKind, CardType, TargetRule},
     card_view::{CardView, PackFontsStyle},
     decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
     registry,
     schema::{
-        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
+        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec,
         CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
         GpsRuleSpec, LoadedPack, PlayInputSpec, PlayInputType, Recipient, RelativeGpsKind,
         ReviewerMode, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
@@ -182,15 +183,16 @@ fn optional_text(raw: String) -> Option<String> {
 }
 
 fn new_blank_card(id: String, default_tpl: String) -> CardDef {
-    CardDef {
+    let kind = CardKind::first_or_any(CardType::is_proved);
+    let mut card = CardDef {
         id,
-        kind: CardKind::Challenge,
+        kind,
         category: "Tourist".to_string(),
         channel: None,
         template: default_tpl,
         front_image: None,
         back_image: None,
-        title: "New challenge".to_string(),
+        title: format!("New {}", kind.one()),
         body: "Describe what the team must do to complete this card.".to_string(),
         badge: None,
         hide_regions: Vec::new(),
@@ -203,13 +205,13 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
-        economy: Some(CardEconomy {
+        economy: kind.is_proved().then_some(CardEconomy {
             reward_cash: 50,
             reward_time_secs: 0,
             cost_cash: None,
         }),
         vars: BTreeMap::new(),
-        verify: Some(default_verify()),
+        verify: kind.is_proved().then(default_verify),
         checkpoints: Vec::new(),
         targeting: None,
         play_inputs: Vec::new(),
@@ -219,47 +221,59 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         on_violation: Vec::new(),
         on_complete: Vec::new(),
         on_expire: Vec::new(),
-    }
+    };
+    fit_to_kind(&mut card);
+    card
 }
 
 /// Change a card's type and fill in, or clear, the fields that only that type uses.
 fn set_card_kind(c: &mut CardDef, kind: CardKind) {
-    if c.kind == kind {
-        return;
+    if c.kind != kind {
+        c.kind = kind;
+        fit_to_kind(c);
     }
-    c.kind = kind;
-    match kind {
-        CardKind::Challenge => {
-            c.rarity = None;
-            c.can_backfire = true;
-            c.used_by = None;
-            c.channel = None;
-            c.targeting = None;
-            c.standing = false;
-            c.play_verb = None;
-            c.map_indicator_secs = None;
-        }
-        CardKind::Curse => {
-            c.rarity.get_or_insert(25);
-            c.used_by = None;
+}
+
+fn fit_to_kind(c: &mut CardDef) {
+    let kind = c.kind;
+    if kind.is_mystery() {
+        c.rarity.get_or_insert(25);
+    } else {
+        c.rarity = None;
+        c.can_backfire = true;
+    }
+    if !kind.runs_out() {
+        c.copies = 1;
+    }
+    if !kind.channels {
+        c.channel = None;
+    }
+    if !kind.can_stand {
+        c.standing = false;
+    }
+    if kind.by_role {
+        c.used_by.get_or_insert(UsedBy::Hunter);
+    } else {
+        c.used_by = None;
+    }
+    match kind.target {
+        TargetRule::Never => c.targeting = None,
+        TargetRule::Optional => {}
+        TargetRule::Required => {
             let t = c.targeting.get_or_insert_with(TargetingSpec::default);
             if matches!(t.target, TargetKind::None | TargetKind::AllHunters) {
                 t.target = TargetKind::Hunted;
             }
         }
-        CardKind::Powerup => {
-            c.rarity = None;
-            c.can_backfire = true;
-            c.copies = 1;
-            c.channel = None;
-            c.standing = false;
-            c.used_by.get_or_insert(UsedBy::Hunter);
-        }
+    }
+    if !kind.is_played() {
+        c.play_verb = None;
+        c.map_indicator_secs = None;
     }
 }
 
-/// Make a curse a standing card, or put it back in the deck. A standing card
-/// drops the Curse Shop fields it doesn't use, and is aimed at the Hunted
+/// Make a card one that every team holds all game, or put it back in the deck.
+/// A standing card drops the shop's fields it doesn't use, and is aimed at the Hunted
 /// with a proof to play it by. Checkpoints stay until the author picks a
 /// single step, so nothing is lost. Back in the deck, the proof is the
 /// target's to send, against a deadline.
@@ -588,11 +602,6 @@ pub fn PackCardEditor(
                             filtered
                                 .into_iter()
                                 .map(|(idx, c)| {
-                                    let kind_badge = match c.kind {
-                                        CardKind::Challenge => ("Challenge", "badge-cyan"),
-                                        CardKind::Curse => ("Curse", "badge-rose"),
-                                        CardKind::Powerup => ("Power-up", "badge-amber"),
-                                    };
                                     view! {
                                         <button type="button" disabled=editing_json
                                             aria-pressed=move || (selected_idx.get() == Some(idx)).to_string()
@@ -609,7 +618,7 @@ pub fn PackCardEditor(
                                         >
                                             <span class="min-w-0">
                                                 <span class="flex flex-wrap items-center gap-1.5">
-                                                    <span class=kind_badge.1>{kind_badge.0}</span>
+                                                    <span class=c.kind.colour.badge()>{c.kind.name.clone()}</span>
                                                     <span class="truncate text-xs font-semibold text-slate-100">
                                                         {c.title}
                                                     </span>
@@ -687,23 +696,16 @@ pub fn PackCardEditor(
                                                 "Kind"
                                                 <select form="studio-save"
                                                     class="input"
-                                                    prop:value=match card.kind {
-                                                        CardKind::Challenge => "challenge",
-                                                        CardKind::Curse => "curse",
-                                                        CardKind::Powerup => "powerup",
-                                                    }
+                                                    prop:value=card.kind.id.clone()
                                                     on:change=move |ev| {
-                                                        let k = match event_target_value(&ev).as_str() {
-                                                            "curse" => CardKind::Curse,
-                                                            "powerup" => CardKind::Powerup,
-                                                            _ => CardKind::Challenge,
-                                                        };
-                                                        update_selected(Box::new(move |c| set_card_kind(c, k)));
+                                                        if let Some(k) = CardKind::find(&event_target_value(&ev)) {
+                                                            update_selected(Box::new(move |c| set_card_kind(c, k)));
+                                                        }
                                                     }
                                                 >
-                                                    <option value="challenge">"Challenge"</option>
-                                                    <option value="curse">"Curse"</option>
-                                                    <option value="powerup">"Power-Up"</option>
+                                                    {CardKind::all()
+                                                        .map(|kind| view! { <option value=kind.id.clone()>{kind.name.clone()}</option> })
+                                                        .collect_view()}
                                                 </select>
                                             </label>
 
@@ -742,9 +744,9 @@ pub fn PackCardEditor(
                                                 </select>
                                             </label>
 
-                                            {(card.kind == CardKind::Curse || card.channel.is_some()).then(|| view! {
+                                            {(card.kind.channels || card.channel.is_some()).then(|| view! {
                                                 <label class="field-label">
-                                                    "Curse channel"
+                                                    {format!("{} channel", CardKind::first_or_any(|t| t.channels).name)}
                                                     <select form="studio-save"
                                                         class="input"
                                                         prop:value=card.channel.clone().unwrap_or_default()
@@ -817,7 +819,7 @@ pub fn PackCardEditor(
 
                                         // Fields that only apply to some card types.
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
-                                            {(card.kind == CardKind::Curse).then(|| view! {
+                                            {card.kind.can_stand.then(|| view! {
                                                 <label class="field-label">
                                                     "Where it lives"
                                                     <select form="studio-save"
@@ -835,7 +837,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && !card.standing).then(|| {
+                                            {(card.kind.is_mystery() && !card.standing).then(|| {
                                                 // Live reads: rarity is left out of `form_shape`.
                                                 let rarity = move || {
                                                     cards_sig.with(|l| l.get(idx).and_then(|c| c.rarity)).unwrap_or(25)
@@ -859,7 +861,7 @@ pub fn PackCardEditor(
                                                 }
                                             })}
 
-                                            {(card.kind != CardKind::Powerup && !card.standing).then(|| view! {
+                                            {(card.kind.runs_out() && !card.standing).then(|| view! {
                                                 <label class="field-label">
                                                     "Stock"
                                                     <input form="studio-save"
@@ -878,7 +880,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && !card.standing).then(|| view! {
+                                            {(card.kind.is_mystery() && !card.standing).then(|| view! {
                                                 <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
                                                     <input form="studio-save"
                                                         type="checkbox"
@@ -888,11 +890,11 @@ pub fn PackCardEditor(
                                                             update_selected(Box::new(move |c| c.can_backfire = b));
                                                         }
                                                     />
-                                                    "Can backfire on a Curse Shop buyer"
+                                                    {format!("Can backfire on a {} Shop buyer", card.kind.name)}
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Powerup).then(|| view! {
+                                            {card.kind.by_role.then(|| view! {
                                                 <label class="field-label">
                                                     "Used by"
                                                     <select form="studio-save"
@@ -921,7 +923,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind != CardKind::Challenge).then(|| view! {
+                                            {card.kind.is_played().then(|| view! {
                                                 <label class="field-label">
                                                     "Swipe word (optional)"
                                                     <input form="studio-save"
@@ -996,8 +998,8 @@ pub fn PackCardEditor(
                                         </div>
 
                                         // Who the card is played on, and how long they have to answer it.
-                                        {(card.kind != CardKind::Challenge).then(|| {
-                                            let is_curse = card.kind == CardKind::Curse;
+                                        {(card.kind.target != TargetRule::Never).then(|| {
+                                            let needs_team = card.kind.target == TargetRule::Required;
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
                                             let blocks_claim = card.blocks_claim();
@@ -1008,7 +1010,7 @@ pub fn PackCardEditor(
                                             let options: &[(TargetKind, &str)] = if card.standing {
                                                 // Sending its proof can't choose a team.
                                                 &[(TargetKind::Hunted, "The Hunted")]
-                                            } else if is_curse {
+                                            } else if needs_team {
                                                 &[
                                                     (TargetKind::Hunted, "The Hunted"),
                                                     (TargetKind::Hunter, "A Hunter team (player picks)"),
@@ -1385,7 +1387,7 @@ pub fn PackCardEditor(
                                                         play_inputs=Memo::new(move |_| {
                                                             cards_sig.with(|l| l.get(idx).map(|c| c.play_inputs.clone()).unwrap_or_default())
                                                         })
-                                                        allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                        allow_chosen_point=card.kind.is_played() && !card.standing
                                                         add_play_input=Callback::new(move |t: PlayInputType| {
                                                             let mut key = String::new();
                                                             cards_sig.update(|l| {
@@ -1537,7 +1539,7 @@ pub fn PackCardEditor(
                                                                             play_inputs=Memo::new(move |_| {
                                                                                 cards_sig.with(|l| l.get(idx).map(|c| c.play_inputs.clone()).unwrap_or_default())
                                                                             })
-                                                                            allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                                            allow_chosen_point=card.kind.is_played() && !card.standing
                                                                             add_play_input=Callback::new(move |t: PlayInputType| {
                                                                                 let mut key = String::new();
                                                                                 cards_sig.update(|l| {
@@ -1566,7 +1568,7 @@ pub fn PackCardEditor(
                                                 .into_any()
                                             }
                                             _ => view! {
-                                                <p class="meta-text">"No verification step (typical for instant curses & power-ups)."</p>
+                                                <p class="meta-text">{format!("No verification step (typical for instant {}).", those(CardType::is_played))}</p>
                                             }
                                             .into_any(),
                                         }}
@@ -1595,15 +1597,17 @@ pub fn PackCardEditor(
                                             type="button"
                                             class="badge-rose cursor-pointer"
                                             on:click=move |_| {
-                                                let has_curse_tpl = manifest
-                                                    .with_value(|m| m.templates.contains_key("curse_default"));
+                                                let Some(kind) = CardKind::first(|t| t.hostile) else { return };
+                                                let template = format!("{}_default", kind.id);
+                                                let has_template = manifest
+                                                    .with_value(|m| m.templates.contains_key(&template));
                                                 update_selected(Box::new(move |c| {
-                                                    // Complete, role-appropriate Fragile Box curse recipe.
-                                                    set_card_kind(c, CardKind::Curse);
+                                                    // Complete, role-appropriate Fragile Box recipe.
+                                                    set_card_kind(c, kind);
                                                     c.rarity = Some(75);
                                                     c.badge = None;
-                                                    if has_curse_tpl {
-                                                        c.template = "curse_default".to_string();
+                                                    if has_template {
+                                                        c.template = template;
                                                     }
                                                     c.channel = Some("box_movement".to_string());
                                                     c.economy = None;
@@ -1633,7 +1637,7 @@ pub fn PackCardEditor(
                                                 }));
                                             }
                                         >
-                                            "Recipe: Fragile Box Curse"
+                                            {format!("Recipe: Fragile Box {}", CardKind::first_or_any(|t| t.hostile).name)}
                                         </button>
                                         <button
                                             type="button"
@@ -1772,7 +1776,7 @@ pub fn PackCardEditor(
 /// show depends on the card's type, target and effects, all part of `form_shape`.
 fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef) -> impl IntoView {
     let kind = card.kind;
-    let played = kind != CardKind::Challenge;
+    let played = kind.is_played();
     let target = card.target();
     let can_be_broken = card.effects.iter().any(CardEffectSpec::can_be_broken);
     let asks_proof = card.asks_target_for_proof();
@@ -1801,11 +1805,11 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
     let inputs = ListBinding::new(cards, idx, |c| &c.play_inputs, |c, v| c.play_inputs = v);
 
     // (hook, title, help, shown)
-    let hooks: [(ActionHook, &'static str, &'static str, bool); 4] = [
+    let hooks: [(ActionHook, &'static str, String, bool); 4] = [
         (
             ActionHook::OnPlay,
             "When played",
-            "Runs as soon as the card is played.",
+            "Runs as soon as the card is played.".into(),
             played || !card.on_play.is_empty(),
         ),
         (
@@ -1815,19 +1819,20 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
                 "Runs once the target's proof is approved."
             } else {
                 "Rewards on top of the cash and time above."
-            },
+            }
+            .into(),
             !played || asks_proof || !card.on_complete.is_empty(),
         ),
         (
             ActionHook::OnViolation,
             "On each violation",
-            "Runs when the target breaks the curse, as reported by The Box or the Gamemaster.",
+            format!("Runs when the target breaks the {}, as reported by The Box or the Gamemaster.", kind.one()),
             can_be_broken || !card.on_violation.is_empty(),
         ),
         (
             ActionHook::OnExpire,
             "If the deadline passes",
-            "Runs once for each target team that misses its deadline.",
+            "Runs once for each target team that misses its deadline.".into(),
             (played && (asks_proof || card.deadline_secs().is_some())) || !card.on_expire.is_empty(),
         ),
     ];
@@ -1852,7 +1857,7 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         })
         .collect_view();
 
-    let usage = (kind == CardKind::Powerup).then(|| {
+    let usage = kind.is_helpful().then(|| {
         let usage = card.usage.clone();
         let set_usage = move |f: Box<dyn FnOnce(&mut Option<CardUsageSpec>)>| {
             cards.update(|l| {
@@ -1957,7 +1962,7 @@ fn tags_hint(tags: &[String]) -> String {
 /// Whether `card` produces a live map indicator. Gates the Map indicator
 /// control purely on capability while preserving any stored value independently.
 fn has_map_indicator(card: &CardDef) -> bool {
-    if card.kind == CardKind::Challenge {
+    if !card.kind.is_played() {
         return false;
     }
     let has_intel_effect = card.effects.iter().any(|e| {
@@ -1992,7 +1997,7 @@ fn VerifyEditor(
     tags: Vec<String>,
     /// Live play inputs on the selected card, so `ChosenPoint` tracks key/label renames.
     play_inputs: Memo<Vec<PlayInputSpec>>,
-    /// Challenges never collect `play_inputs`, so `ChosenPoint` only applies to curses/power-ups.
+    /// Only played cards collect `play_inputs`, so `ChosenPoint` only applies to them.
     allow_chosen_point: bool,
     /// Creates and appends a new play input on the selected card, returning its key.
     add_play_input: Callback<PlayInputType, String>,
@@ -2701,7 +2706,7 @@ fn VerifyEditor(
                                                 VerifyChoiceOption {
                                                     id: "gold".to_string(),
                                                     label: "Gold ($90)".to_string(),
-                                                    criteria: "Exceeds all challenge criteria.".to_string(),
+                                                    criteria: "Exceeds all the criteria.".to_string(),
                                                     reject: false,
                                                     on_choose: vec![CardActionSpec::AddCash {
                                                         to: None,
@@ -2712,7 +2717,7 @@ fn VerifyEditor(
                                                 VerifyChoiceOption {
                                                     id: "other".to_string(),
                                                     label: "Reject".to_string(),
-                                                    criteria: "Anything else, or the challenge is not met.".to_string(),
+                                                    criteria: "Anything else, or the criteria are not met.".to_string(),
                                                     reject: true,
                                                     on_choose: Vec::new(),
                                                 },

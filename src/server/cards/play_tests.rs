@@ -403,7 +403,7 @@ async fn lethargy_not_it_blockers_and_swaps() {
                 "effects": [{"type": "replace_hand_card_blocker", "remove_cost_cash": 50}]})),
             power("swap", "any", json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
         ],
-        "UPDATE game_sessions SET starting_challenges = 1, challenge_hand_limit = 2;
+        "UPDATE game_card_types SET starting = 1, hand_limit = 2 WHERE kind = 'challenge';
          INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
          VALUES (1, 3, 'time_secs', 300, 'Seed', 'admin');",
     )
@@ -414,10 +414,10 @@ async fn lethargy_not_it_blockers_and_swaps() {
     let lethargy = game.grant(BLUE, "lethargy").await;
     let radius = game.grant(RED, "radius").await;
     game.play(BLUE, play(lethargy, Some(RED))).await.unwrap();
-    assert!(game.table_of(RED).await.powerups_blocked);
+    assert!(game.table_of(RED).await.supply(kind("powerup")).blocked);
     game.play_refused(RED, located(radius, THE_BOX), "Lethargy").await;
     game.run_clock(61).await;
-    assert!(!game.table_of(RED).await.powerups_blocked);
+    assert!(!game.table_of(RED).await.supply(kind("powerup")).blocked);
     let answer = game.played(RED, located(radius, THE_BOX)).await;
     assert!(answer.starts_with("Yes"), "{answer}");
     assert_eq!(game.intel(RED).await, [answer]);
@@ -456,10 +456,10 @@ async fn lethargy_not_it_blockers_and_swaps() {
 
     // A blocker takes a challenge's place and fills its slot until paid off.
     let blocker = game.grant(RED, "blocker").await;
-    let before = game.table_of(BLUE).await.challenges.held;
+    let before = game.table_of(BLUE).await.supply(kind("challenge")).held;
     game.play(RED, play(blocker, Some(BLUE))).await.unwrap();
     let blue = game.table_of(BLUE).await;
-    assert_eq!(blue.challenges.held, before, "one challenge discarded, one slot blocked");
+    assert_eq!(blue.supply(kind("challenge")).held, before, "one challenge discarded, one slot blocked");
     let blocking = blue
         .cards
         .iter()
@@ -467,13 +467,13 @@ async fn lethargy_not_it_blockers_and_swaps() {
         .unwrap()
         .instance_id;
     game.grant(BLUE, "task").await;
-    game.refused("blue", BLUE, Action::Draw, "Hand limit").await;
+    game.refused("blue", BLUE, Action::Draw(kind("challenge")), "Hand limit").await;
     game.act("blue", BLUE, Action::ClearBlocker { instance_id: blocking })
         .await
         .unwrap();
     assert_eq!(game.cash(BLUE).await, 150);
     assert_eq!(game.fate(blocking).await, ("discard".into(), Some("removed".into())));
-    game.act("blue", BLUE, Action::Draw).await.unwrap();
+    game.act("blue", BLUE, Action::Draw(kind("challenge"))).await.unwrap();
 
     // Swapping trades loose challenges, even with a claim lock waiting.
     game.sql("INSERT INTO team_challenge_locks (game_id, team_id, reason, created_at) VALUES (1, 2, 'claim', 0)")
@@ -827,7 +827,7 @@ async fn a_backfire_plays_the_curse_on_its_buyer() {
         &[curse("slow", 20, json!({"channel": "disruption",
             "effects": [{"type": "lethargy", "duration_secs": 60}],
             "on_play": [{"type": "add_cash", "delta": 25, "to": "self"}]}))],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';",
     )
     .await;
     let changes = game.act("red", RED, game.buy(RED, 60).await).await.unwrap();
@@ -839,7 +839,7 @@ async fn a_backfire_plays_the_curse_on_its_buyer() {
         .unwrap();
     assert_eq!(source, None);
     assert_eq!(game.cash(RED).await, 140);
-    assert!(game.table_of(RED).await.powerups_blocked);
+    assert!(game.table_of(RED).await.supply(kind("powerup")).blocked);
 }
 
 #[tokio::test]
@@ -854,7 +854,8 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
             curse("note", 45, json!({"copies": 2,
                 "play_inputs": [{"key": "note", "label": "Note", "type": "text"}]})),
         ],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 1;",
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';
+         UPDATE game_card_types SET starting = 1 WHERE kind = 'challenge';",
     )
     .await;
     // A curse with free text can't backfire, so only Not It can.
@@ -884,7 +885,7 @@ async fn a_backfire_makes_the_curses_choices_at_random() {
 async fn a_backfire_never_repeats_a_curse_already_on_the_buyer() {
     let game = start(
         &[curse("slow", 20, json!({"copies": 3, "effects": [{"type": "lethargy", "duration_secs": 60}]}))],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';",
     )
     .await;
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
@@ -900,7 +901,8 @@ async fn a_backfired_swap_trades_with_a_random_team() {
             challenge("task", json!({"copies": 3})),
             curse("swap", 30, json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
         ],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 1;",
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';
+         UPDATE game_card_types SET starting = 1 WHERE kind = 'challenge';",
     )
     .await;
     let mine = game.hand(RED).await.into_iter().find(|c| c.1 == "task").unwrap().0;
@@ -922,7 +924,8 @@ async fn a_backfire_never_repeats_a_not_it_already_on_the_clock() {
                 "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
                 "effects": [{"type": "assign_challenge", "input": "card"}]})),
         ],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]', starting_challenges = 2;",
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';
+         UPDATE game_card_types SET starting = 2 WHERE kind = 'challenge';",
     )
     .await;
     assert_eq!(game.act("red", RED, game.buy(RED, 60).await).await.unwrap().backfires.len(), 1);
@@ -937,7 +940,7 @@ async fn a_backfire_s_penalty_comes_out_of_what_the_purchase_left() {
     let game = start(
         &[curse("slow", 20, json!({"effects": [{"type": "lethargy", "duration_secs": 60}],
             "on_play": [{"type": "add_cash", "delta": -20, "to": "target"}]}))],
-        "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';
+        "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';
          INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
          VALUES (1, 1, 'cash', -140, 'Spent', 'admin');",
     )
@@ -961,7 +964,7 @@ async fn a_passed_challenge_keeps_the_steps_already_done() {
                 "play_inputs": [{"key": "card", "label": "Challenge", "type": "own_hand_card"}],
                 "effects": [{"type": "assign_challenge", "input": "card"}]})),
         ],
-        "UPDATE game_sessions SET starting_challenges = 0",
+        "UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'",
     )
     .await;
     let task = game.grant(RED, "steps").await;
@@ -1681,12 +1684,12 @@ mod prompts {
         game.started(passed, 30).await;
         // The one copy stays out of the deck until the challenge is done.
         assert_eq!(game.fate(not_it).await, ("active".into(), Some("completed".into())));
-        let left = game.table_of(RED).await.curses.left;
+        let left = game.table_of(RED).await.supply(kind("curse")).left.unwrap();
 
         game.approve(GREEN, passed, None).await.unwrap();
         assert!(game.active().await.is_empty());
         assert_eq!(game.fate(not_it).await.0, "discard");
-        assert_eq!(game.table_of(RED).await.curses.left, left + 1);
+        assert_eq!(game.table_of(RED).await.supply(kind("curse")).left.unwrap(), left + 1);
         game.run_clock(1000).await;
         assert_eq!(game.balance(GREEN, "time_secs").await, 300);
         assert_eq!(game.cash(GREEN).await, 250, "a challenge still pays its reward");
@@ -2065,12 +2068,12 @@ mod box_curses {
         assert!(crossed.changed[0].1.teams.contains(&BLUE));
         assert_eq!(seal().await, SealKind::GetBack);
         assert_eq!(at(home, 20, false).await.sound, Some("success"));
-        assert_eq!(seal().await, SealKind::Curse);
+        assert_eq!(seal().await, SealKind::Hostile);
 
         // The Hunters have The Box by the ribbon, so where it goes is up to them.
         at(across, 25, false).await;
         assert!(at(across, 60, true).await.sound.is_none());
-        assert_eq!(seal().await, SealKind::Curse);
+        assert_eq!(seal().await, SealKind::Hostile);
         assert_eq!(game.balance(BLUE, "time_secs").await, 300);
 
         // Home is wherever they are once the ribbon's back in.
@@ -2087,7 +2090,7 @@ mod box_curses {
     async fn a_backfire_keeps_out_of_a_full_channel() {
         let game = start(
             &[fragile("fragile", false), fragile("brittle", false)],
-            "UPDATE game_sessions SET curse_steps_json = '[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]';",
+            "UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json('[{\"spend\":50,\"rarity\":20,\"backfire\":1},{\"spend\":300,\"rarity\":20,\"backfire\":1}]')) WHERE kind = 'curse';",
         )
         .await;
         game.sql(CHANNELS).await;
@@ -2225,7 +2228,7 @@ async fn a_team_left_with_nothing_to_pick_draws_its_lock_or_is_let_off() {
             power("swap", "any", json!({"targeting": {"target": "any_team"}, "effects": [{"type": "swap_hands"}]})),
         ]
     };
-    const NO_DEAL: &str = "UPDATE game_sessions SET starting_challenges = 0;";
+    const NO_DEAL: &str = "UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge';";
     const OWES_A_PICK: &str = "INSERT INTO team_challenge_locks (game_id, team_id, reason, created_at) VALUES (1, 1, 'claim', 0)";
 
     // Blue has no challenges, so the swap empties Red's hand. With a copy

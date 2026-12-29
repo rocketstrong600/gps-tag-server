@@ -5,8 +5,8 @@ use super::*;
 use card_studio::{
     card_table::{
         AcquiredVia, Attempt, AttemptStage, CardCatalog, CardDestination, CardFace, CardStatus,
-        CheckpointState, ClaimLock, Countdown, DeckPile, InPlay, InstanceId, Missed, OddsQuote,
-        PackStyle, PileBacks, PowerOffer, Seal, SealKind, TableCard, TableState,
+        CheckpointState, ClaimLock, Countdown, InPlay, InstanceId, Missed, OddsQuote, PackStyle,
+        Seal, SealKind, ShopOffer, Supply, TableCard, TableState,
     },
     rules::DeckEntry,
     schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use crate::{
     api::hand::{BackfireAlert, GameCard},
     duration::short,
-    models::GameSession,
+    models::{GameSession, TimedEffectKind},
     server::pack_snapshot::game_channel_defs,
 };
 
@@ -52,10 +52,10 @@ pub async fn catalog(conn: &mut SqliteConnection, game: i64) -> Result<CardCatal
                 &fonts,
             )?);
     }
-    let backs = PileBacks {
-        challenge: pile_back(conn, game, &packs, "challenge").await?,
-        curse: pile_back(conn, game, &packs, "curse").await?,
-    };
+    let mut backs = BTreeMap::new();
+    for kind in CardKind::all().filter(|kind| kind.has_pile()) {
+        backs.insert(kind, pile_back(conn, game, &packs, &kind.id).await?);
+    }
     Ok(CardCatalog { packs, backs })
 }
 
@@ -224,7 +224,7 @@ pub async fn table(
                 indicator_expires_at,
             });
         }
-        if location == "held" && card.kind != CardKind::Challenge {
+        if location == "held" && card.kind.is_played() {
             status.blocked = waits.blocked(&card);
             status.team_waits = waits.by_team(&card);
         }
@@ -292,29 +292,32 @@ pub async fn table(
     .fetch_all(&mut *conn)
     .await?;
     // The discard pile is reshuffled as soon as the deck runs out, so it counts.
-    let left = |kind: &str| stock.iter().find(|s| s.0 == kind).map_or(0, |s| s.1 as u32);
-    let held = |kind| held.iter().filter(|&&k| k == kind).count() as u32;
-    let limit = |n: i64| Some(n.max(0) as u32);
-    let fee = |fee: i64| (fee >= 0).then_some(fee);
+    let left = |kind: CardKind| stock.iter().find(|s| s.0 == kind.id).map_or(0, |s| s.1 as u32);
+    let lethargic = blocked.iter().any(|(t,)| t == effect::LETHARGY);
+    let mut supplies = Vec::new();
+    for set in settings.cards {
+        let kind = set.kind;
+        let blockers = if blocked_kind() == Some(kind) { blockers } else { 0 };
+        supplies.push(Supply {
+            kind,
+            held: held.iter().filter(|&&k| k == kind).count() as u32 + blockers,
+            limit: set.hand_limit.map(|n| n.max(0) as u32),
+            left: kind.runs_out().then(|| left(kind)),
+            discard_fee: set.fee(),
+            blocked: lethargic && kind.is_helpful(),
+            offers: match kind.is_sold() {
+                true => offers(conn, game.id, kind, role).await?,
+                false => Vec::new(),
+            },
+            odds: set.odds,
+        });
+    }
 
     Ok(TableState {
         revision,
         shop_revision,
         cards,
-        challenges: DeckPile {
-            left: left("challenge"),
-            // A blocker fills a challenge slot until it's paid off.
-            held: held(CardKind::Challenge) + blockers,
-            limit: limit(game.challenge_hand_limit),
-        },
-        curses: DeckPile {
-            left: left("curse"),
-            held: held(CardKind::Curse),
-            limit: limit(game.curse_hand_limit),
-        },
-        shop: settings.shop,
-        power_offers: power_offers(conn, game.id, role).await?,
-        power_limit: game.powerup_hand_limit.and_then(limit),
+        supplies,
         claim_lock: open_lock_row(conn, game.id, team).await?.map(|(id, lock)| ClaimLock {
             id,
             instance_id: match lock {
@@ -323,9 +326,6 @@ pub async fn table(
             },
         }),
         claim_blocked_by: claim_block(conn, game.id, team).await?.and_then(|(id, _)| id),
-        discard_fee: fee(settings.challenge_discard_fee),
-        curse_discard_fee: fee(settings.curse_discard_fee),
-        powerups_blocked: blocked.iter().any(|(t,)| t == effect::LETHARGY),
     })
 }
 
@@ -335,7 +335,7 @@ struct EffectRow {
     id: i64,
     #[sqlx(rename = "card_instance_id")]
     instance: i64,
-    kind: String,
+    kind: TimedEffectKind,
     effect_type: String,
     label: String,
     duration_secs: i64,
@@ -387,9 +387,9 @@ fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
                 None => None,
             },
         },
-        effect::DEADLINE if card.kind != CardKind::Curse => SealKind::Deadline,
-        _ if primary.kind == "powerup" => SealKind::Benefit,
-        _ => SealKind::Curse,
+        effect::DEADLINE if !card.kind.hostile => SealKind::Deadline,
+        _ if primary.kind == TimedEffectKind::Helpful => SealKind::Benefit,
+        _ => SealKind::Hostile,
     };
     Ok(Some(Seal::new(kind, primary.countdown())))
 }
@@ -404,8 +404,8 @@ fn cost_text(secs: i64, cash: i64) -> Option<String> {
     }
 }
 
-/// The team's challenges whose last forced deadline ran out, and what that
-/// took from the team: the penalties the curse's card wrote as it ended, which
+/// The team's cards whose last forced deadline ran out, and what that
+/// took from the team: the penalties the card that forced it wrote as it ended, which
 /// are never more than the team had.
 async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTreeMap<i64, Missed>> {
     let rows: Vec<(i64, String, i64, i64)> = sqlx::query_as(
@@ -415,7 +415,7 @@ async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTr
              GROUP BY e.card_instance_id
          ), lost AS (
              SELECT e.id, l.currency, -sum(l.delta) AS amount FROM last JOIN timed_effects e ON e.id = last.id
-             JOIN team_ledger l ON l.team_id = e.target_team_id AND l.source_type IN ('curse', 'powerup')
+             JOIN team_ledger l ON l.team_id = e.target_team_id AND l.source_type IN (SELECT value FROM json_each(?))
                  AND l.source_id = e.source_instance_id AND l.created_at = e.ended_at AND l.delta < 0
              GROUP BY e.id, l.currency
          )
@@ -427,6 +427,7 @@ async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTr
     .bind(game)
     .bind(team)
     .bind(effect::ASSIGNED)
+    .bind(kinds_like(CardType::is_played))
     .fetch_all(conn)
     .await?;
     Ok(rows
@@ -468,12 +469,13 @@ fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
     Ok(None)
 }
 
-/// The shop's rarity and risk bands for `spend` against the curses a draw
-/// could actually give right now.
-pub async fn curse_preview(
+/// The shop's rarity and risk bands for `spend` against the cards of `kind` a
+/// draw could actually give right now.
+pub async fn mystery_preview(
     conn: &mut SqliteConnection,
     game: &GameSession,
     team: i64,
+    kind: CardKind,
     spend: i64,
 ) -> Result<OddsQuote> {
     let (_, shop_revision, settings) = settings(conn, game).await?;
@@ -481,11 +483,12 @@ pub async fn curse_preview(
     let rows: Vec<(String, u32)> = sqlx::query_as(concat!(
         "SELECT d.definition_json, count(*) FROM game_card_copies c
          JOIN game_cards d ON d.id = c.game_card_id
-         WHERE c.game_id = ? AND c.kind = 'curse' AND ",
+         WHERE c.game_id = ? AND c.kind = ? AND ",
         in_draw_pile!(),
         " GROUP BY d.id ORDER BY d.id"
     ))
     .bind(game.id)
+    .bind(&kind.id)
     .fetch_all(&mut *conn)
     .await?;
     let cards = rows
@@ -504,9 +507,10 @@ pub async fn curse_preview(
         .collect::<Vec<_>>();
     Ok(OddsQuote {
         team_id: team,
+        kind,
         spend,
         revision: shop_revision,
-        odds: settings.shop.preview(spend, &deck),
+        odds: settings.of(kind).odds.and_then(|odds| odds.preview(kind, spend, &deck)),
     })
 }
 
@@ -532,17 +536,19 @@ async fn settings(
     Ok((revision as u64, shop_revision as u64, settings))
 }
 
-/// Power-ups the team's current role can buy, by snapshot row ID.
-async fn power_offers(
+/// Cards of `kind` the team's current role can buy, by snapshot row ID.
+async fn offers(
     conn: &mut SqliteConnection,
     game: i64,
+    kind: CardKind,
     role: TeamRole,
-) -> Result<Vec<PowerOffer>> {
+) -> Result<Vec<ShopOffer>> {
     let rows: Vec<(i64, String, String)> = sqlx::query_as(
         "SELECT id, pack_id, definition_json FROM game_cards
-         WHERE game_id = ? AND kind = 'powerup' ORDER BY pack_id, id",
+         WHERE game_id = ? AND kind = ? ORDER BY pack_id, id",
     )
     .bind(game)
+    .bind(&kind.id)
     .fetch_all(conn)
     .await?;
     let mut offers = Vec::new();
@@ -552,7 +558,7 @@ async fn power_offers(
             continue;
         };
         if card.usable_by(role) {
-            offers.push(PowerOffer {
+            offers.push(ShopOffer {
                 card_id: id.to_string(),
                 face: CardFace::new(pack_id, card, BTreeMap::new()),
                 price,
@@ -604,12 +610,13 @@ pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<Ga
         "SELECT d.id, d.pack_id, d.definition_json,
                 (SELECT count(*) FROM game_card_copies c WHERE c.game_card_id = d.id AND ",
         in_draw_pile!(),
-        ") FROM game_cards d WHERE d.game_id = ? AND NOT d.standing ORDER BY d.kind, d.pack_id, d.id"
+        ") FROM game_cards d WHERE d.game_id = ? AND NOT d.standing ORDER BY d.pack_id, d.id"
     ))
     .bind(game)
     .fetch_all(conn)
     .await?;
-    rows.into_iter()
+    let mut cards = rows
+        .into_iter()
         .map(|(game_card_id, pack_id, json, available)| {
             Ok(GameCard {
                 game_card_id,
@@ -618,11 +625,13 @@ pub async fn game_cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<Ga
                 available,
             })
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    cards.sort_by_key(|c| c.card.kind);
+    Ok(cards)
 }
 
-/// Backfire curses still in effect across the game, oldest first, so the
-/// Gamemaster can see who is suffering their own curse.
+/// Backfires still in effect across the game, oldest first, so the
+/// Gamemaster can see who is suffering their own card.
 pub async fn backfires(conn: &mut SqliteConnection, game: i64) -> Result<Vec<BackfireAlert>> {
     let rows: Vec<(i64, i64, String)> = sqlx::query_as(
         "SELECT i.team_id, i.id, d.definition_json FROM game_card_instances i

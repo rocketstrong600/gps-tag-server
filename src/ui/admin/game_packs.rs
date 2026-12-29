@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use leptos::prelude::*;
 use leptos_router::components::A;
@@ -9,7 +9,7 @@ use crate::{
         AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminSetGameCardIncluded,
         AdminToggleGamePack,
     },
-    card_packs::ChannelScope,
+    card_packs::{CardKind, ChannelScope},
     duration,
     models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
     ui::{
@@ -50,6 +50,12 @@ fn scope_from_value(val: &str) -> ChannelScope {
         "none" => ChannelScope::None,
         _ => ChannelScope::Hunted,
     }
+}
+
+/// "12 cards · 6 challenges · 4 curses · 2 power-ups".
+fn card_counts(cards: usize, kinds: &BTreeMap<CardKind, usize>) -> String {
+    let kinds = kinds.iter().map(|(kind, &n)| kind.count(n));
+    std::iter::once(plural(cards, "card", "cards")).chain(kinds).collect::<Vec<_>>().join(" · ")
 }
 
 #[component]
@@ -289,13 +295,7 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                                                                             })}
                                                                         </div>
                                                                         <p class="meta-text">
-                                                                            {format!(
-                                                                                "{} · {} · {} · {}",
-                                                                                plural(pack.card_count, "card", "cards"),
-                                                                                plural(pack.challenge_count, "challenge", "challenges"),
-                                                                                plural(pack.curse_count, "curse", "curses"),
-                                                                                plural(pack.powerup_count, "power-up", "power-ups")
-                                                                            )}
+                                                                            {card_counts(pack.card_count, &pack.kinds)}
                                                                         </p>
                                                                     </div>
 
@@ -645,13 +645,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
                             view! {
                                 <div class="space-y-4">
                                     <p class="meta-text">
-                                        {format!(
-                                            "{pack_list} · {} · {} · {} · {}",
-                                            plural(total_cards, "card", "cards"),
-                                            plural(snap.challenge_count as usize, "challenge", "challenges"),
-                                            plural(snap.curse_count as usize, "curse", "curses"),
-                                            plural(snap.powerup_count as usize, "power-up", "power-ups")
-                                        )}
+                                        {format!("{pack_list} · {}", card_counts(total_cards, &snap.kinds))}
                                     </p>
 
                                     {(!snap.channels.is_empty()).then(|| view! {

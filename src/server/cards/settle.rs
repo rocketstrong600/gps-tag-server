@@ -161,7 +161,7 @@ pub(crate) async fn settle_tx(
                 step_option,
                 completion_option,
                 approver,
-                &settings.shop,
+                &settings,
                 role,
             )
             .await?;

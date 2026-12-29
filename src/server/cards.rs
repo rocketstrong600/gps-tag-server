@@ -36,7 +36,8 @@ mod waits;
 mod tests;
 
 use card_studio::{
-    rules::{CardGrant, Payout, ShopSettings},
+    card_type::{one_of, CardType},
+    rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, TeamRole},
 };
 use leptos::prelude::ServerFnError;
@@ -51,7 +52,7 @@ use super::{
     state::AppState,
     unix_now,
 };
-use crate::models::{GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
+use crate::models::{GameSettings, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
 
 pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
@@ -69,7 +70,7 @@ pub(crate) use prompt::{
     UPLOAD_GRACE_SECS,
     notice, notice_tx, require_appeal_in_time, require_in_time, Notice,
 };
-pub use table::{backfires, catalog, curse_preview, definitions, game_cards, table};
+pub use table::{backfires, catalog, definitions, game_cards, mystery_preview, table};
 type Tx<'a> = Transaction<'a, Sqlite>;
 type Result<T> = std::result::Result<T, ServerFnError>;
 
@@ -77,9 +78,12 @@ type Result<T> = std::result::Result<T, ServerFnError>;
 /// everything done to a held card. The server function chooses the action.
 #[derive(Debug)]
 pub enum Action {
-    Draw,
-    BuyCurse(card_studio::card_table::OddsQuote),
-    BuyPower {
+    /// Draw one of a type for free.
+    Draw(CardKind),
+    /// Buy one of a type unseen, at the odds quoted.
+    BuyUnseen(card_studio::card_table::OddsQuote),
+    /// Buy a card face up.
+    Buy {
         game_card_id: i64,
     },
     Discard {
@@ -102,15 +106,15 @@ pub enum Action {
         checkpoint_option: Option<String>,
         completion_option: Option<String>,
     },
-    /// Play a curse or power-up.
+    /// Play a card from the hand.
     Play(PlayRequest, Field),
-    /// Press a power-up with charges again (*Thermometer*).
+    /// Press a card with charges again (*Thermometer*).
     Press {
         instance_id: i64,
         fix: card_studio::gps::Position,
         field: Field,
     },
-    /// Pay to clear a blocker curse out of the hand.
+    /// Pay to clear a blocker out of the hand.
     ClearBlocker {
         instance_id: i64,
     },
@@ -182,7 +186,7 @@ struct Turn<'a, 'db> {
     team: i64,
     now: i64,
     changes: Changes,
-    /// Teams a card has taken challenges from, settled by `finish`.
+    /// Teams a card has taken cards to do from, settled by `finish`.
     robbed: BTreeSet<i64>,
 }
 
@@ -357,56 +361,57 @@ async fn execute_with_rng(
     let mut turn = Turn::new(&mut tx, rng, game, team, now);
     use Action::*;
     match action {
-        Draw => {
-            turn.capacity("challenge", Some(settings.challenge_hand_limit))
-                .await?;
-            turn.draw("challenge", "draw")
+        Draw(kind) => {
+            if !kind.is_drawn() {
+                return Err(ServerFnError::new(format!("{} aren't drawn", kind.plural)));
+            }
+            turn.capacity(kind, &settings).await?;
+            turn.draw(kind, "draw")
                 .await?
-                .ok_or_else(|| ServerFnError::new("No challenges left to draw"))?;
+                .ok_or_else(|| ServerFnError::new(format!("No {} left to draw", kind.many())))?;
         }
-        BuyCurse(quote) => {
-            let spend = quote.spend;
+        BuyUnseen(quote) => {
+            let (kind, spend) = (quote.kind, quote.spend);
+            let odds = settings.of(kind).odds.ok_or_else(|| ServerFnError::new("Not bought unseen"))?;
             // The writer lock covers validation, draw and debit. Compare the
             // whole quote, including the team and shop revision, even when
             // two different decks happen to have the same displayed bands.
-            if quote != curse_preview(turn.tx, &session, team, spend).await? {
+            if quote != mystery_preview(turn.tx, &session, team, kind, spend).await? {
                 return Err(ServerFnError::new(
                     "The shop changed. Check the new odds and tap Draw again.",
                 ));
             }
-            turn.capacity("curse", Some(settings.curse_hand_limit))
-                .await?;
-            if spend < settings.shop.min_spend() {
-                return Err(ServerFnError::new("Below the minimum curse price"));
+            turn.capacity(kind, &settings).await?;
+            if spend < odds.min_spend() {
+                return Err(ServerFnError::new(format!("Below the minimum {} price", kind.one())));
             }
             turn.require_cash(spend).await?;
-            // The draw pays for the curse before a backfire's hooks run.
-            turn.curse(&settings.shop, role, stock::CurseOrder::Purchase(spend))
+            // The draw pays for the card before a backfire's hooks run.
+            turn.unseen(kind, &odds, role, stock::Order::Purchase(spend))
                 .await?
-                .ok_or_else(|| ServerFnError::new("No curses left to draw"))?;
+                .ok_or_else(|| ServerFnError::new(format!("No {} left to draw", kind.many())))?;
         }
-        BuyPower { game_card_id } => {
-            turn.capacity("powerup", settings.powerup_hand_limit)
-                .await?;
+        Buy { game_card_id } => {
             let card = turn.definition(game_card_id).await?;
-            if card.kind != CardKind::Powerup || !card.usable_by(role) {
-                return Err(ServerFnError::new("This team cannot buy that power-up"));
+            let kind = card.kind;
+            turn.capacity(kind, &settings).await?;
+            if !kind.is_sold() || !card.usable_by(role) {
+                return Err(ServerFnError::new(format!("This team cannot buy that {}", kind.one())));
             }
             let price = card
                 .economy
                 .as_ref()
                 .and_then(|e| e.cost_cash)
                 .filter(|n| *n >= 0)
-                .ok_or_else(|| ServerFnError::new("Missing power-up price"))?;
+                .ok_or_else(|| ServerFnError::new(format!("Missing {} price", kind.one())))?;
             turn.require_cash(price).await?;
-            let id = turn.power(game_card_id, &card, "shop").await?;
-            turn.charge(id, price, "Power-up", LedgerSourceType::Shop)
+            let id = turn.new_copy(game_card_id, &card, "shop").await?;
+            turn.charge(id, price, &kind.name, LedgerSourceType::Shop)
                 .await?;
         }
         PickMandatory { instance_id, lock_id } => turn.pick(instance_id, lock_id).await?,
         Discard { instance_id } => {
-            turn.discard(instance_id, settings.challenge_discard_fee, settings.curse_discard_fee)
-                .await?
+            turn.discard(instance_id, &settings).await?
         }
         Grant { game_card_id } => turn.grant_specific(game_card_id).await?,
         Remove { instance_id } => turn.remove(instance_id).await?,
@@ -430,7 +435,7 @@ async fn execute_with_rng(
                 checkpoint_option.as_deref(),
                 completion_option.as_deref(),
                 Approver::GM,
-                &settings.shop,
+                &settings,
                 role,
             )
             .await?;
@@ -442,6 +447,19 @@ async fn execute_with_rng(
     }
     tx.commit().await?;
     Ok(changes)
+}
+
+/// The ids of the game's card types like this, as JSON for a query to match
+/// with `kind IN (SELECT value FROM json_each(?))`.
+fn kinds_like(like: impl Fn(&CardType) -> bool) -> String {
+    let ids: Vec<_> = CardKind::all().filter(|kind| like(kind)).map(|kind| &kind.card_type().id).collect();
+    serde_json::json!(ids).to_string()
+}
+
+/// The type whose places in the hand a blocker fills: the first a team has to
+/// do.
+fn blocked_kind() -> Option<CardKind> {
+    CardKind::first(CardType::is_proved)
 }
 
 /// Mark every team's table as changed, so a reply read before this write can't
@@ -467,7 +485,7 @@ impl<'a, 'db> Turn<'a, 'db> {
         }
     }
 
-    /// What the turn changed, once each team it took challenges from has one
+    /// What the turn changed, once each team it took cards to do from has one
     /// to do. That waits until now because the turn may yet deal them more.
     async fn finish(mut self) -> Result<Changes> {
         for team in std::mem::take(&mut self.robbed) {
@@ -484,12 +502,12 @@ impl<'a, 'db> Turn<'a, 'db> {
     async fn close(&mut self, held: &Held, reason: &str) -> Result<()> {
         self.close_instance(held, reason).await?;
         // A standing card's played copy is its own, so it isn't stock either.
-        let location = if held.card.kind == CardKind::Powerup || held.card.standing {
-            "spent"
-        } else {
+        let location = if held.card.kind.runs_out() && !held.card.standing {
             "discard"
+        } else {
+            "spent"
         };
-        // A challenge it put on someone's clock keeps the copy in play until
+        // Another card it put on someone's clock keeps the copy in play until
         // that ends (`settle_source_card`).
         sqlx::query(
             "UPDATE game_card_copies SET location = CASE WHEN EXISTS (
@@ -552,17 +570,16 @@ impl<'a, 'db> Turn<'a, 'db> {
         })
     }
 
-    async fn capacity(&mut self, kind: &str, limit: Option<i64>) -> Result<()> {
-        let Some(limit) = limit else { return Ok(()) };
+    async fn capacity(&mut self, kind: CardKind, settings: &GameSettings) -> Result<()> {
+        let Some(limit) = settings.of(kind).hand_limit else { return Ok(()) };
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
              JOIN game_cards g ON g.id = c.game_card_id
              WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL AND c.kind = ? AND c.location = 'held'
              AND NOT g.standing"
-        ).bind(self.game).bind(self.team).bind(kind).fetch_one(&mut **self.tx).await?;
-        // A blocker fills a challenge slot until it's paid off.
-        let blockers: i64 = match kind {
-            "challenge" => sqlx::query_scalar(
+        ).bind(self.game).bind(self.team).bind(&kind.id).fetch_one(&mut **self.tx).await?;
+        let blockers: i64 = match blocked_kind() == Some(kind) {
+            true => sqlx::query_scalar(
                 "SELECT count(*) FROM timed_effects WHERE game_id = ? AND target_team_id = ?
                  AND status = 'active' AND effect_type = ?",
             )
@@ -571,7 +588,7 @@ impl<'a, 'db> Turn<'a, 'db> {
             .bind(effect::BLOCKER)
             .fetch_one(&mut **self.tx)
             .await?,
-            _ => 0,
+            false => 0,
         };
         if count + blockers >= limit {
             return Err(ServerFnError::new("Hand limit reached"));
@@ -645,19 +662,19 @@ impl Held {
         })
     }
 
-    fn require_challenge(&self) -> Result<()> {
-        if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Challenge
-        {
-            return Err(ServerFnError::new("Expected a held challenge"));
+    /// A card in the hand for the team to do.
+    fn require_to_do(&self) -> Result<()> {
+        if self.closed.is_some() || self.location != "held" || !self.card.kind.is_proved() {
+            return Err(ServerFnError::new(format!("Expected a held {}", one_of(CardType::is_proved))));
         }
         Ok(())
     }
 
-    /// A curse the team could still play. One in play on the team isn't its to
+    /// A card the team could still play. One in play on the team isn't its to
     /// throw away, nor is one that every team holds all game.
-    fn require_unplayed_curse(&self) -> Result<()> {
-        if self.closed.is_some() || self.location != "held" || self.card.kind != CardKind::Curse || self.card.standing {
-            return Err(ServerFnError::new("Expected a curse to play"));
+    fn require_unplayed(&self) -> Result<()> {
+        if self.closed.is_some() || self.location != "held" || !self.card.kind.is_played() || self.card.standing {
+            return Err(ServerFnError::new(format!("Expected a {} to play", self.card.kind.one())));
         }
         Ok(())
     }

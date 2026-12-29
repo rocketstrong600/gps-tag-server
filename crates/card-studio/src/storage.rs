@@ -22,9 +22,10 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
+use crate::card_type::{card_types, CardKind};
 use crate::schema::{
-    is_valid_pack_id, validate_pack, CameraFacing, CaptureMode, CardActionSpec, CardDef,
-    CardEconomy, CardEffectSpec, CardKind, CardTemplateDef, CardVarSpec, CardsFile, CheckpointDef,
+    count_kinds, is_valid_pack_id, validate_pack, CameraFacing, CaptureMode, CardActionSpec, CardDef,
+    CardEconomy, CardEffectSpec, CardTemplateDef, CardVarSpec, CardsFile, CheckpointDef,
     CheckpointMode, EvidenceShareMode, LoadedPack, PackManifest, PackMeta, PackSummary,
     NumberOrInput, PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, TextAlign,
     TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, UsedBy, VerifyCheckSpec, VerifySpec,
@@ -378,9 +379,7 @@ pub fn list_packs(packs_dir: &str) -> Vec<PackSummary> {
                     description: err,
                     enabled_by_default: false,
                     card_count: 0,
-                    challenge_count: 0,
-                    curse_count: 0,
-                    powerup_count: 0,
+                    kinds: count_kinds([]),
                     template_count: 0,
                     channel_count: 0,
                     error_count: 1,
@@ -600,7 +599,7 @@ pub fn create_pack(
             enabled_by_default: false,
         },
         fonts: BTreeMap::new(),
-        channels: crate::schema::default_curse_channels(),
+        channels: crate::schema::default_channels(),
         templates: default_starter_templates(),
     };
     save_pack_manifest(packs_dir, &manifest)?;
@@ -1015,7 +1014,7 @@ fn seed_starter_pack(packs_dir: &str) -> Result<LoadedPack, String> {
             enabled_by_default: true,
         },
         fonts: BTreeMap::new(),
-        channels: crate::schema::default_curse_channels(),
+        channels: crate::schema::default_channels(),
         templates: default_starter_templates(),
     };
     save_pack_manifest(packs_dir, &manifest)?;
@@ -1026,29 +1025,7 @@ fn seed_starter_pack(packs_dir: &str) -> Result<LoadedPack, String> {
 
 fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
     let mut map = BTreeMap::new();
-    for (key, front, back, cat_color, badge_color) in [
-        (
-            "challenge_default",
-            "assets/front_challenge.svg",
-            "assets/back_challenge.svg",
-            "#38bdf8",
-            "#34d399",
-        ),
-        (
-            "curse_default",
-            "assets/front_curse.svg",
-            "assets/back_curse.svg",
-            "#fda4af",
-            "#fb7185",
-        ),
-        (
-            "powerup_default",
-            "assets/front_powerup.svg",
-            "assets/back_powerup.svg",
-            "#fcd34d",
-            "#22d3ee",
-        ),
-    ] {
+    for kind in CardKind::all() {
         let mut regions = BTreeMap::new();
         regions.insert(
             "category".to_string(),
@@ -1067,7 +1044,7 @@ fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
                 transform: TextTransform::Uppercase,
                 line_height: 1.1,
                 letter_spacing: "0.1em".to_string(),
-                color: cat_color.to_string(),
+                color: kind.art.category.clone(),
                 shadow: None,
                 overflow: TextOverflowMode::Ellipsis,
             },
@@ -1133,17 +1110,17 @@ fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
                 transform: TextTransform::None,
                 line_height: 1.0,
                 letter_spacing: "normal".to_string(),
-                color: badge_color.to_string(),
+                color: kind.art.badge.clone(),
                 shadow: None,
                 overflow: TextOverflowMode::Ellipsis,
             },
         );
 
         map.insert(
-            key.to_string(),
+            format!("{}_default", kind.id),
             CardTemplateDef {
-                front_image: front.to_string(),
-                back_image: back.to_string(),
+                front_image: format!("assets/front_{}.svg", kind.id),
+                back_image: format!("assets/back_{}.svg", kind.id),
                 aspect_ratio: "5:7".to_string(),
                 regions,
                 details: None,
@@ -1167,6 +1144,7 @@ fn check(id: &str, question: &str) -> VerifyCheckSpec {
 }
 
 fn default_starter_cards() -> Vec<CardDef> {
+    let kind = |id| CardKind::find(id).expect("a type of this game");
     let mut vars = BTreeMap::new();
     vars.insert(
         "item".to_string(),
@@ -1184,7 +1162,7 @@ fn default_starter_cards() -> Vec<CardDef> {
     vec![
         CardDef {
             id: "tourist-statue-selfie".to_string(),
-            kind: CardKind::Challenge,
+            kind: kind("challenge"),
             category: "Tourist".to_string(),
             channel: None,
             template: "challenge_default".to_string(),
@@ -1237,7 +1215,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "treasure-city-triangle".to_string(),
-            kind: CardKind::Challenge,
+            kind: kind("challenge"),
             category: "Treasure Hunt".to_string(),
             channel: None,
             template: "challenge_default".to_string(),
@@ -1317,7 +1295,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "treasure-hunt-item".to_string(),
-            kind: CardKind::Challenge,
+            kind: kind("challenge"),
             category: "Treasure Hunt".to_string(),
             channel: None,
             template: "challenge_default".to_string(),
@@ -1368,7 +1346,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "social-stranger-compliment".to_string(),
-            kind: CardKind::Challenge,
+            kind: kind("challenge"),
             category: "Do I Know You?".to_string(),
             channel: None,
             template: "challenge_default".to_string(),
@@ -1412,7 +1390,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "curse-fragile-box".to_string(),
-            kind: CardKind::Curse,
+            kind: kind("curse"),
             category: "Curse".to_string(),
             channel: Some("box_movement".to_string()),
             template: "curse_default".to_string(),
@@ -1464,7 +1442,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "powerup-scrying".to_string(),
-            kind: CardKind::Powerup,
+            kind: kind("powerup"),
             category: "Hunter Power-Up".to_string(),
             channel: None,
             template: "powerup_default".to_string(),
@@ -1523,7 +1501,7 @@ fn default_starter_cards() -> Vec<CardDef> {
         },
         CardDef {
             id: "powerup-projection".to_string(),
-            kind: CardKind::Powerup,
+            kind: kind("powerup"),
             category: "Hunted Power-Up".to_string(),
             channel: None,
             template: "powerup_default".to_string(),
@@ -1582,16 +1560,15 @@ fn default_starter_cards() -> Vec<CardDef> {
 }
 
 fn write_default_svg_assets(pack_dir: &Path) -> Result<(), String> {
-    let assets = [
-        ("assets/front_challenge.svg", svg_front("#0f172a", "#0284c7", "#38bdf8")),
-        ("assets/back_challenge.svg", svg_back("#0c1929", "#0284c7", "CHALLENGE")),
-        ("assets/front_curse.svg", svg_front("#1c0d14", "#be123c", "#fb7185")),
-        ("assets/back_curse.svg", svg_back("#1a0910", "#e11d48", "CURSE")),
-        ("assets/front_powerup.svg", svg_front("#17132a", "#d97706", "#fbbf24")),
-        ("assets/back_powerup.svg", svg_back("#131024", "#f59e0b", "POWER-UP")),
-    ];
+    let assets = CardKind::all().flat_map(|kind| {
+        let ([bg, border, accent], [back_bg, back_accent]) = (&kind.art.front, &kind.art.back);
+        [
+            (format!("assets/front_{}.svg", kind.id), svg_front(bg, border, accent)),
+            (format!("assets/back_{}.svg", kind.id), svg_back(back_bg, back_accent, &kind.name.to_uppercase())),
+        ]
+    });
     for (rel, content) in assets {
-        fs::write(pack_dir.join(rel), content)
+        fs::write(pack_dir.join(&rel), content)
             .map_err(|e| format!("Write starter asset '{rel}' failed: {e}"))?;
     }
     Ok(())
@@ -1617,6 +1594,7 @@ fn svg_front(bg: &str, border: &str, accent: &str) -> String {
 }
 
 fn svg_back(bg: &str, accent: &str, label: &str) -> String {
+    let game = card_types().game.to_uppercase();
     format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 700">
   <rect width="500" height="700" rx="28" fill="{bg}"/>
@@ -1624,7 +1602,7 @@ fn svg_back(bg: &str, accent: &str, label: &str) -> String {
   <rect x="36" y="36" width="428" height="628" rx="14" fill="none" stroke="{accent}" stroke-width="1.5" stroke-dasharray="10 8" stroke-opacity="0.45"/>
   <circle cx="250" cy="315" r="92" fill="none" stroke="{accent}" stroke-width="3" stroke-opacity="0.5"/>
   <circle cx="250" cy="315" r="64" fill="none" stroke="{accent}" stroke-width="1.5" stroke-opacity="0.35"/>
-  <text x="250" y="326" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="28" font-weight="800" letter-spacing="4">GPS TAG</text>
+  <text x="250" y="326" text-anchor="middle" fill="#f8fafc" font-family="sans-serif" font-size="28" font-weight="800" letter-spacing="4">{game}</text>
   <text x="250" y="458" text-anchor="middle" fill="{accent}" font-family="sans-serif" font-size="24" font-weight="700" letter-spacing="6">{label}</text>
 </svg>
 "##
@@ -2102,7 +2080,7 @@ reject = true
         };
         manifest.channels.insert(
             "bad_ch".to_string(),
-            crate::schema::CurseChannelDef {
+            crate::schema::ChannelDef {
                 name: "Bad".to_string(),
                 description: String::new(),
                 icon: None,
@@ -2452,15 +2430,15 @@ options = [
 
     #[test]
     fn a_channel_protects_everyone_unless_it_says_otherwise() {
-        use crate::schema::{default_curse_channels, ChannelScope, CurseChannelDef};
-        let custom: CurseChannelDef = toml::from_str("name = \"Custom\"").unwrap();
-        let hunted: CurseChannelDef = toml::from_str("name = \"Custom\"\napplies_to = \"hunted\"").unwrap();
+        use crate::schema::{default_channels, ChannelScope, ChannelDef};
+        let custom: ChannelDef = toml::from_str("name = \"Custom\"").unwrap();
+        let hunted: ChannelDef = toml::from_str("name = \"Custom\"\napplies_to = \"hunted\"").unwrap();
         assert_eq!((custom.applies_to, hunted.applies_to), (ChannelScope::All, ChannelScope::Hunted));
         for pack in [include_str!("../../../packs/cairns-city/pack.toml"), include_str!("../../../packs/starter-pack/pack.toml")] {
             let pack: PackManifest = toml::from_str(pack).unwrap();
             assert!(pack.effective_channels().values().all(|c| c.applies_to == ChannelScope::All));
         }
-        assert!(default_curse_channels().values().all(|c| c.applies_to == ChannelScope::All));
+        assert!(default_channels().values().all(|c| c.applies_to == ChannelScope::All));
     }
 
     #[test]
@@ -2495,7 +2473,7 @@ max_accel_mg = 300
             .collect();
         assert_eq!(handoff.len(), 1, "{:#?}", report.warnings);
         assert!(handoff[0].contains("in-disruption"));
-        assert!(crate::schema::default_curse_channels()["box_movement"].clears_on_handoff);
+        assert!(crate::schema::default_channels()["box_movement"].clears_on_handoff);
     }
 
     #[test]

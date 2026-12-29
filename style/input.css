@@ -65,7 +65,7 @@
         @apply text-base font-semibold text-slate-100 tabular-nums;
     }
     /* The Curse Shop's odds: a row for each spend. */
-    .curse-steps {
+    .odds-steps {
         @apply w-full max-w-md table-fixed text-left text-sm font-semibold tabular-nums text-slate-100;
         th { @apply pb-1 text-xs font-normal text-slate-400; }
         td { @apply py-1 pr-2; }

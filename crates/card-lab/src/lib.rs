@@ -7,6 +7,13 @@ use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 mod lab;
 mod state;
 
+/// The lab plays with GPS Tag's card types.
+#[cfg(feature = "ssr")]
+pub fn install_card_types() {
+    use card_studio::card_type::{install, CardTypes};
+    install(CardTypes::parse(include_str!("../../../card-types.toml")).expect("card-types.toml"));
+}
+
 /// Load the illustrated sample pack combined with local lab test scenarios.
 #[server]
 pub async fn lab_samples() -> Result<LoadedPack, ServerFnError> {
@@ -33,6 +40,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <AutoReload options=options.clone() />
+                <card_studio::card_type::CardTypesData />
                 <HydrationScripts options />
                 <MetaTags />
             </head>
@@ -60,5 +68,6 @@ pub fn CardLabApp() -> impl IntoView {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
     console_error_panic_hook::set_once();
+    card_studio::card_type::install_from_page();
     leptos::mount::hydrate_body(CardLabApp);
 }

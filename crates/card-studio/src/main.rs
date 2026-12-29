@@ -3,6 +3,7 @@
 async fn main() {
     use axum::{Extension, Router};
     use card_studio::{
+        card_type::{self, CardTypes},
         standalone::{shell, StandaloneStudioApp},
         storage::{self, CardStudioState},
     };
@@ -20,6 +21,13 @@ async fn main() {
             "WARNING: PACKS_DIR not set and Cargo.toml not found in cwd — run from crates/card-studio or pass PACKS_DIR=/abs/path/to/packs"
         );
     }
+    // The card types of the game whose packs these are.
+    let types_path = std::env::var("CARD_TYPES").unwrap_or_else(|_| "../../card-types.toml".to_string());
+    let types = std::fs::read_to_string(&types_path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| CardTypes::parse(&text))
+        .unwrap_or_else(|e| panic!("CARD_TYPES {types_path}: {e}"));
+    card_type::install(types);
     storage::ensure_starter_pack(&packs_dir_raw);
     let canonical_packs = std::fs::canonicalize(&packs_dir_raw)
         .map(|p| p.to_string_lossy().to_string())
