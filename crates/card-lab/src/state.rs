@@ -82,11 +82,6 @@ fn dealt() -> CardKind {
     CardKind::first_or_any(|kind: &CardType| kind.is_drawn() && kind.is_proved())
 }
 
-/// The type it sells unseen, with its backfires.
-fn mystery() -> Option<CardKind> {
-    CardKind::first(CardType::is_mystery)
-}
-
 impl Sample {
     // Ordinary challenges do not have acceptance deadlines in the pack yet.
     fn acceptance_minutes(self) -> Option<u32> {
@@ -339,7 +334,7 @@ impl Lab {
     }
 
     fn buy_unseen(self, kind: CardKind, spend: i64) {
-        if Some(kind) == mystery() {
+        if kind == Stranded.card(self).kind {
             self.buy(Stranded, spend);
         } else if self.next_other(kind).is_some_and(|sample| self.buy(sample, spend)) {
             self.took_other(kind);
@@ -692,7 +687,7 @@ impl Lab {
                     limit: Some(LIMIT as u32),
                     ..supply
                 }
-            } else if Some(kind) == mystery() {
+            } else if kind == Stranded.card(self).kind {
                 Supply { left: Some(self.stock.get() as u32), limit: None, ..supply }
             } else if kind.has_pile() {
                 let drawn = self.others.with(|o| o.get(&kind).copied().unwrap_or_default());

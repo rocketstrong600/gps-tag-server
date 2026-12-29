@@ -23,20 +23,26 @@ async fn main() {
     }
     // The game whose packs these are: this repo's, or the one these name.
     let read = |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let types = std::env::var("CARD_TYPES").map_or_else(|_| include_str!("../../../card-types.toml").into(), read);
+    let own_types = std::env::var("CARD_TYPES").ok();
+    let other_game = own_types.is_some();
+    let types = own_types.map_or_else(|| include_str!("../../../card-types.toml").into(), read);
     card_type::install(CardTypes::parse(&types).unwrap_or_else(|e| panic!("CARD_TYPES: {e}")));
     // The pack it starts from when there are none.
     let starter = match std::env::var("STARTER_PACK") {
-        Ok(dir) => storage::StarterPack {
+        Ok(dir) => Some(storage::StarterPack {
             manifest: read(format!("{dir}/pack.toml")),
             cards: read(format!("{dir}/cards.toml")),
-        },
-        Err(_) => storage::StarterPack {
+        }),
+        // This repo's cards mean nothing in another game.
+        Err(_) if other_game => None,
+        Err(_) => Some(storage::StarterPack {
             manifest: include_str!("../../../src/starter_pack/pack.toml").into(),
             cards: include_str!("../../../src/starter_pack/cards.toml").into(),
-        },
+        }),
     };
-    storage::ensure_starter_pack(&packs_dir_raw, &starter);
+    if let Some(starter) = starter {
+        storage::ensure_starter_pack(&packs_dir_raw, &starter);
+    }
     let canonical_packs = std::fs::canonicalize(&packs_dir_raw)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or(packs_dir_raw);

@@ -36,13 +36,14 @@ ALTER TABLE game_sessions DROP COLUMN curse_discard_fee;
 ALTER TABLE game_sessions DROP COLUMN curse_rarity_sigma;
 ALTER TABLE game_sessions DROP COLUMN curse_steps_json;
 
--- Only cards bought unseen have odds for a stock change to upset. Changes to
--- another team's private hand do not invalidate a shop preview.
+-- Only cards bought unseen have odds for a stock change to upset. A type added
+-- since the game was made has no row yet, so it counts too. Changes to another
+-- team's private hand do not invalidate a shop preview.
 CREATE TRIGGER mystery_stock_changed
 AFTER UPDATE OF location ON game_card_copies
 WHEN OLD.location <> NEW.location
- AND EXISTS (SELECT 1 FROM game_card_types t
-             WHERE t.game_id = NEW.game_id AND t.kind = NEW.kind AND t.odds_json IS NOT NULL)
+ AND NOT EXISTS (SELECT 1 FROM game_card_types t
+                 WHERE t.game_id = NEW.game_id AND t.kind = NEW.kind AND t.odds_json IS NULL)
 BEGIN
     UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = NEW.game_id;
 END;
