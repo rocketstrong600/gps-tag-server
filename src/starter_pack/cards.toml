@@ -1,0 +1,327 @@
+[[cards]]
+id = "tourist-statue-selfie"
+kind = "challenge"
+category = "Tourist"
+template = "challenge_default"
+title = "Strike a Pose"
+body = "Find a public statue and mimic its pose with at least two teammates in frame."
+tags = [
+    "outdoor",
+    "travel",
+]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 50
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+gm_notes = "Be lenient on exact pose as long as it's clearly a real public statue."
+
+[[cards.verify.checks]]
+id = "public-statue"
+question = "Is a real public statue clearly visible in the photo?"
+yes_means = "A physical statue or monument standing in a public place."
+no_means = "No statue, or a statue shown on a screen, poster or printout."
+required = true
+
+[[cards.verify.checks]]
+id = "two-people"
+question = "Are at least two people clearly visible in the photo?"
+required = true
+
+[[cards.verify.checks]]
+id = "copying-pose"
+question = "Are the people in the photo copying the pose of the statue?"
+required = true
+pass_confidence = 0.75
+
+[[cards]]
+id = "treasure-city-triangle"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_default"
+title = "City Triangle"
+body = "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order."
+tags = [
+    "multi",
+    "travel",
+]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 120
+reward_time_secs = 0
+
+[[cards.checkpoints]]
+id = "public-clock"
+label = "Public Clock (Photo)"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "public-clock"
+question = "Is a public outdoor clock clearly visible in the photo?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "clock-time"
+question = "Does the clock show a time within 5 minutes of {{current_time}}?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "person"
+question = "Is at least one person standing next to the clock?"
+required = true
+
+[[cards.checkpoints]]
+id = "library-entrance"
+label = "Library Entrance (Photo)"
+
+[cards.checkpoints.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "library-sign"
+question = "Is the entrance of a public library visible, with a readable library sign?"
+required = true
+
+[[cards.checkpoints.verify.checks]]
+id = "person"
+question = "Is at least one person standing outside the library entrance?"
+required = true
+
+[[cards.checkpoints]]
+id = "footbridge"
+label = "Cross a Footbridge (Video)"
+
+[cards.checkpoints.verify]
+capture = "video"
+camera_facing = "any"
+audio = true
+min_secs = 3
+max_secs = 10
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.checkpoints.verify.checks]]
+id = "crossing-footbridge"
+question = "Does the video show a person walking across a pedestrian footbridge?"
+required = true
+
+[[cards]]
+id = "treasure-hunt-item"
+kind = "challenge"
+category = "Treasure Hunt"
+template = "challenge_default"
+title = "Scavenger Find"
+body = "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!"
+badge = "$40 + Curse"
+copies = 2
+tags = ["scavenger"]
+checkpoint_mode = "any_order"
+
+[cards.vars.item]
+pick = [
+    "red postbox",
+    "yellow umbrella",
+    "street-art bird",
+    "wooden bench plaque",
+]
+
+[cards.verify]
+capture = "photo"
+camera_facing = "any"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "none"
+
+[[cards.verify.checks]]
+id = "item"
+question = "Is a real {{item}} clearly visible in the photo?"
+required = true
+
+[[cards.verify.checks]]
+id = "person"
+question = "Is at least one person visible next to the {{item}}?"
+required = true
+
+[[cards.on_complete]]
+type = "add_cash"
+delta = 40
+reason = "Scavenger Find reward"
+
+[[cards.on_complete]]
+type = "grant_curse_card"
+risk_free = true
+rarity_min = 20
+rarity_max = 80
+
+[[cards]]
+id = "social-stranger-compliment"
+kind = "challenge"
+category = "Do I Know You?"
+template = "challenge_default"
+title = "Convince a Stranger"
+body = "Get a stranger to write a creative compliment about your team on paper and snap a photo."
+tags = ["social"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 70
+reward_time_secs = 0
+
+[cards.verify]
+capture = "photo"
+camera_facing = "environment"
+require_gps = false
+reviewer = "gm_only"
+anti_spoof = true
+allow_appeal = false
+share_evidence_with = "none"
+gm_notes = "GM-only check: make sure the compliment looks genuinely handwritten by a stranger."
+
+[[cards]]
+id = "curse-fragile-box"
+kind = "curse"
+category = "Curse"
+channel = "box_movement"
+template = "curse_default"
+title = "Fragile Box"
+body = "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time."
+rarity = 75
+copies = 2
+tags = ["hardware"]
+checkpoint_mode = "any_order"
+
+[cards.targeting]
+target = "hunted"
+
+[[cards.effects]]
+type = "box_fragile"
+warmup_secs = 15
+duration_secs = 300
+max_accel_mg = 1200
+max_gyro_dps = 0
+ends_on_violation = false
+
+[[cards.on_play]]
+type = "place_call"
+clip = "alert_tone.wav"
+fallback_sms = "CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!"
+
+[[cards.on_violation]]
+type = "add_time_secs"
+delta = -120
+reason = "Fragile Box shock violation"
+
+[[cards]]
+id = "powerup-scrying"
+kind = "powerup"
+category = "Hunter Power-Up"
+template = "powerup_default"
+title = "Scrying"
+body = "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you."
+used_by = "hunter"
+tags = ["intel"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 65
+
+[cards.verify]
+capture = "photo"
+camera_facing = "environment"
+require_gps = false
+reviewer = "ai_with_gm_fallback"
+anti_spoof = true
+allow_appeal = true
+share_evidence_with = "caster"
+
+[[cards.verify.checks]]
+id = "surroundings"
+question = "Does the photo clearly show the surroundings where the photographer is standing?"
+yes_means = "Buildings, streets, landmarks or other features that show the location."
+no_means = "The view is blocked, black, blurred, or pointed at the ground, sky or a person."
+required = true
+
+[cards.targeting]
+target = "hunted"
+deadline_secs = 180
+
+[[cards.on_play]]
+type = "place_call"
+clip = "alert_tone.wav"
+fallback_sms = "SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!"
+
+[[cards.on_expire]]
+type = "add_time_secs"
+delta = -120
+reason = "Failed to answer Scrying prompt in time"
+
+[[cards]]
+id = "powerup-projection"
+kind = "powerup"
+category = "Hunted Power-Up"
+template = "powerup_default"
+title = "Projection"
+body = "Project a false box signature in a chosen direction and distance for 10 minutes."
+used_by = "hunted"
+tags = ["stealth"]
+checkpoint_mode = "any_order"
+
+[cards.economy]
+reward_cash = 0
+reward_time_secs = 0
+cost_cash = 80
+
+[[cards.play_inputs]]
+key = "bearing_deg"
+label = "Direction"
+type = "direction"
+min = 0.0
+max = 359.0
+
+[[cards.play_inputs]]
+key = "distance_m"
+label = "Offset Distance (m)"
+type = "distance"
+min = 100.0
+max = 1000.0
+
+[[cards.effects]]
+type = "box_projection"
+duration_secs = 600
+
+[cards.effects.bearing_deg]
+input = "bearing_deg"
+
+[cards.effects.distance_m]
+input = "distance_m"

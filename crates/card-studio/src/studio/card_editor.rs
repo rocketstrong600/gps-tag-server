@@ -495,7 +495,7 @@ pub fn PackCardEditor(
                     on:click=move |_| {
                         let default_tpl = manifest
                             .with_value(|m| m.templates.keys().next().cloned())
-                            .unwrap_or_else(|| "challenge_default".to_string());
+                            .unwrap_or_else(|| format!("{}_default", CardKind::first_or_any(|_| true).id));
                         let mut next_idx = 0;
                         cards_sig.update(|list| {
                             let new_id = next_unique_id("new-card", list.iter().map(|c| c.id.as_str()));

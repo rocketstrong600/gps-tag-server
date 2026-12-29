@@ -486,6 +486,54 @@ pub(crate) mod tests {
         }
     }
 
+    /// What a card can do still names some types: `docs/MODULES.md` step 2
+    /// makes those settings of the effects.
+    const STILL_NAMED: [&str; 9] = [
+        "GrantCurseCard",
+        "grant_curse_card",
+        "AssignChallenge",
+        "assign_challenge",
+        "assigns_challenge",
+        "is_box_curse",
+        "a Box curse or stranded",
+        "Interferes with power-ups",
+        "active-curse",
+    ];
+
+    #[test]
+    fn the_card_code_names_no_type_of_a_game() {
+        let mut named = Vec::new();
+        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(dir) = dirs.pop() {
+            for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    dirs.push(path);
+                    continue;
+                }
+                // The effects and what Card Studio says about them.
+                if path.ends_with("src/registry.rs") {
+                    continue;
+                }
+                let mut test_code = false;
+                for (at, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                    if test_code {
+                        test_code = line != "}";
+                        continue;
+                    }
+                    test_code = line == "#[cfg(test)]";
+                    let code = line.split("//").next().unwrap();
+                    let code = STILL_NAMED.iter().fold(code.to_string(), |code, name| code.replace(name, ""));
+                    let code = code.to_lowercase().replace(['-', '_', ' '], "");
+                    let words = card_types().types.iter().flat_map(|t| [&t.id, &t.name]);
+                    if words.map(|w| w.to_lowercase().replace('-', "")).any(|word| code.contains(&word)) {
+                        named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        assert!(named.is_empty(), "ask the type what it's like instead:\n{}", named.join("\n"));
+    }
+
     #[test]
     fn the_browser_gets_the_same_types() {
         let json = serde_json::to_string(&sample()).unwrap();

@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     capture::{media_options, MediaKind, MediaResolution},
+    card_type::{CardKind, CardType},
     card_view::interpolate_vars,
     schema::{CaptureMode, CardDef, VerifyCheckSpec, VerifySpec},
 };
@@ -247,7 +248,9 @@ pub fn notes(
 ) -> Vec<String> {
     let fill = |s: &str| interpolate_vars(s, vars);
     let body = fill(&card.body);
-    let mut task = format!("The team's challenge: {}", fill(&card.title));
+    // Whatever asks for the evidence, it's a card to prove to the team.
+    let asked = CardKind::first_or_any(CardType::is_proved).one();
+    let mut task = format!("The team's {asked}: {}", fill(&card.title));
     if !body.trim().is_empty() {
         task.push_str(&format!("\n{body}"));
     }

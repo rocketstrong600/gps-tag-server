@@ -12,6 +12,15 @@ pub use card_studio::storage::*;
 
 use crate::server::cookies;
 
+/// Give a new installation GPS Tag's starter pack.
+pub fn ensure_starter_pack(packs_dir: &str) {
+    let starter = StarterPack {
+        manifest: include_str!("../starter_pack/pack.toml").into(),
+        cards: include_str!("../starter_pack/cards.toml").into(),
+    };
+    card_studio::storage::ensure_starter_pack(packs_dir, &starter);
+}
+
 struct AdminSessionAuthorizer {
     pool: SqlitePool,
 }

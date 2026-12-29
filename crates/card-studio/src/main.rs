@@ -28,7 +28,15 @@ async fn main() {
         .and_then(|text| CardTypes::parse(&text))
         .unwrap_or_else(|e| panic!("CARD_TYPES {types_path}: {e}"));
     card_type::install(types);
-    storage::ensure_starter_pack(&packs_dir_raw);
+    // The pack it starts from when there are none.
+    let starter_dir = std::env::var("STARTER_PACK").unwrap_or_else(|_| "../../src/starter_pack".to_string());
+    let read = |file: &str| std::fs::read_to_string(std::path::Path::new(&starter_dir).join(file));
+    match (read("pack.toml"), read("cards.toml")) {
+        (Ok(manifest), Ok(cards)) => {
+            storage::ensure_starter_pack(&packs_dir_raw, &storage::StarterPack { manifest, cards });
+        }
+        _ => eprintln!("WARNING: no starter pack in STARTER_PACK {starter_dir}"),
+    }
     let canonical_packs = std::fs::canonicalize(&packs_dir_raw)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or(packs_dir_raw);

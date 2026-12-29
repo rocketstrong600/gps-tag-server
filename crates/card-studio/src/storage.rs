@@ -24,12 +24,9 @@ use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::card_type::{card_types, CardKind};
 use crate::schema::{
-    count_kinds, is_valid_pack_id, validate_pack, CameraFacing, CaptureMode, CardActionSpec, CardDef,
-    CardEconomy, CardEffectSpec, CardTemplateDef, CardVarSpec, CardsFile, CheckpointDef,
-    CheckpointMode, EvidenceShareMode, LoadedPack, PackManifest, PackMeta, PackSummary,
-    NumberOrInput, PlayInputSpec, PlayInputType, ReviewerMode, TargetKind, TargetingSpec, TextAlign,
-    TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, UsedBy, VerifyCheckSpec, VerifySpec,
-    PACK_SCHEMA_VERSION,
+    count_kinds, is_valid_pack_id, validate_pack, CardDef, CardTemplateDef, CardsFile, LoadedPack,
+    PackManifest, PackMeta, PackSummary, TextAlign, TextOverflowMode, TextRegionDef, TextTransform,
+    TextVAlign, PACK_SCHEMA_VERSION,
 };
 
 pub type AuthFuture<'a> = Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'a>>;
@@ -582,7 +579,7 @@ pub fn create_pack(
     fs::create_dir_all(dir.join("assets"))
         .map_err(|e| format!("Could not create pack directory: {e}"))?;
 
-    write_default_svg_assets(&dir)?;
+    write_plain_art(&dir)?;
     let manifest = PackManifest {
         schema_version: PACK_SCHEMA_VERSION,
         pack: PackMeta {
@@ -600,7 +597,7 @@ pub fn create_pack(
         },
         fonts: BTreeMap::new(),
         channels: crate::schema::default_channels(),
-        templates: default_starter_templates(),
+        templates: plain_templates(),
     };
     save_pack_manifest(packs_dir, &manifest)?;
     save_pack_cards(packs_dir, pack_id, &[])
@@ -958,9 +955,18 @@ pub fn import_pack_zip(
     result
 }
 
-/// Ensure `packs_dir` exists and seed `packs/starter-pack/` ONLY when `packs_dir`
+/// The pack a game gives a new installation, as its two files. Its cards use
+/// the [`plain_art`] of their types, which is drawn rather than shipped.
+pub struct StarterPack {
+    /// `pack.toml`.
+    pub manifest: String,
+    /// `cards.toml`.
+    pub cards: String,
+}
+
+/// Ensure `packs_dir` exists and seed the game's starter pack ONLY when it
 /// contains no existing pack directories at all (never overwrite a damaged pack, C2).
-pub fn ensure_starter_pack(packs_dir: &str) {
+pub fn ensure_starter_pack(packs_dir: &str, starter: &StarterPack) {
     let dir = Path::new(packs_dir);
     if let Err(e) = fs::create_dir_all(dir) {
         eprintln!("Could not create packs_dir '{}': {e}", dir.display());
@@ -984,590 +990,147 @@ pub fn ensure_starter_pack(packs_dir: &str) {
     if has_any_pack_dir {
         return;
     }
-    if let Err(e) = seed_starter_pack(packs_dir) {
+    if let Err(e) = seed_starter_pack(packs_dir, starter) {
         eprintln!("Could not seed starter pack: {e}");
     }
 }
 
-fn seed_starter_pack(packs_dir: &str) -> Result<LoadedPack, String> {
-    let pack_id = "starter-pack";
+fn seed_starter_pack(packs_dir: &str, starter: &StarterPack) -> Result<LoadedPack, String> {
+    let manifest: PackManifest =
+        toml::from_str(&starter.manifest).map_err(|e| format!("The starter pack's pack.toml: {e}"))?;
+    let pack_id = &manifest.pack.id;
+    ensure_valid_pack_id(pack_id)?;
     let dir = Path::new(packs_dir).join(pack_id);
     if dir.exists() {
-        return Err(format!(
-            "Refusing to seed starter-pack: '{}' already exists",
-            dir.display()
-        ));
+        return Err(format!("Refusing to seed {pack_id}: '{}' already exists", dir.display()));
     }
-    fs::create_dir_all(dir.join("assets"))
-        .map_err(|e| format!("Create starter-pack dir failed: {e}"))?;
+    fs::create_dir_all(dir.join("assets")).map_err(|e| format!("Create {pack_id} dir failed: {e}"))?;
+    write_plain_art(&dir)?;
+    for (file, text) in [("pack.toml", &starter.manifest), ("cards.toml", &starter.cards)] {
+        fs::write(dir.join(file), text).map_err(|e| format!("Write {pack_id}/{file} failed: {e}"))?;
+    }
+    load_pack(packs_dir, pack_id)
+}
 
-    write_default_svg_assets(&dir)?;
+/// A template per card type, drawn on its [`plain_art`]: what a new pack
+/// starts with.
+fn plain_templates() -> BTreeMap<String, CardTemplateDef> {
+    CardKind::all().map(|kind| (format!("{}_default", kind.id), plain_template(kind))).collect()
+}
 
-    let manifest = PackManifest {
-        schema_version: PACK_SCHEMA_VERSION,
-        pack: PackMeta {
-            id: pack_id.to_string(),
-            name: "GPS Tag Starter Pack".to_string(),
-            version: "1.0.0".to_string(),
-            author: "GPS Tag".to_string(),
-            description: "Built-in starter pack with example challenges, curses, power-ups, and clean tactical card templates.".to_string(),
-            enabled_by_default: true,
+/// The template that puts a card's text on its type's [`plain_art`].
+pub fn plain_template(kind: CardKind) -> CardTemplateDef {
+    let mut regions = BTreeMap::new();
+    regions.insert(
+        "category".to_string(),
+        TextRegionDef {
+            x: 10.0,
+            y: 5.5,
+            w: 80.0,
+            h: 6.0,
+            font: "sans".to_string(),
+            size_cqh: 2.5,
+            min_size_cqh: 1.8,
+            weight: 700,
+            italic: false,
+            align: TextAlign::Center,
+            valign: TextVAlign::Middle,
+            transform: TextTransform::Uppercase,
+            line_height: 1.1,
+            letter_spacing: "0.1em".to_string(),
+            color: kind.art.category.clone(),
+            shadow: None,
+            overflow: TextOverflowMode::Ellipsis,
         },
-        fonts: BTreeMap::new(),
-        channels: crate::schema::default_channels(),
-        templates: default_starter_templates(),
-    };
-    save_pack_manifest(packs_dir, &manifest)?;
-
-    let cards = default_starter_cards();
-    save_pack_cards(packs_dir, pack_id, &cards)
-}
-
-fn default_starter_templates() -> BTreeMap<String, CardTemplateDef> {
-    let mut map = BTreeMap::new();
-    for kind in CardKind::all() {
-        let mut regions = BTreeMap::new();
-        regions.insert(
-            "category".to_string(),
-            TextRegionDef {
-                x: 10.0,
-                y: 5.5,
-                w: 80.0,
-                h: 6.0,
-                font: "sans".to_string(),
-                size_cqh: 2.5,
-                min_size_cqh: 1.8,
-                weight: 700,
-                italic: false,
-                align: TextAlign::Center,
-                valign: TextVAlign::Middle,
-                transform: TextTransform::Uppercase,
-                line_height: 1.1,
-                letter_spacing: "0.1em".to_string(),
-                color: kind.art.category.clone(),
-                shadow: None,
-                overflow: TextOverflowMode::Ellipsis,
-            },
-        );
-        regions.insert(
-            "title".to_string(),
-            TextRegionDef {
-                x: 9.0,
-                y: 13.0,
-                w: 82.0,
-                h: 13.0,
-                font: "sans".to_string(),
-                size_cqh: 4.6,
-                min_size_cqh: 2.8,
-                weight: 800,
-                italic: false,
-                align: TextAlign::Center,
-                valign: TextVAlign::Middle,
-                transform: TextTransform::None,
-                line_height: 1.15,
-                letter_spacing: "normal".to_string(),
-                color: "#f8fafc".to_string(),
-                shadow: Some("0 1px 3px rgba(0,0,0,0.7)".to_string()),
-                overflow: TextOverflowMode::Shrink,
-            },
-        );
-        regions.insert(
-            "body".to_string(),
-            TextRegionDef {
-                x: 10.0,
-                y: 30.0,
-                w: 80.0,
-                h: 47.0,
-                font: "sans".to_string(),
-                size_cqh: 3.1,
-                min_size_cqh: 2.0,
-                weight: 400,
-                italic: false,
-                align: TextAlign::Left,
-                valign: TextVAlign::Top,
-                transform: TextTransform::None,
-                line_height: 1.4,
-                letter_spacing: "normal".to_string(),
-                color: "#e2e8f0".to_string(),
-                shadow: None,
-                overflow: TextOverflowMode::Shrink,
-            },
-        );
-        regions.insert(
-            "badge".to_string(),
-            TextRegionDef {
-                x: 58.0,
-                y: 83.0,
-                w: 32.0,
-                h: 9.0,
-                font: "mono".to_string(),
-                size_cqh: 3.8,
-                min_size_cqh: 2.4,
-                weight: 700,
-                italic: false,
-                align: TextAlign::Right,
-                valign: TextVAlign::Middle,
-                transform: TextTransform::None,
-                line_height: 1.0,
-                letter_spacing: "normal".to_string(),
-                color: kind.art.badge.clone(),
-                shadow: None,
-                overflow: TextOverflowMode::Ellipsis,
-            },
-        );
-
-        map.insert(
-            format!("{}_default", kind.id),
-            CardTemplateDef {
-                front_image: format!("assets/front_{}.svg", kind.id),
-                back_image: format!("assets/back_{}.svg", kind.id),
-                aspect_ratio: "5:7".to_string(),
-                regions,
-                details: None,
-            },
-        );
-    }
-    map
-}
-
-/// A required yes/no check that inherits the card's confidence limits.
-fn check(id: &str, question: &str) -> VerifyCheckSpec {
-    VerifyCheckSpec {
-        id: id.to_string(),
-        question: question.to_string(),
-        yes_means: None,
-        no_means: None,
-        required: true,
-        pass_confidence: None,
-        fail_confidence: None,
-    }
-}
-
-fn default_starter_cards() -> Vec<CardDef> {
-    let kind = |id| CardKind::find(id).expect("a type of this game");
-    let mut vars = BTreeMap::new();
-    vars.insert(
-        "item".to_string(),
-        CardVarSpec {
-            pick: Some(vec![
-                "red postbox".to_string(),
-                "yellow umbrella".to_string(),
-                "street-art bird".to_string(),
-                "wooden bench plaque".to_string(),
-            ]),
-            pattern: None,
+    );
+    regions.insert(
+        "title".to_string(),
+        TextRegionDef {
+            x: 9.0,
+            y: 13.0,
+            w: 82.0,
+            h: 13.0,
+            font: "sans".to_string(),
+            size_cqh: 4.6,
+            min_size_cqh: 2.8,
+            weight: 800,
+            italic: false,
+            align: TextAlign::Center,
+            valign: TextVAlign::Middle,
+            transform: TextTransform::None,
+            line_height: 1.15,
+            letter_spacing: "normal".to_string(),
+            color: "#f8fafc".to_string(),
+            shadow: Some("0 1px 3px rgba(0,0,0,0.7)".to_string()),
+            overflow: TextOverflowMode::Shrink,
+        },
+    );
+    regions.insert(
+        "body".to_string(),
+        TextRegionDef {
+            x: 10.0,
+            y: 30.0,
+            w: 80.0,
+            h: 47.0,
+            font: "sans".to_string(),
+            size_cqh: 3.1,
+            min_size_cqh: 2.0,
+            weight: 400,
+            italic: false,
+            align: TextAlign::Left,
+            valign: TextVAlign::Top,
+            transform: TextTransform::None,
+            line_height: 1.4,
+            letter_spacing: "normal".to_string(),
+            color: "#e2e8f0".to_string(),
+            shadow: None,
+            overflow: TextOverflowMode::Shrink,
+        },
+    );
+    regions.insert(
+        "badge".to_string(),
+        TextRegionDef {
+            x: 58.0,
+            y: 83.0,
+            w: 32.0,
+            h: 9.0,
+            font: "mono".to_string(),
+            size_cqh: 3.8,
+            min_size_cqh: 2.4,
+            weight: 700,
+            italic: false,
+            align: TextAlign::Right,
+            valign: TextVAlign::Middle,
+            transform: TextTransform::None,
+            line_height: 1.0,
+            letter_spacing: "normal".to_string(),
+            color: kind.art.badge.clone(),
+            shadow: None,
+            overflow: TextOverflowMode::Ellipsis,
         },
     );
 
-    vec![
-        CardDef {
-            id: "tourist-statue-selfie".to_string(),
-            kind: kind("challenge"),
-            category: "Tourist".to_string(),
-            channel: None,
-            template: "challenge_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Strike a Pose".to_string(),
-            body: "Find a public statue and mimic its pose with at least two teammates in frame.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 1,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: None,
-            tags: vec!["outdoor".to_string(), "travel".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: Some(CardEconomy {
-                reward_cash: 50,
-                reward_time_secs: 0,
-                cost_cash: None,
-            }),
-            vars: BTreeMap::new(),
-            verify: Some(VerifySpec {
-                checks: vec![
-                    VerifyCheckSpec {
-                        yes_means: Some("A physical statue or monument standing in a public place.".to_string()),
-                        no_means: Some("No statue, or a statue shown on a screen, poster or printout.".to_string()),
-                        ..check("public-statue", "Is a real public statue clearly visible in the photo?")
-                    },
-                    check("two-people", "Are at least two people clearly visible in the photo?"),
-                    VerifyCheckSpec {
-                        pass_confidence: Some(0.75),
-                        ..check("copying-pose", "Are the people in the photo copying the pose of the statue?")
-                    },
-                ],
-                gm_notes: Some("Be lenient on exact pose as long as it's clearly a real public statue.".to_string()),
-                ..VerifySpec::default()
-            }),
-            checkpoints: Vec::new(),
-            targeting: None,
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: Vec::new(),
-            on_play: Vec::new(),
-            on_violation: Vec::new(),
-            on_complete: Vec::new(),
-            on_expire: Vec::new(),
-        },
-        CardDef {
-            id: "treasure-city-triangle".to_string(),
-            kind: kind("challenge"),
-            category: "Treasure Hunt".to_string(),
-            channel: None,
-            template: "challenge_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "City Triangle".to_string(),
-            body: "Take a photo at a public clock, a photo at a library entrance, and a 3–10s video crossing a pedestrian footbridge — in any order.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 1,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: None,
-            tags: vec!["multi".to_string(), "travel".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: Some(CardEconomy {
-                reward_cash: 120,
-                reward_time_secs: 0,
-                cost_cash: None,
-            }),
-            vars: BTreeMap::new(),
-            verify: None,
-            checkpoints: vec![
-                CheckpointDef {
-                    id: "public-clock".to_string(),
-                    label: "Public Clock (Photo)".to_string(),
-                    reward_cash: None,
-                    verify: VerifySpec {
-                        checks: vec![
-                            check("public-clock", "Is a public outdoor clock clearly visible in the photo?"),
-                            check("clock-time", "Does the clock show a time within 5 minutes of {{current_time}}?"),
-                            check("person", "Is at least one person standing next to the clock?"),
-                        ],
-                        ..VerifySpec::default()
-                    },
-                },
-                CheckpointDef {
-                    id: "library-entrance".to_string(),
-                    label: "Library Entrance (Photo)".to_string(),
-                    reward_cash: None,
-                    verify: VerifySpec {
-                        checks: vec![
-                            check("library-sign", "Is the entrance of a public library visible, with a readable library sign?"),
-                            check("person", "Is at least one person standing outside the library entrance?"),
-                        ],
-                        ..VerifySpec::default()
-                    },
-                },
-                CheckpointDef {
-                    id: "footbridge".to_string(),
-                    label: "Cross a Footbridge (Video)".to_string(),
-                    reward_cash: None,
-                    verify: VerifySpec {
-                        capture: CaptureMode::Video,
-                        audio: Some(true),
-                        min_secs: Some(3),
-                        max_secs: Some(10),
-                        checks: vec![check(
-                            "crossing-footbridge",
-                            "Does the video show a person walking across a pedestrian footbridge?",
-                        )],
-                        ..VerifySpec::default()
-                    },
-                },
-            ],
-            targeting: None,
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: Vec::new(),
-            on_play: Vec::new(),
-            on_violation: Vec::new(),
-            on_complete: Vec::new(),
-            on_expire: Vec::new(),
-        },
-        CardDef {
-            id: "treasure-hunt-item".to_string(),
-            kind: kind("challenge"),
-            category: "Treasure Hunt".to_string(),
-            channel: None,
-            template: "challenge_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Scavenger Find".to_string(),
-            body: "Find a {{item}} and photograph it with a teammate. Rewards $40 plus a risk-free Curse card!".to_string(),
-            badge: Some("$40 + Curse".to_string()),
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 2,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: None,
-            tags: vec!["scavenger".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: None,
-            vars,
-            verify: Some(VerifySpec {
-                checks: vec![
-                    check("item", "Is a real {{item}} clearly visible in the photo?"),
-                    check("person", "Is at least one person visible next to the {{item}}?"),
-                ],
-                ..VerifySpec::default()
-            }),
-            checkpoints: Vec::new(),
-            targeting: None,
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: Vec::new(),
-            on_play: Vec::new(),
-            on_violation: Vec::new(),
-            on_complete: vec![
-                CardActionSpec::AddCash {
-                    to: None,
-                    delta: 40,
-                    reason: Some("Scavenger Find reward".to_string()),
-                },
-                CardActionSpec::GrantCurseCard {
-                    risk_free: true,
-                    rarity_min: Some(20),
-                    rarity_max: Some(80),
-                },
-            ],
-            on_expire: Vec::new(),
-        },
-        CardDef {
-            id: "social-stranger-compliment".to_string(),
-            kind: kind("challenge"),
-            category: "Do I Know You?".to_string(),
-            channel: None,
-            template: "challenge_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Convince a Stranger".to_string(),
-            body: "Get a stranger to write a creative compliment about your team on paper and snap a photo.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 1,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: None,
-            tags: vec!["social".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: Some(CardEconomy {
-                reward_cash: 70,
-                reward_time_secs: 0,
-                cost_cash: None,
-            }),
-            vars: BTreeMap::new(),
-            verify: Some(VerifySpec {
-                camera_facing: CameraFacing::Environment,
-                reviewer: ReviewerMode::GmOnly,
-                allow_appeal: false,
-                gm_notes: Some("GM-only check: make sure the compliment looks genuinely handwritten by a stranger.".to_string()),
-                ..VerifySpec::default()
-            }),
-            checkpoints: Vec::new(),
-            targeting: None,
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: Vec::new(),
-            on_play: Vec::new(),
-            on_violation: Vec::new(),
-            on_complete: Vec::new(),
-            on_expire: Vec::new(),
-        },
-        CardDef {
-            id: "curse-fragile-box".to_string(),
-            kind: kind("curse"),
-            category: "Curse".to_string(),
-            channel: Some("box_movement".to_string()),
-            template: "curse_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Fragile Box".to_string(),
-            body: "For 5 minutes, any sharp bump to The Box costs the Hunted team 2 minutes of hold time.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: Some(75),
-            can_backfire: true,
-            copies: 2,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: None,
-            tags: vec!["hardware".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: None,
-            vars: BTreeMap::new(),
-            verify: None,
-            checkpoints: Vec::new(),
-            targeting: Some(TargetingSpec {
-                target: TargetKind::Hunted,
-                deadline_secs: None,
-                ..TargetingSpec::default()
-            }),
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: vec![CardEffectSpec::BoxFragile {
-                warmup_secs: 15,
-                duration_secs: 300,
-                max_accel_mg: 1200,
-                max_gyro_dps: 0,
-                ends_on_violation: false,
-            }],
-            on_play: vec![CardActionSpec::PlaceCall {
-                to: None,
-                clip: "alert_tone.wav".to_string(),
-                fallback_sms: Some("CURSE: Fragile Box active in 15 seconds — handle The Box gently for 5 minutes!".to_string()),
-            }],
-            on_violation: vec![CardActionSpec::AddTimeSecs {
-                to: None,
-                delta: -120,
-                reason: Some("Fragile Box shock violation".to_string()),
-            }],
-            on_complete: Vec::new(),
-            on_expire: Vec::new(),
-        },
-        CardDef {
-            id: "powerup-scrying".to_string(),
-            kind: kind("powerup"),
-            category: "Hunter Power-Up".to_string(),
-            channel: None,
-            template: "powerup_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Scrying".to_string(),
-            body: "The Hunted team has 3 minutes to submit a live photo of their surroundings — sent straight to you.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 1,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: Some(UsedBy::Hunter),
-            tags: vec!["intel".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: Some(CardEconomy {
-                reward_cash: 0,
-                reward_time_secs: 0,
-                cost_cash: Some(65),
-            }),
-            vars: BTreeMap::new(),
-            verify: Some(VerifySpec {
-                camera_facing: CameraFacing::Environment,
-                checks: vec![VerifyCheckSpec {
-                    yes_means: Some("Buildings, streets, landmarks or other features that show the location.".to_string()),
-                    no_means: Some("The view is blocked, black, blurred, or pointed at the ground, sky or a person.".to_string()),
-                    ..check("surroundings", "Does the photo clearly show the surroundings where the photographer is standing?")
-                }],
-                share_evidence_with: EvidenceShareMode::Caster,
-                ..VerifySpec::default()
-            }),
-            checkpoints: Vec::new(),
-            targeting: Some(TargetingSpec {
-                target: TargetKind::Hunted,
-                deadline_secs: Some(180),
-                ..TargetingSpec::default()
-            }),
-            play_inputs: Vec::new(),
-            usage: None,
-            effects: Vec::new(),
-            on_play: vec![CardActionSpec::PlaceCall {
-                to: None,
-                clip: "alert_tone.wav".to_string(),
-                fallback_sms: Some("SCRYING: Submit a live surroundings photo within 3 minutes or lose 2 minutes of hold time!".to_string()),
-            }],
-            on_violation: Vec::new(),
-            on_complete: Vec::new(),
-            on_expire: vec![CardActionSpec::AddTimeSecs {
-                to: None,
-                delta: -120,
-                reason: Some("Failed to answer Scrying prompt in time".to_string()),
-            }],
-        },
-        CardDef {
-            id: "powerup-projection".to_string(),
-            kind: kind("powerup"),
-            category: "Hunted Power-Up".to_string(),
-            channel: None,
-            template: "powerup_default".to_string(),
-            front_image: None,
-            back_image: None,
-            title: "Projection".to_string(),
-            body: "Project a false box signature in a chosen direction and distance for 10 minutes.".to_string(),
-            badge: None,
-            hide_regions: Vec::new(),
-            rarity: None,
-            can_backfire: true,
-            copies: 1,
-            standing: false,
-            play_verb: None,
-            map_indicator_secs: None,
-            used_by: Some(UsedBy::Hunted),
-            tags: vec!["stealth".to_string()],
-            checkpoint_mode: CheckpointMode::AnyOrder,
-            economy: Some(CardEconomy {
-                reward_cash: 0,
-                reward_time_secs: 0,
-                cost_cash: Some(80),
-            }),
-            vars: BTreeMap::new(),
-            verify: None,
-            checkpoints: Vec::new(),
-            targeting: None,
-            play_inputs: vec![
-                PlayInputSpec {
-                    key: "bearing_deg".to_string(),
-                    label: "Direction".to_string(),
-                    input_type: PlayInputType::Direction,
-                    min: Some(0.0),
-                    max: Some(359.0),
-                },
-                PlayInputSpec {
-                    key: "distance_m".to_string(),
-                    label: "Offset Distance (m)".to_string(),
-                    input_type: PlayInputType::Distance,
-                    min: Some(100.0),
-                    max: Some(1000.0),
-                },
-            ],
-            usage: None,
-            effects: vec![CardEffectSpec::BoxProjection {
-                duration_secs: 600,
-                bearing_deg: NumberOrInput::Input { input: "bearing_deg".to_string() },
-                distance_m: NumberOrInput::Input { input: "distance_m".to_string() },
-            }],
-            on_play: Vec::new(),
-            on_violation: Vec::new(),
-            on_complete: Vec::new(),
-            on_expire: Vec::new(),
-        },
+    CardTemplateDef {
+        front_image: format!("assets/front_{}.svg", kind.id),
+        back_image: format!("assets/back_{}.svg", kind.id),
+        aspect_ratio: "5:7".to_string(),
+        regions,
+        details: None,
+    }
+}
+
+/// A type's plain front and back, in the colours its game gives it, by their
+/// paths in a pack.
+pub fn plain_art(kind: CardKind) -> [(String, String); 2] {
+    let ([bg, border, accent], [back_bg, back_accent]) = (&kind.art.front, &kind.art.back);
+    [
+        (format!("assets/front_{}.svg", kind.id), svg_front(bg, border, accent)),
+        (format!("assets/back_{}.svg", kind.id), svg_back(back_bg, back_accent, &kind.name.to_uppercase())),
     ]
 }
 
-fn write_default_svg_assets(pack_dir: &Path) -> Result<(), String> {
-    let assets = CardKind::all().flat_map(|kind| {
-        let ([bg, border, accent], [back_bg, back_accent]) = (&kind.art.front, &kind.art.back);
-        [
-            (format!("assets/front_{}.svg", kind.id), svg_front(bg, border, accent)),
-            (format!("assets/back_{}.svg", kind.id), svg_back(back_bg, back_accent, &kind.name.to_uppercase())),
-        ]
-    });
-    for (rel, content) in assets {
+fn write_plain_art(pack_dir: &Path) -> Result<(), String> {
+    for (rel, content) in CardKind::all().flat_map(plain_art) {
         fs::write(pack_dir.join(&rel), content)
             .map_err(|e| format!("Write starter asset '{rel}' failed: {e}"))?;
     }
@@ -1843,6 +1406,18 @@ pub async fn upload_asset_handler(
 mod tests {
     use super::*;
 
+    /// GPS Tag's, as this crate's tests use its card types too.
+    fn starter() -> StarterPack {
+        StarterPack {
+            manifest: include_str!("../../../src/starter_pack/pack.toml").into(),
+            cards: include_str!("../../../src/starter_pack/cards.toml").into(),
+        }
+    }
+
+    fn starter_cards() -> Vec<CardDef> {
+        toml::from_str::<CardsFile>(&starter().cards).unwrap().cards
+    }
+
     fn temp_packs_dir(label: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "gps-tag-packs-test-{label}-{}",
@@ -1856,7 +1431,7 @@ mod tests {
     fn referenced_artwork_cannot_be_deleted_until_replaced() {
         let dir = temp_packs_dir("asset-reference");
         let root = dir.to_str().unwrap();
-        ensure_starter_pack(root);
+        ensure_starter_pack(root, &starter());
         let id = "starter-pack";
         let rel = save_pack_asset(root, id, "custom.svg", b"<svg/>").unwrap();
         let mut pack = load_pack(root, id).unwrap();
@@ -1876,7 +1451,7 @@ mod tests {
         let dir = temp_packs_dir("starter");
         let dir_str = dir.to_str().unwrap();
 
-        ensure_starter_pack(dir_str);
+        ensure_starter_pack(dir_str, &starter());
         let list = list_packs(dir_str);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].id, "starter-pack");
@@ -1927,12 +1502,12 @@ mod tests {
             },
             fonts: BTreeMap::new(),
             channels: BTreeMap::new(),
-            templates: default_starter_templates(),
+            templates: plain_templates(),
         };
         manifest.templates.get_mut("challenge_default").unwrap().front_image =
             "assets/does_not_exist.png".to_string();
 
-        let mut cards = default_starter_cards();
+        let mut cards = starter_cards();
         // Break one card's AI checks + rarity, and another's confidence limits
         cards[0].rarity = Some(0);
         cards[0].verify.as_mut().unwrap().checks.clear();
@@ -1951,7 +1526,7 @@ mod tests {
         assert!(report.errors.iter().any(|e| e.contains("both yes_means and no_means")));
 
         // hide_regions: known regions are fine, unknown or repeated keys warn
-        let mut art_cards = default_starter_cards();
+        let mut art_cards = starter_cards();
         art_cards[0].hide_regions = vec!["title".into(), "bogus".into(), "title".into()];
         let art_report = validate_pack(&manifest, &art_cards, &BTreeSet::new());
         assert!(art_report.warnings.iter().any(|w| w.contains("hide_regions 'bogus' is not a region")));
@@ -2029,7 +1604,7 @@ reject = true
             },
             fonts: BTreeMap::new(),
             channels: BTreeMap::new(),
-            templates: default_starter_templates(),
+            templates: plain_templates(),
         };
         let mut assets = BTreeSet::new();
         for tpl in valid_manifest.templates.values() {
@@ -2043,7 +1618,7 @@ reject = true
     fn save_pack_cards_refuses_overwrite_when_split_toml_is_malformed() {
         let dir = std::env::temp_dir().join(format!("gps-tag-c3-test-{}", uuid::Uuid::new_v4()));
         let dir_str = dir.to_string_lossy().to_string();
-        ensure_starter_pack(&dir_str);
+        ensure_starter_pack(&dir_str, &starter());
 
         let pack_dir = dir.join("starter-pack");
         let split_dir = pack_dir.join("cards");
@@ -2076,7 +1651,7 @@ reject = true
             },
             fonts: BTreeMap::new(),
             channels: BTreeMap::new(),
-            templates: default_starter_templates(),
+            templates: plain_templates(),
         };
         manifest.channels.insert(
             "bad_ch".to_string(),
@@ -2122,7 +1697,7 @@ reject = true
         fs::write(starter_dir.join("cards.toml"), custom_cards).unwrap();
 
         // Must NOT overwrite damaged starter-pack on restart (C2).
-        ensure_starter_pack(&dir_str);
+        ensure_starter_pack(&dir_str, &starter());
         assert_eq!(
             fs::read_to_string(starter_dir.join("pack.toml")).unwrap(),
             broken_manifest
@@ -2145,7 +1720,7 @@ reject = true
     fn stale_revision_save_is_rejected_for_concurrent_edit_or_new_split_file() {
         let dir = temp_packs_dir("r1-r4-rev");
         let dir_str = dir.to_string_lossy().to_string();
-        ensure_starter_pack(&dir_str);
+        ensure_starter_pack(&dir_str, &starter());
 
         let initial = load_pack(&dir_str, "starter-pack").unwrap();
         assert!(!initial.revision.is_empty());
@@ -2201,7 +1776,7 @@ reject = true
             },
             fonts: BTreeMap::new(),
             channels: BTreeMap::new(),
-            templates: default_starter_templates(),
+            templates: plain_templates(),
         }
     }
 
@@ -2350,7 +1925,7 @@ body = "Find plate {{{{plate}}}}."
     #[test]
     fn who_can_play_and_be_hit_follows_the_rules() {
         use crate::schema::{ActionHook, Recipient, TeamRole};
-        let cards = default_starter_cards();
+        let cards = starter_cards();
         let fragile = cards.iter().find(|c| c.id == "curse-fragile-box").unwrap();
         let scrying = cards.iter().find(|c| c.id == "powerup-scrying").unwrap();
         let projection = cards.iter().find(|c| c.id == "powerup-projection").unwrap();
@@ -2376,7 +1951,7 @@ body = "Find plate {{{{plate}}}}."
 
     #[test]
     fn badges_follow_rewards_and_prices_unless_overridden() {
-        let cards = default_starter_cards();
+        let cards = starter_cards();
         let badge = |id: &str| cards.iter().find(|c| c.id == id).unwrap().display_badge();
         assert_eq!(badge("tourist-statue-selfie").as_deref(), Some("$50"));
         assert_eq!(badge("treasure-city-triangle").as_deref(), Some("$120"));
