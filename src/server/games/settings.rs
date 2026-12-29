@@ -51,7 +51,7 @@ pub(crate) async fn cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<
                 hand_limit: row.hand_limit,
                 starting: row.starting,
                 discard_fee: row.discard_fee,
-                odds: row.odds_json.as_ref().map(|odds| odds.0.clone()),
+                odds: row.odds_json.as_ref().filter(|_| kind.is_mystery()).map(|odds| odds.0.clone()),
             }
         })
         .collect())

@@ -82,6 +82,11 @@ fn dealt() -> CardKind {
     CardKind::first_or_any(|kind: &CardType| kind.is_drawn() && kind.is_proved())
 }
 
+/// The type it sells unseen, with its backfires.
+fn mystery() -> Option<CardKind> {
+    CardKind::first(CardType::is_mystery)
+}
+
 impl Sample {
     // Ordinary challenges do not have acceptance deadlines in the pack yet.
     fn acceptance_minutes(self) -> Option<u32> {
@@ -316,15 +321,29 @@ impl Lab {
         })
     }
 
-    /// Draw from a pile the lab has no script for.
-    fn draw_other(self, kind: CardKind) {
+    /// The top of a pile the lab has no script for.
+    fn next_other(self, kind: CardKind) -> Option<Sample> {
         let drawn = self.others.with_untracked(|o| o.get(&kind).copied().unwrap_or_default());
-        let Some(&sample) = self.pack_cards(kind).get(drawn) else { return };
-        self.others.update(|o| {
-            o.insert(kind, drawn + 1);
-        });
+        self.pack_cards(kind).get(drawn).copied()
+    }
+
+    fn took_other(self, kind: CardKind) {
+        self.others.update(|o| *o.entry(kind).or_default() += 1);
+    }
+
+    fn draw_other(self, kind: CardKind) {
+        let Some(sample) = self.next_other(kind) else { return };
+        self.took_other(kind);
         self.push(sample, AcquiredVia::Draw);
         self.notice.set(format!("Drew {}.", sample.card(self).title));
+    }
+
+    fn buy_unseen(self, kind: CardKind, spend: i64) {
+        if Some(kind) == mystery() {
+            self.buy(Stranded, spend);
+        } else if self.next_other(kind).is_some_and(|sample| self.buy(sample, spend)) {
+            self.took_other(kind);
+        }
     }
 
     fn push(self, sample: Sample, via: AcquiredVia) -> InstanceId {
@@ -555,12 +574,13 @@ impl Lab {
         }
     }
 
-    pub fn buy(self, sample: Sample, price: i64) {
+    /// Whether the team could buy it.
+    pub fn buy(self, sample: Sample, price: i64) -> bool {
         let outcome = self.outcome.get_untracked();
         if self.paused.get_untracked().is_some()
             || (sample == Stranded && self.stock.get_untracked() == 0)
         {
-            return;
+            return false;
         }
         if self.balance.get_untracked() < price || outcome == "fail" {
             self.error.set(
@@ -571,7 +591,7 @@ impl Lab {
                 }
                 .into(),
             );
-            return;
+            return false;
         }
         self.balance.update(|v| *v -= price);
         if sample == Stranded {
@@ -598,6 +618,7 @@ impl Lab {
                 .set(format!("{} added to hand.", sample.card(self).title));
         }
         self.close();
+        true
     }
 
     pub fn held(self, id: InstanceId) -> Option<Held> {
@@ -671,9 +692,9 @@ impl Lab {
                     limit: Some(LIMIT as u32),
                     ..supply
                 }
-            } else if kind.is_mystery() {
+            } else if Some(kind) == mystery() {
                 Supply { left: Some(self.stock.get() as u32), limit: None, ..supply }
-            } else if kind.is_drawn() {
+            } else if kind.has_pile() {
                 let drawn = self.others.with(|o| o.get(&kind).copied().unwrap_or_default());
                 Supply { left: Some((self.pack_cards(kind).len() - drawn) as u32), ..supply }
             } else {
@@ -705,7 +726,7 @@ impl Lab {
                 true => self.draw(1, false),
                 false => self.draw_other(kind),
             })),
-            buy_unseen: Some(Callback::new(move |(_, spend)| self.buy(Stranded, spend))),
+            buy_unseen: Some(Callback::new(move |(kind, spend)| self.buy_unseen(kind, spend))),
             buy: Some(Callback::new(move |card_id: String| {
                 self.buy_power(&card_id)
             })),

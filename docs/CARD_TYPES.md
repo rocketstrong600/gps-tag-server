@@ -62,7 +62,8 @@ reason if a type makes no sense, such as a pile that never runs out.
 `hand_limit`, `starting`, `discard_fee` and the odds are where a new game starts. The Gamemaster
 changes them for one game in its Setup tab, and `game_card_types` keeps them. Everything else comes
 from the file, which is built into the server. So a change to a type's rules reaches running games
-with the next build, but a change to its numbers only reaches new ones.
+with the next build, but a change to its numbers only reaches new ones. Don't change `get` or
+`stock` while games use the type: their piles were dealt under the old rule.
 
 ## Trying a type out
 

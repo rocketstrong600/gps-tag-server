@@ -15,8 +15,8 @@ BEGIN;
 -- table is missing.
 DROP TRIGGER settle_active_card;
 DROP TRIGGER settle_source_card;
+-- 20261229090001_card_type_settings.sql puts its successor back.
 DROP TRIGGER IF EXISTS curse_stock_changed;
-DROP TRIGGER IF EXISTS mystery_stock_changed;
 
 CREATE TABLE game_cards_new (
     id INTEGER PRIMARY KEY,
@@ -109,15 +109,6 @@ BEGIN
         ) THEN 'spent' ELSE 'discard' END
     WHERE id = (SELECT copy_id FROM game_card_instances WHERE id = NEW.source_instance_id);
     UPDATE game_sessions SET card_revision = card_revision + 1 WHERE id = NEW.game_id;
-END;
-
--- Changes to another team's private hand do not invalidate a shop preview.
-CREATE TRIGGER mystery_stock_changed
-AFTER UPDATE OF location ON game_card_copies
-WHEN OLD.location <> NEW.location
- AND EXISTS (SELECT 1 FROM game_cards g WHERE g.id = NEW.game_card_id AND g.rarity IS NOT NULL)
-BEGIN
-    UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = NEW.game_id;
 END;
 
 COMMIT;

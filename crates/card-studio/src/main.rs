@@ -21,22 +21,22 @@ async fn main() {
             "WARNING: PACKS_DIR not set and Cargo.toml not found in cwd — run from crates/card-studio or pass PACKS_DIR=/abs/path/to/packs"
         );
     }
-    // The card types of the game whose packs these are.
-    let types_path = std::env::var("CARD_TYPES").unwrap_or_else(|_| "../../card-types.toml".to_string());
-    let types = std::fs::read_to_string(&types_path)
-        .map_err(|e| e.to_string())
-        .and_then(|text| CardTypes::parse(&text))
-        .unwrap_or_else(|e| panic!("CARD_TYPES {types_path}: {e}"));
-    card_type::install(types);
+    // The game whose packs these are: this repo's, or the one these name.
+    let read = |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let types = std::env::var("CARD_TYPES").map_or_else(|_| include_str!("../../../card-types.toml").into(), read);
+    card_type::install(CardTypes::parse(&types).unwrap_or_else(|e| panic!("CARD_TYPES: {e}")));
     // The pack it starts from when there are none.
-    let starter_dir = std::env::var("STARTER_PACK").unwrap_or_else(|_| "../../src/starter_pack".to_string());
-    let read = |file: &str| std::fs::read_to_string(std::path::Path::new(&starter_dir).join(file));
-    match (read("pack.toml"), read("cards.toml")) {
-        (Ok(manifest), Ok(cards)) => {
-            storage::ensure_starter_pack(&packs_dir_raw, &storage::StarterPack { manifest, cards });
-        }
-        _ => eprintln!("WARNING: no starter pack in STARTER_PACK {starter_dir}"),
-    }
+    let starter = match std::env::var("STARTER_PACK") {
+        Ok(dir) => storage::StarterPack {
+            manifest: read(format!("{dir}/pack.toml")),
+            cards: read(format!("{dir}/cards.toml")),
+        },
+        Err(_) => storage::StarterPack {
+            manifest: include_str!("../../../src/starter_pack/pack.toml").into(),
+            cards: include_str!("../../../src/starter_pack/cards.toml").into(),
+        },
+    };
+    storage::ensure_starter_pack(&packs_dir_raw, &starter);
     let canonical_packs = std::fs::canonicalize(&packs_dir_raw)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or(packs_dir_raw);

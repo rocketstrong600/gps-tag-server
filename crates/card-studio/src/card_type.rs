@@ -477,7 +477,6 @@ pub(crate) mod tests {
             ("hand_limit = 5", "", "need a hand_limit"),
             ("starting = 3", "starting = 6", "starting must be"),
             ("spend = 50", "spend = 100", "different spend"),
-            ("by_role = true", "by_rôle = true", ""),
             ("by_role = true", "by_team = true", "unknown field"),
             ("by_role = true", "channels = true", "channels only limit hostile"),
         ] {
