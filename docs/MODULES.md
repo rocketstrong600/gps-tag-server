@@ -1,6 +1,7 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Step 1 comes first; nothing here has been built yet.**
+**Status: approved 29 December 2026. Step 1 is built: [`CARD_TYPES.md`](CARD_TYPES.md) describes
+the result. Step 2 is next.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -71,12 +72,12 @@ team you were assigned", the score is catches, and approving a catch assigns the
 
 ## 3. Card types that aren't hard-coded
 
-`CardKind` is a fixed list of three, checked in about 170 places across 25 files, plus the
-database's own rules. Almost none of those checks care that a card *is* a curse. They want to
+`CardKind` was a fixed list of three, checked in about 170 places across 25 files, plus the
+database's own rules. Almost none of those checks cared that a card *was* a curse. They wanted to
 know something about it: is it bought blind, does it run out, is it played on someone?
 
-So each type becomes a short definition that answers those questions, and the code reads the
-answer. The three we have now:
+So each type is a short definition that answers those questions, and the code reads the
+answer. GPS Tag's three:
 
 | | Challenge | Curse | Power-up |
 |---|---|---|---|
@@ -91,31 +92,18 @@ answer. The three we have now:
 | **Card says which role may use it** | No | No | Yes |
 | **Who played it stays secret until it ends** | No | Yes | No |
 
-A definition also holds the type's name, plural, colour, card back, sort order and hint text. As a
-file (field names are a sketch):
-
-```toml
-[types.curse]
-name = "Curse"
-plural = "Curses"
-colour = "rose"
-get = "mystery"         # draw, mystery, shop or given
-stock = "limited"       # limited or unlimited
-use = "play"            # play or prove
-target = "required"     # required, optional or never
-channels = true
-can_stand = true
-secret_until_over = true
-```
+A definition also holds the type's name, plural, colour and plain card art. They're in
+[`card-types.toml`](../card-types.toml), and [`CARD_TYPES.md`](CARD_TYPES.md) explains each setting.
 
 - **A new type is a new block in the file, with no code.** A new *way* of getting or using
   cards, such as an auction, is still code: one new option that every game can then use.
 - **The game owns the types, and packs name them.** Cards keep `kind = "curse"`, so
   today's packs load unchanged. The same challenge pack can then work under different rules in
   another game. A pack that names a type the game doesn't have is refused with a clear message.
-- **Hand limits, starting deal, discard fee and odds are set per type** on the Setup tab,
-  replacing fixed columns such as `curse_hand_limit`. The definitions are copied into the
-  database when a game starts, as cards and curse channels already are.
+- **Hand limits, starting deal, discard fee and odds are set per type** on the Setup tab, and
+  the database keeps them in a row per type instead of columns such as `curse_hand_limit`. The
+  rest of a definition isn't copied into the database, because it's built into the server and
+  the code that reads it.
 - **The table draws whatever piles the types need,** not one challenge pile, one curse pile and
   one power-up shop.
 - **Card Studio shows fields by property.** Rarity appears for any mystery-buy type, not "if
@@ -143,7 +131,7 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 
 | | Step | Size | What you get |
 |---|---|---|---|
-| 1 | Card types become data | Large | New card types without code, in GPS Tag too |
+| 1 | Card types become data (done) | Large | New card types without code, in GPS Tag too |
 | 2 | The game supplies roles, targets and effects | Medium | Cards stops knowing about Hunters and The Box |
 | 3 | Flow's core moves out | Large | Games, teams, sign-in, timers and score for any game |
 | 4 | Proof moves out | Medium | Photo, video, GPS and AI checks for any game |

@@ -284,7 +284,7 @@ pass_confidence = 0.75               # per-check override: more lenient on the p
 
 ### Fields by Card Type
 
-Each card type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
+A game's card types and their rules are in a file of their own ([Card Types](CARD_TYPES.md)); this document describes GPS Tag's. Each type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
 
 | Field | Challenge | Curse | Power-up |
 | --- | --- | --- | --- |
@@ -899,7 +899,7 @@ Instead of picking a specific curse for a fixed price, a team buys a **mystery c
 
 Hunters and the Hunted use the same backfire probability for a given spend. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
 
-The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`curse_steps_json` on `game_sessions`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
+The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`game_card_types.odds_json`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
 
 | Spend | Rarity | Backfire |
 | ---: | ---: | ---: |
@@ -919,7 +919,7 @@ The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of
      ```text
      weight(c) = copies_left(c) * exp(-((c.rarity - rarity(spend))^2) / (2 * sigma^2))
      ```
-   - `sigma` is the **Rarity spread** setting (`curse_rarity_sigma = 22.0`). A higher one lets a draw stray further from the step's rarity.
+   - `sigma` is the **Rarity spread** setting (`rarity_sigma = 22.0`). A higher one lets a draw stray further from the step's rarity.
 
 2. **Backfire:**
    - Every Curse Shop purchase independently rolls a **backfire check** with the chance its spend has from the steps.
