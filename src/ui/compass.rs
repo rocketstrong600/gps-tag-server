@@ -14,7 +14,7 @@ use card_studio::{
 use flow::gps::{turn_deg, turn_text};
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::{api::play::read_bearing, models::BearingReading, ui::{camera::locate, error_text}};
+use crate::{api::readings::read_bearing, models::BearingReading, ui::{camera::locate, error_text}};
 
 /// What the phone's compass says.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

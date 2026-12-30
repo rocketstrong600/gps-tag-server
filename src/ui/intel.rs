@@ -16,7 +16,8 @@ use leptos::prelude::*;
 use crate::{
     api::{
         map::get_sectors,
-        play::{get_google_place, get_team_intel, PlayOutcome},
+        play::{get_team_intel, PlayOutcome},
+        readings::get_google_place,
     },
     duration::ago,
     models::{range_label, Finding, GooglePlace, IntelReport, Sector},
@@ -44,7 +45,7 @@ pub fn show_outcome(
     let on_card = held.is_some_and(|c| c.status.in_play.as_ref().is_some_and(|p| p.reading().is_some()));
     let shown = match learned {
         Some(report) if held.is_none() => {
-            revealed.try_set(Some(report));
+            revealed.try_set(Some(report.into()));
             true
         }
         _ => on_card,
@@ -368,7 +369,7 @@ pub fn TeamIntel(
                             let summary = report.summary.clone();
                             view! {
                                 <button type="button" class="intel-row" aria-haspopup="dialog"
-                                    on:click=move |_| revealed.set(Some(report.clone()))>
+                                    on:click=move |_| revealed.set(Some(report.clone().into()))>
                                     <span class="min-w-0 space-y-0.5">
                                         <span class="block font-medium text-slate-100">{title}</span>
                                         <span class="block meta-text">{summary}</span>

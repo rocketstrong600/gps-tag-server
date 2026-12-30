@@ -20,7 +20,7 @@ use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMe
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::submissions::submit_answer,
+    api::evidence::submit_answer,
     models::{FlowEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };

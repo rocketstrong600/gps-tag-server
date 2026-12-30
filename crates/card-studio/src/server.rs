@@ -50,7 +50,7 @@ use crate::{
     rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, Role},
 };
-use leptos::prelude::ServerFnError;
+use leptos::prelude::{use_context, ServerFnError};
 use rand::{rngs::StdRng, SeedableRng};
 use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
 use sqlx::{Sqlite, SqlitePool, Transaction};
@@ -228,6 +228,13 @@ pub struct Held {
 pub struct Cards {
     pub flow: Flow,
     pub rules: Arc<dyn CardRules>,
+    /// Where the packs are kept.
+    pub packs_dir: String,
+}
+
+/// The request's [`Cards`].
+pub fn cards() -> Result<Cards> {
+    use_context().ok_or_else(|| ServerFnError::new("Cards missing from context"))
 }
 
 impl fmt::Debug for Cards {
@@ -237,8 +244,8 @@ impl fmt::Debug for Cards {
 }
 
 impl Cards {
-    pub fn new(flow: Flow, rules: impl CardRules) -> Self {
-        Self { flow, rules: Arc::new(rules) }
+    pub fn new(flow: Flow, rules: impl CardRules, packs_dir: impl Into<String>) -> Self {
+        Self { flow, rules: Arc::new(rules), packs_dir: packs_dir.into() }
     }
 
     /// Tell every viewer what a saved change touched, when no one team made it.

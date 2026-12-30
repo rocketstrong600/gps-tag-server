@@ -108,7 +108,7 @@ with server() as (url, password, db):
         elif verb == "pick":
             session = teams[rest[0]]["session"]
             lock = session.call("get_team_table")["claim_lock"]
-            session.call("pick_mandatory_challenge", instance_id=held(*rest)[0], lock_id=lock["id"])
+            session.call("pick_mandatory_card", instance_id=held(*rest)[0], lock_id=lock["id"])
         elif verb == "finish":
             gm.call("admin_approve_card", game_id=game, team_id=teams[rest[0]]["team"],
                     instance_id=held(*rest)[0])

@@ -149,7 +149,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(choice(mate)).toBeVisible();
     // A refusal is on screen however the phone is held, and the card can go again.
     await red.setViewportSize({width: 568, height: 320});
-    await red.route(/pick_mandatory_challenge/, route => route.abort(), { times: 1 });
+    await red.route(/pick_mandatory_card/, route => route.abort(), { times: 1 });
     await red.locator(".claim-lock-notice button").tap();
     await choice(red).getByRole("button", {name: /^Rainbows/}).tap();
     await choice(red).getByRole("button", {name: "Lock in"}).press("Enter");

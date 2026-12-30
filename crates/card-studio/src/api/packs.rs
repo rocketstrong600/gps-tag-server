@@ -1,34 +1,34 @@
+//! Which packs a game plays with: chosen and adjusted before it starts, then
+//! frozen into its own copy.
 use leptos::prelude::*;
 
 use crate::{
-    card_packs::ChannelScope,
-    models::{GamePackSetupState, GamePackSnapshot, PackRefresh},
+    model::{GamePackSetupState, GamePackSnapshot, PackRefresh},
+    schema::ChannelScope,
 };
-
-#[cfg(feature = "ssr")]
-use crate::models::StandingCardSetup;
-#[cfg(feature = "ssr")]
-use card_studio::events::CardEvent;
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{auth::require_admin, db, events, games::get_game, srv_cfg},
-    card_packs::{is_valid_pack_id, Choice},
-    models::GameStatus,
-    server::{cards::snapshot, games::game_on, packs},
+    events::CardEvent,
+    model::StandingCardSetup,
+    schema::{is_valid_pack_id, Choice},
+    server::{bump, cards, snapshot},
+    storage,
 };
+#[cfg(feature = "ssr")]
+use flow::{api::auth::require_admin, model::GameStatus, server::games::game_on};
 
-/// Fetch available disk packs, enabled toggles, and merged Curse Channel configs for a game in Setup.
+/// Fetch available disk packs, enabled toggles, and merged channels for a game in Setup.
 #[server]
 pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupState, ServerFnError> {
     require_admin().await?;
-    let game = get_game(game_id)
+    let cards = cards()?;
+    let pool = cards.flow.pool;
+    let game = game_on(&pool, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let cfg = srv_cfg()?;
-    let pool = db()?;
 
-    let available_packs = packs::list_packs(&cfg.packs_dir);
+    let available_packs = storage::list_packs(&cards.packs_dir);
     let enabled_pack_ids: Vec<String> = sqlx::query_scalar(
         "SELECT pack_id FROM game_enabled_packs WHERE game_id = ? ORDER BY pack_id ASC",
     )
@@ -37,7 +37,7 @@ pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupSta
     .await?;
 
     let channels =
-        snapshot::build_setup_channels(&pool, game_id, &cfg.packs_dir, &enabled_pack_ids)
+        snapshot::build_setup_channels(&pool, game_id, &cards.packs_dir, &enabled_pack_ids)
             .await?;
 
     let excluded: Vec<(String, String)> =
@@ -47,7 +47,7 @@ pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupSta
             .await?;
     let mut standing_cards = Vec::new();
     for pack_id in &enabled_pack_ids {
-        let Ok(pack) = packs::load_pack(&cfg.packs_dir, pack_id) else {
+        let Ok(pack) = storage::load_pack(&cards.packs_dir, pack_id) else {
             continue;
         };
         for card in pack.cards.into_iter().filter(|c| c.standing) {
@@ -84,7 +84,8 @@ pub async fn admin_set_game_card_included(
     if !is_valid_pack_id(&pack_id) || !is_valid_pack_id(&card_id) {
         return Err(ServerFnError::new("Invalid card"));
     }
-    let mut tx = begin_setup_edit(&db()?, game_id).await?;
+    let flow = cards()?.flow;
+    let mut tx = begin_setup_edit(&flow.pool, game_id).await?;
     if included {
         sqlx::query("DELETE FROM game_excluded_cards WHERE game_id = ? AND pack_id = ? AND card_key = ?")
             .bind(game_id)
@@ -101,7 +102,7 @@ pub async fn admin_set_game_card_included(
             .await?;
     }
     tx.commit().await?;
-    events()?.emit_admins(CardEvent::PacksChanged { game_id });
+    flow.events.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -136,13 +137,14 @@ pub async fn admin_toggle_game_pack(
     if !is_valid_pack_id(&pack_id) {
         return Err(ServerFnError::new("Invalid pack id"));
     }
-    let cfg = srv_cfg()?;
+    let cards = cards()?;
     if enabled {
         // Verify pack exists before enabling
-        packs::load_pack(&cfg.packs_dir, &pack_id).map_err(ServerFnError::new)?;
+        storage::load_pack(&cards.packs_dir, &pack_id).map_err(ServerFnError::new)?;
     }
 
-    let mut tx = begin_setup_edit(&db()?, game_id).await?;
+    let flow = cards.flow;
+    let mut tx = begin_setup_edit(&flow.pool, game_id).await?;
     if enabled {
         sqlx::query("INSERT OR IGNORE INTO game_enabled_packs (game_id, pack_id) VALUES (?, ?)")
             .bind(game_id)
@@ -158,11 +160,11 @@ pub async fn admin_toggle_game_pack(
     }
     tx.commit().await?;
 
-    events()?.emit_admins(CardEvent::PacksChanged { game_id });
+    flow.events.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
-/// Override a Curse Channel's rules or merge it into another channel (`merge_into`) for a game in `Setup`.
+/// Override a channel's rules or merge it into another channel (`merge_into`) for a game in `Setup`.
 #[server]
 pub async fn admin_save_game_channel_override(
     game_id: i64,
@@ -192,7 +194,8 @@ pub async fn admin_save_game_channel_override(
         ));
     }
 
-    let mut tx = begin_setup_edit(&db()?, game_id).await?;
+    let flow = cards()?.flow;
+    let mut tx = begin_setup_edit(&flow.pool, game_id).await?;
     // Reject merge cycles immediately when saving.
     if let Some(target) = &clean_merge {
         let existing: Vec<(String, String)> = sqlx::query_as(
@@ -230,18 +233,19 @@ pub async fn admin_save_game_channel_override(
     .await?;
     tx.commit().await?;
 
-    events()?.emit_admins(CardEvent::PacksChanged { game_id });
+    flow.events.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
-/// Remove a per-game Curse Channel override so it reverts to the pack default.
+/// Remove a per-game channel override so it reverts to the pack default.
 #[server]
 pub async fn admin_reset_game_channel_override(
     game_id: i64,
     channel_key: String,
 ) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let mut tx = begin_setup_edit(&db()?, game_id).await?;
+    let flow = cards()?.flow;
+    let mut tx = begin_setup_edit(&flow.pool, game_id).await?;
     sqlx::query("DELETE FROM game_channel_overrides WHERE game_id = ? AND channel_key = ?")
         .bind(game_id)
         .bind(&channel_key)
@@ -249,7 +253,7 @@ pub async fn admin_reset_game_channel_override(
         .await?;
     tx.commit().await?;
 
-    events()?.emit_admins(CardEvent::PacksChanged { game_id });
+    flow.events.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -257,8 +261,7 @@ pub async fn admin_reset_game_channel_override(
 #[server]
 pub async fn admin_get_game_pack_snapshot(game_id: i64) -> Result<GamePackSnapshot, ServerFnError> {
     require_admin().await?;
-    let pool = db()?;
-    snapshot::load_game_pack_snapshot(&pool, game_id)
+    snapshot::load_game_pack_snapshot(&cards()?.flow.pool, game_id)
         .await
         .map_err(ServerFnError::new)
 }
@@ -268,7 +271,8 @@ pub async fn admin_get_game_pack_snapshot(game_id: i64) -> Result<GamePackSnapsh
 #[server]
 pub async fn admin_refresh_game_packs(game_id: i64) -> Result<PackRefresh, ServerFnError> {
     require_admin().await?;
-    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    let cards = cards()?;
+    let mut tx = cards.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let game = game_on(&mut *tx, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
@@ -279,18 +283,18 @@ pub async fn admin_refresh_game_packs(game_id: i64) -> Result<PackRefresh, Serve
         }
         GameStatus::Completed => return Err(ServerFnError::new("The game has finished")),
     }
-    let refresh = snapshot::refresh_game_packs_tx(&mut tx, game_id, &srv_cfg()?.packs_dir)
+    let refresh = snapshot::refresh_game_packs_tx(&mut tx, game_id, &cards.packs_dir)
         .await
         .map_err(ServerFnError::new)?;
     sqlx::query("UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = ?")
         .bind(game_id)
         .execute(&mut *tx)
         .await?;
-    crate::server::cards::bump(&mut tx, game_id).await?;
+    bump(&mut tx, game_id).await?;
     tx.commit().await?;
 
     // Players refetch the catalog on PacksChanged and their tables on DecksChanged.
-    let events = events()?;
+    let events = &cards.flow.events;
     events.emit_game(game_id, CardEvent::PacksChanged { game_id });
     events.emit_game(game_id, CardEvent::DecksChanged { game_id });
     Ok(refresh)

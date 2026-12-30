@@ -20,10 +20,10 @@ use crate::{
     api::{
         hand::{
             buy_card, buy_unseen, discard_card, draw_card, get_card_catalog, get_team_table,
-            pick_mandatory_challenge, preview_odds, put_away_card, GmTable,
+            pick_mandatory_card, preview_odds, put_away_card, GmTable,
         },
         play::play_card,
-        submissions::appeal_submission,
+        evidence::appeal_submission,
     },
     models::{FlowEvent, IntelReport, LiveEvent},
     ui::{
@@ -538,7 +538,7 @@ fn PlayerTable(
         play: Some(play),
         lock_in: Some(Callback::new({
             let events = vec![hand.clone()];
-            move |(id, lock)| table.run(pick_mandatory_challenge(id, lock), |t| t, events.clone())
+            move |(id, lock)| table.run(pick_mandatory_card(id, lock), |t| t, events.clone())
         })),
     };
 

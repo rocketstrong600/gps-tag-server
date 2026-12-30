@@ -4,15 +4,12 @@ pub mod dev;
 #[allow(clippy::too_many_arguments)] // the client half of `admin_create_timed_effect`
 pub mod effects;
 pub mod games;
-pub mod hand;
 pub mod ledger;
 pub mod map;
-pub mod packs;
-pub mod play;
-pub mod review;
+pub mod readings;
 pub mod spectator;
-pub mod submissions;
 
+pub use card_studio::api::{evidence, hand, packs, play, review};
 pub use flow::api::{auth, teams};
 
 #[cfg(feature = "ssr")]

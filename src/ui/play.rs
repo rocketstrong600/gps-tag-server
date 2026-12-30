@@ -12,7 +12,7 @@ use card_studio::{
 use leptos::prelude::*;
 
 use crate::{
-    api::play::{clear_blocker, press_power_up},
+    api::play::{clear_blocker, press_card},
     models::IntelReport,
     ui::{
         hand::LiveTable,
@@ -573,7 +573,7 @@ pub fn InPlayButtons(
                             async move {
                                 let fix = crate::ui::camera::locate().await;
                                 note.try_set(String::new());
-                                press_power_up(id, fix.map_err(ServerFnError::new)?).await
+                                press_card(id, fix.map_err(ServerFnError::new)?).await
                             },
                             move |outcome| show_outcome(outcome, id, note, revealed),
                             events,

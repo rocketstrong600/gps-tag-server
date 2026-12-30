@@ -1,8 +1,16 @@
-//! Shared Leptos `#[server]` RPCs for Card Studio.
+//! What pages ask the server for. The functions here are Card Studio's own;
+//! a game's are in the modules below, for a server that provides [`Cards`](crate::server::Cards) as
+//! context.
 //!
-//! Authorized via `axum::Extension<CardStudioState>` so `gps-tag-server` enforces
+//! Card Studio's are authorized via `axum::Extension<CardStudioState>` so `gps-tag-server` enforces
 //! its SQLite `admin_session` cookie while the standalone `card-studio` server
 //! can run open on a trusted LAN with zero database dependencies.
+
+pub mod evidence;
+pub mod hand;
+pub mod packs;
+pub mod play;
+pub mod review;
 
 use leptos::prelude::*;
 

@@ -98,11 +98,13 @@ async fn main() {
             box_keys::require_box_token,
         ));
 
-    // Leptos provides the whole state by itself. Flow's and Proof's own functions look for their part of it.
+    // Leptos provides the whole state by itself. The parts' own functions look for their part of it.
     let proof = app_state.proof.clone();
+    let cards = app_state.cards.clone();
     let provide_parts = move || {
         provide_context(flow.clone());
         provide_context(proof.clone());
+        provide_context(cards.clone());
     };
     let app = Router::<AppState>::new()
         .merge(events::routes())

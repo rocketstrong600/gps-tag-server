@@ -2,17 +2,15 @@
 //! with [`proof::api::open_capture`], then upload to `POST /api/upload`. Typed
 //! answers, locations and honor-system checkpoints are sent with
 //! [`submit_answer`].
-use card_studio::card_table::{InstanceId, TableState};
 use leptos::prelude::*;
 use proof::capture::GpsFix;
 
+use crate::card_table::{InstanceId, TableState};
+
 #[cfg(feature = "ssr")]
-use crate::{
-    api::{auth::seat, hand::read_table},
-    server::unix_now,
-};
+use crate::{proving::card_step, server::cards};
 #[cfg(feature = "ssr")]
-use card_studio::proving::card_step;
+use flow::{api::auth::seat, server::unix_now};
 #[cfg(feature = "ssr")]
 use proof::server::{
     proof,
@@ -28,9 +26,7 @@ pub async fn appeal_submission(submission_id: i64) -> Result<TableState, ServerF
     let appealed =
         record_appeal(&proof, &seat.token, seat.game, seat.team, submission_id, unix_now()).await?;
     proof.announce(appealed);
-    read_table(seat.game, seat.team)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))
+    cards()?.table_after(seat.game, seat.team).await
 }
 
 /// Send a checkpoint's typed answer or location, or claim an honor-system
@@ -48,7 +44,5 @@ pub async fn submit_answer(
     let ask = Ask { game: seat.game, team: seat.team, subject: card_step(instance_id, &checkpoint_id) };
     let recorded = record_answer(&proof, &seat.token, &ask, answer, unix_now()).await?;
     proof.announce(recorded);
-    read_table(seat.game, seat.team)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))
+    cards()?.table_after(seat.game, seat.team).await
 }
