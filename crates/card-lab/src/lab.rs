@@ -126,7 +126,7 @@ fn CardLab(pack: LoadedPack) -> impl IntoView {
     let inspector_extra = move || {
         view! {
             <Show when=move || lab.pending.get()>
-                <button class="pending-curse" on:click=move |_| lab.close()>"ϟ View incoming curse"</button>
+                <button class="pending-hostile" on:click=move |_| lab.close()>"ϟ View incoming curse"</button>
             </Show>
             <Tools lab=lab inspecting=true />
         }

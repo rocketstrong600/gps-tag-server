@@ -16,7 +16,7 @@ The end-to-end tests also need `npm install` run once in `end2end`.
 cargo leptos watch
 ```
 
-cargo-leptos compiles the Tailwind styles itself. The standalone Card Studio and card lab use `style/output.css` instead, so run `npm run build` after changing anything in `style/`.
+cargo-leptos compiles the Tailwind styles itself. The standalone Card Studio and card lab use `style/output.css` instead, so run `npm run build` after changing any stylesheet. `style/input.css` lists them: each crate in `crates/` has its own in its `style/` folder.
 
 ## Compiling for Release
 ```bash

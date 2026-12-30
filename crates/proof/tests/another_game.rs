@@ -378,7 +378,7 @@ fn proof_names_nothing_of_a_game() {
     const WORDS: [&str; 9] =
         ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag", "card"];
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (mut named, mut paths) = (Vec::new(), ["src", "schema.sql"].map(|path| root.join(path)).to_vec());
+    let (mut named, mut paths) = (Vec::new(), ["src", "style", "schema.sql"].map(|path| root.join(path)).to_vec());
     while let Some(path) = paths.pop() {
         if path.is_dir() {
             paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));

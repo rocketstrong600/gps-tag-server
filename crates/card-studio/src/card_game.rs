@@ -169,7 +169,7 @@ pub(crate) mod tests {
     fn the_card_code_names_nothing_of_a_game() {
         let words = named_by_the_game();
         let mut named = Vec::new();
-        let mut dirs = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        let mut dirs = ["src", "style"].map(|dir| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir)).to_vec();
         while let Some(dir) = dirs.pop() {
             for path in std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().path()) {
                 if path.is_dir() {

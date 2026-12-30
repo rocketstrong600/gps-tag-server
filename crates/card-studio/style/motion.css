@@ -323,7 +323,7 @@
             rotate(calc(-1.7deg * var(--layer)));
     }
     .pile-back { box-shadow: 0 0 0 1px #ffffff40; }
-    /* The power-up pile fans its top three offers. */
+    /* A shop's pile fans its top three offers. */
     .market-faces { position: relative; }
     .market-faces .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
     .market-faces .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
@@ -361,7 +361,7 @@
     .card-inspection:has(.power-market) { width: min(95vw, 40rem); }
     .market-browse { display: flex; height: min(100dvh - 74px, 124vw, 39rem); }
     .market-browse .fan-track { --leaf: min(71cqw, calc((100cqh - 66px) / 1.68)); }
-    /* Choosing a mandatory challenge: what it's for sits beside Close, and a
+    /* Choosing a mandatory card: what it's for sits beside Close, and a
        card on its way up has room above the row, or its edge would cut it. */
     .mandatory-pick .fan-track { margin-top: -50dvh; padding-top: calc(50dvh + 20px); }
     .card-inspection:has(.mandatory-pick) > form[method="dialog"] { z-index: 1; }
@@ -380,7 +380,7 @@
     .fan-head:is([hidden], :empty) { display: none; }
     .fan-head.refused { color: var(--color-rose-300); }
     .mandatory-pick:has(.swipe-up.dragging) .fan-head { opacity: 0; }
-    /* A power-up the team can't pay for yet. */
+    /* One the team can't pay for yet. */
     .too-dear { filter: grayscale(.7) brightness(.5); }
     /* Tapping anywhere else cancels the chosen card. */
     .market-browse .card-leaf { container-type: inline-size; }
@@ -711,7 +711,7 @@
     .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
     /* A card with actions can outgrow a short screen, so the dialog scrolls,
        and a scroller clips at its edges. Span the viewport and pad the card to
-       the middle, so a curse's glow and the Close ring fade at the screen edge
+       the middle, so a hostile card's glow and the Close ring fade at the screen edge
        rather than stopping in a hard line beside the card. */
     .card-inspection:has(.inspect-actions) {
         --card-width: min(91vw, 48dvh, 26rem);
@@ -735,14 +735,14 @@
     .odds span:last-child { color: var(--color-rose-200); }
     .odds.stale { opacity: .5; }
     .purchase input { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
-    .purchase button, .pending-curse {
+    .purchase button, .pending-hostile {
         width: 100%;
         font-weight: 700;
         background: var(--color-cyan-500);
         color: var(--color-slate-950);
         border-radius: .8rem;
     }
-    .pending-curse { background: var(--color-rose-400); }
+    .pending-hostile { background: var(--color-rose-400); }
     .purchase button:disabled { opacity: .45; cursor: not-allowed; }
     .purchase [role="alert"]:not(:empty) { color: var(--color-rose-300); margin-top: .4rem; }
     /* Some WebKit renderers paint both surfaces despite backface-visibility.
@@ -795,7 +795,7 @@
         .market-browse .swipe-cue { transform: translate(-50%, 50%); }
         /* A wait's tab says what the chip under it does. */
         .swipe-up:has(.swipe-cue b) .channel-chip { visibility: hidden; }
-        .pending-curse { position: absolute; left: 106%; bottom: 0; width: 7rem; }
+        .pending-hostile { position: absolute; left: 106%; bottom: 0; width: 7rem; }
     }
     @media (prefers-reduced-motion: reduce) {
         :is(.card-fan, .card-inspection) .game-card-flip,

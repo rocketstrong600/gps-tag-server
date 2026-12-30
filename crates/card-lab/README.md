@@ -8,7 +8,7 @@ The lab has GPS Tag's [card types](../../docs/CARD_GAME.md#card-types) and one o
 
 ## Run
 
-From the repository root, rebuild the shared stylesheet if `style/card-motion.css` changed:
+From the repository root, rebuild the shared stylesheet if anything in `crates/card-studio/style` changed:
 
 ```bash
 npm run build

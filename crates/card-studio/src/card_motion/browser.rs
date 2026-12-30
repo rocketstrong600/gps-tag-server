@@ -1,5 +1,5 @@
 //! Browser side of the card motion. Nothing here runs per frame. Each path is
-//! measured once and handed to the CSS keyframes in `style/card-motion.css` as
+//! measured once and handed to the CSS keyframes in `style/motion.css` as
 //! custom properties. The browser plays the motion and this module tidies up
 //! when it finishes, or as soon as the player touches the screen. If the page
 //! scrolls or is laid out again meanwhile, an arriving card's path is measured

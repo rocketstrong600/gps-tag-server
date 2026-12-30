@@ -6,7 +6,7 @@
 //! game sit in the same place as the shapes here.
 //!
 //! The shapes take their colours from custom properties the drawing's layer
-//! sets by tone (`style/card-reading.css`). The caption speaks for the
+//! sets by tone (`style/reading.css`). The caption speaks for the
 //! drawing, except for the temperature scale which names its lit level.
 use flow::gps::{turn_deg, FACING_DEG};
 use leptos::prelude::*;

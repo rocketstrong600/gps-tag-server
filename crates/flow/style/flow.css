@@ -1,0 +1,226 @@
+/* Flow's pages: a player's HUD, the log, teams' photos, and the Gamemaster's
+   pages. */
+@layer components {
+    /* The Gamemaster's game page: a column whose sections can reorder. */
+    .gm-page {
+        @apply mx-auto flex max-w-5xl flex-col gap-6 px-4 py-6 sm:py-8;
+    }
+
+    /* Stays at the top while the page scrolls: the game, its main control
+       and the section tabs. */
+    .gm-bar {
+        @apply sticky top-0 z-30 -mx-4 space-y-2 border-b border-slate-800/80 bg-slate-950/90 px-4 py-2 backdrop-blur;
+    }
+    .gm-bar-row {
+        @apply flex items-center gap-2;
+    }
+    .gm-title {
+        @apply min-w-0 truncate text-lg font-semibold text-slate-100;
+    }
+    .gm-bar-actions {
+        @apply ml-auto flex shrink-0 items-center gap-2;
+    }
+    .gm-codes {
+        @apply grid items-center gap-x-3 gap-y-2 sm:grid-cols-[auto_auto_1fr];
+    }
+    .gm-code {
+        @apply w-fit rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-sm font-semibold tracking-wider;
+    }
+
+    /* A scoreboard row that opens its team's sheet. */
+    .row-button {
+        @apply cursor-pointer transition hover:border-slate-600 focus-visible:outline-2 focus-visible:outline-cyan-300;
+    }
+    .row-chevron {
+        @apply text-2xl leading-none text-slate-500;
+    }
+    .gm-page section[id] { @apply scroll-mt-32; }
+
+    /* Team, score and cash; what the game adds; timers with no place of their own. */
+    .game-hud {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: .45rem .5rem;
+    }
+    .game-hud > :not(.hud-row, .hud-menu) { grid-column: 1 / -1; }
+    .hud-row {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        min-width: 0;
+        grid-column: 1;
+    }
+    .hud-team {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--color-slate-100);
+    }
+    .hud-stat {
+        display: inline-flex;
+        align-items: center;
+        gap: .25rem;
+        flex-shrink: 0;
+        font-family: var(--font-mono);
+        font-size: .85rem;
+        color: var(--color-slate-200);
+    }
+    .hud-cash { color: var(--color-emerald-300); }
+
+    .hud-effect {
+        border: 1px solid var(--color-slate-700);
+        border-radius: .8rem;
+        background: color-mix(in oklab, var(--color-slate-900) 85%, transparent);
+    }
+    .hud-effect > summary {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        padding: .45rem .7rem;
+        list-style: none;
+        cursor: pointer;
+    }
+    :is(.hud-effect, .hud-menu) > summary::-webkit-details-marker { display: none; }
+    .hud-effect > :not(summary) {
+        padding: 0 .75rem .6rem;
+        font-size: .85rem;
+        color: var(--color-slate-300);
+    }
+    .hud-effects { display: flex; flex-wrap: wrap; gap: .4rem; }
+    .hud-effects:not(:has(> *)) { display: none; }
+    .hud-effect { border-color: color-mix(in oklab, var(--color-violet-500) 45%, transparent); }
+    .hud-effect[open] { flex-basis: 100%; }
+    .hud-effect > summary { padding: .3rem .6rem; font-size: .82rem; color: var(--color-violet-200); }
+    .hud-menu { position: relative; grid-column: 2; grid-row: 1; }
+    .hud-menu > button {
+        display: grid;
+        place-items: center;
+        width: 2.75rem;
+        height: 2.75rem;
+        border-radius: 999px;
+        list-style: none;
+        cursor: pointer;
+        color: var(--color-slate-300);
+        background: var(--color-slate-800);
+    }
+    .hud-menu > button:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+    .hud-menu-panel {
+        position: fixed;
+        margin: 0;
+        inset: 3.75rem max(1rem, calc((100vw - 32rem) / 2)) auto auto;
+        z-index: 40;
+        width: 15rem;
+        color: inherit;
+        gap: .35rem;
+        padding: .8rem;
+        border: 1px solid var(--color-slate-700);
+        border-radius: .9rem;
+        background: var(--color-slate-900);
+        box-shadow: 0 12px 28px #0009;
+    }
+    .hud-menu-panel:popover-open { display: grid; }
+    .hud-menu-panel form { margin-top: .4rem; }
+    .team-bubble {
+        flex: none;
+        width: 2.35rem;
+        height: 2.35rem;
+        border-radius: 50%;
+        object-fit: cover;
+        background: var(--color-slate-950);
+        outline: 1px solid #ffffff38;
+        outline-offset: -1px;
+    }
+
+    /* The game log's list keeps a fixed cap on a page, but in a drawer it grows
+       to the drawer's height, less the card's title and filters above it. */
+    .log-list { max-height: 18rem; }
+    .drawer-body .log-list { max-height: calc(100dvh - 15rem); }
+
+    /* A team's sheet on the Gamemaster's Live tab: up from the bottom on a
+       phone, in from the right beside the scoreboard on a wider screen. */
+    .team-sheet {
+        position: fixed;
+        inset: auto 0 0 0;
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        max-width: none;
+        min-height: 70dvh;
+        max-height: 90dvh;
+        border: 0;
+        border-top: 1px solid var(--color-slate-800);
+        border-radius: 1rem 1rem 0 0;
+        background: var(--color-slate-950);
+        color: var(--color-slate-100);
+        overflow: hidden;
+    }
+    .team-sheet[open] { display: flex; flex-direction: column; animation: sheet-up 220ms ease-out; }
+    .team-sheet::backdrop { background: #020617b3; }
+    .sheet-header {
+        display: flex;
+        flex-direction: column;
+        gap: .75rem;
+        padding: .5rem 1rem .75rem;
+        border-bottom: 1px solid var(--color-slate-800);
+    }
+    .sheet-grip {
+        align-self: center;
+        width: 2.5rem;
+        height: .25rem;
+        border-radius: 999px;
+        background: var(--color-slate-700);
+    }
+    .sheet-body {
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 1rem 1rem calc(1rem + env(safe-area-inset-bottom));
+    }
+    @media (min-width: 640px) {
+        .team-sheet {
+            inset: 0 0 0 auto;
+            width: min(90vw, 28rem);
+            height: 100dvh;
+            min-height: 0;
+            max-height: none;
+            border-top: 0;
+            border-left: 1px solid var(--color-slate-800);
+            border-radius: 0;
+        }
+        .team-sheet[open] { animation-name: drawer-from-right; }
+        .sheet-grip { display: none; }
+        .sheet-header { padding-top: 1rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .team-sheet[open] { animation: none; }
+    }
+    .team-photo {
+        display: block;
+        flex: none;
+        width: 4.5rem;
+        height: 3.5rem;
+        border-radius: .55rem;
+        overflow: hidden;
+        background: var(--color-slate-950);
+        cursor: zoom-in;
+    }
+    .team-photo img { width: 100%; height: 100%; object-fit: contain; }
+    .team-reference { flex: 0 0 7rem; min-width: 0; }
+    .team-reference .team-photo { width: 100%; height: 5.25rem; }
+    .team-reference figcaption {
+        padding-top: .2rem;
+        font-size: .75rem;
+        overflow-wrap: anywhere;
+        color: var(--color-slate-300);
+    }
+    .hud-effect .timer { font: inherit; font-family: var(--font-mono); color: var(--color-amber-300); }
+
+    @media (pointer: coarse) {
+        .hud-effect > summary { min-height: 44px; }
+    }
+}
+
+@keyframes sheet-up { from { translate: 0 100%; } }

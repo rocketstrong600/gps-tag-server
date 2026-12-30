@@ -1,5 +1,5 @@
 //! Card motion. The browser runs every animation natively from
-//! `style/card-motion.css`: the fan pose follows the scroll position, and
+//! `style/motion.css`: the fan pose follows the scroll position, and
 //! arrivals, the shuffle and inspection play CSS keyframes. The app only
 //! measures a path once, starts the motion and cleans up. Game state never
 //! depends on animation callbacks or the current scroll position.
