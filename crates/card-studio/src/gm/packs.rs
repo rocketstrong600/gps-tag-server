@@ -1,24 +1,23 @@
+//! The packs a game plays with: which are on, which of their cards are in, and
+//! what they looked like when it started.
 use std::collections::{BTreeMap, BTreeSet};
 
-use card_studio::events::CardEvent;
+use flow::{duration, live::use_live_events};
 use leptos::prelude::*;
 use leptos_router::components::A;
+use ui_kit::{alert, error_note, error_text, failure, plural, Confirm, Edit, SaveButton, Switch, Unsaved};
 
 use crate::{
     api::packs::{
-        admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminRefreshGamePacks,
-        AdminResetGameChannelOverride, AdminSaveGameChannelOverride, AdminSetGameCardIncluded,
-        AdminToggleGamePack,
+        admin_get_game_pack_snapshot, admin_get_game_packs_setup, AdminRefreshGamePacks, AdminResetGameChannelOverride,
+        AdminSaveGameChannelOverride, AdminSetGameCardIncluded, AdminToggleGamePack,
     },
-    card_packs::{CardKind, ChannelScope, Choice},
-    duration,
-    models::{GameChannelConfig, PackRefresh, StandingCardSetup},
-    ui::{
-        card_view::{safe_css_color, CardView, PackFontsStyle},
-        events::{use_live_events, CardFeed},
-    },
+    card_view::{safe_css_color, CardView, PackFontsStyle},
+    events::{CardEvent, CardFeed},
+    model::{GameChannelConfig, PackRefresh, StandingCardSetup},
+    role::{ChannelScope, Choice},
+    schema::CardKind,
 };
-use ui_kit::{alert, error_note, error_text, failure, plural, Confirm, Edit, SaveButton, Switch, Unsaved};
 
 fn scope_label(scope: ChannelScope) -> String {
     match scope {
@@ -74,6 +73,8 @@ fn refresh_summary(refresh: &PackRefresh) -> String {
 /// them, after a confirmation.
 #[component]
 fn RefreshPacks(game_id: i64) -> impl IntoView {
+    let stays = CardKind::first(|kind| kind.channels)
+        .map_or_else(String::new, |kind| format!(" {} limits and cooldowns stay as the game started.", kind.name));
     let live = use_live_events();
     let refresh = ServerAction::<AdminRefreshGamePacks>::new();
     live.after_write(refresh.value(), CardEvent::PacksChanged { game_id });
@@ -81,7 +82,7 @@ fn RefreshPacks(game_id: i64) -> impl IntoView {
         <div class="space-y-2">
             <Confirm label=Signal::derive(move || if refresh.pending().get() { "Refreshing…" } else { "Refresh from Card Studio" }.to_string())
                 class="btn-secondary" safe=true title="Refresh this game's cards?".to_string()
-                text="Every card, in the decks and in hands, takes its pack's wording and artwork as they are now in Card Studio. Curse limits and cooldowns stay as the game started."
+                text=format!("Every card, in the decks and in hands, takes its pack's wording and artwork as they are now in Card Studio.{stays}")
                 action="Refresh cards" disabled=refresh.pending()
                 on_confirm=move |()| { refresh.dispatch(AdminRefreshGamePacks { game_id }); } />
             {move || refresh.value().get().map(|result| match result {
@@ -134,6 +135,8 @@ fn StandingCards(
 
 #[component]
 fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
+    let (kind_name, kind_many) = CardKind::first(|kind| kind.channels)
+        .map_or_else(|| ("Effect".to_string(), "effects".to_string()), |kind| (kind.name.clone(), kind.many()));
     let live = use_live_events();
     let toggle_pack = ServerAction::<AdminToggleGamePack>::new();
     let save_channel = ServerAction::<AdminSaveGameChannelOverride>::new();
@@ -313,9 +316,9 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
                 <Show when=move || channels.with(|c| !c.is_empty())>
                     <div class="divider pt-4 space-y-3">
                         <div>
-                            <p class="field-label">"Curse limits"</p>
+                            <p class="field-label">{format!("{kind_name} limits")}</p>
                             <p class="field-hint">
-                                "How many curses of a kind can run on a team at once. Loosen these for a game of two or three teams."
+                                {format!("How many {kind_many} of a kind can run on a team at once. Loosen these for a game of two or three teams.")}
                             </p>
                         </div>
                         {failure(save_channel.value())}

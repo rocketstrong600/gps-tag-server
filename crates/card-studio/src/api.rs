@@ -11,6 +11,7 @@ pub mod hand;
 pub mod packs;
 pub mod play;
 pub mod review;
+pub mod settings;
 
 use leptos::prelude::*;
 

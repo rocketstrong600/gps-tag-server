@@ -5,7 +5,7 @@ use card_studio::{
     model::Report,
 };
 pub use card_studio::model::{
-    CardSettings, CardTypeSettings, GameChannelConfig, GamePackSetupState, GamePackSnapshot, PackRefresh,
+    CardSettings, CardTypeSettings, GameChannelConfig, GamePackSetupState, GamePackSnapshot, GameSettings, PackRefresh,
     StandingCardSetup, TimedEffectKind,
 };
 use proof::decision::CheckOutcome;
@@ -32,13 +32,6 @@ impl Deref for GameSession {
     fn deref(&self) -> &Game {
         &self.game
     }
-}
-
-/// Setup-only controls for the GM. Keep the shop curve out of public game data.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GameSettings {
-    pub time_zone: Option<String>,
-    pub cards: CardSettings,
 }
 
 /// What only the Gamemaster sees of a game, beside what Flow tells them.

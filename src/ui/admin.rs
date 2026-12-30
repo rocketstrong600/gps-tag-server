@@ -3,14 +3,11 @@ pub mod boxes;
 pub mod comms;
 pub mod controls;
 pub mod dev;
-pub mod game_packs;
-pub mod game_settings;
-pub mod hands;
 pub mod packs;
 
 use std::sync::Arc;
 
-use card_studio::gm::AdminReviewPanel;
+use card_studio::gm::{hand_address, hands_tab, AdminGamePacksPanel, AdminGameSettingsPanel, AdminReviewPanel};
 use flow::{
     gps::circle_outline,
     ui::{CreateGameFields, GmPage, GmScreens, LiveGame, SetupLinks, SheetParts, SheetTeam, Tab},
@@ -36,7 +33,6 @@ use crate::{
     ui::{
         admin::{
             boxes::AdminBoxPanel, comms::AdminCommsPanel, controls::MessageForm, dev::AdminDevDiagnosticsPanel,
-            game_packs::AdminGamePacksPanel, game_settings::AdminGameSettingsPanel, hands::AdminHandsPanel,
         },
         events::use_live_events,
         map::{GmLiveMap, SectorEditor, SectorMap},
@@ -148,8 +144,7 @@ impl GmScreens for GpsTagGm {
         vec![
             // The Box, spoofs, sectors, Radar and team intel.
             Tab::new("map", "Map", |page: GmPage| view! { <GmLiveMap game_id=page.id open=page.open /> }.into_any()),
-            // Each team's hand.
-            Tab::new("cards", "Cards", |page: GmPage| page.live.map(|game| view! { <AdminHandsPanel game=game /> }).into_any()),
+            hands_tab(),
         ]
     }
 
@@ -252,7 +247,7 @@ fn SheetActions(team: SheetTeam, can_give: Signal<bool>, give_box: ServerAction<
     let open_hand = move |_| {
         team.close.run(());
         navigate(
-            &format!("{}?tab=cards&team={team_id}", path.get_untracked()),
+            &hand_address(&path.get_untracked(), team_id),
             NavigateOptions { replace: true, scroll: false, ..Default::default() },
         );
     };

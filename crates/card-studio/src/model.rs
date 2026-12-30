@@ -19,6 +19,15 @@ use crate::{
 /// Largest hand limit the Gamemaster can set.
 pub const MAX_HAND_LIMIT: i64 = 50;
 
+/// What the Gamemaster sets for a game's cards. Only they see it, so the odds
+/// of a type bought unseen stay out of what every page gets.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameSettings {
+    /// The one cards tell the time in, or the server's own when it's empty.
+    pub time_zone: Option<String>,
+    pub cards: CardSettings,
+}
+
 /// One game's numbers for each of its card types, in their order.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]

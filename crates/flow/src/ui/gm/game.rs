@@ -151,7 +151,7 @@ pub fn AdminGamePage() -> impl IntoView {
     let navigate_tab = use_navigate();
     let select_tab = Callback::new(move |tab: &'static str| {
         if let Some(id) = game_id() {
-            // Keep the Cards tab's team across tab switches.
+            // Keep the team a tab has open across tab switches.
             let team = query
                 .with_untracked(|q| q.get("team")?.parse::<i64>().ok())
                 .map_or_else(String::new, |team| format!("&team={team}"));

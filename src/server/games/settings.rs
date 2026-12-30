@@ -1,9 +1,7 @@
-use card_studio::{schema::CardKind, server::settings};
-use flow::server::games::{check_time_zone, set_time_zone};
-use leptos::prelude::ServerFnError;
-use sqlx::{SqliteConnection, SqlitePool};
+use card_studio::server::settings;
+use sqlx::SqliteConnection;
 
-use crate::models::{Game, GameSettings, GmOnly};
+use crate::models::{Game, GmOnly};
 
 /// What only the Gamemaster sees of `game`.
 pub(crate) async fn gm_only(conn: &mut SqliteConnection, game: &Game) -> Result<GmOnly, sqlx::Error> {
@@ -11,41 +9,15 @@ pub(crate) async fn gm_only(conn: &mut SqliteConnection, game: &Game) -> Result<
         .bind(game.id)
         .fetch_one(&mut *conn)
         .await?;
-    let settings = GameSettings {
-        time_zone: game.time_zone.clone(),
-        cards: settings::load(conn, game.id).await?,
-    };
-    Ok(GmOnly { settings, claim_code })
-}
-
-pub(crate) async fn save(
-    pool: &SqlitePool,
-    game_id: i64,
-    new: GameSettings,
-    default_zone: &str,
-) -> Result<bool, ServerFnError> {
-    let cards: Vec<_> = CardKind::all().map(|kind| new.cards.of(kind)).collect();
-    cards.iter().try_for_each(settings::check).map_err(ServerFnError::new)?;
-    let time_zone = new
-        .time_zone
-        .as_deref()
-        .map(str::trim)
-        .filter(|tz| !tz.is_empty())
-        .unwrap_or(default_zone);
-    check_time_zone(time_zone).map_err(ServerFnError::new)?;
-
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    // This refuses a game that has started, so the hand dealt and its settings
-    // stay in step.
-    let active = set_time_zone(&mut tx, game_id, time_zone).await?;
-    settings::store(&mut tx, game_id, cards).await?;
-    tx.commit().await?;
-    Ok(active)
+    Ok(GmOnly { settings: settings::of_game(conn, game).await?, claim_code })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{models::GameSettings, server::gps_tag::GpsTag};
+    use flow::server::{Config, EventBus, Flow};
+    use sqlx::SqlitePool;
     use card_studio::{model::CardTypeSettings, rules::{MysteryOdds, MysteryStep}};
 
     fn set<'a>(settings: &'a mut GameSettings, kind: &str) -> &'a mut CardTypeSettings {
@@ -61,6 +33,7 @@ mod tests {
     #[tokio::test]
     async fn card_settings_use_the_shared_defaults_and_lock_on_start() {
         let pool = crate::server::test_pool().await;
+        let flow = Flow::new(pool.clone(), EventBus::new(), Config::default(), GpsTag::offline(&pool).await);
         sqlx::query("INSERT INTO game_sessions (game_name, spectator_code, claim_code) VALUES ('Test','s','c')")
             .execute(&pool).await.unwrap();
         let mut settings = read(&pool).await;
@@ -95,7 +68,7 @@ mod tests {
             ],
             rarity_sigma: 18.5,
         });
-        assert!(!save(&pool, 1, settings.clone(), "UTC").await.unwrap());
+        assert!(!settings::save(&flow, 1, settings.clone()).await.unwrap());
         assert_eq!(read(&pool).await, settings);
 
         type Change = fn(&mut CardTypeSettings);
@@ -113,7 +86,7 @@ mod tests {
         for (kind, change, problem) in refused {
             let mut bad = settings.clone();
             change(set(&mut bad, kind));
-            let error = save(&pool, 1, bad, "UTC").await.unwrap_err().to_string();
+            let error = settings::save(&flow, 1, bad).await.unwrap_err().to_string();
             assert!(error.contains(problem), "{error}");
         }
 
@@ -125,7 +98,7 @@ mod tests {
                 .unwrap();
             let mut changed = settings.clone();
             set(&mut changed, "challenge").starting = 1;
-            assert!(save(&pool, 1, changed, "UTC").await.is_err());
+            assert!(settings::save(&flow, 1, changed).await.is_err());
             assert_eq!(read(&pool).await, settings);
         }
     }

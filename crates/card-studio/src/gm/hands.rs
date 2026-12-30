@@ -1,34 +1,45 @@
 //! The Gamemaster's view of the teams' cards: one team's table at a time in the
 //! players' own components, with approvals, grants and removals as its
 //! actions, and the backfires in play, a tap from the card.
-use flow::ui::LiveGame;
-use card_studio::{
-    events::CardEvent,
-    card_table::payout_text,
-    card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
-    hand::{CatalogScope, LiveTable},
-    schema::{CardDef, VerifyChoiceSpec},
+use flow::{
+    events::{FlowEvent, LiveEvent},
+    live::use_live_events,
+    model::GameStatus,
+    ui::{GmPage, LiveGame, Tab},
 };
 use leptos::prelude::*;
-use proof::events::ProofEvent;
 use leptos_router::{
     hooks::{use_location, use_navigate, use_query_map},
     NavigateOptions,
 };
+use proof::events::ProofEvent;
+use ui_kit::{alert, error_note, error_text, ClientOnly};
 
 use crate::{
     api::hand::{
-        admin_acknowledge_card_notice, admin_approve_card, admin_card_notices,
-        admin_get_team_table, admin_grant_card, admin_list_backfires, admin_list_game_cards,
-        admin_remove_card, GmCardOutcome, GmTable,
+        admin_acknowledge_card_notice, admin_approve_card, admin_card_notices, admin_get_team_table, admin_grant_card,
+        admin_list_backfires, admin_list_game_cards, admin_remove_card, GmCardOutcome, GmTable,
     },
-    models::{FlowEvent, GameStatus, LiveEvent},
-    ui::events::{use_live_events, CardFeed},
+    card_table::{payout_text, CheckpointState, HandTable, InstanceId, TableActions, TableSelection, TableState},
+    events::{CardEvent, CardFeed},
+    hand::{CatalogScope, LiveTable},
+    schema::{CardDef, VerifyChoiceSpec},
 };
-use ui_kit::{alert, error_note, error_text, ClientOnly};
+
+const TAB: &str = "cards";
+
+/// The tab with each team's hand, on the Gamemaster's page for a game.
+pub fn hands_tab() -> Tab<GmPage> {
+    Tab::new(TAB, "Cards", |page: GmPage| page.live.map(|game| view! { <AdminHandsPanel game=game /> }).into_any())
+}
+
+/// The address of `team`'s hand, from the page at `path`.
+pub fn hand_address(path: &str, team: i64) -> String {
+    format!("{path}?tab={TAB}&team={team}")
+}
 
 #[component]
-pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
+fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
     let live = use_live_events();
     let game_id = game.id;
     // In a fixed order, not the scoreboard's, so the tabs and the default
@@ -59,7 +70,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
     let navigate = use_navigate();
     let choose = Callback::new(move |id: i64| {
         navigate(
-            &format!("{}?tab=cards&team={id}", path.get_untracked()),
+            &hand_address(&path.get_untracked(), id),
             NavigateOptions { replace: true, scroll: false, ..Default::default() },
         );
     });
@@ -246,7 +257,7 @@ fn GmHand(
         lock_in: None,
     };
     let card_actions = Callback::new(move |id: InstanceId| {
-        // A challenge, or a card played on the team that asks it for proof,
+        // A card that's proved, or one played on the team that asks it for proof,
         // finishes with one approval when it has no checkpoints.
         let completable = state.with_untracked(|s| {
             s.card(id).is_some_and(|c| {
@@ -339,7 +350,7 @@ fn finishes(card: &CardDef, state: &TableState, id: InstanceId, checkpoint: Opti
     card.checkpoints.iter().all(|step| {
         Some(step.id.as_str()) == checkpoint
             || held.status.checkpoint(&step.id)
-                == card_studio::card_table::CheckpointState::Approved
+                == CheckpointState::Approved
     })
 }
 

@@ -1,12 +1,41 @@
 //! What the Gamemaster sets for each of a game's card types.
+use flow::{
+    model::Game,
+    server::{
+        games::{check_time_zone, set_time_zone},
+        Flow,
+    },
+};
+use leptos::prelude::ServerFnError;
 use sqlx::{types::Json, SqliteConnection};
 
 use crate::{
     card_type::sentence_start,
-    model::{CardSettings, CardTypeSettings, MAX_HAND_LIMIT},
+    model::{CardSettings, CardTypeSettings, GameSettings, MAX_HAND_LIMIT},
     rules::MysteryOdds,
     schema::CardKind,
 };
+
+/// Everything the Gamemaster sets for `game`'s cards.
+pub async fn of_game(conn: &mut SqliteConnection, game: &Game) -> Result<GameSettings, sqlx::Error> {
+    Ok(GameSettings { time_zone: game.time_zone.clone(), cards: load(conn, game.id).await? })
+}
+
+/// Save what the Gamemaster set, and say if it's the active game. One that has
+/// started is refused, so the hands dealt and its settings stay in step.
+pub async fn save(flow: &Flow, game: i64, new: GameSettings) -> Result<bool, ServerFnError> {
+    let cards: Vec<_> = CardKind::all().map(|kind| new.cards.of(kind)).collect();
+    cards.iter().try_for_each(check).map_err(ServerFnError::new)?;
+    let time_zone = new.time_zone.as_deref().map(str::trim).filter(|zone| !zone.is_empty());
+    let time_zone = time_zone.unwrap_or(&flow.config.time_zone);
+    check_time_zone(time_zone).map_err(ServerFnError::new)?;
+
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let active = set_time_zone(&mut tx, game, time_zone).await?;
+    store(&mut tx, game, cards).await?;
+    tx.commit().await?;
+    Ok(active)
+}
 
 /// A game's numbers for each of its card types, in their order.
 pub async fn load(conn: &mut SqliteConnection, game: i64) -> Result<CardSettings, sqlx::Error> {

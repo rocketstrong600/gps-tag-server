@@ -2,7 +2,7 @@ use leptos::prelude::*;
 
 pub use flow::api::games::*;
 
-use crate::models::{GameSession, GameSettings, TeamAllocRule};
+use crate::models::{GameSession, TeamAllocRule};
 
 #[cfg(feature = "ssr")]
 use crate::{
@@ -13,7 +13,7 @@ use crate::{
     card_packs::CardKind,
     models::{CardTypeSettings, FlowEvent, ServerEvent},
     server::{
-        games::{game_on, generate_claim_code, settings as game_settings},
+        games::{game_on, generate_claim_code},
         cards::snapshot::seed_default_enabled_packs_tx,
     },
 };
@@ -84,16 +84,4 @@ pub async fn admin_rotate_claim_code(game_id: i64) -> Result<String, ServerFnErr
     }
     events()?.emit_game(game_id, ServerEvent::ClaimCodeChanged { game_id });
     Ok(new_code)
-}
-
-/// Update the GM's card and clock controls together, while the game is in setup.
-#[server(input = leptos::server_fn::codec::Json)]
-pub async fn admin_update_game_settings(
-    game_id: i64,
-    settings: GameSettings,
-) -> Result<(), ServerFnError> {
-    require_admin().await?;
-    let active = game_settings::save(&db()?, game_id, settings, &srv_cfg()?.time_zone).await?;
-    crate::api::app_state()?.flow.game_changed(game_id, active);
-    Ok(())
 }

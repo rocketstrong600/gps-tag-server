@@ -99,6 +99,7 @@ impl ServerConfig {
             admin_password: self.admin_password.clone(),
             secure_cookies: self.effective_secure_cookies(),
             log_codes: self.effective_log_conf_codes(),
+            time_zone: self.time_zone.clone(),
         }
     }
 

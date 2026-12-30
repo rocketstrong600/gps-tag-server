@@ -39,13 +39,21 @@ pub fn unix_now() -> i64 {
 }
 
 /// What the app's own settings say.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Config {
     pub admin_password: String,
     /// Send cookies over HTTPS only.
     pub secure_cookies: bool,
     /// Print each player's confirmation code. For development.
     pub log_codes: bool,
+    /// The time zone of a game that has none of its own, by its IANA name.
+    pub time_zone: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self { admin_password: String::new(), secure_cookies: false, log_codes: false, time_zone: "UTC".into() }
+    }
 }
 
 /// Everything the server needs for any game. Cheap to clone.

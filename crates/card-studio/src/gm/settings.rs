@@ -1,16 +1,15 @@
-use card_studio::{
-    card_type::CardKind,
-    model::MAX_HAND_LIMIT,
-    rules::{MysteryOdds, MysteryStep, MAX_MYSTERY_STEPS},
-};
+//! What the Gamemaster sets for a game before it starts: the numbers for each
+//! type of card, and the time zone cards tell the time in.
+use flow::{events::FlowEvent, live::use_live_events};
 use leptos::{html, prelude::*};
+use ui_kit::{alert, error_text, Edit, SaveButton, Unsaved};
 
 use crate::{
-    api::games::AdminUpdateGameSettings,
-    models::{CardTypeSettings, FlowEvent, GameSettings},
-    ui::events::use_live_events,
+    api::settings::AdminUpdateGameSettings,
+    model::{CardTypeSettings, GameSettings, MAX_HAND_LIMIT},
+    rules::{MysteryOdds, MysteryStep, MAX_MYSTERY_STEPS},
+    schema::CardKind,
 };
-use ui_kit::{alert, error_text, Edit, SaveButton, Unsaved};
 
 /// A numeric setting keeps its input text while the GM edits it, including a
 /// temporarily empty field or a partially typed decimal.
@@ -456,7 +455,6 @@ mod tests {
 
     #[test]
     fn odds_read_back_as_they_were_typed() {
-        crate::card_packs::install_card_game();
         let curses = CardKind::first(|kind| kind.is_mystery()).unwrap();
         let steps = curses.odds.clone().unwrap().steps;
         let mut rows: Vec<_> = steps.iter().map(step_text).collect();
