@@ -312,7 +312,9 @@ pub enum BoxCommand {
     AckEvent {
         event_id: String,
     },
+    /// Shut the Box down and cut its power, until a phone writes its NFC tag.
     PowerOff {
+        /// The Box always wakes that way so far, so `false` changes nothing.
         #[serde(default = "default_true")]
         wake_on_nfc: bool,
     },

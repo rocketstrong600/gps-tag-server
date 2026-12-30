@@ -100,6 +100,9 @@ pub enum HostAction {
     SetActiveCurses(Vec<i64>),
     /// Emit a structured log line on the host (`tracing::info!`).
     Log(String),
+    /// Shut the Box down and cut its power. It stays off until a phone writes
+    /// its NFC tag.
+    PowerOff,
 }
 
 #[cfg(feature = "postcard")]
