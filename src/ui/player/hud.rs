@@ -10,7 +10,7 @@ use leptos::prelude::*;
 use crate::{
     api::auth::PlayerLogout,
     duration::format_duration,
-    models::{GameSession, GameStatus, Player, Scoreboard, TimedEffectView},
+    models::{Game, GameStatus, Player, Scoreboard, TimedEffectView},
     ui::{
         game_log::{effect_timer, EffectRules},
         hand::{ActiveCards, LiveTable},
@@ -31,7 +31,7 @@ enum ClaimState {
 pub fn GameHud(
     locked: Signal<bool>,
     hunted: Signal<bool>,
-    game: GameSession,
+    game: Game,
     player: Player,
     live: LiveGame,
     logout: ServerAction<PlayerLogout>,
@@ -210,7 +210,7 @@ fn EffectChip(effect: TimedEffectView, now: RwSignal<i64>, server_now: i64) -> i
 /// The game and player names and logging out, out of the way of play.
 #[component]
 fn AccountMenu(
-    game: GameSession,
+    game: Game,
     player: Player,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {

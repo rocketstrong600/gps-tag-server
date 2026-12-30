@@ -96,6 +96,11 @@ pub struct TeamPhotoStatus {
     pub ready: bool,
 }
 
+/// Long edge a team photo is scaled down to before upload.
+pub const TEAM_PHOTO_MAX_EDGE: u32 = 1600;
+/// The largest upload taken for one.
+pub const TEAM_PHOTO_MAX_BYTES: usize = 6_000_000;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AdminGameRoster {
     /// Team ID to the version the Gamemaster can open.

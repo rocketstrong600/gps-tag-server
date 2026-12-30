@@ -5,13 +5,13 @@ use crate::{
         ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout,
         ResendConfirmationCode,
     },
-    models::{GameSession, GameStatus, Player},
+    models::{Game, GameStatus, Player},
     ui::{alert, error_note, failure, GameStatusBadge, PlayerHeader},
 };
 
 #[component]
 pub fn LoggedOutUI(
-    game: GameSession,
+    game: Game,
     login: ServerAction<PlayerLogin>,
     signup: ServerAction<CreatePlayer>,
 ) -> impl IntoView {
@@ -183,7 +183,7 @@ pub fn LoginUI(login: ServerAction<PlayerLogin>) -> impl IntoView {
 
 #[component]
 pub fn PhoneConfirmUI(
-    game: GameSession,
+    game: Game,
     player: Player,
     confirm_phone: ServerAction<ConfirmPlayerPhone>,
     change_num: ServerAction<ChangeNumber>,

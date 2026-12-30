@@ -96,7 +96,9 @@ impl ServerConfig {
     /// The settings Flow has a use for.
     pub fn flow(&self) -> flow::server::Config {
         flow::server::Config {
+            admin_password: self.admin_password.clone(),
             secure_cookies: self.effective_secure_cookies(),
+            log_codes: self.effective_log_conf_codes(),
         }
     }
 

@@ -2,31 +2,39 @@
 //! Keep it out of the submission, evidence sharing and Decision Model paths.
 use axum::{
     body::Bytes,
-    extract::{DefaultBodyLimit, Path, State},
+    extract::{DefaultBodyLimit, FromRef, Path, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
     Router,
 };
 use axum_extra::extract::CookieJar;
-use card_studio::capture::{upload_mime, MediaKind, PHOTO_MAX_BYTES, PHOTO_MAX_EDGE};
 use image::{codecs::jpeg::JpegEncoder, ImageFormat, ImageReader, Limits};
 use sqlx::SqlitePool;
 
 use super::{
     cookies::{is_admin_session, ADMIN_COOKIE, PLAYER_COOKIE, SESSION_MAX_AGE_SECS},
-    state::AppState,
+    Flow,
 };
-use crate::models::FlowEvent;
+use crate::{
+    events::FlowEvent,
+    model::{TEAM_PHOTO_MAX_BYTES, TEAM_PHOTO_MAX_EDGE},
+};
 
-pub fn routes() -> Router<AppState> {
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S>
+where
+    Flow: FromRef<S>,
+{
     Router::new().route(
         "/api/team-photo/{game}/{team}/{version}",
         get(photo)
             .put(save)
-            .layer(DefaultBodyLimit::max(PHOTO_MAX_BYTES as usize)),
+            .layer(DefaultBodyLimit::max(TEAM_PHOTO_MAX_BYTES)),
     )
 }
+
+/// How every JPEG file begins.
+const JPEG: [u8; 3] = [0xff, 0xd8, 0xff];
 
 type Refusal = (StatusCode, &'static str);
 
@@ -39,7 +47,7 @@ fn internal(error: sqlx::Error) -> Refusal {
 }
 
 async fn save(
-    State(state): State<AppState>,
+    State(flow): State<Flow>,
     jar: CookieJar,
     Path((game, team, version)): Path<(i64, i64, i64)>,
     headers: HeaderMap,
@@ -48,18 +56,16 @@ async fn save(
     let session = jar
         .get(PLAYER_COOKIE)
         .ok_or((StatusCode::UNAUTHORIZED, "Sign in again."))?;
-    let mime = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-    if upload_mime(MediaKind::Image, mime, &bytes) != Some("image/jpeg") {
+    let mime = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    let jpeg = mime.split(';').next().is_some_and(|m| m.trim().eq_ignore_ascii_case("image/jpeg"));
+    if !jpeg || !bytes.starts_with(&JPEG) {
         return Err((
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
             "Take a new photo and try again.",
         ));
     }
     // Check before decoding, then check again in the write after the work.
-    if !eligible(&state.flow.pool, session.value(), game, team, version)
+    if !eligible(&flow.pool, session.value(), game, team, version)
         .await
         .map_err(internal)?
     {
@@ -81,7 +87,7 @@ async fn save(
             )
         })?;
     if !store(
-        &state.flow.pool,
+        &flow.pool,
         session.value(),
         game,
         team,
@@ -94,8 +100,7 @@ async fn save(
     {
         return Err(CHANGED);
     }
-    state.flow
-        .events
+    flow.events
         .emit_team_and_admins(game, team, FlowEvent::RosterChanged { game_id: game });
     Ok(StatusCode::NO_CONTENT)
 }
@@ -109,8 +114,8 @@ const CHANGED: Refusal = (
 fn thumbnail(jpeg: &[u8]) -> image::ImageResult<Vec<u8>> {
     let mut reader = ImageReader::with_format(std::io::Cursor::new(jpeg), ImageFormat::Jpeg);
     let mut limits = Limits::default();
-    limits.max_image_width = Some(PHOTO_MAX_EDGE);
-    limits.max_image_height = Some(PHOTO_MAX_EDGE);
+    limits.max_image_width = Some(TEAM_PHOTO_MAX_EDGE);
+    limits.max_image_height = Some(TEAM_PHOTO_MAX_EDGE);
     reader.limits(limits);
     let small = reader.decode()?.thumbnail(96, 96);
     let mut bytes = Vec::new();
@@ -171,13 +176,13 @@ async fn store(
 }
 
 async fn photo(
-    State(state): State<AppState>,
+    State(flow): State<Flow>,
     jar: CookieJar,
     Path((game, team, version)): Path<(i64, i64, i64)>,
 ) -> Result<Response, Refusal> {
     let missing = (StatusCode::NOT_FOUND, "Photo unavailable.");
     let session = jar.get(ADMIN_COOKIE).ok_or(missing)?;
-    if !is_admin_session(&state.flow.pool, session.value())
+    if !is_admin_session(&flow.pool, session.value())
         .await
         .map_err(internal)?
     {
@@ -190,7 +195,7 @@ async fn photo(
     .bind(game)
     .bind(team)
     .bind(version)
-    .fetch_optional(&state.flow.pool)
+    .fetch_optional(&flow.pool)
     .await
     .map_err(internal)?
     .ok_or(missing)?;
@@ -208,14 +213,18 @@ async fn photo(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::{games::game_on, teams::auto_assign_teams_tx, test_pool};
+    use crate::server::{
+        games::game_on,
+        teams::auto_assign_teams_tx,
+        tests::{test_flow, Plain},
+    };
 
     #[tokio::test]
     async fn setup_changes_clear_photos_and_invalidate_pending_uploads_only_until_start() {
-        let pool = test_pool().await;
+        let pool = test_flow(Plain).await.pool;
         sqlx::raw_sql(
-            "INSERT INTO game_sessions (id, game_name, is_active, team_alloc_rule, spectator_code, claim_code)
-                VALUES (1,'G',1,'auto','S','C');
+            "INSERT INTO game_sessions (id, game_name, is_active, team_alloc_rule, spectator_code)
+                VALUES (1,'G',1,'auto','S');
              INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
              INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
                 VALUES (1,1,1,'A','1','h',1,''), (2,1,2,'B','2','h',1,''), (3,1,1,'C','3','h',0,'');

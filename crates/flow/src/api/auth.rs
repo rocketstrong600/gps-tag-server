@@ -1,19 +1,22 @@
+//! Signing up, confirming a phone number and signing in, for players and the
+//! Gamemaster.
 use leptos::prelude::*;
 
-use crate::models::Player;
+use crate::model::Player;
 
 #[cfg(feature = "ssr")]
 use rand::Rng;
 
 #[cfg(feature = "ssr")]
+use super::games::get_active_game_id;
+#[cfg(feature = "ssr")]
 use crate::{
-    api::{app_state, comms, db, events, games::get_active_game_id, srv_cfg},
-    models::FlowEvent,
+    events::FlowEvent,
     server::{
-        comms::{cancel_verification_tx, queue_verification_tx},
-        cookies,
+        cookies, flow,
         login::{same_secret, Door},
-        unix_now,
+        rules::After,
+        unix_now, Flow,
     },
 };
 
@@ -44,7 +47,7 @@ fn normalize_phone(raw: &str) -> String {
 }
 
 #[cfg(feature = "ssr")]
-pub(super) fn parse_phone(raw: &str) -> Result<String, ServerFnError> {
+pub fn parse_phone(raw: &str) -> Result<String, ServerFnError> {
     let phone = normalize_phone(raw);
     let digits = phone.strip_prefix('+').unwrap_or(&phone);
     if (6..=20).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -55,8 +58,8 @@ pub(super) fn parse_phone(raw: &str) -> Result<String, ServerFnError> {
 }
 
 #[cfg(feature = "ssr")]
-fn dev_log_code(player_id: i64, player_name: &str, conf_code: &str) {
-    if srv_cfg().is_ok_and(|c| c.effective_log_conf_codes()) {
+fn dev_log_code(flow: &Flow, player_id: i64, player_name: &str, conf_code: &str) {
+    if flow.config.log_codes {
         eprintln!("[dev] Player ({player_id}) {player_name} verification code: {conf_code}");
     }
 }
@@ -94,27 +97,26 @@ pub async fn create_player(
         return Err(ServerFnError::new("Choose a PIN of 4–12 digits"));
     }
 
-    let pin_hash = app_state()?.logins.hash_pin(pin).await?;
-
-    let pool = db()?;
-    let (player, token, code) =
-        register_player(&pool, game_id, clean_name, &clean_phone, &pin_hash).await?;
-    comms()?.notify_changed();
-    dev_log_code(player.id, clean_name, &code);
+    let flow = flow()?;
+    let pin_hash = flow.logins.hash_pin(pin).await?;
+    let (player, token, code, after) =
+        register_player(&flow, game_id, clean_name, &clean_phone, &pin_hash).await?;
+    after(&flow);
+    dev_log_code(&flow, player.id, clean_name, &code);
     cookies::set_cookie(cookies::PLAYER_COOKIE, token)?;
-    events()?.emit_admins(FlowEvent::RosterChanged { game_id });
+    flow.events.emit_admins(FlowEvent::RosterChanged { game_id });
     Ok(player)
 }
 
 #[cfg(feature = "ssr")]
 async fn register_player(
-    pool: &sqlx::SqlitePool,
+    flow: &Flow,
     game_id: i64,
     name: &str,
     phone: &str,
     pin_hash: &str,
-) -> Result<(Player, String, String), ServerFnError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+) -> Result<(Player, String, String, After), ServerFnError> {
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     // Anyone who can open the page can sign up any number, and each one is a
     // text from the game's SIM.
@@ -155,7 +157,7 @@ async fn register_player(
         )
     })?;
 
-    queue_verification_tx(&mut tx, player.id).await?;
+    let after = flow.rules.send_code(&mut tx, player.id).await?;
     let token = uuid::Uuid::new_v4().to_string();
     sqlx::query("INSERT INTO auth_sessions (token, player_id) VALUES (?, ?)")
         .bind(&token)
@@ -163,7 +165,7 @@ async fn register_player(
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok((player, token, code))
+    Ok((player, token, code, after))
 }
 
 /// Login as player with PIN; returns true if credentials matched.
@@ -172,7 +174,7 @@ pub async fn player_login(identifier: String, pin: String) -> Result<bool, Serve
     if pin.is_empty() || pin.len() > 64 {
         return Ok(false);
     }
-    let pool = db()?;
+    let Flow { pool, logins, .. } = flow()?;
     let trimmed = identifier.trim();
     let normalized_phone = normalize_phone(trimmed);
 
@@ -198,7 +200,6 @@ pub async fn player_login(identifier: String, pin: String) -> Result<bool, Serve
     } else {
         Door::PlayerByName(player_id)
     };
-    let logins = app_state()?.logins;
     logins.knock(door)?;
     if !logins.check_pin(pin, stored_hash).await? {
         return Ok(false);
@@ -212,10 +213,9 @@ pub async fn player_login(identifier: String, pin: String) -> Result<bool, Serve
 #[server]
 pub async fn player_logout() -> Result<(), ServerFnError> {
     if let Some(token) = cookies::get_cookie(cookies::PLAYER_COOKIE).await? {
-        let pool = db()?;
         sqlx::query("DELETE FROM auth_sessions WHERE token = ? AND is_admin = 0")
             .bind(token)
-            .execute(&pool)
+            .execute(&flow()?.pool)
             .await?;
         cookies::clear_cookie(cookies::PLAYER_COOKIE)?;
     }
@@ -231,8 +231,8 @@ pub async fn confirm_player_phone(code: String) -> Result<bool, ServerFnError> {
         return Ok(false);
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
 
     // Single conditional UPDATE eliminates concurrent number-change verification races.
@@ -254,10 +254,10 @@ pub async fn confirm_player_phone(code: String) -> Result<bool, ServerFnError> {
     .rows_affected();
 
     if updated == 1 {
-        cancel_verification_tx(&mut tx, active_player.id).await?;
+        let after = flow.rules.drop_code(&mut tx, active_player.id).await?;
         tx.commit().await?;
-        comms()?.notify_changed();
-        events()?.emit_game(
+        after(&flow);
+        flow.events.emit_game(
             active_player.game_id,
             FlowEvent::RosterChanged {
                 game_id: active_player.game_id,
@@ -304,8 +304,9 @@ pub async fn change_number(phone_contact: String) -> Result<(), ServerFnError> {
     }
     let clean_phone = parse_phone(&phone_contact)?;
 
-    rotate_code(&active_player, Some(&clean_phone)).await?;
-    events()?.emit_admins(FlowEvent::RosterChanged {
+    let flow = flow()?;
+    rotate_code(&flow, &active_player, Some(&clean_phone)).await?;
+    flow.events.emit_admins(FlowEvent::RosterChanged {
         game_id: active_player.game_id,
     });
     Ok(())
@@ -318,25 +319,24 @@ pub async fn resend_confirmation_code() -> Result<(), ServerFnError> {
     if player.number_confirmed {
         return Err(ServerFnError::new("Phone number is already confirmed"));
     }
-    rotate_code(&player, None).await
+    rotate_code(&flow()?, &player, None).await
 }
 
 #[cfg(feature = "ssr")]
-async fn rotate_code(player: &Player, phone: Option<&str>) -> Result<(), ServerFnError> {
-    let pool = db()?;
-    let code = replace_verification(&pool, player.id, phone).await?;
-    comms()?.notify_changed();
-    dev_log_code(player.id, &player.player_name, &code);
+async fn rotate_code(flow: &Flow, player: &Player, phone: Option<&str>) -> Result<(), ServerFnError> {
+    let (code, after) = replace_verification(flow, player.id, phone).await?;
+    after(flow);
+    dev_log_code(flow, player.id, &player.player_name, &code);
     Ok(())
 }
 
 #[cfg(feature = "ssr")]
 async fn replace_verification(
-    pool: &sqlx::SqlitePool,
+    flow: &Flow,
     player_id: i64,
     phone: Option<&str>,
-) -> Result<String, ServerFnError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+) -> Result<(String, After), ServerFnError> {
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     let code = generate_conf_code();
     let updated = sqlx::query(
@@ -368,17 +368,17 @@ async fn replace_verification(
             "Please wait {wait}s before requesting another code"
         )));
     }
-    queue_verification_tx(&mut tx, player_id).await?;
+    let after = flow.rules.send_code(&mut tx, player_id).await?;
     tx.commit().await?;
-    Ok(code)
+    Ok((code, after))
 }
 
 /// Gamemaster escape hatch: manually verify a player's phone if carrier SMS fails.
 #[server]
 pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let pool = db()?;
-    let mut tx = pool.begin().await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin().await?;
     let game_id: Option<i64> = sqlx::query_scalar(
         "UPDATE players SET number_confirmed = 1, failed_verify_attempts = 0, confirmation_code = '' WHERE id = ? RETURNING game_id",
     )
@@ -390,11 +390,11 @@ pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
         return Err(ServerFnError::new("Player not found"));
     };
 
-    cancel_verification_tx(&mut tx, player_id).await?;
+    let after = flow.rules.drop_code(&mut tx, player_id).await?;
     tx.commit().await?;
-    comms()?.notify_changed();
+    after(&flow);
 
-    let bus = events()?;
+    let bus = &flow.events;
     bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     bus.emit_player(player_id, FlowEvent::PlayerChanged);
     Ok(())
@@ -404,8 +404,9 @@ pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
 #[server]
 pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
-    // Deleting a player also deletes their verification jobs via ON DELETE CASCADE.
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let after = flow.rules.drop_code(&mut tx, player_id).await?;
     let game_id: Option<i64> =
         sqlx::query_scalar("DELETE FROM players WHERE id = ? RETURNING game_id")
             .bind(player_id)
@@ -416,10 +417,10 @@ pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
         return Err(ServerFnError::new("Player not found"));
     };
 
-    crate::server::teams::ensure_holder_tx(&mut tx, game_id).await?;
+    flow.rules.check_teams(&mut tx, game_id).await?;
     tx.commit().await?;
-    comms()?.notify_changed();
-    let bus = events()?;
+    after(&flow);
+    let bus = &flow.events;
     bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     // The deleted session can no longer match a player-scoped audience.
     bus.emit_all(FlowEvent::PlayerChanged);
@@ -428,11 +429,11 @@ pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
 
 #[server]
 pub async fn get_active_player() -> Result<Option<Player>, ServerFnError> {
-    active_player_on(&db()?).await
+    active_player_on(&flow()?.pool).await
 }
 
 #[cfg(feature = "ssr")]
-pub(crate) async fn active_player_on<'e>(
+pub async fn active_player_on<'e>(
     conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
 ) -> Result<Option<Player>, ServerFnError> {
     if let Some(token) = cookies::get_cookie(cookies::PLAYER_COOKIE).await? {
@@ -477,11 +478,11 @@ pub async fn require_confirmed_player() -> Result<Player, ServerFnError> {
 
 #[server]
 pub async fn is_admin() -> Result<bool, ServerFnError> {
-    is_admin_on(&db()?).await
+    is_admin_on(&flow()?.pool).await
 }
 
 #[cfg(feature = "ssr")]
-pub(crate) async fn is_admin_on<'e>(
+pub async fn is_admin_on<'e>(
     conn: impl sqlx::Executor<'e, Database = sqlx::Sqlite>,
 ) -> Result<bool, ServerFnError> {
     match cookies::get_cookie(cookies::ADMIN_COOKIE).await? {
@@ -502,15 +503,14 @@ pub async fn require_admin() -> Result<(), ServerFnError> {
 /// Login as admin (gamemaster) with password; returns true if password was correct.
 #[server]
 pub async fn admin_login(password: String) -> Result<bool, ServerFnError> {
-    let state = app_state()?;
-    state.logins.knock(Door::Gamemaster)?;
-    if same_secret(&state.server_config.admin_password, &password) {
-        state.logins.opened(Door::Gamemaster);
-        let pool = state.flow.pool;
+    let flow = flow()?;
+    flow.logins.knock(Door::Gamemaster)?;
+    if same_secret(&flow.config.admin_password, &password) {
+        flow.logins.opened(Door::Gamemaster);
         let token = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO auth_sessions (token, player_id, is_admin) VALUES (?, NULL, 1)")
             .bind(&token)
-            .execute(&pool)
+            .execute(&flow.pool)
             .await?;
         cookies::set_cookie(cookies::ADMIN_COOKIE, token)?;
         Ok(true)
@@ -523,10 +523,9 @@ pub async fn admin_login(password: String) -> Result<bool, ServerFnError> {
 #[server]
 pub async fn admin_logout() -> Result<(), ServerFnError> {
     if let Some(token) = cookies::get_cookie(cookies::ADMIN_COOKIE).await? {
-        let pool = db()?;
         sqlx::query("DELETE FROM auth_sessions WHERE token = ? AND is_admin = 1")
             .bind(token)
-            .execute(&pool)
+            .execute(&flow()?.pool)
             .await?;
         cookies::clear_cookie(cookies::ADMIN_COOKIE)?;
     }
@@ -535,75 +534,92 @@ pub async fn admin_logout() -> Result<(), ServerFnError> {
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
-    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
-    async fn setup() -> sqlx::SqlitePool {
-        let pool = crate::server::test_pool().await;
-        sqlx::query(
-            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
-                     VALUES (1, 'Old', 0, 'A', 'X'), (2, 'New', 1, 'B', 'Y')",
+    use super::*;
+    use crate::server::{
+        rules::{nothing, Tx},
+        tests::test_flow,
+        Rules,
+    };
+
+    /// Sends codes until its phone breaks.
+    #[derive(Default)]
+    struct Phone {
+        broken: AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl Rules for std::sync::Arc<Phone> {
+        async fn send_code(&self, tx: &mut Tx, player: i64) -> Result<After, ServerFnError> {
+            if self.broken.load(Ordering::Relaxed) {
+                return Err(ServerFnError::new("test queue failure"));
+            }
+            sqlx::query("INSERT INTO sent (player) VALUES (?)").bind(player).execute(&mut **tx).await?;
+            Ok(nothing())
+        }
+    }
+
+    async fn setup() -> (Flow, std::sync::Arc<Phone>) {
+        let phone = std::sync::Arc::new(Phone::default());
+        let flow = test_flow(phone.clone()).await;
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code)
+                     VALUES (1, 'Old', 0, 'A'), (2, 'New', 1, 'B');
+             CREATE TABLE sent (player INTEGER);",
         )
-        .execute(&pool)
+        .execute(&flow.pool)
         .await
         .unwrap();
-        pool
+        (flow, phone)
     }
 
     #[tokio::test]
     async fn signup_is_bound_to_the_displayed_setup_game() {
-        let pool = setup().await;
-        assert!(register_player(&pool, 1, "Alex", "0412345678", "hash")
+        let (flow, _) = setup().await;
+        assert!(register_player(&flow, 1, "Alex", "0412345678", "hash")
             .await
             .is_err());
         sqlx::query("UPDATE game_sessions SET status = 'running' WHERE id = 2")
-            .execute(&pool)
+            .execute(&flow.pool)
             .await
             .unwrap();
-        assert!(register_player(&pool, 2, "Alex", "0412345678", "hash")
+        assert!(register_player(&flow, 2, "Alex", "0412345678", "hash")
             .await
             .is_err());
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM players")
-            .fetch_one(&pool)
+            .fetch_one(&flow.pool)
             .await
             .unwrap();
         assert_eq!(count, 0);
     }
 
     #[tokio::test]
-    async fn failed_sms_enqueue_rolls_back_registration_and_number_change() {
-        let pool = setup().await;
-        let (player, _, code) = register_player(&pool, 2, "Alex", "0412345678", "hash")
+    async fn a_code_that_cannot_be_sent_rolls_back_registration_and_number_change() {
+        let (flow, phone) = setup().await;
+        let (player, _, code, _) = register_player(&flow, 2, "Alex", "0412345678", "hash")
             .await
             .unwrap();
         sqlx::query("UPDATE players SET last_code_sent_at = 0")
-            .execute(&pool)
+            .execute(&flow.pool)
             .await
             .unwrap();
-        sqlx::query(
-            "CREATE TRIGGER fail_sms BEFORE INSERT ON comms_queue
-                     BEGIN SELECT RAISE(ABORT, 'test queue failure'); END",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        assert!(register_player(&pool, 2, "Sam", "0400000001", "hash")
+        phone.broken.store(true, Ordering::Relaxed);
+        assert!(register_player(&flow, 2, "Sam", "0400000001", "hash")
             .await
             .is_err());
-        assert!(replace_verification(&pool, player.id, Some("0400000002"))
+        assert!(replace_verification(&flow, player.id, Some("0400000002"))
             .await
             .is_err());
         let players: Vec<(String, String, i64)> = sqlx::query_as(
             "SELECT phone_number, confirmation_code, last_code_sent_at FROM players",
         )
-        .fetch_all(&pool)
+        .fetch_all(&flow.pool)
         .await
         .unwrap();
         assert_eq!(players, vec![(player.phone_number, code, 0)]);
-        let statuses: Vec<String> = sqlx::query_scalar("SELECT status FROM comms_queue")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-        assert_eq!(statuses, vec!["pending"]);
+        let sent: Vec<i64> = sqlx::query_scalar("SELECT player FROM sent").fetch_all(&flow.pool).await.unwrap();
+        assert_eq!(sent, vec![player.id]);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, ops::Deref};
 
 use card_studio::{
     card_table::{CardFace, SharedProof},
@@ -16,50 +16,22 @@ use crate::card_packs::{
     CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, PackFontDef, PackSummary,
 };
 
+/// A game of GPS Tag: what Flow knows of any game, and what this one adds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
 pub struct GameSession {
-    pub id: i64,
-    pub game_name: String,
-    pub is_active: bool,
-    pub status: GameStatus,
-    pub team_alloc_rule: TeamAllocRule,
-    pub max_teams_rule: Option<i64>,
+    #[serde(flatten)]
+    #[cfg_attr(feature = "ssr", sqlx(flatten))]
+    pub game: Game,
     pub hunted_team_id: Option<i64>,
     pub tag_immunity_secs: i64,
-    pub starting_cash: i64,
-    /// IANA zone for the game clock; `None` = `Config.toml` `time_zone`.
-    pub time_zone: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SessionState {
-    NoActiveGame, // No active Game log in to admin page to create one.
-    LoggedOut {
-        game: GameSession,
-    }, // Login or create a new player
-    PhoneConfirm {
-        game: GameSession,
-        player: Player,
-    }, // Player Created but not confirmed
-    GameSetup {
-        game: GameSession,
-        player: Player,
-    }, // Player Logged in but Game is in configuration stage
-    GameRunning {
-        game: GameSession,
-        player: Player,
-    }, // Player Logged in and game is running
-    GameCompleted {
-        game: GameSession,
-        player: Option<Player>,
-    }, // Game has completed show scores or extra info if logged in
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum AdminHomeState {
-    Unauthorized,
-    Authorized { games: Vec<GameSession> },
+impl Deref for GameSession {
+    type Target = Game;
+    fn deref(&self) -> &Game {
+        &self.game
+    }
 }
 
 /// Setup-only controls for the GM. Keep the shop curve out of public game data.
@@ -167,13 +139,6 @@ pub struct SpectatorBoxInfo {
     pub ribbon_pulled: bool,
     pub active_curse_ids: Vec<i64>,
     pub recent_events: Vec<box_proto::BoxEventEnvelope>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SpectatorState {
-    NeedCode,
-    InvalidCode,
-    Authorized { game: GameSession, code: String },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

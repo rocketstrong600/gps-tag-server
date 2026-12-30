@@ -22,10 +22,9 @@ use crate::{
     server::{
         games::{active_game_on, generate_claim_code},
         ledger::{
-            close_open_hold_tx, immunity_secs, open_hold_tx, record_ledger_tx, record_time_delta_tx,
+            close_open_hold_tx, ensure_holder_tx, immunity_secs, open_hold_tx, record_ledger_tx, record_time_delta_tx,
             remaining_immunity_secs,
         },
-        teams::ensure_holder_tx,
         unix_now,
     },
 };
@@ -253,14 +252,14 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
 
     if game.status != GameStatus::Running {
         return Ok(ClaimPageState::GameNotRunning {
-            game_name: game.game_name,
+            game_name: game.game_name.clone(),
             status: game.status,
         });
     }
 
     let Some(player) = active_player_on(&mut *tx).await? else {
         return Ok(ClaimPageState::NeedLogin {
-            game_name: game.game_name,
+            game_name: game.game_name.clone(),
         });
     };
 
@@ -313,7 +312,7 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
     }
 
     Ok(ClaimPageState::ReadyToClaim {
-        game_name: game.game_name,
+        game_name: game.game.game_name,
         team_name,
         code: normalized,
     })

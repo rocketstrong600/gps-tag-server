@@ -1,13 +1,13 @@
 use leptos::prelude::*;
 
-use crate::models::{
-    AdminGameState, AdminHomeState, GameSession, GameSettings, SessionState, TeamAllocRule,
-};
+pub use flow::api::games::*;
+
+use crate::models::{AdminGameState, GameSession, GameSettings, TeamAllocRule};
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        auth::{active_player_on, is_admin, require_admin},
+        auth::{is_admin_on, require_admin},
         boxes, db, effects_mgr, events,
         srv_cfg,
     },
@@ -17,12 +17,12 @@ use crate::{
         gps_tag::{BoxOp, BoxReport},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
         games::{
-            active_game_on, game_columns, game_on, generate_claim_code, generate_spectator_code,
+            game_columns, game_on, generate_claim_code, generate_spectator_code,
             pick_random_team_tx, settings,
         },
-        ledger::{close_open_hold_tx, open_hold_tx},
+        ledger::{close_open_hold_tx, ensure_holder_tx, open_hold_tx},
         pack_snapshot::{seed_default_enabled_packs_tx, snapshot_game_packs_tx},
-        teams::{auto_assign_teams_tx, ensure_holder_tx},
+        teams::auto_assign_teams_tx,
         unix_now,
     },
 };
@@ -87,29 +87,6 @@ pub async fn create_game(
     Ok(game)
 }
 
-/// Get Game by ID
-#[server]
-pub async fn get_game(id: i64) -> Result<Option<GameSession>, ServerFnError> {
-    game_on(&db()?, id).await
-}
-
-/// Get All Games
-#[server]
-pub async fn get_games() -> Result<Vec<GameSession>, ServerFnError> {
-    require_admin().await?;
-    let pool = db()?;
-
-    let games: Vec<GameSession> = sqlx::query_as::<_, GameSession>(concat!(
-        "SELECT ",
-        game_columns!(),
-        " FROM game_sessions ORDER BY created_at DESC",
-    ))
-    .fetch_all(&pool)
-    .await?;
-
-    Ok(games)
-}
-
 /// Delete Game
 #[server]
 pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
@@ -129,19 +106,9 @@ pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
 }
 
 #[server]
-pub async fn get_admin_home() -> Result<AdminHomeState, ServerFnError> {
-    if !is_admin().await? {
-        return Ok(AdminHomeState::Unauthorized);
-    }
-
-    let games = get_games().await?;
-    Ok(AdminHomeState::Authorized { games })
-}
-
-#[server]
 pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
     let mut tx = db()?.begin().await?;
-    if !crate::api::auth::is_admin_on(&mut *tx).await? {
+    if !is_admin_on(&mut *tx).await? {
         return Ok(AdminGameState::Unauthorized);
     }
     let Some(game) = game_on(&mut *tx, id).await? else {
@@ -184,29 +151,6 @@ pub async fn admin_rotate_claim_code(game_id: i64) -> Result<String, ServerFnErr
         boxes()?.sync_claim_nfc_all(&new_code);
     }
     events()?.emit_game(game_id, ServerEvent::ClaimCodeChanged { game_id });
-    Ok(new_code)
-}
-
-/// Rotate a game's spectator code, immediately revoking all previously shared links/cookies.
-#[server]
-pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerFnError> {
-    require_admin().await?;
-    let pool = db()?;
-    let new_code = generate_spectator_code();
-
-    let rows = sqlx::query("UPDATE game_sessions SET spectator_code = ? WHERE id = ?")
-        .bind(&new_code)
-        .bind(game_id)
-        .execute(&pool)
-        .await?
-        .rows_affected();
-
-    if rows == 0 {
-        return Err(ServerFnError::new("Game not found"));
-    }
-
-    // Emit to All so revoked spectator sessions immediately refetch and lose access.
-    events()?.emit_all(FlowEvent::SpectatorCodeChanged { game_id });
     Ok(new_code)
 }
 
@@ -577,50 +521,4 @@ pub async fn admin_complete_game(game_id: i64) -> Result<GameSession, ServerFnEr
     crate::server::cards::publish_game(&crate::api::app_state()?, game.id, &changes);
     emit_game_changed(updated.id, updated.is_active)?;
     Ok(updated)
-}
-
-/// Gets the currently activated game
-#[server]
-pub async fn get_active_game() -> Result<Option<GameSession>, ServerFnError> {
-    active_game_on(&db()?).await
-}
-
-#[server]
-pub async fn get_active_game_id() -> Result<i64, ServerFnError> {
-    Ok(get_active_game()
-        .await?
-        .ok_or_else(|| ServerFnError::new("ActiveGameRequired"))?
-        .id)
-}
-
-#[server]
-pub async fn get_session_state() -> Result<SessionState, ServerFnError> {
-    let mut tx = db()?.begin().await?;
-    let Some(game) = active_game_on(&mut *tx).await? else {
-        return Ok(SessionState::NoActiveGame);
-    };
-
-    let player = active_player_on(&mut *tx).await?;
-    tx.commit().await?;
-
-    if game.status == GameStatus::Completed {
-        return Ok(SessionState::GameCompleted { game, player });
-    }
-
-    let Some(player) = player else {
-        return Ok(SessionState::LoggedOut { game });
-    };
-
-    if !player.number_confirmed {
-        return Ok(SessionState::PhoneConfirm { game, player });
-    }
-
-    match game.status {
-        GameStatus::Setup => Ok(SessionState::GameSetup { game, player }),
-        GameStatus::Running | GameStatus::Paused => Ok(SessionState::GameRunning { game, player }),
-        GameStatus::Completed => Ok(SessionState::GameCompleted {
-            game,
-            player: Some(player),
-        }),
-    }
 }

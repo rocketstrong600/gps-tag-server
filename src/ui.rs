@@ -25,7 +25,7 @@ use leptos::prelude::*;
 
 use crate::{
     api::auth::PlayerLogout,
-    models::{GameSession, GameStatus, Player},
+    models::{Game, GameStatus, Player},
     ui::events::{use_live_events, ConnectionState},
 };
 
@@ -103,7 +103,7 @@ pub fn GameStatusBadge(status: GameStatus) -> impl IntoView {
 
 #[component]
 pub fn PlayerHeader(
-    game: GameSession,
+    game: Game,
     player: Player,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {

@@ -15,7 +15,7 @@ use crate::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
         games::get_session_state,
     },
-    models::{GameSession, GameStatus, IntelReport, Player, SessionState},
+    models::{Game, GameStatus, IntelReport, Player, SessionState},
     ui::{
         error_note,
         drawer::{Side, SideDrawer},
@@ -177,7 +177,7 @@ fn NoActiveGameUI() -> impl IntoView {
 #[component]
 fn GameRunningUI(
     games: LiveGames,
-    game: GameSession,
+    game: Game,
     player: Player,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {
@@ -286,7 +286,7 @@ fn GameRunningUI(
 #[component]
 fn GameCompletedUI(
     games: LiveGames,
-    game: GameSession,
+    game: Game,
     player: Option<Player>,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {

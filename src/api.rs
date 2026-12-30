@@ -1,4 +1,3 @@
-pub mod auth;
 pub mod boxes;
 pub mod comms;
 pub mod dev;
@@ -13,7 +12,8 @@ pub mod play;
 pub mod review;
 pub mod spectator;
 pub mod submissions;
-pub mod teams;
+
+pub use flow::api::{auth, teams};
 
 #[cfg(feature = "ssr")]
 pub fn app_state() -> Result<crate::server::state::AppState, leptos::prelude::ServerFnError> {

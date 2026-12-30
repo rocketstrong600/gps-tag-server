@@ -4,6 +4,7 @@
 pub(crate) mod box_curses;
 mod effects;
 mod readings;
+mod rules;
 mod signature;
 
 use card_studio::schema::Role;
@@ -13,6 +14,7 @@ use sqlx::SqliteConnection;
 pub(crate) use super::ledger::immunity_secs;
 pub(crate) use box_curses::{BoxOp, BoxReport};
 pub(crate) use effects::{in_play, lasts, seal, start};
+pub use rules::GpsTag;
 pub(crate) use readings::{dowse, place_type, press, BearingState, Place, BEARING};
 pub(crate) use signature::{signature, BoxFix, Spoof, SPOOFS};
 use super::{cards::Changes, state::AppState};

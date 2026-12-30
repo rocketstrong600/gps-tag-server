@@ -272,7 +272,7 @@ enum CameraJob {
 }
 
 fn team_profile() -> CaptureProfile {
-    use card_studio::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY, PHOTO_MAX_EDGE};
+    use card_studio::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY};
     CaptureProfile::Photo {
         camera: CameraRequest {
             facing: Facing::User,
@@ -281,7 +281,7 @@ fn team_profile() -> CaptureProfile {
             height: PHOTO_IDEAL_SIZE.1,
             frame_rate: None,
         },
-        max_edge: PHOTO_MAX_EDGE,
+        max_edge: crate::models::TEAM_PHOTO_MAX_EDGE,
         jpeg_quality: PHOTO_JPEG_QUALITY,
     }
 }

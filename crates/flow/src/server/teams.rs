@@ -1,10 +1,10 @@
 //! Teams and who's on them, changed inside the caller's transaction.
 use leptos::prelude::ServerFnError;
-use rand::seq::SliceRandom;
+use rand::seq::{IndexedRandom, SliceRandom};
 
-use crate::models::{GameSession, GameStatus, LobbyRoster, PublicPlayer, Team};
+use crate::model::{Game, GameStatus, LobbyRoster, PublicPlayer, Team};
 
-pub(crate) async fn insert_team_tx(
+pub async fn insert_team_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     team_name: &str,
@@ -44,7 +44,7 @@ pub(crate) async fn insert_team_tx(
     Ok(team)
 }
 
-pub(crate) async fn prune_empty_team_tx(
+pub async fn prune_empty_team_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     team_id: i64,
@@ -63,7 +63,7 @@ pub(crate) async fn prune_empty_team_tx(
     Ok(())
 }
 
-pub(crate) async fn assign_player_tx(
+pub async fn assign_player_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     player_id: i64,
@@ -96,7 +96,7 @@ pub(crate) async fn assign_player_tx(
 }
 
 /// Shared projection for authorized lobby and spectator views.
-pub(crate) async fn public_roster(
+pub async fn public_roster(
     pool: &sqlx::SqlitePool,
     game_id: i64,
 ) -> Result<LobbyRoster, ServerFnError> {
@@ -123,36 +123,31 @@ pub(crate) async fn public_roster(
     Ok(LobbyRoster { teams, players, photo: None })
 }
 
-/// Check the final roster after a whole GM operation, including bulk shuffles.
-/// Returning an error rolls back the team changes along with any deleted sessions.
-pub(crate) async fn ensure_holder_tx(
+/// Pick a random team in `game_id` that has at least one confirmed player.
+pub async fn pick_random_team_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
-) -> Result<(), ServerFnError> {
-    let stranded: bool = sqlx::query_scalar(
-        "SELECT EXISTS(
-             SELECT 1 FROM game_sessions g
-             WHERE g.id = ? AND g.status IN ('running', 'paused')
-               AND NOT EXISTS (
-                   SELECT 1 FROM players p JOIN teams t ON t.id = p.team_id AND t.game_id = p.game_id
-                   WHERE p.game_id = g.id AND t.id = g.hunted_team_id AND p.number_confirmed = 1
-               )
-         )",
+) -> Result<i64, ServerFnError> {
+    let team_ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT DISTINCT t.id
+         FROM teams t
+         JOIN players p ON p.team_id = t.id
+         WHERE t.game_id = ? AND p.number_confirmed = 1
+         ORDER BY t.id ASC",
     )
     .bind(game_id)
-    .fetch_one(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    if stranded {
-        return Err(ServerFnError::new(
-            "The team holding the box needs a verified player. Assign one or give the box to another team first.",
-        ));
-    }
-    Ok(())
+
+    team_ids
+        .choose(&mut rand::rng())
+        .copied()
+        .ok_or_else(|| ServerFnError::new("Need at least one team with a verified player to start"))
 }
 
-pub(crate) async fn auto_assign_teams_tx(
+pub async fn auto_assign_teams_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    game: &GameSession,
+    game: &Game,
     reshuffle: bool,
 ) -> Result<(), ServerFnError> {
     let mut team_ids: Vec<i64> =
@@ -208,14 +203,17 @@ pub(crate) async fn auto_assign_teams_tx(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::games::game_on;
+    use crate::server::{
+        games::game_on,
+        tests::{test_flow, Plain},
+    };
 
     #[tokio::test]
     async fn auto_assign_shuffles_everyone_in_setup_and_only_newcomers_after() {
-        let pool = crate::server::test_pool().await;
+        let pool = test_flow(Plain).await.pool;
         sqlx::raw_sql(
-            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)
-             VALUES (1, 'Test', 1, 'SPEC', 'CLAIM');
+            "INSERT INTO game_sessions (id, game_name, is_active, spectator_code)
+             VALUES (1, 'Test', 1, 'SPEC');
              INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
              INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
              VALUES (1,1,1,'A','1','h',1,''), (2,1,1,'B','2','h',1,''), (3,1,1,'C','3','h',1,''),
@@ -249,39 +247,5 @@ mod tests {
         assert_eq!(after[4], None);
         assert_eq!(after.iter().filter(|t| **t == Some(1)).count(), 2);
         assert_eq!(after.iter().filter(|t| **t == Some(2)).count(), 2);
-    }
-
-    #[tokio::test]
-    async fn running_and_paused_holders_need_a_verified_member() {
-        let pool = crate::server::test_pool().await;
-        sqlx::raw_sql(
-            "INSERT INTO game_sessions (id, game_name, status, spectator_code, claim_code)
-             VALUES (1, 'Test', 'running', 'SPEC', 'CLAIM');
-             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
-             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
-             VALUES (1,1,1,'Alex','1','hash',1,''), (2,1,1,'Sam','2','hash',0,'');
-             UPDATE game_sessions SET hunted_team_id = 1;",
-        ).execute(&pool).await.unwrap();
-        for status in ["running", "paused"] {
-            sqlx::query("UPDATE game_sessions SET status = ?")
-                .bind(status)
-                .execute(&pool)
-                .await
-                .unwrap();
-            let mut tx = pool.begin().await.unwrap();
-            ensure_holder_tx(&mut tx, 1).await.unwrap();
-            assign_player_tx(&mut tx, 1, 1, Some(2)).await.unwrap();
-            assert!(ensure_holder_tx(&mut tx, 1).await.is_err());
-            tx.rollback().await.unwrap();
-            let mut tx = pool.begin().await.unwrap();
-            sqlx::query("UPDATE game_sessions SET hunted_team_id = 2")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            assert!(ensure_holder_tx(&mut tx, 1).await.is_err());
-            assign_player_tx(&mut tx, 1, 1, Some(2)).await.unwrap();
-            ensure_holder_tx(&mut tx, 1).await.unwrap();
-            tx.rollback().await.unwrap();
-        }
     }
 }

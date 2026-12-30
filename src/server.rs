@@ -9,7 +9,6 @@ pub mod effects;
 pub mod games;
 pub mod gps_tag;
 pub mod ledger;
-pub mod login;
 pub mod magnetic;
 pub mod map_indicators;
 pub mod media;
@@ -23,10 +22,8 @@ pub mod sectors;
 pub mod start_check;
 pub mod state;
 pub mod submissions;
-pub mod team_photos;
-pub mod teams;
 
-pub use flow::server::{cookies, events, unix_now};
+pub use flow::server::{cookies, events, team_photos, teams, unix_now};
 
 /// An empty in-memory database with the schema in place. One connection:
 /// each connection to `:memory:` would get a database of its own.

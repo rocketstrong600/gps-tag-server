@@ -1,5 +1,6 @@
 //! Who held The Box and for how long, and each team's cash and time. Every
 //! change to a score is a row here, written inside the caller's transaction.
+use flow::server::ledger::{record, Entry};
 use leptos::prelude::ServerFnError;
 
 use crate::{
@@ -59,6 +60,33 @@ pub(crate) async fn open_hold_tx(
     Ok(())
 }
 
+/// Check the final roster after a whole GM operation, including bulk shuffles.
+/// Returning an error rolls back the team changes along with any deleted sessions.
+pub(crate) async fn ensure_holder_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game_id: i64,
+) -> Result<(), ServerFnError> {
+    let stranded: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+             SELECT 1 FROM game_sessions g
+             WHERE g.id = ? AND g.status IN ('running', 'paused')
+               AND NOT EXISTS (
+                   SELECT 1 FROM players p JOIN teams t ON t.id = p.team_id AND t.game_id = p.game_id
+                   WHERE p.game_id = g.id AND t.id = g.hunted_team_id AND p.number_confirmed = 1
+               )
+         )",
+    )
+    .bind(game_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    if stranded {
+        return Err(ServerFnError::new(
+            "The team holding the box needs a verified player. Assign one or give the box to another team first.",
+        ));
+    }
+    Ok(())
+}
+
 /// Append a single `team_ledger` entry inside an existing transaction.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_ledger_tx(
@@ -72,23 +100,8 @@ pub(crate) async fn record_ledger_tx(
     source_id: Option<i64>,
     now: i64,
 ) -> Result<i64, ServerFnError> {
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO team_ledger
-             (game_id, team_id, currency, delta, reason, source_type, source_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         RETURNING id",
-    )
-    .bind(game_id)
-    .bind(team_id)
-    .bind(currency)
-    .bind(delta)
-    .bind(reason)
-    .bind(source_type.as_str())
-    .bind(source_id)
-    .bind(now)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(id)
+    let source = source_type.as_str();
+    record(tx, Entry { game: game_id, team: team_id, currency, delta, reason, source, source_id, now }).await
 }
 
 /// A team's live score in seconds: holding time (an open hold counts up to `now`)
@@ -238,6 +251,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server::teams::assign_player_tx;
 
     #[test]
     fn time_penalties_never_take_more_than_the_score() {
@@ -311,5 +325,39 @@ mod tests {
         // At t=1080: holds 100 + 80, ledger -30 - 60 - 30 + 45.
         let mut tx = pool.begin().await.unwrap();
         assert_eq!(team_score_secs_tx(&mut tx, 1, 1, 1080).await.unwrap(), 180 - 75);
+    }
+
+    #[tokio::test]
+    async fn running_and_paused_holders_need_a_verified_member() {
+        let pool = crate::server::test_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, status, spectator_code, claim_code)
+             VALUES (1, 'Test', 'running', 'SPEC', 'CLAIM');
+             INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');
+             INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+             VALUES (1,1,1,'Alex','1','hash',1,''), (2,1,1,'Sam','2','hash',0,'');
+             UPDATE game_sessions SET hunted_team_id = 1;",
+        ).execute(&pool).await.unwrap();
+        for status in ["running", "paused"] {
+            sqlx::query("UPDATE game_sessions SET status = ?")
+                .bind(status)
+                .execute(&pool)
+                .await
+                .unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            ensure_holder_tx(&mut tx, 1).await.unwrap();
+            assign_player_tx(&mut tx, 1, 1, Some(2)).await.unwrap();
+            assert!(ensure_holder_tx(&mut tx, 1).await.is_err());
+            tx.rollback().await.unwrap();
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("UPDATE game_sessions SET hunted_team_id = 2")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            assert!(ensure_holder_tx(&mut tx, 1).await.is_err());
+            assign_player_tx(&mut tx, 1, 1, Some(2)).await.unwrap();
+            ensure_holder_tx(&mut tx, 1).await.unwrap();
+            tx.rollback().await.unwrap();
+        }
     }
 }

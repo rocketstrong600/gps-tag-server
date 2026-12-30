@@ -11,9 +11,9 @@ use crate::{
         dev::get_dev_mode,
         games::{
             admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
-            AdminRotateClaimCode, AdminRotateSpectatorCode, AdminStartGame, DeleteGame,
-            SetActiveGame,
+            AdminRotateClaimCode, AdminStartGame, DeleteGame, SetActiveGame,
         },
+        spectator::AdminRotateSpectatorCode,
     },
     duration,
     models::{AdminGameState, GameStatus},
@@ -279,7 +279,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                             <A href="/admin" attr:class="btn-ghost" attr:aria-label="Back to games">
                                                 "←"
                                             </A>
-                                            <h2 class="gm-title">{game.game_name}</h2>
+                                            <h2 class="gm-title">{game.game_name.clone()}</h2>
                                             <GameStatusBadge status=status />
                                             {(!is_active).then(|| view! {
                                                 <span class="badge-muted">"Not active"</span>

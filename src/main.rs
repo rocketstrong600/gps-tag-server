@@ -8,7 +8,7 @@ use gps_tag_server::server::{
     ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
     effects::EffectsManager,
     events::{self, EventBus},
-    login::Logins,
+    gps_tag::GpsTag,
     media, team_photos,
     mqtt::BoxManager,
     pack_snapshot, packs, places, roads, submissions,
@@ -95,13 +95,12 @@ async fn main() {
 
     let app_state = AppState {
         leptos_options,
-        flow: Flow { pool, events: event_bus, config: server_config.flow() },
+        flow: Flow::new(pool, event_bus, server_config.flow(), GpsTag { comms: comms_queue.clone() }),
         server_config,
         boxes: box_mgr,
         comms: comms_queue,
         effects: EffectsManager::new(),
         decisions: ai::Decisions::new(),
-        logins: Logins::default(),
     };
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());

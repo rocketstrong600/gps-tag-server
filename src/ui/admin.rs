@@ -22,7 +22,7 @@ use crate::{
         games::{get_admin_home, CreateGame},
     },
     duration::parse_minutes,
-    models::{AdminHomeState, GameSession, TeamAllocRule},
+    models::{AdminHomeState, Game, TeamAllocRule},
     ui::{
         alert, error_note, failure,
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
@@ -98,7 +98,7 @@ pub fn AdminLoginCard(login: ServerAction<AdminLogin>) -> impl IntoView {
 }
 
 #[component]
-pub fn GameListUI(games: Vec<GameSession>) -> impl IntoView {
+pub fn GameListUI(games: Vec<Game>) -> impl IntoView {
     view! {
         <section class="card space-y-4">
             <div class="flex items-center justify-between">

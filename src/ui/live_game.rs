@@ -4,13 +4,13 @@ use leptos::{prelude::*, reactive::owner::Owner};
 
 use crate::{
     api::{effects::get_game_log, ledger::get_scoreboard},
-    models::{GameLogSnapshot, GameSession, Scoreboard, ViewerMode},
+    models::{Game, GameLogSnapshot, Scoreboard, ViewerMode},
     ui::events::{use_live_events, FlowFeed},
 };
 
 /// The scoreboard owns the rolling holder. A background session check should
 /// only replace the page if its identity or phase actually changed.
-pub fn same_game_page(a: &GameSession, b: &GameSession) -> bool {
+pub fn same_game_page(a: &Game, b: &Game) -> bool {
     a.id == b.id && a.game_name == b.game_name && a.is_active == b.is_active && a.status == b.status
 }
 

@@ -5,7 +5,7 @@ use crate::{
         auth::PlayerLogout,
         teams::{get_lobby_roster, CreateTeam, SelectTeam},
     },
-    models::{GameSession, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
+    models::{Game, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
     ui::{
         error_note, failure,
         events::{use_live_events, FlowFeed},
@@ -16,7 +16,7 @@ use crate::{
 
 #[component]
 pub fn GameSetupUI(
-    game: GameSession,
+    game: Game,
     player: Player,
     logout: ServerAction<PlayerLogout>,
 ) -> impl IntoView {

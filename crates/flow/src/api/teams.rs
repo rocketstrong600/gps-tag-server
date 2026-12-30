@@ -1,29 +1,33 @@
+//! Who's on which team: players choosing in the lobby, and the Gamemaster
+//! moving them.
 use leptos::prelude::*;
 
-use crate::models::{AdminGameRoster, LobbyRoster, Team};
+use crate::model::{AdminGameRoster, LobbyRoster, Team};
 
 #[cfg(feature = "ssr")]
+use super::{
+    auth::{require_admin, require_confirmed_player},
+    games::get_active_game,
+};
+#[cfg(feature = "ssr")]
 use crate::{
-    api::{
-        auth::{require_admin, require_confirmed_player},
-        db, events,
-        games::get_active_game,
-    },
-    models::{FlowEvent, GameStatus, Player, TeamAllocRule},
+    events::FlowEvent,
+    model::{GameStatus, Player, TeamAllocRule},
     server::{
+        flow,
         games::game_on,
-        ledger::record_ledger_tx,
+        ledger,
         teams::{
-            assign_player_tx, auto_assign_teams_tx, ensure_holder_tx, insert_team_tx,
-            prune_empty_team_tx, public_roster,
+            assign_player_tx, auto_assign_teams_tx, insert_team_tx, prune_empty_team_tx, public_roster,
         },
+        unix_now,
     },
 };
 
 /// Get teams and non-sensitive player info for the active game's lobby
 #[server]
 pub async fn get_lobby_roster() -> Result<LobbyRoster, ServerFnError> {
-    let pool = db()?;
+    let pool = flow()?.pool;
     let player = require_confirmed_player().await?;
     let mut roster = public_roster(&pool, player.game_id).await?;
     roster.photo = sqlx::query_as(
@@ -52,7 +56,7 @@ pub async fn get_team_bubbles(game_id: i64) -> Result<std::collections::BTreeMap
          WHERE t.game_id = ? AND g.is_active AND g.status <> 'setup' AND t.photo_bubble IS NOT NULL",
     )
     .bind(game_id)
-    .fetch_all(&db()?)
+    .fetch_all(&flow()?.pool)
     .await?;
     Ok(rows.into_iter().map(|(id, jpeg)| {
         (id, format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
@@ -62,7 +66,7 @@ pub async fn get_team_bubbles(game_id: i64) -> Result<std::collections::BTreeMap
 /// Get teams and full player info for a game (Gamemaster only)
 #[server]
 pub async fn get_admin_roster(game_id: i64) -> Result<AdminGameRoster, ServerFnError> {
-    let pool = db()?;
+    let pool = flow()?.pool;
     require_admin().await?;
 
     let teams = sqlx::query_as::<_, Team>(
@@ -113,8 +117,8 @@ pub async fn create_team(team_name: String) -> Result<Team, ServerFnError> {
         ));
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     // Re-verify Setup + User rules inside the write transaction to avoid racing game start.
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(
@@ -143,7 +147,7 @@ pub async fn create_team(team_name: String) -> Result<Team, ServerFnError> {
         }
     }
     tx.commit().await?;
-    events()?.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
+    flow.events.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
 
     Ok(team)
 }
@@ -163,8 +167,8 @@ pub async fn select_team(team_id: Option<i64>) -> Result<(), ServerFnError> {
         return Err(ServerFnError::new("Players cannot pick teams in this game"));
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let allowed: bool = sqlx::query_scalar(
         "SELECT EXISTS(
              SELECT 1 FROM game_sessions
@@ -192,7 +196,7 @@ pub async fn select_team(team_id: Option<i64>) -> Result<(), ServerFnError> {
         }
     }
     tx.commit().await?;
-    events()?.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
+    flow.events.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
 
     Ok(())
 }
@@ -201,44 +205,29 @@ pub async fn select_team(team_id: Option<i64>) -> Result<(), ServerFnError> {
 #[server]
 pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, ServerFnError> {
     require_admin().await?;
-    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let game = game_on(&mut *tx, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
     let team = insert_team_tx(&mut tx, game.id, &team_name, game.max_teams_rule).await?;
-    // Seed starting cash for late-created teams when the game is already underway.
-    if matches!(game.status, GameStatus::Running | GameStatus::Paused) && game.starting_cash > 0 {
-        record_ledger_tx(
-            &mut tx,
-            game.id,
-            team.id,
-            crate::models::LedgerCurrency::Cash,
-            game.starting_cash,
-            "Starting cash",
-            crate::models::LedgerSourceType::StartingCash,
-            None,
-            crate::server::unix_now(),
-        )
-        .await?;
-    }
-    // A late team holds the standing cards too, such as photo tag.
-    if matches!(game.status, GameStatus::Running | GameStatus::Paused) {
-        crate::server::cards::deal_standing_tx(&mut tx, game.id, crate::server::unix_now())
-            .await?;
+    // A late team starts with what the others did.
+    if game.status.under_way() {
+        ledger::starting_cash(&mut tx, &game, team.id, unix_now()).await?;
+        flow.rules.team_added(&mut tx, &game, team.id).await?;
     }
     tx.commit().await?;
-    let bus = events()?;
-    bus.emit_game(game.id, FlowEvent::TeamsChanged { game_id: game.id });
+    flow.events.emit_game(game.id, FlowEvent::TeamsChanged { game_id: game.id });
 
     Ok(team)
 }
 
-/// Delete a team as Gamemaster (only allowed during Setup to protect hold ledger history)
+/// Delete a team as Gamemaster (only allowed during Setup to protect the game's history)
 #[server]
 pub async fn admin_delete_team(team_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let game_id: Option<i64> = sqlx::query_scalar(
         "DELETE FROM teams
          WHERE id = ?
@@ -263,7 +252,7 @@ pub async fn admin_delete_team(team_id: i64) -> Result<(), ServerFnError> {
     };
     tx.commit().await?;
 
-    events()?.emit_game(game_id, FlowEvent::RosterChanged { game_id });
+    flow.events.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     Ok(())
 }
 
@@ -275,15 +264,14 @@ pub async fn admin_assign_player(
     team_id: Option<i64>,
 ) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let pool = db()?;
-
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     assign_player_tx(&mut tx, game_id, player_id, team_id).await?;
-    ensure_holder_tx(&mut tx, game_id).await?;
+    flow.rules.check_teams(&mut tx, game_id).await?;
     tx.commit().await?;
-    let bus = events()?;
+    let bus = &flow.events;
     bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
-    // Also refresh the moved player's own HomePage (so role/team cards update live while Running/Paused).
+    // Also refresh the moved player's own HomePage.
     bus.emit_player(player_id, FlowEvent::PlayerChanged);
 
     Ok(())
@@ -294,17 +282,18 @@ pub async fn admin_assign_player(
 #[server]
 pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
+    let flow = flow()?;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let game = game_on(&mut *tx, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
     auto_assign_teams_tx(&mut tx, &game, true).await?;
-    ensure_holder_tx(&mut tx, game_id).await?;
+    flow.rules.check_teams(&mut tx, game_id).await?;
     tx.commit().await?;
 
-    let bus = events()?;
+    let bus = &flow.events;
     bus.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
-    // Also refresh running players' own HomePage views so their team & role cards update live.
+    // Also refresh running players' own HomePage views so their team updates live.
     bus.emit_game(game.id, FlowEvent::PlayerChanged);
     Ok(())
 }
