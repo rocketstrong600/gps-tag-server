@@ -12,7 +12,7 @@ pub async fn queued(rules: &dyn CardRules, proof: &Proof, game: i64) -> Result<V
             continue;
         }
         let held = Held::load(&mut tx, game, attempt.team_id, attempt.subject.id).await?;
-        let holder = rules.holder_at(&mut tx, game, attempt.sent_at).await?;
+        let holder = rules.holder(&mut tx, game, Some(attempt.sent_at)).await?;
         let pack: String = sqlx::query_scalar(
             "SELECT d.pack_id FROM game_card_instances i
              JOIN game_card_copies c ON c.id = i.copy_id

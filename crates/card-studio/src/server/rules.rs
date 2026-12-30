@@ -25,14 +25,11 @@ use super::{Changes, Playing, Result, Turn};
 /// it's given these rules rather than a [`Flow`].
 #[async_trait]
 pub trait CardRules: Rules {
-    /// The team with the thing one team holds, if anyone has it.
-    async fn holder(&self, _conn: &mut SqliteConnection, _game: i64) -> Result<Option<i64>> {
+    /// The team with the thing one team holds, if anyone has it: now, or at
+    /// `at`. Where that team was then is where the thing was, so its proof
+    /// from `at` doesn't show other teams its coordinates.
+    async fn holder(&self, _conn: &mut SqliteConnection, _game: i64, _at: Option<i64>) -> Result<Option<i64>> {
         Ok(None)
-    }
-
-    /// Who had it at `at`.
-    async fn holder_at(&self, conn: &mut SqliteConnection, game: i64, _at: i64) -> Result<Option<i64>> {
-        self.holder(conn, game).await
     }
 
     /// Who took it last, and when.
@@ -184,7 +181,7 @@ pub struct Session<'a> {
 
 impl<'a> Session<'a> {
     pub async fn load(rules: &'a dyn CardRules, conn: &mut SqliteConnection, game: i64) -> Result<Self> {
-        let holder = rules.holder(conn, game).await?;
+        let holder = rules.holder(conn, game, None).await?;
         let game = game_on(conn, game).await?.ok_or_else(|| ServerFnError::new("Game not found"))?;
         Ok(Self { rules, game, holder })
     }

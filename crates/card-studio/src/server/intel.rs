@@ -118,7 +118,7 @@ async fn rows(
     .await?;
     for row in &mut rows {
         if let (Some(at), Some(_)) = (row.located_at, row.lat) {
-            row.was_holder = rules.holder_at(conn, game, at).await? == row.from_team;
+            row.was_holder = rules.holder(conn, game, Some(at)).await? == row.from_team;
         }
     }
     Ok(rows)

@@ -40,15 +40,14 @@ impl Field {
 
 #[async_trait]
 impl CardRules for GpsTag {
-    async fn holder(&self, conn: &mut SqliteConnection, game: i64) -> Result<Option<i64>> {
-        let holder: Option<Option<i64>> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
-            .bind(game)
-            .fetch_optional(conn)
-            .await?;
-        Ok(holder.flatten())
-    }
-
-    async fn holder_at(&self, conn: &mut SqliteConnection, game: i64, at: i64) -> Result<Option<i64>> {
+    async fn holder(&self, conn: &mut SqliteConnection, game: i64, at: Option<i64>) -> Result<Option<i64>> {
+        let Some(at) = at else {
+            let holder: Option<Option<i64>> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
+                .bind(game)
+                .fetch_optional(conn)
+                .await?;
+            return Ok(holder.flatten());
+        };
         Ok(sqlx::query_scalar(
             "SELECT team_id FROM box_holds
              WHERE game_id = ?1 AND started_at <= ?2 AND (ended_at IS NULL OR ended_at > ?2)

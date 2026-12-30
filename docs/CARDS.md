@@ -39,7 +39,7 @@ Every question has a plain answer already, so a game only writes the ones it has
 
 | `CardRules` method | The question | GPS Tag's answer |
 |---|---|---|
-| `holder`, `holder_at`, `last_taken` | Who has the thing one team holds, who had it, and who took it last? | Whoever has The Box |
+| `holder`, `last_taken` | Who has the thing one team holds, or had it at a given time, and who took it last? | Whoever has The Box |
 | `thing_at` | Where is it? | The Box's latest fix |
 | `immunity` | How long is its holder safe from cards that wait for that? | Tag immunity |
 | `secs_played` | How long has play gone on since then? | The time The Box was held, which leaves out pauses |
