@@ -958,7 +958,8 @@ pub fn import_pack_zip(
 /// The pack a game gives a new installation, as its two files. Its cards use
 /// the [`plain_art`] of their types, which is drawn rather than shipped.
 pub struct StarterPack {
-    /// `pack.toml`.
+    /// `pack.toml`. Without templates of its own it gets a plain one for each
+    /// type, such as `trap_default`.
     pub manifest: String,
     /// `cards.toml`.
     pub cards: String,
@@ -996,7 +997,7 @@ pub fn ensure_starter_pack(packs_dir: &str, starter: &StarterPack) {
 }
 
 fn seed_starter_pack(packs_dir: &str, starter: &StarterPack) -> Result<LoadedPack, String> {
-    let manifest: PackManifest =
+    let mut manifest: PackManifest =
         toml::from_str(&starter.manifest).map_err(|e| format!("The starter pack's pack.toml: {e}"))?;
     let pack_id = &manifest.pack.id;
     ensure_valid_pack_id(pack_id)?;
@@ -1008,6 +1009,10 @@ fn seed_starter_pack(packs_dir: &str, starter: &StarterPack) -> Result<LoadedPac
     write_plain_art(&dir)?;
     for (file, text) in [("pack.toml", &starter.manifest), ("cards.toml", &starter.cards)] {
         fs::write(dir.join(file), text).map_err(|e| format!("Write {pack_id}/{file} failed: {e}"))?;
+    }
+    if manifest.templates.is_empty() {
+        manifest.templates = plain_templates();
+        return save_pack_manifest(packs_dir, &manifest);
     }
     load_pack(packs_dir, pack_id)
 }
