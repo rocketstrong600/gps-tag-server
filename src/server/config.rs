@@ -1,5 +1,6 @@
+use map::server::places::Services;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{fs, io::ErrorKind, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 // A misspelt key would otherwise leave its default in force, such as a
@@ -60,6 +61,10 @@ pub struct ServerConfig {
     /// its own copy, which the Gamemaster can change during setup.
     pub time_zone: String,
 }
+
+/// What the server calls itself to the map services.
+pub const USER_AGENT: &str = "gps-tag-server/0.1";
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -121,9 +126,16 @@ impl ServerConfig {
         self.dev_mode && self.dev_log_conf_codes
     }
 
-    /// The Google Maps Platform key, if one is set.
-    pub fn google_places_key(&self) -> Option<&str> {
-        set(&self.google_places_key)
+    /// The map services *Take-Out* asks.
+    pub fn places(&self) -> Services {
+        Services {
+            google_key: set(&self.google_places_key).map(str::to_owned),
+            google_base: self.google_places_base.clone(),
+            photon_url: self.photon_url.clone(),
+            overpass_urls: self.places_api_urls.clone(),
+            patience: Duration::from_secs(self.places_timeout_secs.max(1)),
+            user_agent: USER_AGENT.to_string(),
+        }
     }
 
     /// Base URL sent to hardware boxes for `/api/box/logic.wasm` and `/api/box/audio/{name}`.

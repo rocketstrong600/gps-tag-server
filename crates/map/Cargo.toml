@@ -28,10 +28,13 @@ web-sys = { version = "0.3", features = [
 # Server only
 async-trait = { version = "0.1", optional = true }
 leptos_axum = { version = "0.8.0", optional = true }
+# The map services. rustls with ring, so no system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
 
 [features]
 hydrate = [
@@ -50,5 +53,7 @@ ssr = [
     "leptos/ssr",
     "dep:async-trait",
     "dep:leptos_axum",
+    "dep:reqwest",
     "dep:sqlx",
+    "dep:tokio",
 ]

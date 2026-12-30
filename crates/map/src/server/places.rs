@@ -1,35 +1,38 @@
-//! *Take-Out*: the nearest named place of a kind to the signature, from Google
-//! Maps when there's a key for it ([`google`]), or else from OpenStreetMap.
+//! The nearest named place of a kind to somewhere, such as a restaurant, from
+//! Google Maps when there's a key for it ([`google`]), or else from
+//! OpenStreetMap.
 //!
 //! The services that search OpenStreetMap are free and shared, and can be too
-//! busy to answer. So [`keep_saved`] saves every place around The Box while a
-//! game is on, and a play only asks when nothing saved covers it.
+//! busy to answer. So [`keep_saved`] saves every place around the game while
+//! it's on, and [`nearest`] only asks when nothing saved covers it.
 //!
-//! Photon (`photon_url`) finds the nearest few places and is quick, so a play
-//! asks it first. Overpass (`places_api_urls`) can list a whole area, which is
-//! what saving needs, but is often busy.
+//! Photon finds the nearest few places and is quick, so it's asked first.
+//! Overpass can list a whole area, which is what saving needs, but is often
+//! busy.
 //!
-//! Only a position and the kind of place leave the server: The Box's to the
-//! nearest kilometre for saving, or the signature's for a play. Only the
-//! place's name reaches the player.
+//! Only a position and the kind of place leave the server: where the game is
+//! to the nearest kilometre for saving, or `origin` for a look-up.
 
 use std::time::Duration;
 
-use flow::gps::{distance_m, Position};
+use flow::{
+    gps::{distance_m, Position},
+    server::unix_now,
+};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use super::{config::ServerConfig, gps_tag::latest_box_fix, state::AppState, unix_now};
-use crate::models::GooglePlace;
+use super::Map;
+use crate::model::GooglePlace;
 
 pub mod google;
 
-/// How far from the signature a place can be.
-const REACH_M: f64 = 1500.0;
-/// How far around The Box places are saved.
+/// How far away [`nearest`] looks.
+pub const REACH_M: f64 = 1500.0;
+/// How far around the game places are saved.
 const SAVED_M: f64 = 6000.0;
-/// They're saved again before The Box gets this close to the edge of what they
-/// cover, which leaves room for a *Projection*.
+/// They're saved again before the game gets this close to the edge of what
+/// they cover, so it can ask about somewhere a little way off.
 const ROOM_M: f64 = 1500.0;
 /// Restaurants come and go slowly.
 const FRESH_SECS: i64 = 30 * 24 * 60 * 60;
@@ -37,8 +40,38 @@ const FRESH_SECS: i64 = 30 * 24 * 60 * 60;
 /// the map services fail.
 const CHECK_EVERY: Duration = Duration::from_secs(30);
 const LONGEST_WAIT: Duration = Duration::from_secs(10 * 60);
-/// Nobody is waiting on a save, and it asks for more than a play does.
+/// Nobody is waiting on a save, and it asks for more than a look-up does.
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The map services to ask. The app fills this in from its own settings.
+#[derive(Clone, Default)]
+pub struct Services {
+    /// Google Maps Platform key for the Places API (New), which is asked first.
+    /// Without one it's all OpenStreetMap.
+    pub google_key: Option<String>,
+    /// Base URL of the Places API.
+    pub google_base: String,
+    /// The Photon server to ask for the nearest place on OpenStreetMap.
+    pub photon_url: String,
+    /// Overpass servers to save places from, and to ask if Photon doesn't
+    /// answer, tried in order.
+    pub overpass_urls: Vec<String>,
+    /// How long each may take to answer while someone waits.
+    pub patience: Duration,
+    /// What the app calls itself to them.
+    pub user_agent: String,
+}
+
+/// Why [`nearest`] has no place to give, for the game to put in its own words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPlace {
+    /// `origin` isn't anywhere.
+    NoOrigin,
+    /// No service answered, so it's worth trying again.
+    Busy,
+    /// There isn't one within [`REACH_M`].
+    NoneNear,
+}
 
 #[derive(Deserialize)]
 struct OverpassResponse {
@@ -73,7 +106,7 @@ struct Tags {
     name: Option<String>,
 }
 
-/// The place a play names.
+/// The place [`nearest`] found.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Found {
     /// From OpenStreetMap, which lets the game keep the name.
@@ -112,7 +145,7 @@ impl OverpassElement {
     }
 }
 
-/// The OpenStreetMap tag a card's `place_type` stands for: its key, and the
+/// The OpenStreetMap tag a game's `place_type` stands for: its key, and the
 /// values that will do.
 fn osm_tag(place_type: &str) -> (&'static str, Vec<String>) {
     let raw = place_type.trim().to_ascii_lowercase();
@@ -138,15 +171,14 @@ fn osm_tag(place_type: &str) -> (&'static str, Vec<String>) {
     (key, values.iter().map(|v| v.to_string()).collect())
 }
 
-/// The nearest `place_type` within 1.5 km of `origin`, or why not in words for
-/// the player.
-pub async fn nearest(pool: &SqlitePool, config: &ServerConfig, origin: Position, place_type: &str) -> Result<Found, String> {
+/// The nearest `place_type` within [`REACH_M`] of `origin`.
+pub async fn nearest(pool: &SqlitePool, services: &Services, origin: Position, place_type: &str) -> Result<Found, NoPlace> {
     if !origin.is_valid() {
-        return Err("The Box hasn't said where it is yet.".to_string());
+        return Err(NoPlace::NoOrigin);
     }
-    if let Some(key) = config.google_places_key() {
-        match google::nearby(config, key, origin, place_type).await {
-            Ok(places) => return closest(origin, places, place_type),
+    if let Some(key) = &services.google_key {
+        match google::nearby(services, key, origin, place_type).await {
+            Ok(places) => return closest(origin, places),
             Err(e) => eprintln!("Google Maps place lookup failed, so asking OpenStreetMap: {e}"),
         }
     }
@@ -156,38 +188,36 @@ pub async fn nearest(pool: &SqlitePool, config: &ServerConfig, origin: Position,
             if let Err(e) = found {
                 eprintln!("Couldn't read the saved places: {e}");
             }
-            look_up(config, origin, place_type).await.map_err(|e| {
+            look_up(services, origin, place_type).await.map_err(|e| {
                 eprintln!("Place lookup failed: {e}");
-                "The map service is too busy to answer. Your card is still in your hand, so try again in a few minutes."
-                    .to_string()
+                NoPlace::Busy
             })?
         }
     };
     let places = places.into_iter().map(|place| (place.position(), Found::Osm(place.name)));
-    closest(origin, places, place_type)
+    closest(origin, places)
 }
 
 /// Whichever of `places` is nearest `origin`, if any is in reach.
-fn closest(origin: Position, places: impl IntoIterator<Item = (Position, Found)>, place_type: &str) -> Result<Found, String> {
+fn closest(origin: Position, places: impl IntoIterator<Item = (Position, Found)>) -> Result<Found, NoPlace> {
     places
         .into_iter()
         .map(|(at, found)| (distance_m(origin, at), found))
         .filter(|(away, _)| *away <= REACH_M)
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map(|(_, found)| found)
-        .ok_or_else(|| format!("There's no {} within 1.5 km of The Box.", place_type.replace('_', " ")))
+        .ok_or(NoPlace::NoneNear)
 }
 
 /// The places nearest `origin` on OpenStreetMap, asked for there and then.
-async fn look_up(config: &ServerConfig, origin: Position, place_type: &str) -> Result<Vec<Place>, String> {
-    let patience = Duration::from_secs(config.places_timeout_secs.max(1));
-    let photon = match nearby(&config.photon_url, patience, origin, place_type).await {
+async fn look_up(services: &Services, origin: Position, place_type: &str) -> Result<Vec<Place>, String> {
+    let photon = match nearby(services, origin, place_type).await {
         Ok(places) => return Ok(places),
         Err(e) => e,
     };
-    fetch(&config.places_api_urls, patience, origin, REACH_M, place_type)
+    fetch(services, services.patience, origin, REACH_M, place_type)
         .await
-        .map_err(|e| format!("{}: {photon}; {e}", config.photon_url))
+        .map_err(|e| format!("{}: {photon}; {e}", services.photon_url))
 }
 
 /// Saved places that take in everything within `reach_m` of `at`, if any were
@@ -211,19 +241,20 @@ async fn saved(pool: &SqlitePool, at: Position, reach_m: f64, place_type: &str, 
     Ok(serde_json::from_str(&json).ok())
 }
 
-/// Keep the places the active game's cards may ask for saved, as The Box moves
+/// Keep the places the game may ask for saved
+/// ([`MapRules::places_to_save`](super::MapRules::places_to_save)), as it moves
 /// around. Call once, after the state is built.
-pub fn keep_saved(state: AppState) {
+pub fn keep_saved(map: Map, services: Services) {
     tokio::spawn(async move {
         let mut wait = CHECK_EVERY;
         loop {
             tokio::time::sleep(wait).await;
-            let Some((at, _)) = latest_box_fix(&state.boxes) else { continue };
-            wait = match save_around(&state.flow.pool, &state.server_config.places_api_urls, at, unix_now()).await {
+            let Some(at) = map.rules.near().await else { continue };
+            wait = match save_wanted(&map, &services, at).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
                     let next = (wait * 2).min(LONGEST_WAIT);
-                    eprintln!("Couldn't save places for Take-Out, trying again in {} s: {e}", next.as_secs());
+                    eprintln!("Couldn't save places, trying again in {} s: {e}", next.as_secs());
                     next
                 }
             };
@@ -232,30 +263,30 @@ pub fn keep_saved(state: AppState) {
 }
 
 /// To the nearest hundredth of a degree, about a kilometre.
-pub(super) fn hundredth(deg: f64) -> f64 {
+pub fn hundredth(deg: f64) -> f64 {
     (deg * 100.0).round() / 100.0
 }
 
-/// Save what the active game's cards may ask for around `at`, unless it's
-/// saved already.
-async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64) -> Result<(), String> {
-    let kinds: Vec<String> = sqlx::query_scalar(
-        "SELECT DISTINCT json_extract(e.value, '$.place_type')
-         FROM game_sessions g JOIN game_cards c ON c.game_id = g.id, json_each(c.definition_json, '$.effects') e
-         WHERE g.is_active = 1 AND g.status <> 'completed' AND json_extract(e.value, '$.type') = 'nearest_place'",
-    )
-    .fetch_all(pool)
-    .await
-    .map_err(|e| e.to_string())?;
+/// Save what the game may ask for around `at`.
+async fn save_wanted(map: &Map, services: &Services, at: Position) -> Result<(), String> {
+    let pool = &map.flow.pool;
+    let mut conn = pool.acquire().await.map_err(|e| e.to_string())?;
+    let kinds = map.rules.places_to_save(&mut conn).await.map_err(|e| e.to_string())?;
+    drop(conn);
+    save_around(pool, services, &kinds, at, unix_now()).await
+}
+
+/// Save every one of `kinds` around `at`, unless it's saved already.
+async fn save_around(pool: &SqlitePool, services: &Services, kinds: &[String], at: Position, now: i64) -> Result<(), String> {
     let centre = Position { lat: hundredth(at.lat), lon: hundredth(at.lon), accuracy_m: 0.0 };
     // One kind that can't be saved doesn't hold up the others.
     let mut failed = Vec::new();
     for kind in kinds {
-        let fresh = saved(pool, at, REACH_M + ROOM_M, &kind, now - FRESH_SECS).await.map_err(|e| e.to_string())?;
+        let fresh = saved(pool, at, REACH_M + ROOM_M, kind, now - FRESH_SECS).await.map_err(|e| e.to_string())?;
         if fresh.is_some() {
             continue;
         }
-        let places = match fetch(urls, SAVE_TIMEOUT, centre, SAVED_M, &kind).await {
+        let places = match fetch(services, SAVE_TIMEOUT, centre, SAVED_M, kind).await {
             Ok(places) if !places.is_empty() => places,
             // A service missing its map says there's nothing there, and saving
             // that would hide the real ones for a month.
@@ -270,7 +301,7 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
         };
         let json = serde_json::to_string(&places).map_err(|e| e.to_string())?;
         sqlx::query("INSERT INTO saved_places(place_type, lat, lon, radius_m, places_json, saved_at) VALUES (?, ?, ?, ?, ?, ?)")
-            .bind(&kind)
+            .bind(kind)
             .bind(centre.lat)
             .bind(centre.lon)
             .bind(SAVED_M)
@@ -279,7 +310,7 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
             .execute(pool)
             .await
             .map_err(|e| e.to_string())?;
-        println!("Saved {} places ({kind}) for Take-Out", places.len());
+        println!("Saved {} places ({kind})", places.len());
     }
     match failed.is_empty() {
         true => Ok(()),
@@ -287,17 +318,18 @@ async fn save_around(pool: &SqlitePool, urls: &[String], at: Position, now: i64)
     }
 }
 
-pub(super) fn client(patience: Duration) -> Result<reqwest::Client, String> {
+/// Asks a map service, for an app called `user_agent`.
+pub fn client(user_agent: &str, patience: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .timeout(patience)
-        .user_agent("gps-tag-server/0.1")
+        .user_agent(user_agent)
         .build()
         .map_err(|e| format!("couldn't build the HTTP client: {e}"))
 }
 
 /// `sent`'s answer as JSON. Errors leave out the address, which holds a
 /// position. One can also come as a web page with a 200.
-pub(super) async fn answer<T: serde::de::DeserializeOwned>(sent: Result<reqwest::Response, reqwest::Error>) -> Result<T, String> {
+pub async fn answer<T: serde::de::DeserializeOwned>(sent: Result<reqwest::Response, reqwest::Error>) -> Result<T, String> {
     let resp = sent.map_err(|e| e.without_url().to_string())?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status()));
@@ -305,8 +337,8 @@ pub(super) async fn answer<T: serde::de::DeserializeOwned>(sent: Result<reqwest:
     resp.json().await.map_err(|e| e.without_url().to_string())
 }
 
-/// The few places nearest `at` from a Photon server's `/reverse`.
-async fn nearby(url: &str, patience: Duration, at: Position, place_type: &str) -> Result<Vec<Place>, String> {
+/// The few places nearest `at` from the Photon server's `/reverse`.
+async fn nearby(services: &Services, at: Position, place_type: &str) -> Result<Vec<Place>, String> {
     #[derive(Deserialize)]
     struct Found {
         features: Vec<Feature>,
@@ -322,8 +354,8 @@ async fn nearby(url: &str, patience: Duration, at: Position, place_type: &str) -
     }
     let (key, values) = osm_tag(place_type);
     let include = values.iter().map(|v| format!("osm.{key}.{v}")).collect::<Vec<_>>().join(",");
-    let sent = client(patience)?
-        .get(url)
+    let sent = client(&services.user_agent, services.patience)?
+        .get(&services.photon_url)
         .query(&[
             ("lat", at.lat.to_string()),
             ("lon", at.lon.to_string()),
@@ -346,26 +378,34 @@ async fn nearby(url: &str, patience: Duration, at: Position, place_type: &str) -
 }
 
 /// Every named `place_type` within `reach_m` of `at`, from the first of the
-/// Overpass servers `urls` to answer.
-async fn fetch(urls: &[String], patience: Duration, at: Position, reach_m: f64, place_type: &str) -> Result<Vec<Place>, String> {
+/// Overpass servers to answer.
+async fn fetch(services: &Services, patience: Duration, at: Position, reach_m: f64, place_type: &str) -> Result<Vec<Place>, String> {
+    let client = client(&services.user_agent, patience)?;
     let mut failures = Vec::new();
-    for url in urls {
-        match fetch_from(url, patience, at, reach_m, place_type).await {
+    for url in &services.overpass_urls {
+        match fetch_from(&client, url, patience, at, reach_m, place_type).await {
             Ok(places) => return Ok(places),
             Err(e) => failures.push(format!("{url}: {e}")),
         }
     }
     Err(match failures.is_empty() {
-        true => "no places_api_urls are set".to_string(),
+        true => "no Overpass servers are set".to_string(),
         false => failures.join("; "),
     })
 }
 
-async fn fetch_from(url: &str, patience: Duration, at: Position, reach_m: f64, place_type: &str) -> Result<Vec<Place>, String> {
+async fn fetch_from(
+    client: &reqwest::Client,
+    url: &str,
+    patience: Duration,
+    at: Position,
+    reach_m: f64,
+    place_type: &str,
+) -> Result<Vec<Place>, String> {
     let (key, values) = osm_tag(place_type);
     let filter = format!(r#"["{key}"~"^({})$"](around:{reach_m:.0},{},{})"#, values.join("|"), at.lat, at.lon);
     let query = format!("[out:json][timeout:{}];(node{filter};way{filter};);out center tags;", patience.as_secs().max(1));
-    let sent = client(patience)?.post(url).form(&[("data", query)]).send().await;
+    let sent = client.post(url).form(&[("data", query)]).send().await;
     let body: OverpassResponse = answer(sent).await?;
     if let Some(remark) = body.remark.filter(|r| r.contains("error")) {
         return Err(remark);
@@ -381,7 +421,7 @@ mod tests {
         net::TcpListener,
     };
 
-    const BOX: Position = Position { lat: -16.9186, lon: 145.7781, accuracy_m: 0.0 };
+    const HERE: Position = Position { lat: -16.9186, lon: 145.7781, accuracy_m: 0.0 };
     const NOW: i64 = 1_800_000_000;
     /// Refuses every connection.
     const DOWN: &str = "http://127.0.0.1:9/api/interpreter";
@@ -411,17 +451,19 @@ mod tests {
 
     async fn pool() -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        for schema in [flow::server::SCHEMA, crate::server::SCHEMA] {
+            sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+        }
         pool
     }
 
     /// With Photon down, so the Overpass servers `urls` are asked.
-    fn asking(urls: &[&str]) -> ServerConfig {
-        ServerConfig {
+    fn asking(urls: &[&str]) -> Services {
+        Services {
             photon_url: DOWN.to_string(),
-            places_api_urls: urls.iter().map(|u| u.to_string()).collect(),
-            places_timeout_secs: 3,
-            ..ServerConfig::default()
+            overpass_urls: urls.iter().map(|u| u.to_string()).collect(),
+            patience: Duration::from_secs(3),
+            ..Services::default()
         }
     }
 
@@ -432,8 +474,8 @@ mod tests {
         let page = answering("200 OK", "<html>runtime error</html>").await;
         let gave_up = answering("200 OK", r#"{"elements": [], "remark": "runtime error: Query timed out"}"#).await;
         let good = answering("200 OK", TWO_PLACES).await;
-        let config = asking(&[&busy, &page, &gave_up, &good]);
-        assert_eq!(nearest(&pool, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
+        let services = asking(&[&busy, &page, &gave_up, &good]);
+        assert_eq!(nearest(&pool, &services, HERE, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
     }
 
     #[tokio::test]
@@ -442,15 +484,15 @@ mod tests {
             {"type": "Feature", "properties": {"osm_value": "cafe"}, "geometry": {"type": "Point", "coordinates": [145.7781, -16.9186]}},
             {"type": "Feature", "properties": {"name": "Photon Pizza"}, "geometry": {"type": "Point", "coordinates": [145.7781, -16.9190]}}
         ]}"#).await;
-        let config = ServerConfig { photon_url: photon, ..asking(&[DOWN]) };
-        assert_eq!(nearest(&pool().await, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
+        let services = Services { photon_url: photon, ..asking(&[DOWN]) };
+        assert_eq!(nearest(&pool().await, &services, HERE, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
     }
 
     /// With a Google key, and Photon to fall back on.
-    fn with_google(google: String, photon: String) -> ServerConfig {
-        ServerConfig {
-            google_places_key: Some("test-key".into()),
-            google_places_base: google.trim_end_matches("/api/interpreter").to_string(),
+    fn with_google(google: String, photon: String) -> Services {
+        Services {
+            google_key: Some("test-key".into()),
+            google_base: google.trim_end_matches("/api/interpreter").to_string(),
             photon_url: photon,
             ..asking(&[DOWN])
         }
@@ -470,12 +512,12 @@ mod tests {
              "location": {"latitude": -16.9189, "longitude": 145.7781}, "attributions": [{"provider": "Reef Guide"}]}
         ]}"#).await;
         let place = GooglePlace { name: "Reef Hotel".into(), providers: vec!["Reef Guide".into()] };
-        let found = nearest(&pool, &with_google(google, DOWN.into()), BOX, "restaurant").await.unwrap();
+        let found = nearest(&pool, &with_google(google, DOWN.into()), HERE, "restaurant").await.unwrap();
         assert_eq!(found, Found::Google { id: "near".into(), place });
 
         // Nothing there is an answer too: OpenStreetMap isn't asked for another.
         let none = with_google(answering("200 OK", "{}").await, DOWN.into());
-        assert_eq!(nearest(&pool, &none, BOX, "restaurant").await.unwrap_err(), "There's no restaurant within 1.5 km of The Box.");
+        assert_eq!(nearest(&pool, &none, HERE, "restaurant").await, Err(NoPlace::NoneNear));
     }
 
     #[tokio::test]
@@ -484,8 +526,8 @@ mod tests {
         let photon = answering("200 OK", r#"{"features": [
             {"properties": {"name": "Photon Pizza"}, "geometry": {"coordinates": [145.7781, -16.9190]}}
         ]}"#).await;
-        let config = with_google(refused, photon);
-        assert_eq!(nearest(&pool().await, &config, BOX, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
+        let services = with_google(refused, photon);
+        assert_eq!(nearest(&pool().await, &services, HERE, "restaurant").await.unwrap(), Found::Osm("Photon Pizza".into()));
     }
 
     #[tokio::test]
@@ -501,13 +543,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_player_hears_that_its_busy_or_that_theres_nothing_near() {
+    async fn busy_is_told_from_nothing_near() {
         let pool = pool().await;
-        let busy = nearest(&pool, &asking(&[DOWN]), BOX, "restaurant").await.unwrap_err();
-        assert!(busy.contains("too busy") && busy.contains("still in your hand"), "{busy}");
+        assert_eq!(nearest(&pool, &asking(&[DOWN]), HERE, "restaurant").await, Err(NoPlace::Busy));
         let empty = answering("200 OK", r#"{"elements": []}"#).await;
-        let none = nearest(&pool, &asking(&[&empty]), BOX, "fast_food").await.unwrap_err();
-        assert_eq!(none, "There's no fast food within 1.5 km of The Box.");
+        assert_eq!(nearest(&pool, &asking(&[&empty]), HERE, "fast_food").await, Err(NoPlace::NoneNear));
     }
 
     #[tokio::test]
@@ -515,19 +555,9 @@ mod tests {
         let pool = pool().await;
         let save = |url: String, now: i64| {
             let pool = pool.clone();
-            async move { save_around(&pool, &[url], BOX, now).await }
+            async move { save_around(&pool, &asking(&[&url]), &["restaurant".into()], HERE, now).await }
         };
-        // Nothing to save until a game is on with a card that asks.
-        save(DOWN.into(), NOW).await.unwrap();
-        for sql in [
-            "INSERT INTO game_sessions(id, game_name, is_active, status, spectator_code, claim_code)
-             VALUES (1, 'Test', 1, 'running', 's', 'c')",
-            r#"INSERT INTO game_cards(game_id, pack_id, card_key, kind, category, template_key, definition_json)
-               VALUES (1, 'p', 'take-out', 'powerup', 'Hunter', 'powerup',
-                       '{"effects": [{"type": "nearest_place", "place_type": "restaurant"}]}')"#,
-        ] {
-            sqlx::raw_sql(sql).execute(&pool).await.unwrap();
-        }
+        save_around(&pool, &asking(&[DOWN]), &[], HERE, NOW).await.unwrap();
         assert!(save(DOWN.into(), NOW).await.is_err());
         // An empty answer isn't saved: it may be a service without its map.
         assert!(save(answering("200 OK", r#"{"elements": []}"#).await, NOW).await.is_err());
@@ -536,17 +566,17 @@ mod tests {
         // From here on nothing answers, and nothing needs to.
         let down = asking(&[DOWN]);
         save(DOWN.into(), NOW + 60).await.unwrap();
-        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
-        let south = Position { lat: -16.9211, ..BOX };
+        assert_eq!(nearest(&pool, &down, HERE, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
+        let south = Position { lat: -16.9211, ..HERE };
         assert_eq!(nearest(&pool, &down, south, "restaurant").await.unwrap(), Found::Osm("Far Cafe".into()));
         // Covered, but with nothing in reach.
-        let away = Position { lat: -16.9520, ..BOX };
-        assert_eq!(nearest(&pool, &down, away, "restaurant").await.unwrap_err(), "There's no restaurant within 1.5 km of The Box.");
+        let away = Position { lat: -16.9520, ..HERE };
+        assert_eq!(nearest(&pool, &down, away, "restaurant").await, Err(NoPlace::NoneNear));
         // Past the edge it has to ask.
-        let beyond = Position { lat: -17.0, ..BOX };
-        assert!(nearest(&pool, &down, beyond, "restaurant").await.unwrap_err().contains("too busy"));
+        let beyond = Position { lat: -17.0, ..HERE };
+        assert_eq!(nearest(&pool, &down, beyond, "restaurant").await, Err(NoPlace::Busy));
         // A month on they're due again, but still answer until then.
         assert!(save(DOWN.into(), NOW + FRESH_SECS + 1).await.is_err());
-        assert_eq!(nearest(&pool, &down, BOX, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
+        assert_eq!(nearest(&pool, &down, HERE, "restaurant").await.unwrap(), Found::Osm("Close Bistro".into()));
     }
 }

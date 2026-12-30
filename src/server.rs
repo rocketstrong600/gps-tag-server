@@ -8,7 +8,6 @@ pub mod ledger;
 pub mod magnetic;
 pub mod mqtt;
 pub mod packs;
-pub mod places;
 pub mod roads;
 pub mod state;
 

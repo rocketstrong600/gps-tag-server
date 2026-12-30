@@ -117,3 +117,11 @@ pub enum IndicatorShape {
         centre: Option<Position>,
     },
 }
+
+/// A place as Google Maps has it, to show with its credit and never keep.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GooglePlace {
+    pub name: String,
+    /// Whoever else's data it came from, to credit beside Google Maps.
+    pub providers: Vec<String>,
+}

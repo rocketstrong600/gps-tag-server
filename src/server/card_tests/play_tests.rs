@@ -2,17 +2,17 @@
 //! end. Blue holds The Box.
 use super::*;
 use crate::{
-    models::{Finding, GooglePlace, HoldEndReason, IntelReport},
+    models::{Finding, HoldEndReason, IntelReport},
     server::{
         gps_tag::{self, box_ops, dowse, google_place_id, resume_tx, signature, stop_tx, BoxFix, BoxOp, Field, GpsTag, Place},
         games::game_on,
-        places,
     },
 };
 use card_studio::{
     card_table::{AcquiredVia, Countdown, Heat, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
     schema::CaptureMode,
 };
+use map::{model::GooglePlace, server::places};
 use proof::decision::CheckOutcome;
 use flow::gps::{self, Position};
 use flow::server::timers;

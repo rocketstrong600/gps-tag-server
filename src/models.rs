@@ -8,7 +8,7 @@ pub use card_studio::model::{
     CardSettings, CardTypeSettings, GameChannelConfig, GamePackSetupState, GamePackSnapshot, GameSettings, PackRefresh,
     StandingCardSetup, TimedEffectKind,
 };
-use map::model::Sector;
+use map::model::{GooglePlace, Sector};
 use proof::decision::CheckOutcome;
 pub use flow::{
     events::{FlowEvent, LiveEvent},
@@ -301,14 +301,6 @@ pub enum Finding {
     /// Only words.
     #[serde(other)]
     Words,
-}
-
-/// A place as Google Maps has it, to show with its credit and never keep.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GooglePlace {
-    pub name: String,
-    /// Whoever else's data it came from, to credit beside Google Maps.
-    pub providers: Vec<String>,
 }
 
 /// How a radius check came out, as its summary starts.

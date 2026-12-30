@@ -4,7 +4,13 @@ use card_studio::{card_table::Heat, schema::{CardDef, CardUsageSpec}};
 use proof::{decision::CheckOutcome, gps::judge};
 use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
-use map::{model::Sector, server::sectors};
+use map::{
+    model::{GooglePlace, Sector},
+    server::{
+        places::{self, NoPlace},
+        sectors,
+    },
+};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,14 +21,13 @@ use super::{
     Field, Result,
 };
 use crate::{
-    models::{range_label, BearingReading, Finding, GameSession, GameStatus, GooglePlace, TimedEffectKind},
+    models::{range_label, BearingReading, Finding, GameSession, GameStatus, TimedEffectKind},
     server::{
         cards::{
             effect::{self, Clock, CHARGE_COOLDOWN},
             live, require_unblocked, Ending, Found, Live, Playing, Turn,
         },
         magnetic,
-        places,
     },
 };
 
@@ -188,6 +193,30 @@ pub struct Place {
     pub found: places::Found,
     /// The signature it was looked up for.
     pub near: Position,
+}
+
+/// Why *Take-Out* found no `kind`, for the player. The card stays in their hand.
+pub(super) fn no_place(why: NoPlace, kind: &str) -> String {
+    match why {
+        NoPlace::NoOrigin => "The Box hasn't said where it is yet.".to_string(),
+        NoPlace::Busy => {
+            "The map service is too busy to answer. Your card is still in your hand, so try again in a few minutes.".to_string()
+        }
+        NoPlace::NoneNear => {
+            format!("There's no {} within {} km of The Box.", kind.replace('_', " "), places::REACH_M / 1000.0)
+        }
+    }
+}
+
+/// The kinds of place the active game's cards may ask for.
+pub(super) async fn places_to_save(conn: &mut SqliteConnection) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT json_extract(e.value, '$.place_type')
+         FROM game_sessions g JOIN game_cards c ON c.game_id = g.id, json_each(c.definition_json, '$.effects') e
+         WHERE g.is_active = 1 AND g.status <> 'completed' AND json_extract(e.value, '$.type') = 'nearest_place'",
+    )
+    .fetch_all(conn)
+    .await?)
 }
 
 /// How far the signature may move while *Take-Out* looks up a place, as a
@@ -588,6 +617,31 @@ mod tests {
         assert!(at_200.len() > 1, "{at_200:?}");
         let fixed = HeatScale { vary_pct: 0, ..card };
         assert_eq!(fixed.rolled(&mut rng), fixed);
+    }
+
+    #[test]
+    fn a_player_hears_why_take_out_found_nothing() {
+        let busy = no_place(NoPlace::Busy, "restaurant");
+        assert!(busy.contains("too busy") && busy.contains("still in your hand"), "{busy}");
+        assert_eq!(no_place(NoPlace::NoneNear, "fast_food"), "There's no fast food within 1.5 km of The Box.");
+    }
+
+    #[tokio::test]
+    async fn places_are_saved_once_a_game_is_on_with_a_card_that_asks() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+        sqlx::migrate!().run(&pool).await.unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert!(places_to_save(&mut conn).await.unwrap().is_empty());
+        for sql in [
+            "INSERT INTO game_sessions(id, game_name, is_active, status, spectator_code, claim_code)
+             VALUES (1, 'Test', 1, 'running', 's', 'c')",
+            r#"INSERT INTO game_cards(game_id, pack_id, card_key, kind, category, template_key, definition_json)
+               VALUES (1, 'p', 'take-out', 'powerup', 'Hunter', 'powerup',
+                       '{"effects": [{"type": "nearest_place", "place_type": "restaurant"}]}')"#,
+        ] {
+            sqlx::raw_sql(sql).execute(&mut *conn).await.unwrap();
+        }
+        assert_eq!(places_to_save(&mut conn).await.unwrap(), ["restaurant"]);
     }
 
     fn sector(id: i64, name: &str, west: f64) -> Sector {

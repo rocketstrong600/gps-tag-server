@@ -3,16 +3,19 @@
 use card_studio::card_table::InstanceId;
 use flow::gps::Position;
 use leptos::prelude::*;
+use map::model::GooglePlace;
 
-use crate::models::{BearingReading, GooglePlace};
+use crate::models::BearingReading;
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{app_state, auth::seat, db, events},
-    server::{games::game_on, gps_tag, places, unix_now},
+    server::{games::game_on, gps_tag, unix_now},
 };
 #[cfg(feature = "ssr")]
 use card_studio::events::CardEvent;
+#[cfg(feature = "ssr")]
+use map::server::places;
 
 /// *Dowsing*: which way the signature is from `fix`, while it lasts.
 #[server(input = leptos::server_fn::codec::Json)]
@@ -46,7 +49,7 @@ pub async fn get_google_place(report: i64) -> Result<GooglePlace, ServerFnError>
         .await?
         .ok_or_else(|| ServerFnError::new("Report not found"))?;
     drop(conn);
-    places::google::place(&app_state()?.server_config, &id).await.map_err(|e| {
+    places::google::place(&app_state()?.server_config.places(), &id).await.map_err(|e| {
         eprintln!("Couldn't get a place's name from Google Maps: {e}");
         ServerFnError::new("Google Maps isn't answering.")
     })

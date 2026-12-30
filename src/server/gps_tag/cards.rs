@@ -7,7 +7,7 @@ use card_studio::{
 };
 use flow::{gps::Position, server::{unix_now, Flow}};
 use leptos::prelude::ServerFnError;
-use map::server::sectors;
+use map::server::{places, sectors};
 use messages::server::{queue_team_tx, Outgoing};
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -19,7 +19,6 @@ use crate::{
         cards::{Areas, CardRules, Changes, Found, Message, Playing, Turn},
         games::game_on,
         ledger::immunity_secs,
-        places,
     },
 };
 
@@ -136,7 +135,9 @@ impl CardRules for GpsTag {
             }
             let near = super::signature::signature(&mut tx, game, box_fix, unix_now()).await?.position;
             drop(tx);
-            let found = places::nearest(&flow.pool, &self.server_config, near, kind).await.map_err(ServerFnError::new)?;
+            let found = places::nearest(&flow.pool, &self.server_config.places(), near, kind)
+                .await
+                .map_err(|why| ServerFnError::new(readings::no_place(why, kind)))?;
             place = Some(Place { found, near });
         }
         Ok(Found::new(Field { box_fix, place }))

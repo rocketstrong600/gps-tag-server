@@ -1,4 +1,4 @@
--- The table Map reads and writes, after Flow's. A game copies this into its
+-- The tables Map reads and writes, after Flow's. A game copies these into its
 -- first migration and adds its own beside it.
 
 -- The parts of a game's map, drawn and named by the Gamemaster. They may
@@ -21,3 +21,19 @@ CREATE TABLE game_sectors (
     updated_at INTEGER NOT NULL DEFAULT (unixepoch())
 );
 CREATE UNIQUE INDEX idx_sector_name ON game_sectors(game_id, name COLLATE NOCASE);
+
+-- Places around the game, saved ahead so the nearest of a kind comes from here
+-- rather than an outside map service that may be busy when it's asked for.
+CREATE TABLE saved_places (
+    id INTEGER PRIMARY KEY,
+    -- What was looked for, as the game names it ("restaurant").
+    place_type TEXT NOT NULL,
+    -- Every one within radius_m of here is in places_json.
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius_m REAL NOT NULL,
+    -- [{"name", "lat", "lon"}]
+    places_json TEXT NOT NULL CHECK (json_valid(places_json)),
+    saved_at INTEGER NOT NULL
+);
+CREATE INDEX idx_saved_places_type ON saved_places(place_type);

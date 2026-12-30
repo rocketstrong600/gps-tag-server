@@ -10,9 +10,10 @@ use gps_tag_server::server::{
     gps_tag::GpsTag,
     team_photos,
     mqtt::BoxManager,
-    packs, places, roads,
+    packs, roads,
     state::AppState,
 };
+use map::server::places;
 use std::time::Duration;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
@@ -83,7 +84,7 @@ async fn main() {
     app_state.boxes.serve_curses(app_state.clone());
     app_state.proof.start().await.expect("failed to clear cut-off uploads");
     flow.start();
-    places::keep_saved(app_state.clone());
+    places::keep_saved(app_state.map.clone(), app_state.server_config.places());
     roads::watch(app_state.clone());
 
     // Only registered Boxes may download game logic and voice clips.

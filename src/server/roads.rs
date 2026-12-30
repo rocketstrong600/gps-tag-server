@@ -21,14 +21,15 @@ use std::{
 };
 
 use flow::gps::{distance_m, Position};
+use map::server::places::{answer, client, hundredth};
 use rand::{rngs::StdRng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{
     cards::{self, CardRules, Changes, Ending},
+    config::USER_AGENT,
     gps_tag::latest_box_fix,
-    places::{answer, client, hundredth},
     state::AppState,
     unix_now,
 };
@@ -465,7 +466,7 @@ async fn fetch(url: &str, at: Position) -> Result<Vec<Road>, String> {
         "[out:json][timeout:{}];way[\"highway\"~\"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$\"](around:{SAVED_M:.0},{},{});out skel geom;",
         SAVE_TIMEOUT.as_secs(), at.lat, at.lon
     );
-    let sent = client(SAVE_TIMEOUT)?.post(url).form(&[("data", query)]).send().await;
+    let sent = client(USER_AGENT, SAVE_TIMEOUT)?.post(url).form(&[("data", query)]).send().await;
     let found: Answer = answer(sent).await?;
     if let Some(remark) = found.remark.filter(|r| r.contains("error")) {
         return Err(remark);

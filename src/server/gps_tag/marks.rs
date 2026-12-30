@@ -68,6 +68,10 @@ impl MapRules for GpsTag {
     async fn near(&self) -> Option<Position> {
         latest_box_fix(&self.boxes).map(|(at, _)| at)
     }
+
+    async fn places_to_save(&self, conn: &mut SqliteConnection) -> super::Result<Vec<String>> {
+        super::readings::places_to_save(conn).await
+    }
 }
 
 /// What one viewer may see on the map beside its sectors.

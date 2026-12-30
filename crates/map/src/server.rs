@@ -13,10 +13,11 @@ use sqlx::SqliteConnection;
 
 use crate::model::{Indicator, MapView};
 
+pub mod places;
 pub mod sectors;
 
-/// The table this crate reads and writes, for a new game's first migration. It
-/// goes after Flow's.
+/// The tables this crate reads and writes, for a new game's first migration. They
+/// go after Flow's.
 pub const SCHEMA: &str = include_str!("../schema.sql");
 
 /// What a game puts on its live map for one viewer, beside the sectors.
@@ -39,10 +40,17 @@ pub trait MapRules: Send + Sync + 'static {
         Ok(Marks::default())
     }
 
-    /// Where a new game's map opens, before it has any sectors. By default
-    /// that's over the last game's.
+    /// Where the game is being played, if it knows. A new game's map opens there
+    /// before it has any sectors, or else over the last game's; and it's where
+    /// [`places::keep_saved`] saves places around.
     async fn near(&self) -> Option<Position> {
         None
+    }
+
+    /// The kinds of place to keep saved around [`near`](Self::near), such as
+    /// `restaurant`: whatever the active game may ask [`places::nearest`] for.
+    async fn places_to_save(&self, _conn: &mut SqliteConnection) -> Result<Vec<String>> {
+        Ok(vec![])
     }
 }
 

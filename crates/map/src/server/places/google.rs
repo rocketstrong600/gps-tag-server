@@ -1,14 +1,13 @@
 //! Google Maps' places, through the Places API (New). It knows a city better
 //! than OpenStreetMap does, but its rules only let the game keep a place's ID.
-//! So a report keeps that, and the name is asked for again each time a player
-//! opens it. Google Maps is credited wherever the name shows.
-use std::time::Duration;
+//! So keep that, ask for the name again each time a player opens it
+//! ([`place`]), and credit Google Maps wherever the name shows.
 
 use flow::gps::Position;
 use serde::Deserialize;
 
-use super::{client, Found, REACH_M};
-use crate::{models::GooglePlace, server::config::ServerConfig};
+use super::{client, Found, Services, REACH_M};
+use crate::model::GooglePlace;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +60,7 @@ const RESTAURANTS: [&str; 12] = [
     "bar_and_grill", "sports_bar",
 ];
 
-/// The Google types a card's `place_type` stands for.
+/// The Google types a game's `place_type` stands for.
 fn types(place_type: &str) -> Vec<&str> {
     match place_type {
         "restaurant" | "restaurants" => RESTAURANTS.to_vec(),
@@ -86,7 +85,7 @@ fn counts(place_type: &str, main_type: &str) -> bool {
 }
 
 /// The nearest few places to `at`, and where they are.
-pub(super) async fn nearby(config: &ServerConfig, key: &str, at: Position, place_type: &str) -> Result<Vec<(Position, Found)>, String> {
+pub(super) async fn nearby(services: &Services, key: &str, at: Position, place_type: &str) -> Result<Vec<(Position, Found)>, String> {
     #[derive(Deserialize)]
     struct Nearby {
         #[serde(default)]
@@ -100,8 +99,8 @@ pub(super) async fn nearby(config: &ServerConfig, key: &str, at: Position, place
         "rankPreference": "DISTANCE",
         "locationRestriction": {"circle": {"center": {"latitude": at.lat, "longitude": at.lon}, "radius": REACH_M}},
     });
-    let request = client(patience(config))?
-        .post(format!("{}/v1/places:searchNearby", base(config)))
+    let request = client(&services.user_agent, services.patience)?
+        .post(format!("{}/v1/places:searchNearby", base(services)))
         .json(&body);
     let mask = "places.id,places.displayName,places.location,places.primaryType,places.businessStatus,places.attributions";
     let found: Nearby = ask(request, key, mask).await?;
@@ -121,19 +120,15 @@ pub(super) async fn nearby(config: &ServerConfig, key: &str, at: Position, place
 }
 
 /// What Google Maps calls the place `id` now.
-pub async fn place(config: &ServerConfig, id: &str) -> Result<GooglePlace, String> {
-    let key = config.google_places_key().ok_or("no google_places_key is set")?;
-    let request = client(patience(config))?.get(format!("{}/v1/places/{id}", base(config)));
+pub async fn place(services: &Services, id: &str) -> Result<GooglePlace, String> {
+    let key = services.google_key.as_deref().ok_or("no Google key is set")?;
+    let request = client(&services.user_agent, services.patience)?.get(format!("{}/v1/places/{id}", base(services)));
     let place: Place = ask(request, key, "displayName,attributions").await?;
     place.named().ok_or_else(|| "the place has no name".to_string())
 }
 
-fn base(config: &ServerConfig) -> &str {
-    config.google_places_base.trim_end_matches('/')
-}
-
-fn patience(config: &ServerConfig) -> Duration {
-    Duration::from_secs(config.places_timeout_secs.max(1))
+fn base(services: &Services) -> &str {
+    services.google_base.trim_end_matches('/')
 }
 
 /// Google's answer to `request`, with only the fields in `mask`, which also

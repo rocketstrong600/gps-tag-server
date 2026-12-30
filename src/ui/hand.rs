@@ -10,13 +10,13 @@ use card_studio::{
 use leptos::prelude::*;
 use map::{
     api::get_sectors,
-    model::Sector,
+    model::{GooglePlace, Sector},
     ui::{LocationPicker, SectorMap, Spot as Marked, Tone as MapTone},
 };
 
 use crate::{
     api::readings::get_google_place,
-    models::{range_label, Finding, GooglePlace, IntelReport},
+    models::{range_label, Finding, IntelReport},
     ui::{
         compass::{allow, DowsingCompass},
         events::{use_live_events, MapFeed},

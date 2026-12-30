@@ -61,12 +61,14 @@ axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
 toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
-# The Decision Model client. rustls with ring, like the MQTT broker, so no system OpenSSL.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
 # Magnetic north against true north, for the compass on Dowsing.
 world_magnetic_model = { version = "1.2025.0", optional = true }
+
+[dev-dependencies]
+# Asks the real Decision Model (src/server/decision_tests.rs).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [features]
 hydrate = [
@@ -102,7 +104,6 @@ ssr = [
     "dep:toml",
     "dep:uuid",
     "dep:tower-http",
-    "dep:reqwest",
     "dep:base64",
     "dep:sha2",
     "dep:world_magnetic_model",
