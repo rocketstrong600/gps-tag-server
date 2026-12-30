@@ -1,45 +1,81 @@
 //! The Gamemaster's review queue: each attempt with its evidence, what the
-//! Decision Model answered against the card's limits, and the card's private
-//! notes, with Approve and Reject. **Mark complete** on the team's hand stays
-//! as the override.
-use flow::ui::LiveGame;
-use card_studio::{
-    card_table::CardFaceView, events::CardEvent, hand::CatalogScope, model::CardReview, schema::CaptureMode,
+//! Decision Model answered against the limits it was given, and the private
+//! notes on it, with Approve and Reject. Whoever asked for the proof says what
+//! it asked for ([`Reviewed`]).
+use std::sync::Arc;
+
+use flow::{
+    duration::ago,
+    events::{FlowEvent, LiveEvent},
+    gps::distance_m,
+    live::use_live_events,
+    model::GameStatus,
+    ui::{LiveGame, TeamPhotos},
 };
-use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
-use proof::{
+use ui_kit::{error_note, error_text, ClientOnly, Photo};
+
+use crate::{
     api::admin_review_submission,
     decision::CheckOutcome,
     events::ProofEvent,
-    model::{GmRuling, ReviewCheck, ReviewChoice, ReviewFix, ReviewItem as Attempt},
+    model::{GmRuling, ReviewCheck, ReviewChoice, ReviewFix, ReviewItem},
+    spec::CaptureMode,
 };
 
-use crate::{
-    api::review::admin_review_queue,
-    duration::ago,
-    models::{FlowEvent, GameStatus, LiveEvent, Sector},
-    ui::{
-        events::{use_live_events, Feed},
-        map::SectorMap,
-    },
-};
-use ui_kit::{error_note, error_text, ClientOnly, Photo};
+/// An attempt in the queue, with what only its asker knows about it.
+pub trait Reviewed: Clone + Send + Sync + 'static {
+    fn attempt(&self) -> &ReviewItem;
 
+    /// What the proof is for, and which part of that, when it has several.
+    fn title(&self) -> String;
+    fn step(&self) -> Option<String> {
+        None
+    }
+
+    /// What the team was asked for, to go beside what it sent.
+    fn asked(&self) -> Option<AnyView> {
+        None
+    }
+
+    /// `list` inside anything [`asked`](Self::asked) needs around it.
+    fn within(_game: i64, list: ChildrenFn) -> AnyView {
+        list()
+    }
+
+    /// A badge for one of the teams, on its photo from before the start.
+    fn mark(&self) -> Option<(i64, &'static str)> {
+        None
+    }
+
+    /// What the team had to be near when that's something that moves.
+    fn moving(&self) -> &'static str {
+        "the target"
+    }
+
+    /// What a ruling changes on the page beside the queue and the scores.
+    fn changes(&self, _game: i64) -> Vec<LiveEvent> {
+        Vec::new()
+    }
+}
+
+/// The attempts in `queue`, one open at a time.
 #[component]
-pub fn AdminReviewPanel(
+pub fn ReviewQueue<T: Reviewed>(
     game: LiveGame,
+    /// Read again whenever [`ProofFeed::ReviewQueue`](crate::events::ProofFeed)
+    /// changes.
+    queue: LocalResource<Result<Vec<T>, ServerFnError>>,
     /// Told how many attempts wait, for a badge elsewhere on the page.
-    #[prop(optional)]
+    #[prop(optional_no_strip)]
     waiting: Option<RwSignal<usize>>,
+    /// Where the team was, on a map with the place it was asked to be. Without
+    /// it, the distance is given in words only.
+    #[prop(optional_no_strip)]
+    map: Option<Callback<ReviewFix, AnyView>>,
 ) -> impl IntoView {
-    let live = use_live_events();
     let game_id = game.id;
-    let queue = LocalResource::new(move || {
-        live.version(Feed::ReviewQueue(game_id));
-        admin_review_queue(game_id)
-    });
-    // Rulings, like every card change, wait for the game to run.
+    // Rulings wait for the game to run.
     let paused = Signal::derive(move || {
         game.scores.with(
             |result| !matches!(result, Some(Ok(scores)) if scores.status == GameStatus::Running),
@@ -54,8 +90,8 @@ pub fn AdminReviewPanel(
             let items = q.as_ref()?.as_ref().ok()?;
             match picked.get() {
                 Pick::Closed => None,
-                Pick::Item(id) if items.iter().any(|item| item.attempt.id == id) => Some(id),
-                _ => items.first().map(|item| item.attempt.id),
+                Pick::Item(id) if items.iter().any(|item| item.attempt().id == id) => Some(id),
+                _ => items.first().map(|item| item.attempt().id),
             }
         })
     });
@@ -63,6 +99,35 @@ pub fn AdminReviewPanel(
     if let Some(waiting) = waiting {
         Effect::new(move |_| waiting.set(count()));
     }
+
+    let list = move || {
+        view! {
+            {move || queue.get().map(|result| match result {
+                Ok(items) if items.is_empty() => view! {
+                    <p class="text-sm text-slate-400">"Nothing waiting for you."</p>
+                }.into_any(),
+                Ok(_) => ().into_any(),
+                Err(e) => error_note(&e),
+            })}
+            // Mounted once and keyed, so a refresh keeps each entry's draft.
+            <ul class="space-y-2.5" aria-label="Attempts to review" hidden=move || count() == 0>
+                <For each=items key=|item| item.attempt().id let:item>
+                    {
+                        let id = item.attempt().id;
+                        let is_open = Memo::new(move |_| open.get() == Some(id));
+                        let toggle = move |()| picked.set(if is_open.get_untracked() { Pick::Closed } else { Pick::Item(id) });
+                        view! {
+                            <li>
+                                <ReviewEntry game_id=game_id item=item map=map paused=paused now=game.now
+                                    open=is_open on_toggle=toggle />
+                            </li>
+                        }
+                    }
+                </For>
+            </ul>
+        }
+        .into_any()
+    };
 
     view! {
         <section class="card space-y-4" aria-labelledby="review-queue">
@@ -74,31 +139,7 @@ pub fn AdminReviewPanel(
                     })}
                 </ClientOnly>
             </h2>
-            <CatalogScope game_id=game_id>
-                {move || queue.get().map(|result| match result {
-                    Ok(items) if items.is_empty() => view! {
-                        <p class="text-sm text-slate-400">"Nothing waiting for you."</p>
-                    }.into_any(),
-                    Ok(_) => ().into_any(),
-                    Err(e) => error_note(&e),
-                })}
-                // Mounted once and keyed, so a refresh keeps each entry's draft.
-                <ul class="space-y-2.5" aria-label="Attempts to review" hidden=move || count() == 0>
-                    <For each=items key=|item| item.attempt.id let:item>
-                        {
-                            let id = item.attempt.id;
-                            let is_open = Memo::new(move |_| open.get() == Some(id));
-                            let toggle = move |()| picked.set(if is_open.get_untracked() { Pick::Closed } else { Pick::Item(id) });
-                            view! {
-                                <li>
-                                    <ReviewEntry game_id=game_id item=item paused=paused now=game.now
-                                        open=is_open on_toggle=toggle />
-                                </li>
-                            }
-                        }
-                    </For>
-                </ul>
-            </CatalogScope>
+            {T::within(game_id, Arc::new(list))}
         </section>
     }
 }
@@ -112,40 +153,39 @@ enum Pick {
 }
 
 #[component]
-fn ReviewEntry(
+fn ReviewEntry<T: Reviewed>(
     game_id: i64,
-    item: CardReview,
+    item: T,
+    map: Option<Callback<ReviewFix, AnyView>>,
     paused: Signal<bool>,
     now: RwSignal<i64>,
     open: Memo<bool>,
     #[prop(into)] on_toggle: Callback<()>,
 ) -> impl IntoView {
     let live = use_live_events();
-    let (id, team_id, sent_at) = (item.attempt.id, item.attempt.team_id, item.attempt.sent_at);
+    let attempt = item.attempt().clone();
+    let (id, team_id, sent_at) = (attempt.id, attempt.team_id, attempt.sent_at);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let option = RwSignal::new(None::<String>);
     let reason = RwSignal::new(String::new());
-    let needs_option = item.attempt.choice.is_some();
+    let needs_option = attempt.choice.is_some();
+    let changes = StoredValue::new(item.changes(game_id));
     let rule = move |ruling: GmRuling| {
         busy.set(true);
         error.set(String::new());
+        let changes = changes.get_value();
         leptos::task::spawn_local(async move {
             let result = admin_review_submission(game_id, id, ruling).await;
             // The queue's own event may already have removed this entry.
             busy.try_set(false);
             match result {
-                // The server's events refresh the queue and the hand; these
-                // stand in for them while the live feed is down.
+                // The server's events refresh the page. These stand in for them
+                // while the live feed is down.
                 Ok(()) => {
-                    let changed: [LiveEvent; 5] = [
-                        ProofEvent::ReviewQueueChanged { game_id }.into(),
-                        CardEvent::HandChanged { game_id, team_id }.into(),
-                        FlowEvent::ScoresChanged { game_id }.into(),
-                        CardEvent::DecksChanged { game_id }.into(),
-                        CardEvent::CardNoticesChanged { game_id }.into(),
-                    ];
-                    changed.into_iter().for_each(|event| live.written(event));
+                    live.written(ProofEvent::ReviewQueueChanged { game_id });
+                    live.written(FlowEvent::ScoresChanged { game_id });
+                    changes.into_iter().for_each(|event| live.written(event));
                 }
                 Err(e) => {
                     error.try_set(error_text(&e));
@@ -154,24 +194,23 @@ fn ReviewEntry(
         });
     };
     let blocked = move || paused.get() || busy.get();
-    let heading = match &item.step {
-        Some(step) => format!("{} · {step}", item.card_title),
-        None => item.card_title.clone(),
+    let (title, step) = (item.title(), item.step());
+    let label = match &step {
+        Some(step) => format!("{title} · {step}"),
+        None => title.clone(),
     };
-    let sender = item
-        .attempt
+    let sender = attempt
         .player_name
         .clone()
-        .map_or_else(|| item.attempt.team_name.clone(), |p| format!("{p} ({})", item.attempt.team_name));
-    let label = heading.clone();
+        .map_or_else(|| attempt.team_name.clone(), |p| format!("{p} ({})", attempt.team_name));
 
     let rejecting = RwSignal::new(false);
-    let has_details = !item.attempt.checks.is_empty() || item.attempt.choice.is_some() || item.attempt.gm_notes.is_some();
-    let why_class = if item.attempt.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
+    let has_details = !attempt.checks.is_empty() || attempt.choice.is_some() || attempt.gm_notes.is_some();
+    let why_class = if attempt.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
     // The photo or clip loads the first time the attempt opens. After that the
     // body only hides, so a half-written reason stays.
     let seen = Memo::new(move |seen| open.get() || seen == Some(&true));
-    let (title, step) = (item.card_title.clone(), item.step.clone());
+    let (moving, mark) = (item.moving(), item.mark());
 
     view! {
         <article class="review-entry" aria-label=label>
@@ -191,28 +230,26 @@ fn ReviewEntry(
             <Show when=move || seen.get()>
                 <div class="review-body" hidden=move || !open.get()>
                     <div class="review-why">
-                        <span class=why_class>{item.attempt.why.clone()}</span>
-                        {item.attempt.appealed.clone().map(|reason| view! {
+                        <span class=why_class>{attempt.why.clone()}</span>
+                        {attempt.appealed.clone().map(|reason| view! {
                             <p class="text-sm text-slate-300">"Rejected automatically: " {reason}</p>
                         })}
                     </div>
-                    // The card beside what the team sent, so the two read together.
+                    // What was asked for beside what the team sent, so the two read together.
                     <div class="review-pair">
-                        <div class="review-card">
-                            <CardFaceView face=Signal::stored(Some(item.face.clone())) />
-                        </div>
+                        {item.asked().map(|asked| view! { <div class="review-asked">{asked}</div> })}
                         <div class="review-proof">
-                            <Evidence item=item.attempt.clone() open=open />
-                            {matches!(item.attempt.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
-                                <flow::ui::TeamPhotos team_id=team_id mark=item.holder.map(|team| (team, "Hunted")) />
+                            <Evidence item=attempt.clone() map=map moving=moving open=open />
+                            {matches!(attempt.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
+                                <TeamPhotos team_id=team_id mark=mark />
                             })}
                         </div>
                     </div>
                     {has_details.then(|| view! {
                         <div class="review-details">
-                            <Checks checks=item.attempt.checks.clone() />
-                            {item.attempt.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
-                            {item.attempt.gm_notes.clone().map(|notes| view! {
+                            <Checks checks=attempt.checks.clone() />
+                            {attempt.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
+                            {attempt.gm_notes.clone().map(|notes| view! {
                                 <div class="space-y-1">
                                     <p class="field-label">"Your notes"</p>
                                     <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
@@ -222,7 +259,7 @@ fn ReviewEntry(
                     })}
                     <footer class="review-actions">
                         <div class="review-buttons" hidden=move || rejecting.get()>
-                            {item.attempt.choice.clone().map(|choice| view! {
+                            {attempt.choice.clone().map(|choice| view! {
                                 <label class="field-label grow">
                                     {choice.prompt}
                                     <select class="input" on:change=move |ev| {
@@ -277,7 +314,12 @@ fn ReviewEntry(
 
 /// The recording, answer or location the team sent.
 #[component]
-fn Evidence(item: Attempt, open: Memo<bool>) -> impl IntoView {
+fn Evidence(
+    item: ReviewItem,
+    map: Option<Callback<ReviewFix, AnyView>>,
+    moving: &'static str,
+    open: Memo<bool>,
+) -> impl IntoView {
     let src = format!("/api/media/{}", item.id);
     let media = item.mime_type.as_ref().map(|_| match item.capture {
         CaptureMode::Photo => {
@@ -297,35 +339,25 @@ fn Evidence(item: Attempt, open: Memo<bool>) -> impl IntoView {
         {item.text.map(|text| view! {
             <p class="text-sm"><span class="text-slate-400">"Answer: "</span><strong>{text}</strong></p>
         })}
-        {item.gps.map(|fix| view! { <Fix fix=fix open=open /> })}
+        {item.gps.map(|fix| view! { <Fix fix=fix map=map moving=moving open=open /> })}
     }
 }
 
-/// Where the team was, on a map with the place the card asked for.
+/// Where the team was, and how far from where it had to be.
 #[component]
-fn Fix(fix: ReviewFix, open: Memo<bool>) -> impl IntoView {
-    let ReviewFix { at, target, radius_m } = fix;
+fn Fix(fix: ReviewFix, map: Option<Callback<ReviewFix, AnyView>>, moving: &'static str, open: Memo<bool>) -> impl IntoView {
+    let ReviewFix { at, target, radius_m } = fix.clone();
     let says = match (target, radius_m) {
         (Some(target), Some(radius)) => {
             let away = distance_m(at, target);
             format!("They were {away:.0} m from the target, which allows {radius:.0} m.")
         }
-        (None, Some(radius)) => format!("They had to be within {radius:.0} m of The Box."),
+        (None, Some(radius)) => format!("They had to be within {radius:.0} m of {moving}."),
         _ => "Where they were.".to_string(),
     };
-    let area = target.zip(radius_m).map(|(target, radius)| Sector {
-        id: 0,
-        name: "Target".into(),
-        outline: circle_outline(target, radius),
-        revision: 0,
-        layer: 0,
-    });
-    let area = area.into_iter().collect::<Vec<_>>();
     view! {
         // Phones allow few maps at once, so a closed attempt gives its up.
-        <Show when=move || open.get()>
-            <SectorMap sectors=Vec::new() answer=area.clone() spots=vec![at.into()] />
-        </Show>
+        {move || map.filter(|_| open.get()).map(|map| map.run(fix.clone()))}
         <p class="text-sm text-slate-300">
             {says} " "
             <span class="text-slate-400">{format!("Their phone was sure to ±{:.0} m.", at.accuracy_m)}</span>

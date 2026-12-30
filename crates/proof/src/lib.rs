@@ -12,6 +12,7 @@ pub mod decision;
 pub mod events;
 pub mod gps;
 pub mod model;
+pub mod review;
 #[cfg(feature = "ssr")]
 pub mod server;
 pub mod sheet;

@@ -1,9 +1,9 @@
 //! What each live message makes stale on a page of this app.
 pub use flow::live::{provide_live_events, use_live_events, ConnectionState, FlowFeed, LiveEvents};
 pub use card_studio::events::CardFeed;
+pub use proof::events::ProofFeed;
 use card_studio::events::CardEvent;
 use flow::live::FeedKey;
-use proof::events::ProofEvent;
 
 use crate::models::{FlowEvent, LiveEvent, ServerEvent};
 
@@ -14,8 +14,6 @@ pub enum Feed {
     /// Box holder or role changes (handoff, team change, game status change)
     /// that invalidate privileged Hunted map indicators immediately.
     Holder(i64),
-    /// Evidence waiting for the Gamemaster.
-    ReviewQueue(i64),
     /// The game's *Echo* sectors.
     Sectors(i64),
     Boxes,
@@ -27,7 +25,6 @@ impl From<Feed> for FeedKey {
         match feed {
             Feed::Claim => Self("claim", 0, 0),
             Feed::Holder(game) => Self("holder", game, 0),
-            Feed::ReviewQueue(game) => Self("review_queue", game, 0),
             Feed::Sectors(game) => Self("sectors", game, 0),
             Feed::Boxes => Self("boxes", 0, 0),
             Feed::Comms => Self("comms", 0, 0),
@@ -39,9 +36,8 @@ impl From<Feed> for FeedKey {
 pub fn stale(event: &LiveEvent) -> Vec<FeedKey> {
     let ours = event.read().map(ours).unwrap_or_default();
     let of_flows = event.read().map(of_flows).unwrap_or_default();
-    let of_proof = event.read().map(of_proof).unwrap_or_default();
     let of_cards = event.read().map(of_cards).unwrap_or_default();
-    [ours, of_flows, of_proof, of_cards, card_studio::events::stale(event)].concat()
+    [ours, of_flows, of_cards, card_studio::events::stale(event), proof::events::stale(event)].concat()
 }
 
 fn ours(event: ServerEvent) -> Vec<FeedKey> {
@@ -54,12 +50,6 @@ fn ours(event: ServerEvent) -> Vec<FeedKey> {
         ServerEvent::SectorsChanged { game_id } => vec![Sectors(game_id).into()],
         ServerEvent::BoxUpdated { .. } => vec![Boxes.into()],
         ServerEvent::CommsChanged => vec![Comms.into()],
-    }
-}
-
-fn of_proof(event: ProofEvent) -> Vec<FeedKey> {
-    match event {
-        ProofEvent::ReviewQueueChanged { game_id } => vec![Feed::ReviewQueue(game_id).into()],
     }
 }
 

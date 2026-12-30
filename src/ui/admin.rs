@@ -7,17 +7,21 @@ pub mod game_packs;
 pub mod game_settings;
 pub mod hands;
 pub mod packs;
-pub mod review;
 
 use std::sync::Arc;
 
-use flow::ui::{CreateGameFields, GmPage, GmScreens, LiveGame, SetupLinks, SheetParts, SheetTeam, Tab};
+use card_studio::gm::AdminReviewPanel;
+use flow::{
+    gps::circle_outline,
+    ui::{CreateGameFields, GmPage, GmScreens, LiveGame, SetupLinks, SheetParts, SheetTeam, Tab},
+};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
     hooks::{use_location, use_navigate},
     NavigateOptions,
 };
+use proof::model::ReviewFix;
 use serde_json::{Map, Value};
 use ui_kit::{error_note, failure, plural, ClientOnly, Confirm};
 
@@ -28,15 +32,14 @@ use crate::{
         ledger::AdminSetHunted,
     },
     duration::{self, parse_minutes},
-    models::{from_extra, BoxGame, BoxScore, FlowEvent, Game, GameStatus, GmOnly, ServerEvent},
+    models::{from_extra, BoxGame, BoxScore, FlowEvent, Game, GameStatus, GmOnly, Sector, ServerEvent},
     ui::{
         admin::{
             boxes::AdminBoxPanel, comms::AdminCommsPanel, controls::MessageForm, dev::AdminDevDiagnosticsPanel,
             game_packs::AdminGamePacksPanel, game_settings::AdminGameSettingsPanel, hands::AdminHandsPanel,
-            review::AdminReviewPanel,
         },
         events::use_live_events,
-        map::{GmLiveMap, SectorEditor},
+        map::{GmLiveMap, SectorEditor, SectorMap},
     },
 };
 
@@ -184,7 +187,7 @@ impl GmScreens for GpsTagGm {
     }
 
     fn above_scores(&self, game: LiveGame, waiting: RwSignal<usize>) -> Option<AnyView> {
-        Some(view! { <AdminReviewPanel game=game waiting=waiting /> }.into_any())
+        Some(view! { <AdminReviewPanel game=game waiting=waiting map=Callback::new(map_of_fix) /> }.into_any())
     }
 
     fn setup_links(&self) -> SetupLinks {
@@ -274,6 +277,18 @@ fn SheetActions(team: SheetTeam, can_give: Signal<bool>, give_box: ServerAction<
         })}
         <button type="button" class="btn-secondary" on:click=open_hand>"Hand & grant →"</button>
     }
+}
+
+/// Where a team was, on the game's map with the place its card asked for.
+fn map_of_fix(ReviewFix { at, target, radius_m }: ReviewFix) -> AnyView {
+    let area = Vec::from_iter(target.zip(radius_m).map(|(target, radius)| Sector {
+        id: 0,
+        name: "Target".into(),
+        outline: circle_outline(target, radius),
+        revision: 0,
+        layer: 0,
+    }));
+    view! { <SectorMap sectors=Vec::new() answer=area spots=vec![at.into()] /> }.into_any()
 }
 
 #[component]

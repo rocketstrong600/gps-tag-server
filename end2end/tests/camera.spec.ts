@@ -211,7 +211,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
     }
     const riddle = await entry("The Holy Mouth");
     // The card sits beside the proof, drawn from the queue's own catalog.
-    await expect(riddle.locator(".review-card .game-card-stage")).toBeVisible();
+    await expect(riddle.locator(".review-asked .game-card-stage")).toBeVisible();
     await expect(riddle).toContainText("Answer: The Trinity Inlet");
     await expect(riddle.getByLabel("Gamemaster notes")).toContainText("Check the proposed Cairns venue");
     const lagoon = await entry("Lagoon Dip");
