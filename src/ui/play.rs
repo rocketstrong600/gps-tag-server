@@ -571,7 +571,7 @@ pub fn InPlayButtons(
                         note.set("Finding your location…".into());
                         table.run(
                             async move {
-                                let fix = crate::ui::camera::locate().await;
+                                let fix = proof::camera::position().await;
                                 note.try_set(String::new());
                                 press_card(id, fix.map_err(ServerFnError::new)?).await
                             },

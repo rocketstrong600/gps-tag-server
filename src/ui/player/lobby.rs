@@ -52,7 +52,7 @@ pub fn GameSetupUI(
     view! {
         <div class="space-y-6">
             <PlayerHeader game=game player=player logout=logout />
-            <crate::ui::camera::TeamCamera request=camera />
+            <proof::sheet::TeamCamera request=camera />
 
             <section class="card space-y-5">
                 <h2 class="section-title">"Waiting for the game to start"</h2>

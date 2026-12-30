@@ -23,6 +23,7 @@ web-sys = { version = "0.3", features = [
     "FormData",
     "Geolocation",
     "HtmlCanvasElement",
+    "HtmlDialogElement",
     "HtmlMediaElement",
     "HtmlVideoElement",
     "MediaDevices",

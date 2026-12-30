@@ -13,8 +13,9 @@ use card_studio::{
 };
 use flow::gps::{turn_deg, turn_text};
 use leptos::{prelude::*, task::spawn_local};
+use proof::camera::position;
 
-use crate::{api::readings::read_bearing, models::BearingReading, ui::{camera::locate, error_text}};
+use crate::{api::readings::read_bearing, models::BearingReading, ui::error_text};
 
 /// What the phone's compass says.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -282,7 +283,7 @@ pub fn DowsingCompass(id: InstanceId, paused: Signal<bool>) -> impl IntoView {
         asking.set_value(true);
         wait(None);
         spawn_local(async move {
-            let fix = locate().await;
+            let fix = position().await;
             // Put away or turned over meanwhile: say nothing of where the
             // phone is. It asks again when the card next shows it.
             if !on.try_get_untracked().unwrap_or(false) {

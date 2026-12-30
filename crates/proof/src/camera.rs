@@ -1,14 +1,24 @@
 //! The browser's side of taking evidence: the camera and microphone, photos and
-//! clips, the phone's location, and uploading what was recorded. A page builds
-//! its own viewfinder on these.
+//! clips, the phone's location, and uploading what was recorded.
+//! [`sheet`](crate::sheet) is the viewfinder built on these.
 //!
 //! The server build has the same functions, which only return an error, so a
 //! page's code compiles for both. Call them from a tap, never while rendering.
+use flow::gps::Position;
+
+use crate::capture::GpsFix;
+
 #[cfg_attr(feature = "hydrate", path = "camera/device.rs")]
 #[cfg_attr(not(feature = "hydrate"), path = "camera/stub.rs")]
 mod device;
 
 pub use device::{locate, snap, upload, upload_team_photo, Evidence, Recording, Stream, Take};
+
+/// A fresh, accurate fix of where the phone is, for something other than proof.
+pub async fn position() -> Result<Position, String> {
+    let GpsFix { lat, lon, accuracy_m, .. } = locate().await?;
+    Ok(Position { lat, lon, accuracy_m })
+}
 
 /// Why the camera or microphone didn't open.
 #[derive(Clone, Debug, PartialEq)]

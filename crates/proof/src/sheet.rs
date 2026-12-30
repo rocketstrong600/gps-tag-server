@@ -1,70 +1,66 @@
-//! The evidence sheet: what a card's tab, or a checkpoint's row, opens on the
-//! player's table.
-//! Photos, clips and voice recordings go through a full-screen viewfinder,
-//! with Retake and Send; typed answers, locations and honor-system steps get a
-//! short form. Either way the evidence lands as a submission, and the card
-//! shows how its check is going.
+//! The sheet a team sends its proof from. Photos, clips and voice recordings
+//! go through a full-screen viewfinder, with Retake and Send; typed answers,
+//! locations and honor-system steps get a short form. Whoever asked for the
+//! proof shows how its check is going.
 //!
-//! The browser calls are in [`proof::camera`], which does nothing in the server
-//! build: the sheet opens only on a tap, so it never renders on the server.
-use std::time::Duration;
+//! The browser calls are in [`camera`], which does nothing in the server build:
+//! the sheet opens only on a tap, so it never renders on the server.
+use std::{future::Future, pin::Pin, time::Duration};
 
-use card_studio::{
-    events::CardEvent,
-    card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
-    proving::card_step,
-    schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
+use flow::{
+    events::FlowEvent,
+    live::use_live_events,
+    model::{TeamPhotoStatus, TEAM_PHOTO_MAX_EDGE},
+    ui::error_text,
 };
-use proof::{api::open_capture, camera, model::CaptureTicket};
-use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::evidence::submit_answer,
-    models::{FlowEvent, TeamPhotoStatus},
-    ui::{error_text, hand::LiveTable},
+    api::open_capture,
+    camera,
+    capture::{CameraRequest, CaptureProfile, ClipLength, Facing, GpsFix, UploadMeta, MAX_ANSWER_CHARS},
+    model::{CaptureTicket, Subject},
+    spec::CaptureMode,
 };
 
-/// A fresh, accurate fix of the phone's location, for a card that measures
-/// from the player.
-pub async fn locate() -> Result<flow::gps::Position, String> {
-    let fix = camera::locate().await?;
-    Ok(flow::gps::Position {
-        lat: fix.lat,
-        lon: fix.lon,
-        accuracy_m: fix.accuracy_m,
-    })
-}
-
-/// The step a card asked to send evidence for.
+/// What to send proof of.
 #[derive(Clone, Debug, PartialEq)]
-pub struct EvidenceRequest {
-    pub instance: InstanceId,
-    pub step: PlayerCheckpoint,
-    /// The card's title, for the sheet's heading.
+pub struct ProofRequest {
+    pub subject: Subject,
+    pub capture: CaptureMode,
+    pub require_gps: bool,
+    /// Asks what a take shows, when that has to be typed.
+    pub label_prompt: Option<String>,
+    /// What it's for, as the sheet's heading.
     pub title: String,
-    /// What to know before sending that the card doesn't show: which camera,
+    /// Which part of that, when it has several.
+    pub step: Option<String>,
+    /// What to know before sending that the page doesn't show: which camera,
     /// who sees it, what this step pays.
     pub brief: Option<String>,
 }
 
-/// Evidence on its way in.
-enum Sent {
-    /// An answer, with the table it led to.
-    Answer(TableState),
-    /// A recording, by submission. The table has to be asked for.
-    Recording(i64),
+/// Proof that isn't a recording. With neither, the team says it's done.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Answer {
+    pub text: Option<String>,
+    pub gps: Option<GpsFix>,
 }
 
-/// A modal sheet over the table, open while `request` is set. Sending closes
-/// it and refreshes the table, whose card then shows the check.
+/// An [`Answer`] on its way, or why it was refused.
+pub type Sending = Pin<Box<dyn Future<Output = Result<(), ServerFnError>>>>;
+
+/// A modal sheet over the page, open while `request` is set. Sending closes it.
 #[component]
-pub fn EvidenceSheet(
-    request: RwSignal<Option<EvidenceRequest>>,
-    table: LiveTable<TableState>,
-    game_id: i64,
-    team_id: i64,
-    now: Signal<i64>,
+pub fn ProofSheet(
+    request: RwSignal<Option<ProofRequest>>,
+    /// The time left to send it, in words, if it's against the clock. It stays
+    /// in sight whatever the camera is doing.
+    due: Signal<Option<String>>,
+    /// Sends an answer to the server function of whoever asked.
+    on_answer: Callback<Answer, Sending>,
+    /// A recording has landed, as this submission. `request` is still set.
+    on_recorded: Callback<i64>,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     // An upload in flight; the sheet stays open until it lands.
@@ -87,63 +83,39 @@ pub fn EvidenceSheet(
             request.set(None);
         }
     });
-    let finish = Callback::new(move |sent: Sent| {
-        match sent {
-            Sent::Answer(next) => table.take(next),
-            // Shown as sent until the next table arrives, or the card would
-            // offer the camera again for a moment. That table may have beaten
-            // the upload's own reply.
-            Sent::Recording(submission_id) => table.view.update(|view| {
-                let sent = request.with_untracked(|r| r.as_ref().map(|r| (r.instance, r.step.id.clone())));
-                let card = view.as_mut().zip(sent).and_then(|(table, (id, step))| {
-                    Some((table.cards.iter_mut().find(|c| c.instance_id == id)?, step))
-                });
-                if let Some((card, step)) = card {
-                    let news = card.status.attempt(&step).is_none_or(|a| a.submission_id < submission_id);
-                    if news && card.status.checkpoint(&step) == CheckpointState::Open {
-                        card.status.attempts.insert(step, Attempt { submission_id, stage: AttemptStage::Checking });
-                    }
-                }
-            }),
-        }
-        table.wrote(vec![CardEvent::HandChanged { game_id, team_id }.into()]);
+    let finish = Callback::new(move |()| {
         busy.set(false);
         request.set(None);
     });
-    // A card on the clock keeps it in sight, whatever the camera is doing.
-    let state = table.state();
-    let due = Signal::derive(move || {
-        let id = request.with(|r| r.as_ref().map(|r| r.instance))?;
-        state.with(|s| {
-            let seal = s.card(id)?.status.seal.as_ref()?;
-            matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. })
-                .then(|| format!("{} {}", seal.kind.label(), seal.countdown.text(now.get())))
-        })
+    let recorded = Callback::new(move |submission| {
+        on_recorded.run(submission);
+        finish.run(());
     });
     view! {
         <dialog node_ref=dialog class="evidence-sheet" aria-label="Send proof"
             on:close=move |_| request.set(None)
             on:cancel=move |ev: leptos::ev::Event| if busy.get_untracked() { ev.prevent_default() }>
-            {move || request.get().map(|request| match request.step.capture {
+            {move || request.get().map(|request| match request.capture {
                 CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio => view! {
-                    <Camera job=CameraJob::Proof(StoredValue::new(request), finish)
+                    <Camera job=CameraJob::Proof(StoredValue::new(request), recorded)
                         due=due busy=busy on_close=close />
                 }.into_any(),
                 CaptureMode::Gps | CaptureMode::Text | CaptureMode::None => view! {
-                    <AnswerForm request=request due=due busy=busy on_close=close on_sent=finish />
+                    <AnswerForm request=request due=due busy=busy on_close=close on_answer=on_answer on_sent=finish />
                 }.into_any(),
             })}
         </dialog>
     }
 }
 
-/// Keep the open camera outside the roster list. Other teams joining must
+/// The camera for a team's photo, open while `request` is set. Keep the
+/// open camera outside the roster list. Other teams joining must
 /// not close the viewfinder or discard a photo under review.
 #[component]
 pub fn TeamCamera(request: RwSignal<Option<TeamPhotoStatus>>) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     let busy = RwSignal::new(false);
-    let live = crate::ui::events::use_live_events();
+    let live = use_live_events();
     let close = Callback::new(move |()| request.set(None));
     #[cfg(feature = "hydrate")]
     Effect::new(move |_| {
@@ -173,18 +145,17 @@ pub fn TeamCamera(request: RwSignal<Option<TeamPhotoStatus>>) -> impl IntoView {
     }
 }
 
-/// The sheet's heading: the card, the step, the time left and the way out.
+/// The sheet's heading: what it's for, the step, the time left and the way out.
 #[component]
 fn SheetBar(
-    request: Option<EvidenceRequest>,
+    request: Option<ProofRequest>,
     due: Signal<Option<String>>,
     #[prop(into)] sending: Signal<bool>,
     close_label: &'static str,
     on_close: Callback<()>,
 ) -> impl IntoView {
     let (title, step, brief) = match request {
-        Some(EvidenceRequest { step, title, brief, .. }) =>
-            (title, (step.id != SINGLE_STEP_CHECKPOINT).then_some(step.label), brief),
+        Some(ProofRequest { title, step, brief, .. }) => (title, step, brief),
         None => ("Team photo".into(), None, Some("Fit everyone in, including what you’re wearing. Players see a small copy. Only the Gamemaster sees it full size.".into())),
     };
     view! {
@@ -217,12 +188,12 @@ enum Phase {
 
 #[derive(Clone, Copy)]
 enum CameraJob {
-    Proof(StoredValue<EvidenceRequest>, Callback<Sent>),
+    Proof(StoredValue<ProofRequest>, Callback<i64>),
     Team(TeamPhotoStatus, Callback<()>),
 }
 
 fn team_profile() -> CaptureProfile {
-    use proof::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY};
+    use crate::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY};
     CaptureProfile::Photo {
         camera: CameraRequest {
             facing: Facing::User,
@@ -231,7 +202,7 @@ fn team_profile() -> CaptureProfile {
             height: PHOTO_IDEAL_SIZE.1,
             frame_rate: None,
         },
-        max_edge: crate::models::TEAM_PHOTO_MAX_EDGE,
+        max_edge: TEAM_PHOTO_MAX_EDGE,
         jpeg_quality: PHOTO_JPEG_QUALITY,
     }
 }
@@ -248,10 +219,10 @@ fn Camera(
         CameraJob::Proof(proof, _) => Some(proof.get_value()),
         CameraJob::Team(..) => None,
     };
-    let mode = request.as_ref().map_or(CaptureMode::Photo, |r| r.step.capture);
-    let require_gps = request.as_ref().is_some_and(|r| r.step.require_gps);
-    // What the team says the take shows, when the card asks. Kept across retakes.
-    let label_prompt = StoredValue::new(request.as_ref().and_then(|r| r.step.label_prompt.clone()));
+    let mode = request.as_ref().map_or(CaptureMode::Photo, |r| r.capture);
+    let require_gps = request.as_ref().is_some_and(|r| r.require_gps);
+    // What the team says the take shows, when it's asked. Kept across retakes.
+    let label_prompt = StoredValue::new(request.as_ref().and_then(|r| r.label_prompt.clone()));
     let label = RwSignal::new(String::new());
     let labelled = move || {
         label_prompt.with_value(Option::is_none) || !label.with(|l| l.trim().is_empty())
@@ -299,8 +270,7 @@ fn Camera(
                 (CameraJob::Team(..), _) => (team_profile(), chosen),
                 (_, Some(current)) => (current.profile, chosen),
                 (CameraJob::Proof(proof, _), None) => {
-                    let r = proof.get_value();
-                    let issued = open_capture(card_step(r.instance, &r.step.id)).await;
+                    let issued = open_capture(proof.get_value().subject).await;
                     if phase.is_disposed() {
                         return;
                     }
@@ -484,13 +454,12 @@ fn Camera(
                     return;
                 }
                 match sent {
-                    Ok(submission) => return on_sent.run(Sent::Recording(submission)),
+                    Ok(submission) => return on_sent.run(submission),
                     // A long take can outlast its token; one fresh token is
                     // enough, as it lasts as long as the first.
                     Err(refused) if refused.expired && !renewed => {
                         renewed = true;
-                        let r = proof.get_value();
-                        match open_capture(card_step(r.instance, &r.step.id)).await {
+                        match open_capture(proof.get_value().subject).await {
                             Ok(issued) => ticket.set(Some(issued)),
                             Err(e) => return fail(error_text(&e)),
                         }
@@ -659,16 +628,14 @@ fn Camera(
 /// phone's location, or a claim on the honor system.
 #[component]
 fn AnswerForm(
-    request: EvidenceRequest,
+    request: ProofRequest,
     busy: RwSignal<bool>,
     due: Signal<Option<String>>,
     on_close: Callback<()>,
-    on_sent: Callback<Sent>,
+    on_answer: Callback<Answer, Sending>,
+    on_sent: Callback<()>,
 ) -> impl IntoView {
-    let EvidenceRequest { instance, step, .. } = request.clone();
-    let mode = step.capture;
-    let require_gps = step.require_gps;
-    let checkpoint = StoredValue::new(step.id.clone());
+    let (mode, require_gps) = (request.capture, request.require_gps);
     let answer = RwSignal::new(String::new());
     let error = RwSignal::new(String::new());
     // `Some(true)` while finding the location, `Some(false)` while sending.
@@ -698,8 +665,12 @@ fn AnswerForm(
                 return;
             }
             working.set(Some(false));
-            match submit_answer(instance, checkpoint.get_value(), text, gps).await {
-                Ok(next) => on_sent.run(Sent::Answer(next)),
+            let sent = on_answer.run(Answer { text, gps }).await;
+            if working.is_disposed() {
+                return;
+            }
+            match sent {
+                Ok(()) => on_sent.run(()),
                 Err(e) => fail(error_text(&e)),
             }
         });

@@ -19,7 +19,7 @@ curses or power-ups. Only GPS Tag does.
 |---|---|---|
 | **UI kit** | Buttons, drawers, page layouts, base styles | `src/ui/buttons.rs`, `src/ui/drawer.rs`, `style/input.css` |
 | **Flow** | Games, teams, players, sign-in, lobby, start/pause/end, pause-aware timers, cash and score ledger, live updates, game log, spectators, the Gamemaster and player page frames | `crates/flow`. The pages and the game log are still in `src/ui/{admin,player}` and `src/api` |
-| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `crates/proof`. The evidence sheet and the review page are still in `src/ui/camera.rs` and `src/ui/admin/review.rs` |
+| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `crates/proof`. The review page is still in `src/ui/admin/review.rs` |
 | **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio`, `src/server/cards`, `src/ui/{hand,play}` |
 | **Map** | Map view, drawn sectors, place search, compass | `src/ui/map`, `src/ui/compass.rs`, `src/server/{sectors,places}` |
 | **Messages** | Message queue, delivery tracking, retries. How a message is sent (Box modem, webhook) plugs in | `src/server/comms.rs` |

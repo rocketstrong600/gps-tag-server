@@ -8,8 +8,8 @@ is *for*, so it works in a game with no cards. It's built on [Flow](FLOW.md).
 In GPS Tag only the cards ask for proof, and their side of it is in
 [`crates/card-studio/src/server/asker.rs`](../crates/card-studio/src/server/asker.rs).
 
-The evidence sheet and the review queue's page aren't in it yet. They move in step 6 of
-[the plan](MODULES.md), so until then a new game writes its own on top of the functions here.
+The review queue's page isn't in it yet. It moves in step 6 of [the plan](MODULES.md), so until then
+a new game writes its own on top of the functions here.
 
 ## What it does
 
@@ -18,6 +18,7 @@ The evidence sheet and the review queue's page aren't in it yet. They move in st
 | `spec` | `Spec`: what to send, and how it's judged |
 | `capture` | The camera settings, size and length limits, and file types for each kind of evidence |
 | `camera` | The browser's side: opening the camera, recording, taking a photo, finding the phone and uploading |
+| `sheet` | `ProofSheet`, which a team sends its proof from: the viewfinder, or a short form. The same camera takes team photos |
 | `decision` | The questions for the Decision Model, and what its answers add up to |
 | `gps` | Whether a location is close enough, given how sure the phone was |
 | `api` | The server functions pages call: open the camera, and the Gamemaster's ruling |
@@ -85,6 +86,8 @@ Then, in the web server:
 - Merge `media::routes()`. The app's state needs `FromRef` to `Proof`.
 - Give Leptos the `Proof` as context, for Proof's server functions.
 - In the browser, reload the review queue on `ProofEvent::ReviewQueueChanged`.
+- On the page, open `ProofSheet` with what to send. It hands back a typed answer or a location for the
+  game to send, and says when a recording has landed.
 - Wrap `submissions::record_answer` and `record_appeal` in server functions of the game's own, so the
   reply can carry what its page shows next. Call `Proof::announce` with what they return.
 
@@ -119,5 +122,5 @@ Tag's.
 
 ## Still in GPS Tag
 
-- The evidence sheet and the review queue's page (step 6).
+- The review queue's page (step 6).
 - The link from a submission to a card (step 8).

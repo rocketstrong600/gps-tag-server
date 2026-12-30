@@ -12,9 +12,9 @@ use card_studio::card_type::{CardKind, CardType};
 use card_studio::{
     events::CardEvent,
     role::{held_thing, Role},
-    schema::SINGLE_STEP_CHECKPOINT,
 };
 use leptos::{context::Provider, prelude::*};
+use proof::{camera::position, sheet::ProofRequest};
 
 use crate::{
     api::{
@@ -28,7 +28,7 @@ use crate::{
     models::{FlowEvent, IntelReport, LiveEvent},
     ui::{
         error_note, error_text,
-        camera::{locate, EvidenceRequest, EvidenceSheet},
+        evidence::{evidence_for, EvidenceSheet},
         compass::allow,
         events::{use_live_events, CardFeed, FlowFeed, LiveEvents},
         intel::{show_outcome, InPlayReading, RevealedCard},
@@ -418,7 +418,7 @@ fn PlayerTable(
         table
     };
     let quote = RwSignal::new(None::<card_studio::card_table::OddsQuote>);
-    let evidence = RwSignal::new(None::<EvidenceRequest>);
+    let evidence = RwSignal::new(None::<ProofRequest>);
 
     // A swiped card holds up while its choices are asked, then flies while
     // the play is on its way. It lands once the server answers: gone from
@@ -475,7 +475,7 @@ fn PlayerTable(
                     answer.await;
                 }
                 if shape.reads_position {
-                    req.fix = Some(locate().await.map_err(ServerFnError::new)?);
+                    req.fix = Some(position().await.map_err(ServerFnError::new)?);
                 }
                 play_card(req).await
             };
@@ -909,27 +909,6 @@ fn remembered_order() -> RwSignal<HandOrder> {
         });
     }
     order
-}
-
-/// The step a swipe or a row's tap names: one of the card's checkpoints, or
-/// else its single proof for [`SINGLE_STEP_CHECKPOINT`].
-fn evidence_for(state: &TableState, id: InstanceId, key: &str) -> Option<EvidenceRequest> {
-    let card = state.card(id)?.face.card();
-    let step = card
-        .checkpoints
-        .iter()
-        .find(|step| step.id == key)
-        .or(card.proof.as_ref().filter(|_| key == SINGLE_STEP_CHECKPOINT))
-        .cloned()?;
-    // Not what the card shows already.
-    let reward = Some(step.reward.as_str()).filter(|r| !r.is_empty() && card.badge.as_deref() != Some(*r));
-    let brief: Vec<&str> = step.needs().into_iter().chain(reward).collect();
-    Some(EvidenceRequest {
-        instance: id,
-        title: card.title.clone(),
-        brief: (!brief.is_empty()).then(|| brief.join(" · ")),
-        step,
-    })
 }
 
 /// Leave the work to the card, its clock and its controls. Keep their
