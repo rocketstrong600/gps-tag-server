@@ -3,7 +3,10 @@ use std::sync::Arc;
 
 use leptos::prelude::*;
 
-use super::player::{PlainGame, Playing};
+use super::{
+    gm::{GmScreens, GmWords, Plain, Tab},
+    player::{PlainGame, Playing},
+};
 use crate::model::{Scoreboard, TeamPhotoStatus, TeamScore};
 
 /// The game's part of Flow's pages. Each has a plain answer already, so a game
@@ -50,6 +53,36 @@ pub trait Screens: Send + Sync + 'static {
     /// entry each keeps, and its label.
     fn log_filters(&self) -> &'static [(&'static str, &'static str)] {
         &[]
+    }
+
+    /// A score the Gamemaster typed in, or `None` if it isn't one.
+    fn read_score(&self, text: &str) -> Option<i64> {
+        text.trim().parse().ok()
+    }
+
+    fn gm_words(&self) -> GmWords {
+        GmWords::default()
+    }
+
+    /// Links to the game's other pages for the Gamemaster: the address of each,
+    /// and its label.
+    fn gm_links(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
+    /// The form that makes a new game, on the Gamemaster's front page. It
+    /// calls the game's own server function, which has its settings too.
+    fn new_game(&self) -> AnyView;
+
+    /// The game's sections of that page, after the list of games.
+    fn gm_home(&self) -> Vec<Tab<()>> {
+        Vec::new()
+    }
+
+    /// What it puts on the Gamemaster's page for one game, asked once when the
+    /// page opens. `game` is the one in the address.
+    fn gamemaster(&self, _game: Signal<Option<i64>>) -> Arc<dyn GmScreens> {
+        Arc::new(Plain)
     }
 }
 

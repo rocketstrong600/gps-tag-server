@@ -1,47 +1,39 @@
 //! A team's sheet: tap a team on the scoreboard and everything the Gamemaster
 //! does to one team is here. It rises from the bottom on a phone and slides in
 //! from the right on a wider screen. Tapping the backdrop, Escape or ✕ closes it.
-use flow::ui::LiveGame;
+use std::sync::Arc;
+
 use leptos::{html, prelude::*};
-use leptos_router::{
-    hooks::{use_location, use_navigate},
-    NavigateOptions,
-};
 
+use super::{
+    forms::{AdjustForm, TimerForm},
+    teams::TeamPhoto,
+    GmScreens, SheetParts, SheetTeam,
+};
 use crate::{
-    api::ledger::AdminSetHunted,
-    duration::format_duration,
-    models::{BoxScore, GameStatus, ServerEvent, TeamScore},
-    ui::{
-        admin::controls::{AdjustForm, MessageForm, TimerForm},
-        events::use_live_events,
-    },
+    model::GameStatus,
+    ui::{screens::screens, LiveGame},
 };
-use ui_kit::{failure, plural};
 
+/// A form on the sheet, by its place in the row of tabs. The game's own come
+/// first.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
-    Message,
+    Own(usize),
     Adjust,
     Timer,
 }
 
 #[component]
-pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
+pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>, own: StoredValue<Arc<dyn GmScreens>>) -> impl IntoView {
     let game_id = game.id;
     let dialog = NodeRef::<html::Dialog>::new();
-    let live = use_live_events();
-    let give_box = ServerAction::<AdminSetHunted>::new();
-    live.after_write(give_box.value(), ServerEvent::Handoff { game_id });
-    let confirming = RwSignal::new(false);
     // The section stays as it was between teams, so the Gamemaster can give
     // several teams the same reward in a row.
-    let section = RwSignal::new(Section::Message);
+    let section = RwSignal::new(Section::Own(0));
 
     Effect::new(move |_| {
         let open = team.get().is_some();
-        confirming.set(false);
-        give_box.value().set(None);
         #[cfg(feature = "hydrate")]
         if let Some(dialog) = dialog.get() {
             if open && !dialog.open() {
@@ -80,31 +72,9 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
         })
     });
 
-    let navigate = use_navigate();
-    let path = use_location().pathname;
-    let open_hand = Callback::new(move |team_id: i64| {
-        close();
-        navigate(
-            &format!("{}?tab=cards&team={team_id}", path.get_untracked()),
-            NavigateOptions { replace: true, scroll: false, ..Default::default() },
-        );
-    });
-    let sections = move || {
-        let mut list = vec![(Section::Message, "Message"), (Section::Adjust, "Cash & time")];
-        if in_play() {
-            list.push((Section::Timer, "Timer"));
-        }
-        list
-    };
-    // A finished game has no timers, so fall back to the first section.
-    // A memo, so a status change that keeps the section doesn't remount it.
-    let shown = Memo::new(move |_| {
-        let s = section.get();
-        if s == Section::Timer && !in_play() { Section::Message } else { s }
-    });
     // Only a different team rebuilds the sheet; the scores refresh its header.
     let team_id = Memo::new(move |_| team.get());
-    let stat = move |f: fn(&TeamScore) -> Option<String>| move || score.with(|s| s.as_ref().and_then(|(t, _)| f(t)));
+    let score_name = StoredValue::new(format!("Cash & {}", screens().words().score));
 
     view! {
         <dialog node_ref=dialog class="team-sheet" aria-labelledby="team-sheet-title"
@@ -122,54 +92,58 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                 let _ = ev;
             }>
             {move || team_id.get().map(|team_id| {
-                let hunted = move || score.with(|s| s.as_ref().is_some_and(|(t, _)| BoxScore::of(t).is_hunted));
-                let can_give = move || in_play() && !hunted();
+                let SheetParts { marks, note, actions, failure, forms } = untrack(|| own.with_value(|own| own.sheet(SheetTeam {
+                    game,
+                    id: team_id,
+                    status,
+                    score: Signal::derive(move || score.with(|s| s.as_ref().map(|(t, _)| t.clone()))),
+                    close: Callback::new(move |()| close()),
+                })));
+                let own_forms = forms.len();
+                let labels = StoredValue::new(forms.iter().map(|(label, _)| *label).collect::<Vec<_>>());
+                let sections = move || {
+                    let mut list: Vec<_> = labels.with_value(|labels| {
+                        labels.iter().enumerate().map(|(i, label)| (Section::Own(i), label.to_string())).collect()
+                    });
+                    list.push((Section::Adjust, score_name.get_value()));
+                    if in_play() {
+                        list.push((Section::Timer, "Timer".to_string()));
+                    }
+                    list
+                };
+                // Fall back to the first section when the open one isn't there:
+                // a finished game has no timers. A memo, so a status change that
+                // keeps the section doesn't remount it.
+                let shown = Memo::new(move |_| match section.get() {
+                    Section::Timer if in_play() => Section::Timer,
+                    Section::Own(i) if i < own_forms => Section::Own(i),
+                    Section::Timer | Section::Own(_) if own_forms > 0 => Section::Own(0),
+                    _ => Section::Adjust,
+                });
                 view! {
                     <header class="sheet-header">
                         <div class="sheet-grip" aria-hidden="true"></div>
                         <div class="flex items-start gap-3">
-                            <super::teams::TeamPhoto team_id=team_id />
+                            <TeamPhoto team_id=team_id />
                             <div class="min-w-0 flex-1 space-y-1">
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h2 id="team-sheet-title" class="section-title truncate">
-                                        {stat(|t| Some(t.team_name.clone()))}
+                                        {move || score.with(|s| s.as_ref().map(|(t, _)| t.team_name.clone()))}
                                     </h2>
-                                    <span class="badge-amber" hidden=move || !hunted() || status.get() == Some(GameStatus::Completed)>"Hunted"</span>
-                                    {move || stat(|t| Some(BoxScore::of(t).active_curse_count).filter(|n| *n > 0)
-                                        .map(|n| plural(n as usize, "curse", "curses")))()
-                                        .map(|text| view! { <span class="badge-rose">{text}</span> })}
+                                    {marks}
                                 </div>
                                 <p class="meta-text">
                                     <span class="timer text-base text-slate-100">{move || score.with(|s| s.as_ref().map(|(t, snapshot_now)| {
-                                        format_duration(t.total(game.now.get().max(*snapshot_now)))
+                                        screens().score(t.total(game.now.get().max(*snapshot_now)))
                                     }))}</span>
-                                    {stat(|t| t.cash.map(|c| format!(" · ${c}")))}
-                                    {stat(|t| Some(format!(" · {}", plural(BoxScore::of(t).hold_count as usize, "hold", "holds"))))}
+                                    {move || score.with(|s| s.as_ref().and_then(|(t, _)| t.cash).map(|c| format!(" · ${c}")))}
+                                    {move || note.and_then(|note| note.get()).map(|note| format!(" · {note}"))}
                                 </p>
                             </div>
                             <button type="button" class="btn-ghost" aria-label="Close" on:click=move |_| close()>"✕"</button>
                         </div>
-                        <div class="flex flex-wrap gap-2">
-                            {move || can_give().then(|| view! {
-                                {move || if confirming.get() {
-                                    view! {
-                                        <button type="button" class="btn-warning" disabled=give_box.pending()
-                                            on:click=move |_| {
-                                                confirming.set(false);
-                                                give_box.dispatch(AdminSetHunted { game_id, team_id });
-                                            }>"Yes, give them The Box"</button>
-                                        <button type="button" class="btn-ghost" on:click=move |_| confirming.set(false)>"Cancel"</button>
-                                    }.into_any()
-                                } else {
-                                    view! {
-                                        <button type="button" class="btn-secondary" disabled=give_box.pending()
-                                            on:click=move |_| confirming.set(true)>"Give them The Box"</button>
-                                    }.into_any()
-                                }}
-                            })}
-                            <button type="button" class="btn-secondary" on:click=move |_| open_hand.run(team_id)>"Hand & grant →"</button>
-                        </div>
-                        {failure(give_box.value())}
+                        {actions.map(|actions| view! { <div class="flex flex-wrap gap-2">{actions}</div> })}
+                        {failure}
                         <div role="tablist" aria-label="Actions" class="tab-bar">
                             {move || sections().into_iter().map(|(s, label)| view! {
                                 <button type="button" role="tab" aria-selected=move || (shown.get() == s).to_string()
@@ -180,7 +154,7 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                     </header>
                     <div class="sheet-body">
                         {move || match shown.get() {
-                            Section::Message => view! { <MessageForm game_id=game_id team_id=team_id /> }.into_any(),
+                            Section::Own(i) => (forms[i].1)(),
                             Section::Adjust => view! { <AdjustForm game_id=game_id team_id=team_id /> }.into_any(),
                             Section::Timer => view! { <TimerForm game_id=game_id team_id=team_id others=others /> }.into_any(),
                         }}

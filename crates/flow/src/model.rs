@@ -144,6 +144,20 @@ pub enum AdminHomeState {
     Authorized { games: Vec<Game> },
 }
 
+/// A game on the Gamemaster's page.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum AdminGameState {
+    Unauthorized,
+    NotFound,
+    Authorized {
+        game: Box<Game>,
+        spectator_code: String,
+        /// What the rules show the Gamemaster only, sent beside the fields above.
+        #[serde(flatten)]
+        private: Map<String, Value>,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SpectatorState {
     NeedCode,

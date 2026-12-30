@@ -1,22 +1,22 @@
-use flow::ui::{allocation_label, team_count_label, TeamMembers, TeamNameField};
+//! Teams and players, as the Gamemaster arranges them.
 use leptos::prelude::*;
+use ui_kit::{error_note, failure, Confirm};
 
 use crate::{
     api::{
         auth::{AdminKickPlayer, AdminVerifyPlayer},
-        teams::{
-            AdminAssignPlayer, AdminAutoAssignTeams, AdminCreateTeam,
-            AdminDeleteTeam,
-        },
+        teams::{AdminAssignPlayer, AdminAutoAssignTeams, AdminCreateTeam, AdminDeleteTeam},
     },
-    models::TeamAllocRule,
-    ui::{
-        events::use_live_events,
-    },
+    events::FlowEvent,
+    live::use_live_events,
+    model::{AdminGameRoster, TeamAllocRule},
+    ui::{allocation_label, team_count_label, TeamMembers, TeamNameField},
 };
-use ui_kit::{error_note, failure, Confirm};
 
-pub(super) type AdminRoster = LocalResource<Result<crate::models::AdminGameRoster, ServerFnError>>;
+/// A game's teams, players and photos, read once for the Gamemaster's whole page
+/// and in its context.
+pub type AdminRoster = LocalResource<Result<AdminGameRoster, ServerFnError>>;
+
 #[component]
 pub fn AdminTeamAllocationUI(
     game_id: i64,
@@ -39,7 +39,6 @@ pub fn AdminTeamAllocationUI(
         }
     });
 
-    use crate::models::FlowEvent;
     live.after_write(create_team.value(), FlowEvent::TeamsChanged { game_id });
     live.after_write(delete_team.value(), FlowEvent::RosterChanged { game_id });
     live.after_write(
@@ -285,7 +284,7 @@ pub fn AdminTeamAllocationUI(
 
 /// Open the uncropped photo full screen, including from inside a team sheet.
 #[component]
-pub(super) fn TeamPhoto(team_id: i64) -> impl IntoView {
+pub fn TeamPhoto(team_id: i64) -> impl IntoView {
     let roster = expect_context::<AdminRoster>();
     let photo = Memo::new(move |_| roster.with(|r| {
         let roster = r.as_ref()?.as_ref().ok()?;
@@ -301,10 +300,13 @@ pub(super) fn TeamPhoto(team_id: i64) -> impl IntoView {
     })
 }
 
-/// Put the sender first. Other teams are useful for identifying someone
-/// else in the evidence, regardless of which pack asked for it.
+/// Every team's photo, to tell who's in a picture by. `team_id`'s is first.
 #[component]
-pub(super) fn ReviewPhotos(team_id: i64, hunted: Option<i64>) -> impl IntoView {
+pub fn TeamPhotos(
+    team_id: i64,
+    /// A team to say something about, and what.
+    mark: Option<(i64, &'static str)>,
+) -> impl IntoView {
     let roster = expect_context::<AdminRoster>();
     let photos = Memo::new(move |_| roster.with(|r| {
         let Some(Ok(roster)) = r else { return Vec::new() };
@@ -323,7 +325,7 @@ pub(super) fn ReviewPhotos(team_id: i64, hunted: Option<i64>) -> impl IntoView {
                         <TeamPhoto team_id=id />
                         <figcaption>
                             {name}
-                            {(hunted == Some(id)).then(|| view! { <span class="block text-amber-300">"Hunted"</span> })}
+                            {mark.filter(|(team, _)| *team == id).map(|(_, what)| view! { <span class="block text-amber-300">{what}</span> })}
                         </figcaption>
                     </figure>
                 }).collect_view()}

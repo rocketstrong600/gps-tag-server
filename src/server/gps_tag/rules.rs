@@ -15,18 +15,18 @@ use flow::server::{
 use leptos::{config::LeptosOptions, prelude::ServerFnError};
 use proof::server::{media::remove_game_uploads, Proof, Worker};
 use rand::{rngs::StdRng, SeedableRng};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{box_curses::BoxOp, scores, BoxReport, Result};
 use crate::{
     duration,
-    models::{Game, HoldEndReason, HoldStartReason, Scoreboard, TimedEffectKind, TimerStatus},
+    models::{to_extra, BoxGame, Game, HoldEndReason, HoldStartReason, Scoreboard, TimedEffectKind, TimerStatus},
     server::{
         cards::{self, asker::CardAsker, snapshot::snapshot_game_packs_tx, Cards, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
-        games::generate_claim_code,
+        games::{generate_claim_code, settings::gm_only},
         ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
         mqtt::BoxManager,
         state::AppState,
@@ -145,15 +145,16 @@ pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game
 #[async_trait]
 impl Rules for GpsTag {
     async fn extra(&self, conn: &mut SqliteConnection, game: &Game) -> Result<Map<String, Value>> {
-        let (hunted, immunity): (Option<i64>, i64) =
+        let (hunted_team_id, tag_immunity_secs) =
             sqlx::query_as("SELECT hunted_team_id, tag_immunity_secs FROM game_sessions WHERE id = ?")
                 .bind(game.id)
                 .fetch_one(conn)
                 .await?;
-        Ok(Map::from_iter([
-            ("hunted_team_id".into(), json!(hunted)),
-            ("tag_immunity_secs".into(), json!(immunity)),
-        ]))
+        Ok(to_extra(&BoxGame { hunted_team_id, tag_immunity_secs }))
+    }
+
+    async fn private(&self, conn: &mut SqliteConnection, game: &Game) -> Result<Map<String, Value>> {
+        Ok(to_extra(&gm_only(conn, game).await?))
     }
 
     async fn not_ready(&self, conn: &mut SqliteConnection, game: i64) -> Result<Vec<String>> {

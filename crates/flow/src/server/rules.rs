@@ -35,6 +35,12 @@ pub trait Rules: Send + Sync + 'static {
         Ok(Map::new())
     }
 
+    /// What only the Gamemaster may see of `game`, sent as
+    /// [`AdminGameState::Authorized`](crate::model::AdminGameState)'s `private`.
+    async fn private(&self, _conn: &mut SqliteConnection, _game: &Game) -> Result<Map<String, Value>> {
+        Ok(Map::new())
+    }
+
     /// What isn't ready for `game` to start, beside its teams and players, each
     /// a sentence for the Gamemaster. None of it stops the start.
     async fn not_ready(&self, _conn: &mut SqliteConnection, _game: i64) -> Result<Vec<String>> {

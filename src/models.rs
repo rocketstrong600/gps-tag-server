@@ -14,6 +14,7 @@ pub use flow::{
     model::*,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// A game of GPS Tag: what Flow knows of any game, and what this one adds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,16 +41,24 @@ pub struct GameSettings {
     pub cards: CardSettings,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum AdminGameState {
-    Unauthorized,
-    NotFound,
-    Authorized {
-        game: Box<GameSession>,
-        settings: GameSettings,
-        spectator_code: String,
-        claim_code: String,
-    },
+/// What only the Gamemaster sees of a game, beside what Flow tells them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GmOnly {
+    pub settings: GameSettings,
+    pub claim_code: String,
+}
+
+impl GmOnly {
+    pub fn of(private: &Map<String, Value>) -> Option<Self> {
+        from_extra(private)
+    }
+}
+
+/// What every page gets about a game of GPS Tag, beside what Flow tells it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoxGame {
+    pub hunted_team_id: Option<i64>,
+    pub tag_immunity_secs: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

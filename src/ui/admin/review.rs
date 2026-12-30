@@ -204,7 +204,7 @@ fn ReviewEntry(
                         <div class="review-proof">
                             <Evidence item=item.attempt.clone() open=open />
                             {matches!(item.attempt.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
-                                <super::teams::ReviewPhotos team_id=team_id hunted=item.holder />
+                                <flow::ui::TeamPhotos team_id=team_id mark=item.holder.map(|team| (team, "Hunted")) />
                             })}
                         </div>
                     </div>

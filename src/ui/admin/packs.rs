@@ -1,4 +1,5 @@
 use card_studio::studio::CardStudioWorkspace;
+use flow::ui::{AdminHeader, AdminLoginCard};
 use leptos::prelude::*;
 
 use crate::{
@@ -7,10 +8,7 @@ use crate::{
         games::get_admin_home,
     },
     models::AdminHomeState,
-    ui::{
-        admin::{AdminHeader, AdminLoginCard},
-        events::use_live_events,
-    },
+    ui::events::use_live_events,
 };
 use ui_kit::error_note;
 
@@ -41,7 +39,10 @@ pub fn AdminPacksPage() -> impl IntoView {
                         .into_any(),
                         Ok(AdminHomeState::Authorized { .. }) => view! {
                             <div class="space-y-6">
-                                <AdminHeader logout=logout in_studio=true />
+                                <AdminHeader logout=logout title="Card Studio">
+                                    // Let the browser run the workspace's unsaved changes guard.
+                                    <a href="/admin" rel="external" class="btn-ghost">"← Back to games"</a>
+                                </AdminHeader>
                                 <CardStudioWorkspace />
                             </div>
                         }

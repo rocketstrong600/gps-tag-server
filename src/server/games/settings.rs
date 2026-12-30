@@ -3,23 +3,19 @@ use flow::server::games::{check_time_zone, set_time_zone};
 use leptos::prelude::ServerFnError;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::models::{GameSession, GameSettings};
+use crate::models::{Game, GameSettings, GmOnly};
 
-/// Read the GM-only fields in the same transaction as the public game data.
-pub(crate) async fn load(
-    conn: &mut SqliteConnection,
-    game: &GameSession,
-) -> Result<(GameSettings, String, String), sqlx::Error> {
-    let (spectator_code, claim_code) =
-        sqlx::query_as("SELECT spectator_code, claim_code FROM game_sessions WHERE id = ?")
-            .bind(game.id)
-            .fetch_one(&mut *conn)
-            .await?;
+/// What only the Gamemaster sees of `game`.
+pub(crate) async fn gm_only(conn: &mut SqliteConnection, game: &Game) -> Result<GmOnly, sqlx::Error> {
+    let claim_code = sqlx::query_scalar("SELECT claim_code FROM game_sessions WHERE id = ?")
+        .bind(game.id)
+        .fetch_one(&mut *conn)
+        .await?;
     let settings = GameSettings {
         time_zone: game.time_zone.clone(),
         cards: settings::load(conn, game.id).await?,
     };
-    Ok((settings, spectator_code, claim_code))
+    Ok(GmOnly { settings, claim_code })
 }
 
 pub(crate) async fn save(
@@ -59,7 +55,7 @@ mod tests {
     async fn read(pool: &SqlitePool) -> GameSettings {
         let game = crate::server::games::game_on(pool, 1).await.unwrap().unwrap();
         let mut conn = pool.acquire().await.unwrap();
-        load(&mut conn, &game).await.unwrap().0
+        gm_only(&mut conn, &game).await.unwrap().settings
     }
 
     #[tokio::test]

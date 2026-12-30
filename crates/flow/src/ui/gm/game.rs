@@ -1,99 +1,57 @@
-use flow::ui::{allocation_label, team_limit_label, GameLogUI, GameStatusBadge, LiveGames, ScoreboardUI, Viewer};
+//! One game, from setting it up to its final scores.
+use std::sync::Arc;
+
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
     hooks::{use_navigate, use_params_map, use_query_map},
     NavigateOptions,
 };
+use serde_json::{Map, Value};
+use ui_kit::{alert, error_note, failure, hydrated, ClientOnly, Confirm, Unsaved};
 
+use super::{
+    gm_words, team_sheet::TeamSheet, teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard, GmPage, GmScreens, Tab,
+};
 use crate::{
     api::{
         auth::{AdminLogin, AdminLogout},
-        dev::get_dev_mode,
         games::{
-            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
-            AdminRotateClaimCode, AdminStartGame, DeleteGame, SetActiveGame,
+            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame, AdminStartGame,
+            DeleteGame, SetActiveGame,
         },
         spectator::AdminRotateSpectatorCode,
+        teams::get_admin_roster,
     },
-    duration,
-    models::{AdminGameState, GameStatus},
+    events::FlowEvent,
+    live::{use_live_events, FlowFeed},
+    model::{AdminGameState, Game, GameStatus},
     ui::{
-        admin::{
-            dev::AdminDevDiagnosticsPanel, game_packs::AdminGamePacksPanel,
-            game_settings::AdminGameSettingsPanel,
-            hands::AdminHandsPanel, review::AdminReviewPanel, team_sheet::TeamSheet,
-            teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
-        },
-        events::{use_live_events, FlowFeed},
-        map::{GmLiveMap, SectorEditor},
+        allocation_label,
+        screens::screens,
+        team_limit_label, GameLogUI, GameStatusBadge, LiveGames, ScoreboardUI, Viewer,
     },
 };
-use ui_kit::{alert, error_note, failure, hydrated, ClientOnly, Confirm, Unsaved};
 
-/// The game page's sections, one at a time under the sticky bar. The address
-/// keeps the open one (`?tab=cards`), so a reload stays there.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GmTab {
-    /// The review queue and the scoreboard.
-    Live,
-    /// Full live tactical map (The Box, spoofs, sectors, Radar and team intel).
-    Map,
-    /// Each team's hand.
-    Cards,
-    Log,
-    /// Settings, packs, teams, codes, and ending or deleting the game.
-    Setup,
-    /// Test links and diagnostics, with `dev_mode` only.
-    Dev,
+/// A tab, and whether there's anything on it now. The page shows one at a time
+/// under the sticky bar, and the address keeps which (`?tab=log`), so a reload
+/// stays there.
+#[derive(Clone, Copy)]
+struct TabButton {
+    key: &'static str,
+    label: &'static str,
+    shown: Signal<bool>,
+    /// It's left out until the page hydrates.
+    late: bool,
 }
 
-impl GmTab {
-    const ALL: [GmTab; 6] = [GmTab::Live, GmTab::Map, GmTab::Cards, GmTab::Log, GmTab::Setup, GmTab::Dev];
+/// The review queue and the scoreboard.
+const LIVE: &str = "live";
+const LOG: &str = "log";
+/// Settings, teams, codes, and ending or deleting the game.
+const SETUP: &str = "setup";
 
-    fn key(self) -> &'static str {
-        match self {
-            GmTab::Live => "live",
-            GmTab::Map => "map",
-            GmTab::Cards => "cards",
-            GmTab::Log => "log",
-            GmTab::Setup => "setup",
-            GmTab::Dev => "dev",
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            GmTab::Live => "Live",
-            GmTab::Map => "Map",
-            GmTab::Cards => "Cards",
-            GmTab::Log => "Log",
-            GmTab::Setup => "Setup",
-            GmTab::Dev => "Dev",
-        }
-    }
-
-    /// Live play has nothing to show before the game starts.
-    fn shown(self, started: bool, dev: bool) -> bool {
-        match self {
-            GmTab::Live | GmTab::Map | GmTab::Cards | GmTab::Log => started,
-            GmTab::Setup => true,
-            GmTab::Dev => dev,
-        }
-    }
-}
-
-/// The Setup tab's sections, by id, for the links at its top.
-const SETUP_SECTIONS: [(&str, &str); 7] = [
-    ("game", "Codes"),
-    ("settings", "Settings"),
-    ("packs", "Packs"),
-    ("teams", "Teams"),
-    ("players", "Players"),
-    ("sectors", "Sectors"),
-    ("finish", "Finish"),
-];
-
+/// The Gamemaster's page for one game (`/admin/game/:id`).
 #[component]
 pub fn AdminGamePage() -> impl IntoView {
     Unsaved::provide();
@@ -109,7 +67,6 @@ pub fn AdminGamePage() -> impl IntoView {
     let resume_game = ServerAction::<AdminResumeGame>::new();
     let complete_game = ServerAction::<AdminCompleteGame>::new();
     let rotate_spectator = ServerAction::<AdminRotateSpectatorCode>::new();
-    let rotate_claim = ServerAction::<AdminRotateClaimCode>::new();
     let live = use_live_events();
 
     live.watch_auth(login.value(), |success| *success);
@@ -122,7 +79,6 @@ pub fn AdminGamePage() -> impl IntoView {
         }
     });
 
-    use crate::models::{FlowEvent, ServerEvent};
     for result in [
         start_game.value(),
         pause_game.value(),
@@ -142,14 +98,7 @@ pub fn AdminGamePage() -> impl IntoView {
     });
     Effect::new(move |_| {
         if let Some(game_id) = game_id() {
-            live.after_write(
-                rotate_claim.value(),
-                ServerEvent::ClaimCodeChanged { game_id },
-            );
-            live.after_write(
-                rotate_spectator.value(),
-                FlowEvent::SpectatorCodeChanged { game_id },
-            );
+            live.after_write(rotate_spectator.value(), FlowEvent::SpectatorCodeChanged { game_id });
         }
     });
     let state = Resource::new(
@@ -174,26 +123,40 @@ pub fn AdminGamePage() -> impl IntoView {
             matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status != GameStatus::Setup)
         })
     });
-    let dev_mode = Resource::new(|| (), |_| get_dev_mode());
-    let dev = Signal::derive(move || matches!(dev_mode.get(), Some(Ok(true))));
+    // Outside the `Transition`, so what the game reads and does for its part of
+    // the page lasts as long as the page.
+    let own = screens().gamemaster(Signal::derive(game_id));
+    let tabs = {
+        let once_started = |key, label| TabButton { key, label, shown: started, late: false };
+        let always = Signal::stored(true);
+        let mut tabs = vec![once_started(LIVE, "Live")];
+        tabs.extend(own.play_tabs().iter().map(|tab| once_started(tab.key, tab.label)));
+        tabs.extend([once_started(LOG, "Log"), TabButton { key: SETUP, label: "Setup", shown: always, late: false }]);
+        tabs.extend(own.more_tabs().iter().map(|tab| TabButton {
+            key: tab.key,
+            label: tab.label,
+            shown: tab.shown.unwrap_or(always),
+            late: tab.shown.is_some(),
+        }));
+        StoredValue::new(tabs)
+    };
+    let own = StoredValue::new(own);
     let query = use_query_map();
     let tab = Memo::new(move |_| {
-        let (started, dev) = (started.get(), dev.get());
-        query
-            .with(|q| q.get("tab"))
-            .and_then(|key| GmTab::ALL.into_iter().find(|t| t.key() == key))
-            .filter(|t| t.shown(started, dev))
-            .unwrap_or(if started { GmTab::Live } else { GmTab::Setup })
+        let started = started.get();
+        let asked = query.with(|q| q.get("tab"));
+        let open = tabs.with_value(|tabs| tabs.iter().find(|t| asked.as_deref() == Some(t.key) && t.shown.get()).map(|t| t.key));
+        open.unwrap_or(if started { LIVE } else { SETUP })
     });
     let navigate_tab = use_navigate();
-    let select_tab = Callback::new(move |t: GmTab| {
+    let select_tab = Callback::new(move |tab: &'static str| {
         if let Some(id) = game_id() {
             // Keep the Cards tab's team across tab switches.
             let team = query
                 .with_untracked(|q| q.get("team")?.parse::<i64>().ok())
                 .map_or_else(String::new, |team| format!("&team={team}"));
             navigate_tab(
-                &format!("/admin/game/{id}?tab={}{team}", t.key()),
+                &format!("/admin/game/{id}?tab={tab}{team}"),
                 NavigateOptions {
                     replace: true,
                     scroll: false,
@@ -239,33 +202,25 @@ pub fn AdminGamePage() -> impl IntoView {
                             Ok(AdminGameState::Authorized {
                                 game,
                                 spectator_code,
-                                claim_code,
-                                ..
+                                private,
                             }) => {
                                 let id = game.id;
                                 let is_active = game.is_active;
                                 let status = game.status;
                                 let spectate_href = format!("/spectate/{spectator_code}");
-                                let claim_href = format!("/claim/{claim_code}");
-                                let immunity_str = if game.tag_immunity_secs > 0 {
-                                    format!(" · {} tag immunity", duration::short(game.tag_immunity_secs))
-                                } else {
-                                    String::new()
-                                };
-                                let econ_str = if game.starting_cash > 0 {
-                                    format!(" · ${} start", game.starting_cash)
-                                } else {
-                                    String::new()
-                                };
-                                let rules = format!(
-                                    "#{} · {} · {}{}{}",
-                                    id,
-                                    allocation_label(game.team_alloc_rule),
-                                    team_limit_label(game.max_teams_rule),
-                                    econ_str,
-                                    immunity_str,
-                                );
+                                let rules = [
+                                    Some(format!("#{id}")),
+                                    Some(allocation_label(game.team_alloc_rule).to_string()),
+                                    Some(team_limit_label(game.max_teams_rule)),
+                                    (game.starting_cash > 0).then(|| format!("${} start", game.starting_cash)),
+                                    own.with_value(|own| own.note(&game)),
+                                ];
+                                let rules = rules.into_iter().flatten().collect::<Vec<_>>().join(" · ");
                                 let show_codes = RwSignal::new(false);
+                                let links = own.with_value(|own| own.setup_links());
+                                let links: Vec<_> = [("game", "Codes")].iter().chain(links.before_teams)
+                                    .chain(&[("teams", "Teams"), ("players", "Players")]).chain(links.after_teams)
+                                    .chain(&[("finish", "Finish")]).copied().collect();
 
                                 view! {
                                     <AdminHeader logout=logout />
@@ -298,7 +253,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                                         <Confirm
                                                             label=Signal::derive(move || if start_game.pending().get() { "Starting…" } else { "Start game" }.to_string())
                                                             class="btn-success" safe=true title="Start the game?".to_string()
-                                                            text="Settings, packs and cards lock, every team gets its cards, and a random team gets The Box."
+                                                            text=gm_words().starting
                                                             action="Start game" disabled=start_game.pending()
                                                             on_confirm=move |()| { start_game.dispatch(AdminStartGame { game_id: id }); }
                                                             details=move || view! { <StartCheck game_id=id /> } />
@@ -335,19 +290,19 @@ pub fn AdminGamePage() -> impl IntoView {
                                             </div>
                                         </div>
                                         <div role="tablist" aria-label="Game sections" class="tab-bar">
-                                            {GmTab::ALL
+                                            {tabs.get_value()
                                                 .into_iter()
-                                                .map(|t| view! {
+                                                .map(|TabButton { key, label, shown, late }| view! {
                                                     <button
                                                         type="button"
                                                         role="tab"
-                                                        aria-selected=move || (current.get() == Some(t)).to_string()
-                                                        class=move || if current.get() == Some(t) { "tab-active" } else { "tab" }
-                                                        hidden=move || if ready.get() { !t.shown(started.get(), dev.get()) } else { t == GmTab::Dev }
-                                                        on:click=move |_| select_tab.run(t)
+                                                        aria-selected=move || (current.get() == Some(key)).to_string()
+                                                        class=move || if current.get() == Some(key) { "tab-active" } else { "tab" }
+                                                        hidden=move || if ready.get() { !shown.get() } else { late }
+                                                        on:click=move |_| select_tab.run(key)
                                                     >
-                                                        {t.label()}
-                                                        {(t == GmTab::Live).then_some(move || {
+                                                        {label}
+                                                        {(key == LIVE).then_some(move || {
                                                             let n = review_count.get();
                                                             (n > 0).then(|| view! {
                                                                 <span class="tab-count" aria-label=format!("{n} to review")>{n}</span>
@@ -361,12 +316,13 @@ pub fn AdminGamePage() -> impl IntoView {
 
                                     {[start_game.value(), pause_game.value(), resume_game.value(), complete_game.value()].map(failure)}
                                     {[set_active.value(), delete_game.value()].map(failure)}
-                                    {[rotate_spectator.value(), rotate_claim.value()].map(failure)}
+                                    {failure(rotate_spectator.value())}
+                                    {own.with_value(|own| own.failures())}
 
-                                    <nav class="jump-links" aria-label="Setup sections" hidden=move || current.get() != Some(GmTab::Setup)>
-                                        {SETUP_SECTIONS.map(|(id, name)| view! { <a href=format!("#{id}") class="chip">{name}</a> })}
+                                    <nav class="jump-links" aria-label="Setup sections" hidden=move || current.get() != Some(SETUP)>
+                                        {links.into_iter().map(|(id, name)| view! { <a href=format!("#{id}") class="chip">{name}</a> }).collect_view()}
                                     </nav>
-                                    <section id="game" class="card space-y-3" hidden=move || current.get() != Some(GmTab::Setup)>
+                                    <section id="game" class="card space-y-3" hidden=move || current.get() != Some(SETUP)>
                                         <div class="space-y-1">
                                             <h2 class="section-title">"Game"</h2>
                                             <p class="meta-text">{rules}</p>
@@ -384,32 +340,14 @@ pub fn AdminGamePage() -> impl IntoView {
                                                     action="Make a new code" disabled=rotate_spectator.pending()
                                                     on_confirm=move |()| { rotate_spectator.dispatch(AdminRotateSpectatorCode { game_id: id }); } />
                                             </div>
-                                            <span class="meta-text">"NFC claim code"</span>
-                                            <code class="gm-code text-amber-300">
-                                                {move || if show_codes.get() { claim_code.clone() } else { "••••••••••".to_string() }}
-                                            </code>
-                                            <div class="flex flex-wrap gap-2">
-                                                <Confirm label=Signal::derive(move || if rotate_claim.pending().get() { "Changing…" } else { "New code" }.to_string())
-                                                    class="btn-ghost" title="Make a new claim code?".to_string()
-                                                    text="The Box writes it to its NFC tag. Until it has, nobody can claim, and links already open stop working."
-                                                    action="Make a new code" disabled=rotate_claim.pending()
-                                                    on_confirm=move |()| { rotate_claim.dispatch(AdminRotateClaimCode { game_id: id }); } />
-                                            </div>
+                                            {own.with_value(|own| own.codes(id, &private, show_codes.into()))}
                                         </div>
                                         <button type="button" class="btn-ghost" on:click=move |_| show_codes.update(|v| *v = !*v)>
                                             {move || if show_codes.get() { "Hide codes" } else { "Reveal codes" }}
                                         </button>
                                     </section>
 
-                                    <section class="card space-y-3" hidden=move || current.get() != Some(GmTab::Dev)>
-                                        <h2 class="section-title">"Test links"</h2>
-                                        <p class="text-sm text-slate-400">
-                                            "Opens the page an NFC tap on The Box opens, as if this browser claimed it."
-                                        </p>
-                                        <A href=claim_href attr:class="btn-ghost w-fit">"Test claim link ↗"</A>
-                                    </section>
-
-                                    <section id="finish" class="card space-y-3 order-last" hidden=move || current.get() != Some(GmTab::Setup)>
+                                    <section id="finish" class="card space-y-3 order-last" hidden=move || current.get() != Some(SETUP)>
                                         <div class="space-y-1">
                                             <h2 class="section-title">"Finish or remove"</h2>
                                             <p class="text-sm text-slate-400">
@@ -449,7 +387,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                             })}
                                             <div class="ml-auto">
                                                 <Confirm label="Delete game" title="Delete this game?".to_string()
-                                                    text="Its teams, players, cards, proof and log go with it. This can't be undone."
+                                                    text=format!("Its {} go with it. This can't be undone.", gm_words().belongings)
                                                     action="Delete game" disabled=delete_game.pending()
                                                     on_confirm=move |()| { delete_game.dispatch(DeleteGame { id }); } />
                                             </div>
@@ -461,18 +399,7 @@ pub fn AdminGamePage() -> impl IntoView {
                             Err(e) => error_note(&e),
                         })
                 }}
-                <AdminGamePanels state=state tab=current review_count=review_count />
-                // Mounted when an authorized Dev tab opens, so its read
-                // happens after any sign-in on this page. The memo keeps a
-                // refetch from remounting it, and lives in here so its read
-                // of `state` is the transition's.
-                {
-                    let authorized = Memo::new(move |_| {
-                        state.with(|result| matches!(result, Some(Ok(AdminGameState::Authorized { .. }))))
-                    });
-                    move || (authorized.get() && current.get() == Some(GmTab::Dev))
-                        .then(|| view! { <AdminDevDiagnosticsPanel /> })
-                }
+                <AdminGamePanels state=state tab=current own=own review_count=review_count />
             </Transition>
         </div>
     }
@@ -487,7 +414,7 @@ fn StartCheck(game_id: i64) -> impl IntoView {
         admin_start_check(game_id)
     });
     let checked = move || match check.get() {
-        None => view! { <p class="loading-text">"Checking teams, players and The Box…"</p> }.into_any(),
+        None => view! { <p class="loading-text">{format!("Checking {}…", gm_words().checked)}</p> }.into_any(),
         Some(Ok(problems)) if problems.is_empty() => Unsaved::warning()
             .is_none()
             .then(|| view! { <p class="alert-success">"Everything looks ready."</p> })
@@ -511,13 +438,14 @@ fn StartCheck(game_id: i64) -> impl IntoView {
 fn AdminGamePanels(
     state: Resource<Result<AdminGameState, ServerFnError>>,
     /// The open tab, or none until the page hydrates.
-    tab: Memo<Option<GmTab>>,
+    tab: Memo<Option<&'static str>>,
+    own: StoredValue<Arc<dyn GmScreens>>,
     review_count: RwSignal<usize>,
 ) -> impl IntoView {
     let games = LiveGames::for_page();
-    // Rolling codes and box ownership change during play. Only replace the
-    // panels when their game, setup mode or team settings actually change. A
-    // failed refetch leaves what's being edited in setup.
+    // What the rules add to a game changes during play. Only replace the panels
+    // when their game, setup mode or team settings actually change. A failed
+    // refetch leaves what's being edited in setup.
     let panels = Memo::new(move |last: Option<&Option<(i64, bool, _, _)>>| {
         state.with(|result| match result {
             Some(Ok(AdminGameState::Authorized { game, .. })) => Some((
@@ -530,22 +458,10 @@ fn AdminGamePanels(
             _ => None,
         })
     });
-    // A running or paused game can take Card Studio edits.
-    let refreshable = Signal::derive(move || {
-        state.with(|result| {
-            matches!(result, Some(Ok(AdminGameState::Authorized { game, .. }))
-                if matches!(game.status, GameStatus::Running | GameStatus::Paused))
-        })
-    });
-    let finished = Signal::derive(move || {
-        state.with(|result| {
-            matches!(result, Some(Ok(AdminGameState::Authorized { game, .. })) if game.status == GameStatus::Completed)
-        })
-    });
     // Separate, so saving settings doesn't rebuild any panel.
-    let latest = Memo::new(move |last: Option<&Option<_>>| {
+    let latest = Memo::new(move |last: Option<&Option<(Game, Map<String, Value>)>>| {
         state.with(|result| match result {
-            Some(Ok(AdminGameState::Authorized { settings, .. })) => Some(settings.clone()),
+            Some(Ok(AdminGameState::Authorized { game, private, .. })) => Some(((**game).clone(), private.clone())),
             Some(Err(_)) => last.cloned().flatten(),
             _ => None,
         })
@@ -553,45 +469,54 @@ fn AdminGamePanels(
 
     view! {
         {move || panels.get().and_then(|(id, setup, rule, limit)| {
-            let first = latest.get_untracked()?;
-            // One client-side roster for Setup, team sheets and proof review.
-            let live = use_live_events();
+            let first = StoredValue::new(latest.get_untracked()?);
+            // One client-side roster for everything on the page.
+            let feed = use_live_events();
             provide_context(LocalResource::new(move || {
-                live.version(FlowFeed::Roster(id));
-                crate::api::teams::get_admin_roster(id)
+                feed.version(FlowFeed::Roster(id));
+                get_admin_roster(id)
             }));
-            let settings = Memo::new(move |_| latest.get().unwrap_or_else(|| first.clone()));
-            let shown = move |t: GmTab| move || tab.get() != Some(t);
+            let latest = Signal::derive(move || latest.get().unwrap_or_else(|| first.get_value()));
+            let live = (!setup).then(|| games.get(id, Viewer::Admin));
+            let open = move |key: &'static str| Signal::derive(move || tab.get() == Some(key));
+            let page = move |key| GmPage {
+                id,
+                setup,
+                live,
+                game: Signal::derive(move || latest.with(|(game, _)| game.clone())),
+                private: Signal::derive(move || latest.with(|(_, private)| private.clone())),
+                open: open(key),
+            };
+            let hidden = move |key| move || tab.get() != Some(key);
+            let panels = move |tabs: Vec<Tab<GmPage>>| {
+                tabs.into_iter()
+                    .map(|tab| view! { <div hidden=hidden(tab.key)>{(tab.panel)(page(tab.key))}</div> })
+                    .collect_view()
+            };
             Some(view! {
-                {(!setup).then(|| {
-                    let game = games.get(id, Viewer::Admin);
+                {live.map(|game| {
                     let sheet = RwSignal::new(None::<i64>);
                     view! {
-                        <div class="space-y-6" hidden=shown(GmTab::Live)>
-                            <AdminReviewPanel game=game waiting=review_count />
+                        <div class="space-y-6" hidden=hidden(LIVE)>
+                            {own.with_value(|own| own.above_scores(game, review_count))}
                             <ScoreboardUI game=game my_team_id=None
                                 on_team=Callback::new(move |team| sheet.set(Some(team))) />
                         </div>
-                        <TeamSheet game=game team=sheet />
-                        <div hidden=shown(GmTab::Map)>
-                            <GmLiveMap game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Map)) />
-                        </div>
-                        <div hidden=shown(GmTab::Cards)>
-                            <AdminHandsPanel game=game />
-                        </div>
-                        <div hidden=shown(GmTab::Log)>
+                        <TeamSheet game=game team=sheet own=own />
+                        {panels(own.with_value(|own| own.play_tabs()))}
+                        <div hidden=hidden(LOG)>
                             <GameLogUI game=game />
                         </div>
                     }
                 })}
-                <div class="space-y-6" hidden=shown(GmTab::Setup)>
-                    <AdminGameSettingsPanel game_id=id setup=setup settings=settings />
+                <div class="space-y-6" hidden=hidden(SETUP)>
+                    {own.with_value(|own| own.before_teams(page(SETUP)))}
                     <ClientOnly>
-                        <AdminGamePacksPanel game_id=id setup=setup refreshable=refreshable />
                         <AdminTeamAllocationUI game_id=id setup=setup alloc_rule=rule max_teams=limit />
                     </ClientOnly>
-                    <SectorEditor game_id=id open=Signal::derive(move || tab.get() == Some(GmTab::Setup)) locked=finished />
+                    {own.with_value(|own| own.after_teams(page(SETUP)))}
                 </div>
+                {panels(own.with_value(|own| own.more_tabs()))}
             })
         })}
     }

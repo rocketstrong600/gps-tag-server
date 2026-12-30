@@ -1,10 +1,10 @@
 //! Which games there are, and where the signed-in player is in the active one.
 use leptos::prelude::*;
 
-use crate::model::{AdminHomeState, Game, SessionState};
+use crate::model::{AdminGameState, AdminHomeState, Game, SessionState};
 
 #[cfg(feature = "ssr")]
-use super::auth::{active_player_on, is_admin, require_admin};
+use super::auth::{active_player_on, is_admin, is_admin_on, require_admin};
 #[cfg(feature = "ssr")]
 use crate::{
     game_columns,
@@ -49,6 +49,27 @@ pub async fn get_admin_home() -> Result<AdminHomeState, ServerFnError> {
 
     let games = get_games().await?;
     Ok(AdminHomeState::Authorized { games })
+}
+
+/// A game with what only the Gamemaster may see of it.
+#[server]
+pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
+    let flow = flow()?;
+    let mut tx = flow.pool.begin().await?;
+    if !is_admin_on(&mut *tx).await? {
+        return Ok(AdminGameState::Unauthorized);
+    }
+    let Some(game) = game_on(&mut *tx, id).await? else {
+        return Ok(AdminGameState::NotFound);
+    };
+    let game = flow.show(&mut tx, game).await?;
+    let private = flow.rules.private(&mut tx, &game).await?;
+    let spectator_code = sqlx::query_scalar("SELECT spectator_code FROM game_sessions WHERE id = ?")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(AdminGameState::Authorized { game: Box::new(game), spectator_code, private })
 }
 
 /// Gets the currently activated game

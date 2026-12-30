@@ -2,12 +2,12 @@ use leptos::prelude::*;
 
 pub use flow::api::games::*;
 
-use crate::models::{AdminGameState, GameSession, GameSettings, TeamAllocRule};
+use crate::models::{GameSession, GameSettings, TeamAllocRule};
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        auth::{is_admin_on, require_admin},
+        auth::require_admin,
         boxes, db, events, srv_cfg,
     },
     card_packs::CardKind,
@@ -55,26 +55,6 @@ pub async fn create_game(
 
     events()?.emit_admins(FlowEvent::GameCreated { game_id: id });
     Ok(game)
-}
-
-#[server]
-pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
-    let mut tx = db()?.begin().await?;
-    if !is_admin_on(&mut *tx).await? {
-        return Ok(AdminGameState::Unauthorized);
-    }
-    let Some(game) = game_on(&mut *tx, id).await? else {
-        return Ok(AdminGameState::NotFound);
-    };
-    let (settings, spectator_code, claim_code) = game_settings::load(&mut tx, &game).await?;
-    tx.commit().await?;
-
-    Ok(AdminGameState::Authorized {
-        game: Box::new(game),
-        settings,
-        spectator_code,
-        claim_code,
-    })
 }
 
 /// Rotate a game's rolling NFC claim code and push it to any connected boxes if active.
