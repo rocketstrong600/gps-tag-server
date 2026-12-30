@@ -12,5 +12,27 @@ games, so any part and any game can use it.
 | `Photo` | A photo that fills the screen when it's tapped |
 | `Edit`, `SaveButton`, `Unsaved` | A form that knows what in it hasn't been saved |
 | `hydrated`, `ClientOnly` | For what only the browser can show |
+| `plural` | "1 catch", "3 catches" |
+
+## Styles
+
+[`style/kit.css`](../crates/ui-kit/style/kit.css) has the page layouts, panels, buttons, badges, form
+fields and dialogs. Each part has a `style` folder too, for what only it draws. A game imports the
+parts it uses into one file, which Tailwind builds:
+
+```css
+@import "tailwindcss";
+@import "../crates/card-studio/style/cards.css";
+@import "../crates/proof/style/proof.css";
+@import "../crates/flow/style/flow.css";
+@import "./assassin.css";
+@import "../crates/ui-kit/style/kit.css";
+```
+
+Keep that order. Some rules in one file refine a class from another, and between two that are equally
+specific the later one wins. Tailwind finds the utility classes in the parts' code by itself while
+they're in the same repo.
+
+## Features
 
 It has two features, as every part does: `ssr` for the server and `hydrate` for the browser.

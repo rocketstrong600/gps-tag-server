@@ -83,6 +83,7 @@ zip = { version = "2", default-features = false, features = ["deflate"], optiona
 
 [dev-dependencies]
 rand = { version = "0.9", default-features = false, features = ["std_rng"] }
+tower = { version = "0.5", features = ["util"] }
 
 [features]
 default = []

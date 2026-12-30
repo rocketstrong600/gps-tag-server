@@ -8,9 +8,6 @@ is *for*, so it works in a game with no cards. It's built on [Flow](FLOW.md).
 In GPS Tag only the cards ask for proof, and their side of it is in
 [`crates/card-studio/src/server/asker.rs`](../crates/card-studio/src/server/asker.rs).
 
-The review queue's page isn't in it yet. It moves in step 6 of [the plan](MODULES.md), so until then
-a new game writes its own on top of the functions here.
-
 ## What it does
 
 | Module | What's in it |
@@ -19,10 +16,11 @@ a new game writes its own on top of the functions here.
 | `capture` | The camera settings, size and length limits, and file types for each kind of evidence |
 | `camera` | The browser's side: opening the camera, recording, taking a photo, finding the phone and uploading |
 | `sheet` | `ProofSheet`, which a team sends its proof from: the viewfinder, or a short form. The same camera takes team photos |
+| `review` | `ReviewQueue`, where the Gamemaster rules on what nothing else could judge |
 | `decision` | The questions for the Decision Model, and what its answers add up to |
 | `gps` | Whether a location is close enough, given how sure the phone was |
 | `api` | The server functions pages call: open the camera, and the Gamemaster's ruling |
-| `model`, `events` | What those functions send, and the message that the review queue changed |
+| `model`, `events` | What those functions send, the message that the review queue changed, and what it makes stale |
 | `server` | `Proof`, which holds everything the server needs |
 | `server::submissions` | Taking evidence, appeals, and who may see a recording |
 | `server::worker` | Judges what's waiting, and tries again if the Decision Model doesn't answer |
@@ -85,7 +83,11 @@ Then, in the web server:
 
 - Merge `media::routes()`. The app's state needs `FromRef` to `Proof`.
 - Give Leptos the `Proof` as context, for Proof's server functions.
-- In the browser, reload the review queue on `ProofEvent::ReviewQueueChanged`.
+- Add `proof::events::stale` to what `provide_live_events` is given.
+- Show the Gamemaster a `ReviewQueue`. The game reads the queue with `review::queue` in a server function
+  of its own, so each entry can carry what it was for. A type that implements `Reviewed` says what to
+  show for one: a title, what was asked, and which other data a ruling changes. The cards' is in
+  [`gm/review.rs`](../crates/card-studio/src/gm/review.rs).
 - On the page, open `ProofSheet` with what to send. It hands back a typed answer or a location for the
   game to send, and says when a recording has landed.
 - Wrap `submissions::record_answer` and `record_appeal` in server functions of the game's own, so the
@@ -117,10 +119,9 @@ appealed, and `capture_tokens.sending_at` for a clip that's on its way, for up t
 
 ## Keeping it that way
 
-`another_game.rs` also fails if Proof's code names a card, The Box, a role or anything else of GPS
+`another_game.rs` also fails if Proof's code or styles name a card, The Box, a role or anything else of GPS
 Tag's.
 
 ## Still in GPS Tag
 
-- The review queue's page (step 6).
 - The link from a submission to a card (step 8).

@@ -2,15 +2,22 @@
 //! another to catch. It has one side, holds nothing, and shares no card type or
 //! effect with GPS Tag.
 #![cfg(feature = "ssr")]
+#![recursion_limit = "256"]
 use std::{future::Future, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use axum::{
+    body::{to_bytes, Body},
+    http::Request,
+    Router as Server,
+};
 use card_studio::{
     card_game::{install, CardGame},
     card_table::{PlayRequest, TableState},
     card_type::CardKind,
     effect::EffectKind,
-    model::CardTypeSettings,
+    gm::{hands_tab, AdminGamePacksPanel, AdminGameSettingsPanel, AdminReviewPanel},
+    model::{CardTypeSettings, GameSettings},
     proving::{card_step, CARD},
     registry::{self, EntryDef},
     schema::{validate_pack, CardDef, CardEffectSpec, PackManifest, ValidationReport},
@@ -18,14 +25,21 @@ use card_studio::{
     storage,
 };
 use flow::{
-    model::{Game, LedgerCurrency},
+    live::provide_live_events,
+    model::{from_extra, to_extra, Game, LedgerCurrency},
     server::{
         ledger::balance,
         rules::{nothing, After, Tx},
         unix_now, EventBus, Flow, Result, Rules,
     },
+    ui::{provide_screens, AdminGamePage, GmPage, GmScreens, LiveGame, Screens, Tab},
 };
-use leptos::prelude::ServerFnError;
+use leptos::{config::LeptosOptions, prelude::*};
+use leptos_axum::{generate_route_list, LeptosRoutes};
+use leptos_router::{
+    components::{Route, Router, Routes},
+    path, SsrMode,
+};
 use proof::{
     model::{GmRuling, Subject},
     server::{
@@ -36,8 +50,10 @@ use proof::{
     spec::{CaptureMode, ReviewerMode, Spec},
 };
 use rand::{rngs::StdRng, SeedableRng};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use sqlx::{sqlite::SqlitePoolOptions, SqliteConnection, SqlitePool};
+use tower::ServiceExt;
+use ui_kit::ClientOnly;
 
 const GAME: &str = r##"
 name = "Assassin"
@@ -191,6 +207,10 @@ struct Assassin {
 
 #[async_trait]
 impl Rules for Assassin {
+    async fn private(&self, conn: &mut SqliteConnection, game: &Game) -> Result<Map<String, Value>> {
+        Ok(to_extra(&settings::of_game(conn, game).await?))
+    }
+
     async fn started(&self, tx: &mut Tx, game: &Game) -> Result<After> {
         snapshot::snapshot_game_packs_tx(tx, game.id, &self.packs).await.map_err(ServerFnError::new)?;
         engine::deal_tx(self, tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
@@ -422,4 +442,93 @@ async fn another_game_deals_plays_and_pays_out() {
     assert_eq!(played.played.as_deref(), Some("Green was at the cafe"));
     // The one poison went back in its pile, so there was one to give.
     held(&cards, BLUE, "poison").await;
+}
+
+struct AssassinScreens;
+
+impl Screens for AssassinScreens {
+    fn new_game(&self) -> AnyView {
+        ().into_any()
+    }
+
+    fn gamemaster(&self, _game: Signal<Option<i64>>) -> Arc<dyn GmScreens> {
+        Arc::new(AssassinGm)
+    }
+}
+
+/// The cards' part of the Gamemaster's page for one game.
+struct AssassinGm;
+
+impl GmScreens for AssassinGm {
+    fn play_tabs(&self) -> Vec<Tab<GmPage>> {
+        vec![hands_tab()]
+    }
+
+    fn above_scores(&self, game: LiveGame, waiting: RwSignal<usize>) -> Option<AnyView> {
+        Some(view! { <AdminReviewPanel game=game waiting=waiting /> }.into_any())
+    }
+
+    fn before_teams(&self, page: GmPage) -> Option<AnyView> {
+        let read = move || page.private.with(from_extra::<Option<GameSettings>>);
+        let first = untrack(read)?;
+        let settings = Memo::new(move |_| read().unwrap_or_else(|| first.clone()));
+        let panels = view! {
+            <AdminGameSettingsPanel game_id=page.id setup=page.setup settings=settings />
+            <ClientOnly>
+                <AdminGamePacksPanel game_id=page.id setup=page.setup refreshable=Signal::stored(!page.setup) />
+            </ClientOnly>
+        };
+        Some(panels.into_any())
+    }
+}
+
+#[component]
+fn Site() -> impl IntoView {
+    provide_live_events(card_studio::events::stale);
+    provide_screens(AssassinScreens);
+    view! {
+        <Router>
+            <Routes fallback=|| "Not found">
+                <Route path=path!("/admin/game/:id") view=AdminGamePage ssr=SsrMode::Async />
+            </Routes>
+        </Router>
+    }
+}
+
+#[tokio::test]
+async fn another_games_cards_are_on_the_gamemasters_page() {
+    let (cards, _) = playing().await;
+    let mut tx = cards.flow.pool.begin().await.unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO game_sessions (id, game_name, spectator_code) VALUES (2, 'Library', 't');
+         INSERT INTO auth_sessions (token, is_admin) VALUES ('gm', 1);",
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    engine::new_game_tx(&mut tx, 2, &cards.packs_dir).await.unwrap();
+    tx.commit().await.unwrap();
+
+    let options = LeptosOptions::builder().output_name("assassin").build();
+    let given = cards.clone();
+    let provide = move || {
+        provide_context(given.flow.clone());
+        provide_context(given.clone());
+    };
+    let site = Server::new()
+        .leptos_routes_with_context(&options, generate_route_list(Site), provide, Site)
+        .with_state(options);
+    for (address, says) in [
+        ("/admin/game/1?tab=live", ["Office", "Cards"]),
+        ("/admin/game/2?tab=setup", ["Starting missions", "Poison Shop"]),
+    ] {
+        let request = Request::get(address).header("cookie", "admin_session=gm").body(Body::empty()).unwrap();
+        let page = site.clone().oneshot(request).await.unwrap().into_body();
+        let page = String::from_utf8(to_bytes(page, usize::MAX).await.unwrap().into()).unwrap();
+        for words in says {
+            assert!(page.contains(words), "{address} should say {words:?}:\n{page}");
+        }
+        let leaks: Vec<_> = page.split('<').filter(|text| names_gps_tag(text)).collect();
+        assert!(leaks.is_empty(), "{leaks:#?}");
+    }
 }

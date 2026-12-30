@@ -2,10 +2,17 @@
 //! to catch and scores a point for every catch. There's nothing to hold and no
 //! cards, and points only ever come from the ledger.
 #![cfg(feature = "ssr")]
+#![recursion_limit = "256"]
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::{
+    body::{to_bytes, Body},
+    http::Request,
+    Router as Server,
+};
 use flow::{
+    live::provide_live_events,
     model::{Game, GameStatus, LedgerAdjustment, LedgerCurrency, TeamAllocRule},
     server::{
         events::BusMessage,
@@ -20,10 +27,26 @@ use flow::{
         view::Viewer,
         Config, EventBus, Flow, Result, Rules, SCHEMA,
     },
+    ui::{provide_screens, AdminGamePage, AdminHome, HomePage, Screens, SpectatorPage, Words},
+};
+use leptos::{config::LeptosOptions, prelude::*};
+use leptos_axum::{generate_route_list, LeptosRoutes};
+use leptos_router::{
+    components::{Route, Router, Routes},
+    path, SsrMode,
 };
 use serde_json::{json, Map, Value};
 use sqlx::{sqlite::SqlitePoolOptions, SqliteConnection};
 use tokio::sync::broadcast::Receiver;
+use tower::ServiceExt;
+
+/// Words that only GPS Tag has.
+const GPS_TAG: [&str; 8] = ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag"];
+
+fn names_gps_tag(text: &str) -> bool {
+    let text = text.to_lowercase().replace([' ', '_', '-'], "");
+    GPS_TAG.iter().any(|word| text.contains(word))
+}
 
 const HIDING: &str = "hiding";
 
@@ -285,12 +308,98 @@ async fn switching_games_pauses_the_one_being_played() {
     assert!(refused(flow.resume_game(first).await).contains("Activate this game"));
 }
 
-/// Flow asks the game for its rules, so its code never names what's in one.
+struct AssassinScreens;
+
+impl Screens for AssassinScreens {
+    fn words(&self) -> Words {
+        Words { game: "Assassin", scores: "Catches", score: "catches" }
+    }
+
+    fn new_game(&self) -> AnyView {
+        view! { <button>"Make a round of Assassin"</button> }.into_any()
+    }
+}
+
+/// Assassin's whole site: Flow's pages and nothing else.
+#[component]
+fn Site() -> impl IntoView {
+    provide_live_events(|_| Vec::new());
+    provide_screens(AssassinScreens);
+    view! {
+        <Router>
+            <Routes fallback=|| "Not found">
+                <Route path=path!("/") view=HomePage ssr=SsrMode::Async />
+                <Route path=path!("/spectate/:code") view=SpectatorPage ssr=SsrMode::Async />
+                <Route path=path!("/admin") view=AdminHome ssr=SsrMode::Async />
+                <Route path=path!("/admin/game/:id") view=AdminGamePage ssr=SsrMode::Async />
+            </Routes>
+        </Router>
+    }
+}
+
+/// The page at `address`, for whoever has `cookie`.
+async fn page(flow: &Flow, address: &str, cookie: &str) -> String {
+    let options = LeptosOptions::builder().output_name("assassin").build();
+    let given = flow.clone();
+    let site = Server::new()
+        .leptos_routes_with_context(&options, generate_route_list(Site), move || provide_context(given.clone()), Site)
+        .with_state(options);
+    let request = Request::get(address).header("cookie", cookie).body(Body::empty()).unwrap();
+    let answer = site.oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), 200, "{address}");
+    String::from_utf8(to_bytes(answer.into_body(), usize::MAX).await.unwrap().into()).unwrap()
+}
+
+#[tokio::test]
+async fn another_game_has_every_page() {
+    let flow = server().await;
+    let game = new_game(&flow, "Office").await;
+    let gm_page = format!("/admin/game/{game}");
+    flow.activate(Some(game)).await.unwrap();
+    sign_up(&flow, game, &["Alex", "Kim"]).await;
+    sqlx::query("INSERT INTO auth_sessions (token, player_id, is_admin) VALUES ('alex', 1, 0), ('gm', NULL, 1)")
+        .execute(&flow.pool)
+        .await
+        .unwrap();
+    let code: String =
+        sqlx::query_scalar("SELECT spectator_code FROM game_sessions").fetch_one(&flow.pool).await.unwrap();
+    let (alex, gm) = ("player_session=alex", "admin_session=gm");
+    let mut pages = Vec::new();
+    let mut open = async |address: &str, cookie: &str, says: &[&str]| {
+        let page = page(&flow, address, cookie).await;
+        for words in says {
+            assert!(page.contains(words), "{address} should say {words:?}:\n{page}");
+        }
+        pages.push(page);
+    };
+
+    open("/", "", &["Assassin", "Office"]).await;
+    open("/", alex, &["Office", "Alex"]).await;
+    open(&gm_page, "", &["password"]).await;
+    open("/admin", gm, &["Office", "Make a round of Assassin"]).await;
+    open(&gm_page, gm, &["Office", "Setup", "Random teams"]).await;
+
+    flow.start_game(game).await.unwrap();
+    let caught = points(game, 1, 3, "Caught Blue");
+    ledger::record(&mut flow.pool.acquire().await.unwrap(), caught).await.unwrap();
+    open("/", alex, &["Office", "Catches", "Caught Blue"]).await;
+    open(&format!("/spectate/{code}"), "", &["Office", "Catches", "Caught Blue"]).await;
+    open(&format!("{gm_page}?tab=live"), gm, &["Office", "Catches", "Live", "Log"]).await;
+
+    flow.complete_game(game).await.unwrap();
+    open("/", alex, &["Catches", "Caught Blue"]).await;
+
+    let leaks: Vec<_> = pages.iter().flat_map(|page| page.split('<')).filter(|text| names_gps_tag(text)).collect();
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// Flow asks the game for its rules, so its code never names what's in one, and
+/// nor does the UI kit's.
 #[test]
 fn flow_names_nothing_of_a_game() {
-    const WORDS: [&str; 8] = ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag"];
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (mut named, mut paths) = (Vec::new(), vec![root.join("src"), root.join("schema.sql")]);
+    let paths = ["src", "style", "schema.sql", "../ui-kit/src", "../ui-kit/style"];
+    let (mut named, mut paths) = (Vec::new(), paths.map(|path| root.join(path)).to_vec());
     while let Some(path) = paths.pop() {
         if path.is_dir() {
             paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
@@ -298,8 +407,7 @@ fn flow_names_nothing_of_a_game() {
         }
         let comment = if path.extension().is_some_and(|e| e == "sql") { "--" } else { "//" };
         for (at, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
-            let code = line.split(comment).next().unwrap().to_lowercase().replace([' ', '_', '-'], "");
-            if WORDS.iter().any(|word| code.contains(word)) {
+            if names_gps_tag(line.split(comment).next().unwrap()) {
                 named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
             }
         }

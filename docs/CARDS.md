@@ -13,9 +13,6 @@ A game tells it three things. The first has to be written, and the other two hav
 3. **What only it can draw**, in the `HandScreen` trait. GPS Tag's are in
    [`src/ui/hand.rs`](../src/ui/hand.rs).
 
-The Gamemaster's card pages and most of the styles aren't in it yet. They move in step 6 of
-[the plan](MODULES.md), so until then a new game writes its own.
-
 ## What it does
 
 | Module | What's in it |
@@ -25,6 +22,7 @@ The Gamemaster's card pages and most of the styles aren't in it yet. They move i
 | `studio`, `card_view` | Card Studio, and drawing a card |
 | `card_table`, `card_motion`, `card_drawing` | The piles, fan and shops, how cards move, and what's drawn on them |
 | `hand` | `PlayerHand`, the whole Hand pane: getting, playing, proving and throwing away cards, and what the team has learned |
+| `gm` | The Gamemaster's side: proof to review, every team's hand, and a game's packs and settings |
 | `proving` | What a card asks a team to prove, as Proof reads it |
 | `api` | The server functions pages call. Each checks who's asking |
 | `model`, `events` | What those functions send, the messages to open pages, and what each makes stale |
@@ -100,8 +98,8 @@ let proof = Proof::new(flow.clone(), proof_config, worker)
 let cards = Cards::new(flow.clone(), rules, packs_dir);
 ```
 
-As it makes a game, it also stores each type's numbers with `settings::store` and turns on packs with
-`snapshot::seed_default_enabled_packs_tx`. When a team joins late, `team_added` can call
+As it makes a game, it also calls `new_game_tx`, which stores each type's numbers and turns on packs.
+When a team joins late, `team_added` can call
 `deal_standing_tx`. If one team holds something, the game calls `claim_block` before the thing
 changes hands and `handoff_tx` as it does.
 
@@ -118,9 +116,13 @@ And on the page:
 - Add `card_studio::events::stale` to what `provide_live_events` is given.
 - Show `PlayerHand` with the team's `player_table`, its cash, the other teams and the game's
   `HandScreen`.
+- Put what's in `gm` in the slots of [Flow's page](FLOW.md#on-the-pages) for one game: `hands_tab` in
+  `play_tabs`, `AdminReviewPanel` in `above_scores`, `AdminGameSettingsPanel` and
+  `AdminGamePacksPanel` in `before_teams`. `hand_address` is a link to one team's hand.
+- Include [`style/cards.css`](../crates/card-studio/style/cards.css), as [UI kit](UI_KIT.md#styles) says.
 
 [`another_game.rs`](../crates/card-studio/tests/another_game.rs) plays Assassin this way: it deals,
-proves a mission, buys a gadget with what that paid, and plays two cards.
+proves a mission, buys a gadget with what that paid, plays two cards, and opens the Gamemaster's page.
 
 ### The tables
 
@@ -139,9 +141,6 @@ The Box.
 
 ## Still in GPS Tag
 
-- The Gamemaster's pages for packs, hands, running effects and the review queue, the game log, and
-  the styles (step 6).
-- Creating a game's settings along with the game itself (step 6).
 - Links from timers and submissions to cards (step 8).
 
 One piece of GPS Tag is still in here: the seal that sends a team back across a road
