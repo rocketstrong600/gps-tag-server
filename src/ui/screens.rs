@@ -31,6 +31,10 @@ impl Screens for GpsTagScreens {
         Words { game: "GPS Tag", scores: "Total time", score: "time" }
     }
 
+    fn phone_hint(&self) -> &'static str {
+        "We’ll text it a code now, and alerts during the game."
+    }
+
     fn score_icon(&self) -> Option<AnyView> {
         let clock = view! {
             <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

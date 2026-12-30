@@ -7,7 +7,7 @@ use crate::{
         ResendConfirmationCode,
     },
     model::{Game, GameStatus, Player},
-    ui::{screens::words, GameStatusBadge, PlayerHeader},
+    ui::{screens::{screens, words}, GameStatusBadge, PlayerHeader},
 };
 use ui_kit::{alert, error_note, failure};
 
@@ -105,9 +105,7 @@ pub fn PlayerCreationUI(game_id: i64, signup: ServerAction<CreatePlayer>) -> imp
                     placeholder="0412 345 678"
                     class="input"
                 />
-                <span class="field-hint">
-                    "We’ll text it a code now, and alerts during the game."
-                </span>
+                <span class="field-hint">{screens().phone_hint()}</span>
             </label>
 
             <label class="field-label">

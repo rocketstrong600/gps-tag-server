@@ -16,6 +16,11 @@ pub trait Screens: Send + Sync + 'static {
         Words::default()
     }
 
+    /// Why a new player is asked for a phone number, under its box.
+    fn phone_hint(&self) -> &'static str {
+        "So the Gamemaster can reach you."
+    }
+
     /// A score, or a change to one, which is never negative.
     fn score(&self, points: i64) -> String {
         points.to_string()
