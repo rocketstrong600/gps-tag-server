@@ -455,9 +455,11 @@ async fn process_next(messages: &Messages) -> sqlx::Result<bool> {
 
     let outcome = match (item.channel, code) {
         (Channel::Sms, Some(code)) => {
-            let sent = carrier.text(&item.to_number, &carrier.code_text(&code)).await;
-            // An error can quote the text, and the Gamemaster's list never shows a code.
-            sent.map_err(|why| why.replace(&code, "••••••"))
+            let text = carrier.code_text(&code);
+            let sent = carrier.text(&item.to_number, &text).await;
+            // An error can quote the text, which may space the code out, and the
+            // Gamemaster's list never shows one.
+            sent.map_err(|why| why.replace(&text, "••••••").replace(&code, "••••••"))
         }
         (Channel::Sms, None) => carrier.text(&item.to_number, &item.body).await,
         (Channel::Call, _) => carrier.call(&item.to_number, &item.body).await,
@@ -573,7 +575,7 @@ mod tests {
             Err(format!("no signal for {text:?}"))
         }
         fn code_text(&self, code: &str) -> String {
-            code.into()
+            format!("{}-{}", &code[..3], &code[3..])
         }
     }
 
