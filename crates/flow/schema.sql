@@ -95,3 +95,29 @@ CREATE TABLE team_ledger (
 );
 CREATE INDEX idx_team_ledger_game_time ON team_ledger(game_id, created_at DESC, id DESC);
 CREATE INDEX idx_team_ledger_team ON team_ledger(game_id, team_id, currency);
+
+-- Anything with a clock on a team, or on everyone. It counts down only while
+-- the game runs: `started_at` is when it last began to, with `remaining_secs`
+-- left then.
+CREATE TABLE timed_effects (
+    id INTEGER PRIMARY KEY,
+    game_id INTEGER NOT NULL REFERENCES game_sessions(id) ON DELETE CASCADE,
+    -- What sort it is, and which of that sort: the game's own words.
+    kind TEXT NOT NULL,
+    effect_type TEXT NOT NULL,
+    label TEXT NOT NULL,
+    instructions TEXT,
+    consequence TEXT,
+    target_team_id INTEGER REFERENCES teams(id) ON DELETE CASCADE,
+    source_team_id INTEGER REFERENCES teams(id) ON DELETE SET NULL,
+    -- 0 for one that only ends when something ends it.
+    duration_secs INTEGER NOT NULL CHECK (duration_secs >= 0),
+    remaining_secs INTEGER NOT NULL CHECK (remaining_secs >= 0),
+    started_at INTEGER,
+    -- Its team hasn't been told of it yet, so its clock waits.
+    awaiting_notice BOOLEAN NOT NULL DEFAULT 0 CHECK (awaiting_notice = 0 OR started_at IS NULL),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'expired', 'violated', 'cancelled')),
+    created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+    ended_at INTEGER
+);
+CREATE INDEX idx_timed_effects_game_status ON timed_effects(game_id, status);

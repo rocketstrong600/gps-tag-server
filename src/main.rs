@@ -3,10 +3,9 @@
 
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
-use flow::server::Flow;
+use flow::server::{games::check_time_zone, Flow};
 use gps_tag_server::server::{
-    ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
-    effects::EffectsManager,
+    ai, audio, box_keys, box_ota, comms::CommsQueue, config,
     events::{self, EventBus},
     gps_tag::GpsTag,
     media, team_photos,
@@ -41,7 +40,7 @@ async fn main() {
         }
         std::process::exit(1);
     }
-    if let Err(err) = config::check_time_zone(&server_config.time_zone) {
+    if let Err(err) = check_time_zone(&server_config.time_zone) {
         eprintln!("Invalid time_zone in Config.toml: {err}");
         std::process::exit(1);
     }
@@ -60,15 +59,6 @@ async fn main() {
         let mut interval = tokio::time::interval(Duration::from_secs(60 * 60)); // every hour
         loop {
             interval.tick().await;
-            if let Err(e) = sqlx::query(
-                "DELETE FROM auth_sessions WHERE created_at < unixepoch() - ?",
-            )
-            .bind(cookies::SESSION_MAX_AGE_SECS)
-            .execute(&cleanup_pool)
-            .await
-            {
-                eprintln!("Session cleanup failed: {e}");
-            }
             if let Err(e) = submissions::clear_tokens(&cleanup_pool).await {
                 eprintln!("Capture token cleanup failed: {e}");
             }
@@ -93,20 +83,20 @@ async fn main() {
 
     let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
 
-    let app_state = AppState {
+    let rules = GpsTag {
         leptos_options,
-        flow: Flow::new(pool, event_bus, server_config.flow(), GpsTag { comms: comms_queue.clone() }),
         server_config,
         boxes: box_mgr,
         comms: comms_queue,
-        effects: EffectsManager::new(),
         decisions: ai::Decisions::new(),
     };
+    let flow = Flow::new(pool, event_bus, rules.server_config.flow(), rules.clone());
+    let app_state = rules.state(&flow);
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());
     app_state.decisions.start(app_state.clone());
     submissions::abandon_all(&app_state.flow.pool).await.expect("failed to clear cut-off uploads");
-    app_state.effects.start(app_state.clone());
+    flow.start();
     places::keep_saved(app_state.clone());
     roads::watch(app_state.clone());
 
@@ -122,7 +112,6 @@ async fn main() {
         ));
 
     // Leptos provides the whole state by itself. Flow's own functions look for their part of it.
-    let flow = app_state.flow.clone();
     let provide_flow = move || provide_context(flow.clone());
     let app = Router::<AppState>::new()
         .merge(events::routes())

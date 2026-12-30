@@ -19,7 +19,6 @@ pub mod places;
 pub mod roads;
 pub mod review;
 pub mod sectors;
-pub mod start_check;
 pub mod state;
 pub mod submissions;
 

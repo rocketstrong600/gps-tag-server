@@ -131,7 +131,7 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
     });
 
     // 4. Timed Effects Scheduler Health
-    // Catch EffectsManager stalls (>5s overdue active effects) or pause leaks (`started_at IS NOT NULL` in paused games).
+    // Catch scheduler stalls (>5s overdue active effects) or pause leaks (`started_at IS NOT NULL` in paused games).
     let overdue_effects: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM timed_effects
          WHERE status = 'active' AND started_at IS NOT NULL AND (started_at + remaining_secs) < ? - 5",

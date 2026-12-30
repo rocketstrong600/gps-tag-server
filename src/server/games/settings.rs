@@ -1,4 +1,5 @@
 use card_studio::{card_type::sentence_start, schema::CardKind};
+use flow::server::games::{check_time_zone, set_time_zone};
 use leptos::prelude::ServerFnError;
 use sqlx::{types::Json, SqliteConnection, SqlitePool};
 
@@ -125,19 +126,12 @@ pub(crate) async fn save(
         .map(str::trim)
         .filter(|tz| !tz.is_empty())
         .unwrap_or(default_zone);
-    crate::server::config::check_time_zone(time_zone).map_err(ServerFnError::new)?;
+    check_time_zone(time_zone).map_err(ServerFnError::new)?;
 
-    // Test the status in the write itself so a simultaneous game start cannot
-    // leave the dealt hand and its settings out of sync.
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let active = sqlx::query_scalar(
-        "UPDATE game_sessions SET time_zone = ? WHERE id = ? AND status = 'setup' RETURNING is_active",
-    )
-    .bind(time_zone)
-    .bind(game_id)
-    .fetch_optional(&mut *tx)
-    .await?
-    .ok_or_else(|| ServerFnError::new("Game settings can only change during setup"))?;
+    // This refuses a game that has started, so the hand dealt and its settings
+    // stay in step.
+    let active = set_time_zone(&mut tx, game_id, time_zone).await?;
     store(&mut tx, game_id, cards).await?;
     tx.commit().await?;
     Ok(active)

@@ -2,9 +2,9 @@
 //! end. Blue holds The Box.
 use super::*;
 use crate::{
-    models::{Finding, GooglePlace, IntelReport},
+    models::{Finding, GooglePlace, HoldEndReason, IntelReport},
     server::{
-        gps_tag::{self, dowse, signature, BoxFix, BoxOp, Field, Place},
+        gps_tag::{self, dowse, resume_tx, signature, stop_tx, BoxFix, BoxOp, Field, Place},
         places::Found,
     },
 };
@@ -14,6 +14,7 @@ use card_studio::{
     gps::{self, Heat, Position},
     schema::CaptureMode,
 };
+use flow::server::timers;
 
 const CHANNELS: &str = "INSERT INTO game_curse_channels
     (game_id, channel_key, name, description, color, applies_to, max_active, cooldown_secs, clears_on_handoff)
@@ -68,6 +69,21 @@ fn located(instance_id: i64, fix: Position) -> PlayRequest {
         fix: Some(fix),
         ..play(instance_id, None)
     }
+}
+
+/// Pause game 1 at `now` in Flow's order, and say what that changed.
+async fn pause(tx: &mut Tx<'_>, now: i64) -> Changes {
+    let mut changes = stop_tx(tx, 1, now, HoldEndReason::Paused).await.unwrap();
+    changes.absorb_ending(expire_due(tx, &mut StdRng::seed_from_u64(1), 1, now).await.unwrap());
+    changes.effects |= timers::freeze(tx, 1, now).await.unwrap();
+    changes
+}
+
+/// Resume it at `now`.
+async fn resume(tx: &mut Tx<'_>, now: i64) -> Changes {
+    let mut changes = resume_tx(tx, 1, now).await.unwrap();
+    changes.effects |= timers::restart(tx, 1, now).await.unwrap();
+    changes
 }
 
 fn token(team: i64) -> &'static str {
@@ -778,8 +794,8 @@ async fn each_hunters_radar_clock_waits_until_they_have_seen_it() {
 
     // A pause and resume doesn't start a clock nobody has seen.
     let mut tx = game.pool.begin().await.unwrap();
-    crate::server::effects::pause_game_effects_tx(&mut tx, 1, unix_now()).await.unwrap();
-    crate::server::effects::resume_game_effects_tx(&mut tx, 1, unix_now()).await.unwrap();
+    pause(&mut tx, unix_now()).await;
+    resume(&mut tx, unix_now()).await;
     tx.commit().await.unwrap();
     assert!(!game.run_clock(1000).await.effects);
 
@@ -1370,13 +1386,13 @@ mod prompts {
         game.run_sql(&format!(
             "DELETE FROM box_holds;
              INSERT INTO box_holds (game_id, team_id, started_at, ended_at, start_reason, end_reason)
-             VALUES (1, 2, {start}, {paused}, 'game_start', 'paused'), (1, 2, {resumed}, NULL, 'resume', NULL);",
+             VALUES (1, 2, {start}, NULL, 'game_start', NULL);",
             start = now - 300,
         ))
         .await;
         let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        crate::server::effects::pause_game_effects_tx(&mut tx, 1, paused).await.unwrap();
-        crate::server::effects::resume_game_effects_tx(&mut tx, 1, resumed).await.unwrap();
+        pause(&mut tx, paused).await;
+        resume(&mut tx, resumed).await;
         // It still has the minute it had left.
         let left = APPEAL_SECS - 60;
         assert!(expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left - 1).await.unwrap().teams.is_empty());
@@ -1781,10 +1797,7 @@ mod prompts {
 mod box_curses {
     //! What The Box reports about its curses, and keeping its list in step.
     use super::*;
-    use crate::server::{
-        gps_tag::box_curses::{jobs_for, violation_tx, BoxCurse},
-        effects::{pause_game_effects_tx, resume_game_effects_tx},
-    };
+    use crate::server::gps_tag::box_curses::{jobs_for, violation_tx, BoxCurse};
 
     const SEED_TIME: &str = "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
         SELECT 1, id, 'time_secs', 300, 'Seed', 'admin' FROM teams;";
@@ -1911,12 +1924,12 @@ mod box_curses {
         assert!(matches!(running.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 70));
 
         let mut tx = game.pool.begin().await.unwrap();
-        let paused = pause_game_effects_tx(&mut tx, 1, now + 20).await.unwrap();
+        let paused = pause(&mut tx, now + 20).await;
         game_status(&mut tx, "paused").await;
         assert_eq!(paused.boxes, [BoxOp::Resync]);
         assert!(jobs_for(&mut tx, None, now + 20).await.unwrap().is_empty());
         game_status(&mut tx, "running").await;
-        let resumed = resume_game_effects_tx(&mut tx, 1, now + 500).await.unwrap();
+        let resumed = resume(&mut tx, now + 500).await;
         assert_eq!(resumed.boxes, [BoxOp::Resync]);
         // Fifty seconds were left, warm-up included.
         let jobs = jobs_for(&mut tx, None, now + 500).await.unwrap();

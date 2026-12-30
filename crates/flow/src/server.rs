@@ -9,14 +9,19 @@ pub mod cookies;
 pub mod events;
 pub mod games;
 pub mod ledger;
+mod life;
 pub mod login;
 pub mod rules;
+mod start_check;
 pub mod team_photos;
 pub mod teams;
+pub mod timers;
+pub mod view;
 
 pub use events::EventBus;
 pub use login::Logins;
 pub use rules::Rules;
+pub use timers::Timers;
 
 pub type Result<T> = std::result::Result<T, ServerFnError>;
 
@@ -47,6 +52,7 @@ pub struct Flow {
     pub pool: SqlitePool,
     pub events: EventBus,
     pub logins: Logins,
+    pub timers: Timers,
     pub config: Config,
     pub rules: Arc<dyn Rules>,
 }
@@ -60,7 +66,15 @@ impl fmt::Debug for Flow {
 
 impl Flow {
     pub fn new(pool: SqlitePool, events: EventBus, config: Config, rules: impl Rules) -> Self {
-        Self { pool, events, logins: Logins::default(), config, rules: Arc::new(rules) }
+        let rules = Arc::new(rules);
+        Self { pool, events, logins: Logins::default(), timers: Timers::default(), config, rules }
+    }
+
+    /// Run timers out as they fall due, and forget old sign-ins. Call once,
+    /// when the rules are ready for either.
+    pub fn start(&self) {
+        tokio::spawn(self.clone().run_timers());
+        tokio::spawn(cookies::forget_old_sessions(self.pool.clone()));
     }
 }
 

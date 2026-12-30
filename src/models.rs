@@ -308,6 +308,17 @@ impl TimedEffectKind {
         if card.hostile { Self::Hostile } else { Self::Helpful }
     }
 
+    /// As stored and sent.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hostile => "curse",
+            Self::Helpful => "powerup",
+            Self::ChannelCooldown => "channel_cooldown",
+            Self::Immunity => "immunity",
+            Self::Other => "other",
+        }
+    }
+
     /// Its badge: the name of the game's type for such cards, if it has one.
     pub fn label(self) -> &'static str {
         let named = |kind: Option<CardKind>| kind.map_or("Effect", |kind| &kind.card_type().name);

@@ -6,20 +6,22 @@ use crate::models::{GameLogSnapshot, TimedEffectKind, TimedEffectStatus, ViewerM
 use std::collections::HashMap;
 
 #[cfg(feature = "ssr")]
+use flow::server::{
+    timers::{self, NewTimer},
+    view::{viewer, Viewer},
+};
+
+#[cfg(feature = "ssr")]
 use crate::{
-    api::{
-        auth::{active_player_on, is_admin_on, require_admin},
-        db, effects_mgr, events,
-        spectator::is_spectator_of_with_code,
-    },
+    api::{auth::require_admin, db},
     duration,
     models::{
-        BoxHold, FlowEvent, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason,
-        HoldStartReason, LedgerCurrency, LedgerSourceType, Team, TeamLedgerEntry, TimedEffectView,
+        BoxHold, GameLogCategory, GameLogEntry, HoldEndReason, HoldStartReason,
+        LedgerCurrency, LedgerSourceType, Team, TeamLedgerEntry, TimedEffectView,
     },
     server::{
         cards::effect::MANUAL_TIMER,
-        effects::{effect_hidden, project_effect_view, EffectViewer, TimedEffectRow},
+        effects::{effect_hidden, project_effect_view, TimedEffectRow},
         games::game_on,
         unix_now,
     },
@@ -52,43 +54,12 @@ pub(crate) async fn game_view(
     game_id: i64,
     viewer_mode: ViewerMode,
     spectator_code: Option<&str>,
-) -> Result<(crate::models::GameSession, EffectViewer), ServerFnError> {
+) -> Result<(crate::models::GameSession, Viewer), ServerFnError> {
     let game = game_on(&mut *conn, game_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
 
-    // Explicitly authorize only the requested presentation role.
-    let viewer = match viewer_mode {
-        ViewerMode::Admin => {
-            if !is_admin_on(&mut *conn).await? {
-                return Err(ServerFnError::new("Unauthorized"));
-            }
-            EffectViewer::Admin
-        }
-        ViewerMode::Spectator => {
-            let ok = is_spectator_of_with_code(&mut *conn, game_id, spectator_code).await?
-                || game.status == GameStatus::Completed;
-            if !ok {
-                return Err(ServerFnError::new("Unauthorized"));
-            }
-            if game.status == GameStatus::Completed {
-                EffectViewer::PublicCompleted
-            } else {
-                EffectViewer::Spectator
-            }
-        }
-        ViewerMode::Player => {
-            if game.status == GameStatus::Completed {
-                EffectViewer::PublicCompleted
-            } else {
-                let player = active_player_on(&mut *conn).await?;
-                let Some(p) = player.filter(|p| p.number_confirmed && p.game_id == game_id) else {
-                    return Err(ServerFnError::new("Unauthorized"));
-                };
-                EffectViewer::Player { team_id: p.team_id }
-            }
-        }
-    };
+    let viewer = viewer(conn, &game, viewer_mode, spectator_code).await?;
     Ok((game, viewer))
 }
 
@@ -112,15 +83,15 @@ enum CurseEntry {
 /// and the cursed team sees its own. Anyone else sees that a cursed team
 /// was charged, and nothing that went to another team.
 #[cfg(feature = "ssr")]
-fn curse_entry(row: &TeamLedgerEntry, live: &[LiveCurse], viewer: EffectViewer) -> CurseEntry {
+fn curse_entry(row: &TeamLedgerEntry, live: &[LiveCurse], viewer: Viewer) -> CurseEntry {
     let effects: Vec<&LiveCurse> = live
         .iter()
         .filter(|(card, _, _)| matches!(row.source_type, LedgerSourceType::Card(kind) if kind.hostile) && row.source_id == Some(*card))
         .collect();
     let viewer_team = match viewer {
-        EffectViewer::Admin | EffectViewer::PublicCompleted => return CurseEntry::Shown,
-        EffectViewer::Spectator => None,
-        EffectViewer::Player { team_id } => team_id,
+        Viewer::Admin | Viewer::PublicCompleted => return CurseEntry::Shown,
+        Viewer::Spectator => None,
+        Viewer::Player { team_id } => team_id,
     };
     if effects.is_empty() || effects.iter().any(|(_, _, caster)| caster.is_some() && *caster == viewer_team) {
         return CurseEntry::Shown;
@@ -148,10 +119,10 @@ pub async fn get_game_log(
         game_view(&mut tx, game_id, viewer_mode, spectator_code.as_deref()).await?;
     let can_see_all_cash = matches!(
         viewer,
-        EffectViewer::Admin | EffectViewer::Spectator | EffectViewer::PublicCompleted
+        Viewer::Admin | Viewer::Spectator | Viewer::PublicCompleted
     );
     let viewer_team_id = match viewer {
-        EffectViewer::Player { team_id } => team_id,
+        Viewer::Player { team_id } => team_id,
         _ => None,
     };
 
@@ -453,75 +424,36 @@ pub async fn admin_create_timed_effect(
         ));
     }
 
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-    // Check game lifecycle status inside the write transaction (C2).
-    let game_status: Option<GameStatus> =
-        sqlx::query_scalar("SELECT status FROM game_sessions WHERE id = ? LIMIT 1")
-            .bind(game_id)
-            .fetch_optional(&mut *tx)
-            .await?;
-    let Some(game_status) = game_status else {
-        return Err(ServerFnError::new("Game not found"));
+    let flow = crate::api::app_state()?.flow;
+    let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let timer = NewTimer {
+        kind: kind.as_str(),
+        // Its name is only a label: a type of its own keeps a timer called
+        // "Lethargy" from acting like the curse.
+        effect_type: MANUAL_TIMER,
+        label: clean_label,
+        instructions: given(&instructions),
+        consequence: given(&consequence),
+        target: target_team_id,
+        source: source_team_id,
+        secs: duration_secs,
     };
-    if !matches!(game_status, GameStatus::Running | GameStatus::Paused) {
-        return Err(ServerFnError::new(
-            "Effects can only be started while a game is running or paused",
-        ));
-    }
-
-    for tid in [target_team_id, source_team_id].into_iter().flatten() {
-        let valid: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
-                .bind(tid)
-                .bind(game_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        if !valid {
-            return Err(ServerFnError::new(
-                "Selected team does not belong to this game",
-            ));
-        }
-    }
-
-    let now = unix_now();
-    let clean_channel = channel_key
-        .map(|c| c.trim().to_string())
-        .filter(|c| !c.is_empty());
-    let started_at = (game_status == GameStatus::Running).then_some(now);
-
-    let id: i64 = sqlx::query_scalar(
-        "INSERT INTO timed_effects
-             (game_id, kind, effect_type, label, instructions, consequence, channel_key, target_team_id, source_team_id,
-              duration_secs, remaining_secs, started_at, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
-         RETURNING id",
-    )
-    .bind(game_id)
-    .bind(kind)
-    // Its name is only a label: a type of its own keeps a timer called
-    // "Lethargy" from acting like the curse.
-    .bind(MANUAL_TIMER)
-    .bind(clean_label)
-    .bind(instructions.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(consequence.as_deref().map(str::trim).filter(|s| !s.is_empty()))
-    .bind(clean_channel)
-    .bind(target_team_id)
-    .bind(source_team_id)
-    .bind(duration_secs)
-    .bind(duration_secs)
-    .bind(started_at)
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await?;
-
+    let id = timers::add(&mut tx, game_id, timer, unix_now()).await?;
+    sqlx::query("UPDATE timed_effects SET channel_key = ? WHERE id = ?")
+        .bind(given(&channel_key))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
 
-    effects_mgr()?.notify();
-    let bus = events()?;
-    bus.emit_game(game_id, FlowEvent::EffectsChanged { game_id });
+    flow.timers_changed(game_id);
     Ok(id)
+}
+
+/// A field with something in it.
+#[cfg(feature = "ssr")]
+fn given(field: &Option<String>) -> Option<&str> {
+    field.as_deref().map(str::trim).filter(|text| !text.is_empty())
 }
 
 /// Gamemaster helper to immediately expire, violate, or cancel an active timed effect.
@@ -587,10 +519,10 @@ mod tests {
         crate::card_packs::install_card_game();
         // Red cursed Blue with card 7; it pays Red for each break.
         let live = [(7, Some(BLUE), Some(RED))];
-        let player = |team| EffectViewer::Player { team_id: Some(team) };
+        let player = |team| Viewer::Player { team_id: Some(team) };
         let (penalty, reward) = (entry(BLUE, 7), entry(RED, 7));
 
-        for viewer in [EffectViewer::Admin, player(RED)] {
+        for viewer in [Viewer::Admin, player(RED)] {
             assert_eq!(curse_entry(&penalty, &live, viewer), CurseEntry::Shown);
             assert_eq!(curse_entry(&reward, &live, viewer), CurseEntry::Shown);
         }
@@ -598,7 +530,7 @@ mod tests {
         assert_eq!(curse_entry(&penalty, &live, player(BLUE)), CurseEntry::Shown);
         assert_eq!(curse_entry(&reward, &live, player(BLUE)), CurseEntry::Hidden);
         // Everyone else only learns Blue is cursed.
-        for viewer in [player(GREEN), EffectViewer::Spectator] {
+        for viewer in [player(GREEN), Viewer::Spectator] {
             assert_eq!(curse_entry(&penalty, &live, viewer), CurseEntry::Anonymous);
             assert_eq!(curse_entry(&reward, &live, viewer), CurseEntry::Hidden);
         }

@@ -15,6 +15,8 @@ pub(crate) use super::ledger::immunity_secs;
 pub(crate) use box_curses::{BoxOp, BoxReport};
 pub(crate) use effects::{in_play, lasts, seal, start};
 pub use rules::GpsTag;
+#[cfg(test)]
+pub(crate) use rules::{resume_tx, stop_tx};
 pub(crate) use readings::{dowse, place_type, press, BearingState, Place, BEARING};
 pub(crate) use signature::{signature, BoxFix, Spoof, SPOOFS};
 use super::{cards::Changes, state::AppState};

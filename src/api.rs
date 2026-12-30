@@ -72,14 +72,3 @@ pub fn comms() -> Result<crate::server::comms::CommsQueue, leptos::prelude::Serv
         .map(|state| state.comms)
         .ok_or_else(|| ServerFnError::new("CommsQueue missing from context"))
 }
-
-#[cfg(feature = "ssr")]
-pub fn effects_mgr() -> Result<crate::server::effects::EffectsManager, leptos::prelude::ServerFnError>
-{
-    use crate::server::state::AppState;
-    use leptos::prelude::{use_context, ServerFnError};
-
-    use_context::<AppState>()
-        .map(|state| state.effects)
-        .ok_or_else(|| ServerFnError::new("EffectsManager missing from context"))
-}

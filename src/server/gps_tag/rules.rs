@@ -1,25 +1,112 @@
-//! What Flow asks GPS Tag as a game goes along.
+//! What GPS Tag does as a game goes along: who holds The Box, the claim code on
+//! it, the cards and what they do when a clock runs out.
 use async_trait::async_trait;
 use flow::server::{
     rules::{After, Tx},
-    unix_now, Rules,
+    unix_now, Flow, Rules,
 };
+use leptos::config::LeptosOptions;
+use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Map, Value};
-use sqlx::SqliteConnection;
+use sqlx::{SqliteConnection, SqlitePool};
 
-use super::Result;
+use super::{BoxOp, BoxReport, Result};
 use crate::{
-    models::Game,
+    models::{Game, HoldEndReason, HoldStartReason},
     server::{
-        cards,
+        ai::Decisions,
+        cards::{self, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
-        ledger::ensure_holder_tx,
+        config::ServerConfig,
+        effects::{expire_due_game_effects_tx, extend_appeals_tx},
+        games::generate_claim_code,
+        ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
+        media::remove_game_uploads,
+        mqtt::BoxManager,
+        pack_snapshot::snapshot_game_packs_tx,
+        state::AppState,
+        teams::pick_random_team_tx,
     },
 };
 
 /// GPS Tag's rules, and what they reach outside the database.
+#[derive(Clone)]
 pub struct GpsTag {
+    pub leptos_options: LeptosOptions,
+    pub server_config: ServerConfig,
+    pub boxes: BoxManager,
     pub comms: CommsQueue,
+    pub decisions: Decisions,
+}
+
+impl GpsTag {
+    /// The whole app's state, these rules' part of it and Flow's.
+    pub fn state(&self, flow: &Flow) -> AppState {
+        AppState {
+            leptos_options: self.leptos_options.clone(),
+            flow: flow.clone(),
+            server_config: self.server_config.clone(),
+            boxes: self.boxes.clone(),
+            comms: self.comms.clone(),
+            decisions: self.decisions.clone(),
+        }
+    }
+
+    /// Tell pages and The Box what `changes` touched, once they're saved.
+    fn publish(&self, game: i64, changes: Changes) -> After {
+        let rules = self.clone();
+        Box::new(move |flow| cards::publish_game(&rules.state(flow), game, &changes))
+    }
+
+    /// Wake the message queue once the change is saved.
+    fn comms_changed(&self) -> After {
+        let comms = self.comms.clone();
+        Box::new(move |_| comms.notify_changed())
+    }
+}
+
+/// Nothing counts while a game is paused or over, so the hold closes and The
+/// Box stops enforcing its curses.
+pub(crate) async fn stop_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    game: i64,
+    now: i64,
+    reason: HoldEndReason,
+) -> Result<Changes> {
+    close_open_hold_tx(tx, game, now, reason).await?;
+    Ok(resync())
+}
+
+/// The Hunted holds The Box again, with its curses and the time they have left.
+pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game: i64, now: i64) -> Result<Changes> {
+    let hunted: Option<i64> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
+        .bind(game)
+        .fetch_one(&mut **tx)
+        .await?;
+    let hunted = match hunted {
+        Some(team) => team,
+        None => pick_random_team_tx(tx, game).await?,
+    };
+    // The Gamemaster may have handed The Box to another team during the pause.
+    // That team starts afresh, with its own immunity and capture count.
+    let last: Option<i64> =
+        sqlx::query_scalar("SELECT team_id FROM box_holds WHERE game_id = ? ORDER BY id DESC LIMIT 1")
+            .bind(game)
+            .fetch_optional(&mut **tx)
+            .await?;
+    let reason = match last == Some(hunted) {
+        true => HoldStartReason::Resume,
+        false => HoldStartReason::AdminOverride,
+    };
+    open_hold_tx(tx, game, hunted, now, reason, HoldEndReason::AdminOverride).await?;
+    ensure_holder_tx(tx, game).await?;
+    extend_appeals_tx(tx, game, now).await?;
+    Ok(resync())
+}
+
+/// Have The Box fetch its whole list of curses again.
+fn resync() -> Changes {
+    Changes { boxes: vec![BoxOp::Resync], ..Changes::default() }
 }
 
 #[async_trait]
@@ -34,6 +121,110 @@ impl Rules for GpsTag {
             ("hunted_team_id".into(), json!(hunted)),
             ("tag_immunity_secs".into(), json!(immunity)),
         ]))
+    }
+
+    async fn not_ready(&self, conn: &mut SqliteConnection, game: i64) -> Result<Vec<String>> {
+        let online = self.boxes.list_boxes().iter().any(|b| b.online);
+        not_ready(conn, game, online).await
+    }
+
+    async fn activated(&self, tx: &mut Tx, game: Option<i64>, switched: bool) -> Result<After> {
+        let code: Option<String> = sqlx::query_scalar("SELECT claim_code FROM game_sessions WHERE id = ?")
+            .bind(game)
+            .fetch_optional(&mut **tx)
+            .await?;
+        let (boxes, comms) = (self.boxes.clone(), self.comms.clone());
+        Ok(Box::new(move |_| {
+            if switched {
+                // Spectators of the new game must never see what happened in the old one.
+                boxes.clear_recent_events();
+                comms.notify_changed();
+            }
+            if let Some(code) = code {
+                boxes.sync_claim_nfc_all(&code);
+            }
+        }))
+    }
+
+    /// Pick the first Hunted, freeze the packs in play, deal, and start the
+    /// first hold.
+    async fn started(&self, tx: &mut Tx, game: &Game) -> Result<After> {
+        let hunted = pick_random_team_tx(tx, game.id).await?;
+        let code = generate_claim_code();
+        sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
+            .bind(&code)
+            .bind(game.id)
+            .execute(&mut **tx)
+            .await?;
+        snapshot_game_packs_tx(tx, game.id, &self.server_config.packs_dir)
+            .await
+            .map_err(leptos::prelude::ServerFnError::new)?;
+        cards::deal_tx(tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
+        // Pack loading and dealing must not count towards the first hold.
+        let now = unix_now();
+        open_hold_tx(tx, game.id, hunted, now, HoldStartReason::GameStart, HoldEndReason::AdminOverride).await?;
+        let boxes = self.boxes.clone();
+        Ok(Box::new(move |_| boxes.sync_claim_nfc_all(&code)))
+    }
+
+    async fn paused(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        Ok(self.publish(game, stop_tx(tx, game, now, HoldEndReason::Paused).await?))
+    }
+
+    async fn resumed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        let resumed = self.publish(game, resume_tx(tx, game, now).await?);
+        let decisions = self.decisions.clone();
+        Ok(Box::new(move |flow| {
+            resumed(flow);
+            // Evidence waits while a game is paused.
+            decisions.notify();
+        }))
+    }
+
+    async fn completed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        let completed = self.publish(game, stop_tx(tx, game, now, HoldEndReason::Completed).await?);
+        sqlx::query(
+            "UPDATE comms_queue SET status = 'failed', last_error = 'Game completed'
+             WHERE game_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
+        )
+        .bind(game)
+        .execute(&mut **tx)
+        .await?;
+        let comms = self.comms_changed();
+        Ok(Box::new(move |flow| {
+            comms(flow);
+            completed(flow);
+        }))
+    }
+
+    async fn deleted(&self, game: i64) {
+        remove_game_uploads(&self.server_config.uploads_dir, game).await;
+        // Its curses went with it, so a Box still enforcing one should stop.
+        self.boxes.report(BoxReport::Curses(vec![BoxOp::Resync]));
+    }
+
+    /// A team scores a point for each second it holds The Box.
+    async fn earned(&self, conn: &mut SqliteConnection, game: i64, team: i64, now: i64) -> Result<i64> {
+        held_secs(conn, game, team, now).await
+    }
+
+    fn capped(&self, asked: i64, applied: i64) -> String {
+        capped(asked, applied)
+    }
+
+    /// Each ending runs its card's hooks, so it goes through the card engine.
+    async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        Ok(self.publish(game, expire_due_game_effects_tx(tx, game, now).await?))
+    }
+
+    async fn games_due(&self, pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
+        cards::games_due(pool, now).await
+    }
+
+    /// An effect waiting for its notice has no clock yet, and a deadline whose
+    /// proof is being decided waits for the verdict.
+    async fn next_due(&self, pool: &SqlitePool) -> Result<Option<i64>> {
+        cards::next_due(pool).await
     }
 
     async fn check_teams(&self, tx: &mut Tx, game: i64) -> Result<()> {
@@ -56,10 +247,47 @@ impl Rules for GpsTag {
     }
 }
 
-impl GpsTag {
-    /// Wake the message queue once the change is saved.
-    fn comms_changed(&self) -> After {
-        let comms = self.comms.clone();
-        Box::new(move |_| comms.notify_changed())
+async fn not_ready(conn: &mut SqliteConnection, game: i64, box_online: bool) -> Result<Vec<String>> {
+    let packs: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM game_enabled_packs WHERE game_id = ?)")
+        .bind(game)
+        .fetch_one(conn)
+        .await?;
+    let mut problems = Vec::new();
+    if !box_online {
+        problems.push("The Box isn't connected, so claims and Box curses won't work yet.".into());
+    }
+    if !packs {
+        problems.push("No card pack is switched on, so nobody will have cards.".into());
+    }
+    Ok(problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_start_wants_the_box_and_a_card_pack() {
+        let pool = crate::server::test_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
+             VALUES (1, 'G', 1, 'setup', 'S', 'C');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut conn = pool.acquire().await.unwrap();
+        assert_eq!(
+            not_ready(&mut conn, 1, false).await.unwrap(),
+            [
+                "The Box isn't connected, so claims and Box curses won't work yet.",
+                "No card pack is switched on, so nobody will have cards.",
+            ]
+        );
+        sqlx::query("INSERT INTO game_enabled_packs (game_id, pack_id) VALUES (1, 'p')")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        assert!(not_ready(&mut conn, 1, true).await.unwrap().is_empty());
     }
 }

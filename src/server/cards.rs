@@ -293,12 +293,9 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
             .emit_game(game, ServerEvent::DecksChanged { game_id: game });
     }
     if changes.effects {
-        state.effects.notify();
         // The GM's live effects feed shows the full backfire and instructions.
         // The same feed redacts active curses for other teams.
-        state.flow
-            .events
-            .emit_game(game, FlowEvent::EffectsChanged { game_id: game });
+        state.flow.timers_changed(game);
     }
 }
 

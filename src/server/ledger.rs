@@ -1,6 +1,6 @@
 //! Who held The Box and for how long, and each team's cash and time. Every
 //! change to a score is a row here, written inside the caller's transaction.
-use flow::server::ledger::{record, Entry};
+use flow::server::ledger::{balance, record, record_score, Entry};
 use leptos::prelude::ServerFnError;
 
 use crate::{
@@ -104,6 +104,24 @@ pub(crate) async fn record_ledger_tx(
     record(tx, Entry { game: game_id, team: team_id, currency, delta, reason, source, source_id, now }).await
 }
 
+/// How long `team_id` has held The Box by `now`. An open hold counts so far.
+pub(crate) async fn held_secs(
+    conn: &mut sqlx::SqliteConnection,
+    game_id: i64,
+    team_id: i64,
+    now: i64,
+) -> Result<i64, ServerFnError> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(sum(max(0, coalesce(ended_at, ?) - started_at)), 0)
+         FROM box_holds WHERE game_id = ? AND team_id = ?",
+    )
+    .bind(now)
+    .bind(game_id)
+    .bind(team_id)
+    .fetch_one(conn)
+    .await?)
+}
+
 /// A team's live score in seconds: holding time (an open hold counts up to `now`)
 /// plus its time ledger, floored at 0 like the scoreboard.
 pub(crate) async fn team_score_secs_tx(
@@ -112,31 +130,16 @@ pub(crate) async fn team_score_secs_tx(
     team_id: i64,
     now: i64,
 ) -> Result<i64, ServerFnError> {
-    let score: i64 = sqlx::query_scalar(
-        "SELECT
-             COALESCE((SELECT SUM(MAX(0, COALESCE(ended_at, ?) - started_at))
-                       FROM box_holds WHERE game_id = ? AND team_id = ?), 0)
-           + COALESCE((SELECT SUM(delta)
-                       FROM team_ledger
-                       WHERE game_id = ? AND team_id = ? AND currency = 'time_secs'), 0)",
-    )
-    .bind(now)
-    .bind(game_id)
-    .bind(team_id)
-    .bind(game_id)
-    .bind(team_id)
-    .fetch_one(&mut **tx)
-    .await?;
-    Ok(score.max(0))
+    let held = held_secs(tx, game_id, team_id, now).await?;
+    Ok((held + balance(tx, game_id, team_id, LedgerCurrency::Score).await?).max(0))
 }
 
-/// No time debt: a time penalty takes at most the team's current score, so a team
-/// on 0 loses nothing and later holding time counts in full. Rewards pass through.
-fn cap_time_penalty(score_secs: i64, delta: i64) -> i64 {
-    if delta >= 0 {
-        delta
-    } else {
-        delta.max(-score_secs.max(0))
+/// What a penalty's reason adds when a team had less time than it `asked` for.
+pub(crate) fn capped(asked: i64, applied: i64) -> String {
+    let asked = format_duration(asked.abs());
+    match applied {
+        0 => format!("-{asked} waived: the team had no time to lose"),
+        _ => format!("-{asked} capped to -{}: the team's whole score", format_duration(applied.abs())),
     }
 }
 
@@ -154,42 +157,10 @@ pub(crate) async fn record_time_delta_tx(
     source_id: Option<i64>,
     now: i64,
 ) -> Result<LedgerAdjustment, ServerFnError> {
-    let applied = if delta < 0 {
-        cap_time_penalty(team_score_secs_tx(tx, game_id, team_id, now).await?, delta)
-    } else {
-        delta
-    };
-    let reason = if applied == delta {
-        reason.to_string()
-    } else if applied == 0 {
-        format!(
-            "{reason} (-{} waived: the team had no time to lose)",
-            format_duration(delta.abs())
-        )
-    } else {
-        format!(
-            "{reason} (-{} capped to -{}: the team's whole score)",
-            format_duration(delta.abs()),
-            format_duration(applied.abs())
-        )
-    };
-    record_ledger_tx(
-        tx,
-        game_id,
-        team_id,
-        LedgerCurrency::Score,
-        applied,
-        &reason,
-        source_type,
-        source_id,
-        now,
-    )
-    .await?;
-    Ok(LedgerAdjustment {
-        currency: LedgerCurrency::Score,
-        requested: delta,
-        applied,
-    })
+    let score = team_score_secs_tx(tx, game_id, team_id, now).await?;
+    let (currency, source) = (LedgerCurrency::Score, source_type.as_str());
+    let entry = Entry { game: game_id, team: team_id, currency, delta, reason, source, source_id, now };
+    record_score(tx, entry, score, capped).await
 }
 
 /// The Hunted's tag immunity left at `now`, running or paused.
@@ -252,15 +223,6 @@ where
 mod tests {
     use super::*;
     use crate::server::teams::assign_player_tx;
-
-    #[test]
-    fn time_penalties_never_take_more_than_the_score() {
-        assert_eq!(cap_time_penalty(300, -120), -120);
-        assert_eq!(cap_time_penalty(45, -120), -45);
-        assert_eq!(cap_time_penalty(0, -120), 0);
-        assert_eq!(cap_time_penalty(-30, -120), 0, "a negative score is treated as 0");
-        assert_eq!(cap_time_penalty(0, 90), 90, "rewards pass through");
-    }
 
     #[tokio::test]
     async fn time_penalties_are_capped_at_the_live_score() {

@@ -53,3 +53,15 @@ pub fn clear_cookie(name: &'static str) -> Result<(), ServerFnError> {
     res.append_header(SET_COOKIE, HeaderValue::from_str(&cookie.to_string())?);
     Ok(())
 }
+
+/// Delete sign-ins too old to use, every hour for as long as the server runs.
+pub(super) async fn forget_old_sessions(pool: sqlx::SqlitePool) {
+    let mut hourly = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+    loop {
+        hourly.tick().await;
+        let old = sqlx::query("DELETE FROM auth_sessions WHERE created_at < unixepoch() - ?");
+        if let Err(e) = old.bind(SESSION_MAX_AGE_SECS).execute(&pool).await {
+            eprintln!("Session cleanup failed: {e}");
+        }
+    }
+}

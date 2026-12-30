@@ -89,3 +89,53 @@ pub async fn get_session_state() -> Result<SessionState, ServerFnError> {
         (_, Some(player)) => SessionState::GameRunning { game, player },
     })
 }
+
+/// Make a game the active one, or none. A different one still running is paused.
+#[server]
+pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    flow()?.activate(game_id).await
+}
+
+/// What isn't ready for the game to start, each a sentence. A start with
+/// problems still goes ahead: the Gamemaster decides.
+#[server]
+pub async fn admin_start_check(game_id: i64) -> Result<Vec<String>, ServerFnError> {
+    require_admin().await?;
+    flow()?.problems(game_id).await
+}
+
+/// Start a game (`Setup` -> `Running`).
+#[server]
+pub async fn admin_start_game(game_id: i64) -> Result<Game, ServerFnError> {
+    require_admin().await?;
+    flow()?.start_game(game_id).await
+}
+
+/// Pause a running game (`Running` -> `Paused`).
+#[server]
+pub async fn admin_pause_game(game_id: i64) -> Result<Game, ServerFnError> {
+    require_admin().await?;
+    flow()?.pause_game(game_id).await
+}
+
+/// Resume a paused game (`Paused` -> `Running`).
+#[server]
+pub async fn admin_resume_game(game_id: i64) -> Result<Game, ServerFnError> {
+    require_admin().await?;
+    flow()?.resume_game(game_id).await
+}
+
+/// Complete a game (`Running` | `Paused` -> `Completed`).
+#[server]
+pub async fn admin_complete_game(game_id: i64) -> Result<Game, ServerFnError> {
+    require_admin().await?;
+    flow()?.complete_game(game_id).await
+}
+
+/// Delete a game with everything in it.
+#[server]
+pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    flow()?.delete_game(id).await
+}

@@ -274,7 +274,7 @@ impl Drop for Arriving {
         let (state, token) = (self.state.clone(), std::mem::take(&mut self.token));
         tokio::spawn(async move {
             match submissions::abandon(&state.flow.pool, &token).await {
-                Ok(()) => state.effects.notify(),
+                Ok(()) => state.flow.timers.notify(),
                 Err(e) => eprintln!("Couldn't stop waiting for a failed upload: {e}"),
             }
         });

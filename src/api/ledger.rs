@@ -1,7 +1,14 @@
 use leptos::prelude::*;
 
-use crate::models::{ClaimPageState, LedgerAdjustment, LedgerCurrency, Scoreboard, ViewerMode};
+pub use flow::api::ledger::*;
 
+use crate::models::{ClaimPageState, Scoreboard, ViewerMode};
+
+#[cfg(feature = "ssr")]
+use flow::server::{
+    ledger::{standings, Standing},
+    view::Viewer,
+};
 #[cfg(feature = "ssr")]
 use rand::{rngs::StdRng, SeedableRng};
 #[cfg(feature = "ssr")]
@@ -16,14 +23,12 @@ use crate::{
         events,
     },
     models::{
-        BoxHold, FlowEvent, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType,
-        ServerEvent, Team, TeamScore,
+        BoxHold, GameStatus, HoldEndReason, HoldStartReason, ServerEvent, Team, TeamScore,
     },
     server::{
         games::{active_game_on, generate_claim_code},
         ledger::{
-            close_open_hold_tx, ensure_holder_tx, immunity_secs, open_hold_tx, record_ledger_tx, record_time_delta_tx,
-            remaining_immunity_secs,
+            close_open_hold_tx, ensure_holder_tx, immunity_secs, open_hold_tx, remaining_immunity_secs,
         },
         unix_now,
     },
@@ -37,12 +42,11 @@ pub async fn get_scoreboard(
     viewer_mode: ViewerMode,
     spectator_code: Option<String>,
 ) -> Result<Scoreboard, ServerFnError> {
-    use crate::server::effects::EffectViewer;
     let mut tx = db()?.begin().await?;
     let (game, viewer) =
         game_view(&mut tx, game_id, viewer_mode, spectator_code.as_deref()).await?;
     let (can_see_all_cash, viewer_team_id) = match viewer {
-        EffectViewer::Player { team_id } => (false, team_id),
+        Viewer::Player { team_id } => (false, team_id),
         _ => (true, None),
     };
     let now = unix_now();
@@ -67,28 +71,7 @@ pub async fn get_scoreboard(
     .fetch_all(&mut *tx)
     .await?;
 
-    let ledger_totals: Vec<(i64, LedgerCurrency, i64)> = sqlx::query_as(
-        "SELECT team_id, currency, COALESCE(SUM(delta), 0)
-         FROM team_ledger
-         WHERE game_id = ?
-         GROUP BY team_id, currency",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let mut cash_by_team: HashMap<i64, i64> = HashMap::new();
-    let mut bonus_secs_by_team: HashMap<i64, i64> = HashMap::new();
-    for (tid, currency, sum) in ledger_totals {
-        match currency {
-            LedgerCurrency::Cash => {
-                cash_by_team.insert(tid, sum);
-            }
-            LedgerCurrency::Score => {
-                bonus_secs_by_team.insert(tid, sum);
-            }
-        }
-    }
+    let standings = standings(&mut tx, game_id).await?;
 
     let active_curses: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT target_team_id, COUNT(*)
@@ -120,12 +103,8 @@ pub async fn get_scoreboard(
                 }
             }
 
-            let bonus_secs = *bonus_secs_by_team.get(&team.id).unwrap_or(&0);
-            let cash = if can_see_all_cash || viewer_team_id == Some(team.id) {
-                Some(*cash_by_team.get(&team.id).unwrap_or(&0))
-            } else {
-                None
-            };
+            let Standing { cash, score: bonus_secs } = standings.get(&team.id).copied().unwrap_or_default();
+            let cash = (can_see_all_cash || viewer_team_id == Some(team.id)).then_some(cash);
             let active_curse_count = *curse_count_by_team.get(&team.id).unwrap_or(&0);
 
             TeamScore {
@@ -153,82 +132,6 @@ pub async fn get_scoreboard(
         teams: team_scores,
         history,
     })
-}
-
-/// Gamemaster manual cash or points adjustment for a team.
-#[server]
-pub async fn admin_adjust_team_ledger(
-    game_id: i64,
-    team_id: i64,
-    currency: LedgerCurrency,
-    delta: i64,
-    reason: String,
-) -> Result<LedgerAdjustment, ServerFnError> {
-    require_admin().await?;
-    if delta == 0 {
-        return Err(ServerFnError::new("Adjustment amount must be non-zero"));
-    }
-    let clean_reason = reason.trim();
-    if clean_reason.is_empty() {
-        return Err(ServerFnError::new(
-            "Enter a short reason for the adjustment",
-        ));
-    }
-
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-    let valid_team: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
-            .bind(team_id)
-            .bind(game_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if !valid_team {
-        return Err(ServerFnError::new("Team does not belong to this game"));
-    }
-
-    let now = unix_now();
-    let adjustment = match currency {
-        LedgerCurrency::Score => {
-            record_time_delta_tx(
-                &mut tx,
-                game_id,
-                team_id,
-                delta,
-                clean_reason,
-                LedgerSourceType::Admin,
-                None,
-                now,
-            )
-            .await?
-        }
-        LedgerCurrency::Cash => {
-            record_ledger_tx(
-                &mut tx,
-                game_id,
-                team_id,
-                currency,
-                delta,
-                clean_reason,
-                LedgerSourceType::Admin,
-                None,
-                now,
-            )
-            .await?;
-            LedgerAdjustment {
-                currency,
-                requested: delta,
-                applied: delta,
-            }
-        }
-    };
-
-    tx.commit().await?;
-
-    let bus = events()?;
-    bus.emit_game(game_id, FlowEvent::ScoresChanged { game_id });
-    Ok(adjustment)
 }
 
 /// Inspect whether the current browser/player can claim The Box using a rolling NFC `code`.

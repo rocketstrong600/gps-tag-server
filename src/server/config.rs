@@ -172,14 +172,6 @@ fn set(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// Check that `name` is an IANA time zone in the built-in tz database.
-pub fn check_time_zone(name: &str) -> Result<(), String> {
-    jiff::tz::db()
-        .get(name)
-        .map(|_| ())
-        .map_err(|_| format!("Unknown time zone '{name}' (use an IANA name such as Australia/Brisbane)"))
-}
-
 pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
     let path = path.as_ref();
     match fs::read_to_string(path) {
@@ -217,6 +209,7 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flow::server::games::check_time_zone;
 
     #[test]
     fn time_zones_must_be_iana_names() {
