@@ -107,6 +107,7 @@ impl Screens for GpsTagScreens {
             timer_rule: "e.g. Walk only while carrying The Box.",
             timer_broken: "e.g. Lose a minute for running.",
             timer_hint: "Apply any penalty by hand, from Cash & time. Only the game's tag immunity blocks claims.",
+            breaking: "It ends, and they take the penalty on the card.",
         }
     }
 

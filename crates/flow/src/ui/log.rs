@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::{screens::screens, LiveGame};
+use super::{gm::gm_words, screens::screens, LiveGame};
 use crate::{
     api::timers::AdminEndTimedEffect,
     duration::{ago, format_duration},
@@ -49,6 +49,7 @@ pub fn GameLogUI(
     active_effects: bool,
 ) -> impl IntoView {
     let show_effects = active_effects;
+    let breaking = gm_words().breaking;
     let LiveGame {
         id: game_id,
         admin: is_admin,
@@ -161,7 +162,7 @@ pub fn GameLogUI(
                                                                             view! {
                                                                                 {can_be_broken.then(|| view! {
                                                                                     <Confirm label="Broken" class="btn-ghost" title=format!("Did {target} break {label}?")
-                                                                                        text="It ends, and they take the penalty on the card."
+                                                                                        text=breaking
                                                                                         action="They broke it" disabled=end_pending on_confirm=end(TimerStatus::Violated) />
                                                                                 })}
                                                                                 <Confirm label="End now" class="btn-ghost" title=format!("End {label} now?")

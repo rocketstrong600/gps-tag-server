@@ -190,6 +190,8 @@ pub struct GmWords {
     pub timer_broken: &'static str,
     /// What the timer won't do by itself.
     pub timer_hint: &'static str,
+    /// What saying that a team broke a timer's rule does.
+    pub breaking: &'static str,
 }
 
 impl Default for GmWords {
@@ -208,6 +210,7 @@ impl Default for GmWords {
             timer_rule: "e.g. Stay where you are.",
             timer_broken: "e.g. Lose a point.",
             timer_hint: "Apply any penalty by hand. The timer only counts down.",
+            breaking: "It ends, and they take its penalty.",
         }
     }
 }
