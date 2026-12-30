@@ -5,8 +5,6 @@ pub mod controls;
 pub mod dev;
 pub mod packs;
 
-use std::sync::Arc;
-
 use card_studio::gm::{hand_address, hands_tab, AdminGamePacksPanel, AdminGameSettingsPanel, AdminReviewPanel};
 use flow::{
     gps::circle_outline,
@@ -232,7 +230,7 @@ impl GmScreens for GpsTagGm {
             note: Some(note),
             actions: Some(view! { <SheetActions team=team can_give=can_give give_box=give_box /> }.into_any()),
             failure: Some(failure(give_box.value()).into_any()),
-            forms: vec![("Message", Arc::new(move || view! { <MessageForm game_id=game_id team_id=team_id /> }.into_any()))],
+            forms: vec![("Message", (move || view! { <MessageForm game_id=game_id team_id=team_id /> }).into())],
         }
     }
 }

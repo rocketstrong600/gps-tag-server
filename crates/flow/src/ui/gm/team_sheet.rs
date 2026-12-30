@@ -154,7 +154,7 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>, own: StoredValue<A
                     </header>
                     <div class="sheet-body">
                         {move || match shown.get() {
-                            Section::Own(i) => (forms[i].1)(),
+                            Section::Own(i) => forms[i].1.run(),
                             Section::Adjust => view! { <AdjustForm game_id=game_id team_id=team_id /> }.into_any(),
                             Section::Timer => view! { <TimerForm game_id=game_id team_id=team_id others=others /> }.into_any(),
                         }}

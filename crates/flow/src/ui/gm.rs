@@ -160,7 +160,7 @@ pub struct SheetParts {
     /// What went wrong with one of them.
     pub failure: Option<AnyView>,
     /// Forms before Flow's own, each with the label of its tab.
-    pub forms: Vec<(&'static str, Arc<dyn Fn() -> AnyView + Send + Sync>)>,
+    pub forms: Vec<(&'static str, ViewFn)>,
 }
 
 /// The words on the Gamemaster's pages that depend on the game.
