@@ -1,9 +1,8 @@
 use std::{collections::BTreeMap, ops::Deref};
 
 use card_studio::{
-    card_table::{CardFace, SharedProof},
+    card_table::{CardFace, Heat, SharedProof},
     decision::CheckOutcome,
-    gps::Heat,
     rules::MysteryOdds,
 };
 pub use flow::{
@@ -728,7 +727,7 @@ pub struct Sector {
     pub id: i64,
     pub name: String,
     /// `[lon, lat]` corners; the last joins back to the first.
-    pub outline: Vec<card_studio::gps::LonLat>,
+    pub outline: Vec<flow::gps::LonLat>,
     /// Goes up with each change, so an edit made from an older copy is
     /// refused.
     #[serde(default)]
@@ -804,20 +803,20 @@ pub enum IndicatorKind {
 pub enum IndicatorShape {
     /// A single point, with optional GPS accuracy circle in metres.
     Point {
-        at: card_studio::gps::Position,
+        at: flow::gps::Position,
         #[serde(default)]
         accuracy_m: f64,
     },
     /// A line/ray with a highlighted point (e.g. Box→Projection, Decoy track
     /// with live position, or Dowsing origin→ray).
     Path {
-        points: Vec<card_studio::gps::LonLat>,
-        marker: card_studio::gps::Position,
+        points: Vec<flow::gps::LonLat>,
+        marker: flow::gps::Position,
     },
     /// A polygon or circle outline with an optional centre dot.
     Area {
-        outline: Vec<card_studio::gps::LonLat>,
+        outline: Vec<flow::gps::LonLat>,
         #[serde(default)]
-        centre: Option<card_studio::gps::Position>,
+        centre: Option<flow::gps::Position>,
     },
 }

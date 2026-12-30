@@ -108,7 +108,7 @@ fn answered(q: &PlayInputSpec, answer: Option<&String>) -> bool {
         return false;
     };
     if q.input_type == PlayInputType::Location {
-        return card_studio::gps::Position::parse_lat_lon(answer).is_some();
+        return flow::gps::Position::parse_lat_lon(answer).is_some();
     }
     match Range::of(q) {
         Some(range) => answer.parse::<f64>().is_ok_and(|v| range.holds(v)),

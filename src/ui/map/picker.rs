@@ -1,7 +1,7 @@
 //! Full-screen map location picker for card play inputs of type `location`.
 //! Shows the game's drawn sectors and enforces picking inside a sector before
 //! sending the chosen coordinates on play.
-use card_studio::gps::{self, Position};
+use flow::gps::{self, Position};
 use leptos::{html, prelude::*};
 
 use crate::{

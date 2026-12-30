@@ -5,10 +5,8 @@
 //! both loaded from `public/vendor` only when a map opens.
 use std::collections::VecDeque;
 
-use card_studio::{
-    card_drawing::DrawnOn,
-    gps::{LonLat, Position},
-};
+use card_studio::card_drawing::DrawnOn;
+use flow::gps::{LonLat, Position};
 use leptos::prelude::*;
 
 use crate::{
@@ -666,7 +664,7 @@ impl Tools {
         #[cfg(feature = "hydrate")]
         if let Some(sector) = shown {
             self.map(|e| {
-                let current = e.sector_outline(id).map(|o| card_studio::gps::tidy_outline(&o));
+                let current = e.sector_outline(id).map(|o| flow::gps::tidy_outline(&o));
                 if current != Some(Ok(sector.outline.clone())) {
                     e.reset(&sector);
                 }

@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use card_studio::gps::Position;
+use flow::gps::Position;
 use leptos::prelude::*;
 use leptos_router::{
     components::A,

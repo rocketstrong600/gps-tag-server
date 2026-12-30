@@ -9,9 +9,9 @@ use card_studio::{
         decision_checks, fail_confidence, pass_confidence, CheckOutcome, CHOICE_QUESTION_KEY,
         DEFAULT_CHOICE_MIN_CONFIDENCE,
     },
-    gps::Position,
     schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
 };
+use flow::gps::Position;
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
 use sqlx::SqlitePool;

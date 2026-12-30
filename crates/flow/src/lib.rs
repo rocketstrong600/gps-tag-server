@@ -3,6 +3,7 @@
 //! phone when something changes. `docs/FLOW.md` says how a game uses it.
 pub mod api;
 pub mod events;
+pub mod gps;
 pub mod live;
 pub mod model;
 #[cfg(feature = "ssr")]

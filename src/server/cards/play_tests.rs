@@ -9,11 +9,11 @@ use crate::{
     },
 };
 use card_studio::{
-    card_table::{AcquiredVia, Countdown, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
+    card_table::{AcquiredVia, Countdown, Heat, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
     decision::CheckOutcome,
-    gps::{self, Heat, Position},
     schema::CaptureMode,
 };
+use flow::gps::{self, Position};
 use flow::server::timers;
 
 const CHANNELS: &str = "INSERT INTO game_curse_channels

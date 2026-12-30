@@ -2,12 +2,8 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
-use card_studio::{
-    card_table::CardFaceView,
-    decision::CheckOutcome,
-    gps::{circle_outline, distance_m},
-    schema::CaptureMode,
-};
+use card_studio::{card_table::CardFaceView, decision::CheckOutcome, schema::CaptureMode};
+use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
 
 use crate::{

@@ -10,8 +10,8 @@ use std::{future::Future, time::Duration};
 use card_studio::{
     card_drawing::{CompassDial, DrawnOn, Reading},
     card_table::InstanceId,
-    gps::{turn_deg, turn_text},
 };
+use flow::gps::{turn_deg, turn_text};
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{api::play::read_bearing, models::BearingReading, ui::{camera::locate, error_text}};
@@ -116,7 +116,7 @@ fn use_compass(on: Signal<bool>) -> PhoneCompass {
 
 #[cfg(feature = "hydrate")]
 mod browser {
-    use card_studio::gps::{device_heading_deg, follow_heading};
+    use flow::gps::{device_heading_deg, follow_heading};
     use js_sys::{Function, Promise, Reflect};
     use wasm_bindgen::{closure::Closure, JsCast, JsValue};
     use wasm_bindgen_futures::JsFuture;

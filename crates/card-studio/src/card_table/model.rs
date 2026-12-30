@@ -6,11 +6,12 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use flow::gps::Position;
+
 use crate::{
     card_motion::Arrival,
     card_type::{one_of, CardKind, CardType, Source},
     card_view::resolve_asset_url,
-    gps::{Heat, Position},
     rules::{MysteryOdds, OddsBands},
     schema::{
         CaptureMode, CardDef, CardTemplateDef, ChannelDef, CheckpointMode, LoadedPack,
@@ -804,6 +805,46 @@ impl Wait {
             Some(time) if self.kind == WaitKind::Busy => format!("~{time}"),
             Some(time) => time,
             None => "Busy".into(),
+        }
+    }
+}
+
+/// How near a reading says something is, coldest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heat {
+    ReallyCold,
+    Cold,
+    Lukewarm,
+    Warm,
+    Hot,
+    ReallyHot,
+    Burning,
+    OnFire,
+}
+
+impl Heat {
+    pub const ALL: [Self; 8] = [
+        Self::ReallyCold,
+        Self::Cold,
+        Self::Lukewarm,
+        Self::Warm,
+        Self::Hot,
+        Self::ReallyHot,
+        Self::Burning,
+        Self::OnFire,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReallyCold => "Really cold",
+            Self::Cold => "Cold",
+            Self::Lukewarm => "Lukewarm",
+            Self::Warm => "Warm",
+            Self::Hot => "Hot",
+            Self::ReallyHot => "Really hot",
+            Self::Burning => "Burning",
+            Self::OnFire => "You're on fire",
         }
     }
 }

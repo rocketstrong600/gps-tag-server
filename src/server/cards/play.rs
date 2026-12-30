@@ -17,9 +17,9 @@ use card_studio::{
     card_type::those,
     card_view::interpolate_vars,
     effect::{Does, EffectKind, NumberOrInput},
-    gps::Position,
     schema::{ActionHook, CardEffectSpec, TargetKind},
 };
+use flow::gps::Position;
 
 use super::{
     actions::Hook,

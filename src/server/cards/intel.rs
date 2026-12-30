@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use card_studio::{
     card_table::{AcquiredVia, CardFace, CardStatus, InPlay, ReturnedProof, SharedProof, TableCard},
-    gps::Position,
     schema::{CardDef, CaptureMode},
 };
+use flow::gps::Position;
 use sqlx::SqliteConnection;
 
 use super::Result;
@@ -165,7 +165,7 @@ pub(super) async fn returned(conn: &mut SqliteConnection, game: i64, team: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use card_studio::{decision::CheckOutcome, gps::Heat};
+    use card_studio::{card_table::Heat, decision::CheckOutcome};
 
     fn row(kind: &str, payload: serde_json::Value) -> Row {
         Row {

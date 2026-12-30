@@ -4,7 +4,7 @@
 //! opens it. Google Maps is credited wherever the name shows.
 use std::time::Duration;
 
-use card_studio::gps::Position;
+use flow::gps::Position;
 use serde::Deserialize;
 
 use super::{client, Found, REACH_M};

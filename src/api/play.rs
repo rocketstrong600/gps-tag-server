@@ -1,10 +1,8 @@
 //! Playing curses and power-ups, and using them while they're in play. Each
 //! action returns the table it produced and what it did in words, so the
 //! player sees the result without waiting for the SSE refetch.
-use card_studio::{
-    card_table::{InstanceId, TableState},
-    gps::Position,
-};
+use card_studio::card_table::{InstanceId, TableState};
+use flow::gps::Position;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 

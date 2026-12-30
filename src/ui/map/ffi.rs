@@ -13,10 +13,8 @@ use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 
-use card_studio::{
-    card_drawing::Tone,
-    gps::{self, Heat, LonLat, Position},
-};
+use card_studio::{card_drawing::Tone, card_table::Heat};
+use flow::gps::{self, LonLat, Position};
 
 use super::Spot;
 use crate::models::{IndicatorKind, IndicatorShape, MapIndicator, Sector};

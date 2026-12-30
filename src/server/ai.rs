@@ -18,9 +18,10 @@ use card_studio::{
         DecisionAnswer, DecisionRequest, DecisionResponse, Evaluation, MediaSource, Verdict,
         CHOICE_QUESTION_KEY,
     },
-    gps::{judge, Position},
+    gps::judge,
     schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
 };
+use flow::gps::Position;
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
 use serde_json::json;

@@ -7,9 +7,8 @@
 use card_studio::{
     card_drawing::{CardDrawing, CompassDial, HeatGauge, PlaceSign, RangeRing, Reading},
     card_motion::CardInspection,
-    card_table::{CardCatalog, CardFaceView, InPlay, InstanceId, ReturnedProof, SharedProof, TableState},
+    card_table::{CardCatalog, CardFaceView, Heat, InPlay, InstanceId, ReturnedProof, SharedProof, TableState},
     card_view::BlankCard,
-    gps::Heat,
     schema::CaptureMode,
 };
 use leptos::prelude::*;

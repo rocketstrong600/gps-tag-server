@@ -1,10 +1,12 @@
 //! The location power-ups: what each tells the team about where The Box is,
 //! by its signature.
 use card_studio::{
+    card_table::Heat,
     decision::CheckOutcome,
-    gps::{self, Heat, Position},
+    gps::judge,
     schema::{CardDef, CardUsageSpec},
 };
+use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
@@ -242,7 +244,7 @@ pub(super) async fn bearing(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, dur
 pub(super) async fn within_radius(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, radius_m: f64) -> Result<()> {
     let fix = play.need_fix()?;
     let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
-    let outcome = gps::judge(fix, signature.position, radius_m).outcome;
+    let outcome = judge(fix, signature.position, radius_m).outcome;
     let away = match outcome {
         CheckOutcome::Pass => format!("within {radius_m:.0} m of you"),
         CheckOutcome::Fail => format!("more than {radius_m:.0} m from you"),

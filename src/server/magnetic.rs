@@ -1,7 +1,7 @@
 //! The gap between magnetic north, which a phone's compass points at, and the
 //! true north that bearings on a map are measured from. It's 7° in Cairns,
 //! enough to send a team down the wrong street.
-use card_studio::gps::Position;
+use flow::gps::Position;
 use world_magnetic_model::{
     time::{Date, OffsetDateTime},
     uom::si::{

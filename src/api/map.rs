@@ -1,6 +1,6 @@
 //! The game's map: the sectors *Echo* names. The Gamemaster draws them;
 //! players see them, never where The Box is.
-use card_studio::gps::LonLat;
+use flow::gps::LonLat;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 

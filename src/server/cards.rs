@@ -111,7 +111,7 @@ pub enum Action {
     /// Press a card with charges again.
     Press {
         instance_id: i64,
-        fix: card_studio::gps::Position,
+        fix: flow::gps::Position,
         field: gps_tag::Field,
     },
     /// Pay to clear a blocker out of the hand.

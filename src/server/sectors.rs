@@ -3,7 +3,7 @@
 //! works out which sector holds the signature. Sectors stack, newest on top
 //! unless the Gamemaster moves one, and where they overlap the one on top
 //! holds it.
-use card_studio::gps::{self, LonLat, Position};
+use flow::gps::{self, LonLat, Position};
 use leptos::prelude::ServerFnError;
 
 use crate::models::{Sector, MAX_SECTOR_NAME};

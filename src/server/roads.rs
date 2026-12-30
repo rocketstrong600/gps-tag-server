@@ -20,7 +20,7 @@ use std::{
     time::Duration,
 };
 
-use card_studio::gps::{distance_m, Position};
+use flow::gps::{distance_m, Position};
 use rand::{rngs::StdRng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;

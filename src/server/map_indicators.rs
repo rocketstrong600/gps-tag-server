@@ -18,10 +18,11 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use card_studio::{
+    card_table::Heat,
     decision::CheckOutcome,
-    gps::{self, Heat, Position},
     schema::{CardDef, GpsRuleSpec},
 };
+use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
 use serde::Deserialize;
 use sqlx::SqliteConnection;

@@ -2,7 +2,7 @@
 //! this team is allowed to see (The Box and active spoofs while Hunted, plus
 //! the team's own Radar, target spots and intel indicators). Phone GPS stays on
 //! the device.
-use card_studio::gps::Heat;
+use card_studio::card_table::Heat;
 use leptos::{html, prelude::*};
 
 use crate::{
@@ -484,7 +484,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
 mod tests {
     use super::*;
     use crate::models::IndicatorShape;
-    use card_studio::gps::Position;
+    use flow::gps::Position;
 
     fn sample(kind: IndicatorKind, detail: &str, expires_at: Option<i64>, at_unix: Option<i64>) -> MapIndicator {
         MapIndicator {

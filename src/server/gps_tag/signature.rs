@@ -1,10 +1,8 @@
 //! Where The Box reads as being. Location power-ups measure its **signature**,
 //! the position it reports to Hunters, which *Projection* and *Decoy* can move
 //! ([`Spoof`]).
-use card_studio::{
-    card_table::format_duration,
-    gps::{self, destination, Position},
-};
+use card_studio::card_table::format_duration;
+use flow::gps::{self, destination, Position};
 use leptos::prelude::ServerFnError;
 use serde::{Deserialize, Serialize};
 
