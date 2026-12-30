@@ -1,0 +1,8 @@
+schema_version = 1
+
+[pack]
+id = "spies"
+name = "Spies"
+version = "1.0.0"
+description = "Missions that pay for gadgets."
+enabled_by_default = true
