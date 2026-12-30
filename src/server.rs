@@ -1,4 +1,3 @@
-pub mod ai;
 pub mod audio;
 pub mod box_keys;
 pub mod box_ota;
@@ -11,16 +10,13 @@ pub mod gps_tag;
 pub mod ledger;
 pub mod magnetic;
 pub mod map_indicators;
-pub mod media;
 pub mod mqtt;
 pub mod pack_snapshot;
 pub mod packs;
 pub mod places;
 pub mod roads;
-pub mod review;
 pub mod sectors;
 pub mod state;
-pub mod submissions;
 
 pub use flow::server::{cookies, events, team_photos, teams, unix_now};
 
@@ -39,11 +35,11 @@ pub(crate) async fn test_pool() -> sqlx::SqlitePool {
 }
 
 #[cfg(test)]
-mod ai_tests;
+mod decision_tests;
 #[cfg(test)]
 mod card_schema_tests;
 #[cfg(test)]
-mod flow_schema_tests;
+mod part_schema_tests;
 #[cfg(test)]
 mod submission_schema_tests;
 #[cfg(test)]

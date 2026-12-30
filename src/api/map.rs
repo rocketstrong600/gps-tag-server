@@ -10,7 +10,7 @@ use crate::models::{MapView, Sector};
 use crate::{
     api::{app_state, auth::{require_admin, seat}, db, events},
     models::{GameStatus, ServerEvent},
-    server::{ai::latest_box_fix, games::game_on, gps_tag::BoxFix, map_indicators, sectors, unix_now},
+    server::{games::game_on, gps_tag::{latest_box_fix, BoxFix}, map_indicators, sectors, unix_now},
 };
 
 /// What the Gamemaster's map opens with.
@@ -36,7 +36,7 @@ pub async fn get_sectors() -> Result<Vec<Sector>, ServerFnError> {
 pub async fn get_player_map() -> Result<MapView, ServerFnError> {
     let seat = seat().await?;
     let state = app_state()?;
-    let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
+    let box_fix = latest_box_fix(&state.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at });
     let mut conn = state.flow.pool.acquire().await?;
     map_indicators::for_player(&mut conn, seat.game, seat.team, box_fix, unix_now()).await
 }
@@ -47,7 +47,7 @@ pub async fn get_player_map() -> Result<MapView, ServerFnError> {
 pub async fn admin_get_live_map(game_id: i64) -> Result<MapView, ServerFnError> {
     require_admin().await?;
     let state = app_state()?;
-    let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
+    let box_fix = latest_box_fix(&state.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at });
     let mut conn = state.flow.pool.acquire().await?;
     map_indicators::for_admin(&mut conn, game_id, box_fix, unix_now()).await
 }
@@ -58,7 +58,7 @@ pub async fn admin_get_sectors(game_id: i64) -> Result<GmSectors, ServerFnError>
     require_admin().await?;
     let mut conn = db()?.acquire().await?;
     let sectors = sectors::list(&mut conn, game_id).await?;
-    let near = match latest_box_fix(&app_state()?) {
+    let near = match latest_box_fix(&app_state()?.boxes) {
         Some((fix, _)) => vec![[fix.lon, fix.lat]],
         None => sectors::last_mapped(&mut conn).await?.into_iter().flat_map(|s| s.outline).collect(),
     };

@@ -1,9 +1,10 @@
 use axum::extract::FromRef;
 use flow::server::Flow;
 use leptos::config::LeptosOptions;
+use proof::server::Proof;
 
 use crate::server::{
-    ai::Decisions, comms::CommsQueue, config::ServerConfig, mqtt::BoxManager,
+    comms::CommsQueue, config::ServerConfig, mqtt::BoxManager,
 };
 
 /// Derive FromRef to allow multiple items in state, using Axum's
@@ -15,5 +16,5 @@ pub struct AppState {
     pub server_config: ServerConfig,
     pub boxes: BoxManager,
     pub comms: CommsQueue,
-    pub decisions: Decisions,
+    pub proof: Proof,
 }

@@ -24,27 +24,6 @@ pub async fn expire_due_game_effects_tx(
     cards::expire_due(tx, &mut StdRng::from_os_rng(), game_id, now).await
 }
 
-/// As `game_id` resumes at `now`, give each appeal window back the time the
-/// pause took: it stopped with the game. A recording still arriving kept
-/// arriving, so it gets none.
-pub async fn extend_appeals_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    game_id: i64,
-    now: i64,
-) -> Result<(), ServerFnError> {
-    sqlx::query(
-        "UPDATE submissions SET appeal_until = appeal_until + ?1 - (SELECT max(ended_at) FROM box_holds
-             WHERE game_id = ?2 AND end_reason = 'paused')
-         WHERE game_id = ?2 AND status = 'rejected' AND appeal_until > (SELECT max(ended_at) FROM box_holds
-             WHERE game_id = ?2 AND end_reason = 'paused')",
-    )
-    .bind(now)
-    .bind(game_id)
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct TimedEffectRow {
     pub id: i64,

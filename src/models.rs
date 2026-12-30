@@ -434,10 +434,6 @@ pub enum ServerEvent {
     CardNoticesChanged {
         game_id: i64,
     },
-    /// Evidence entered or left the Gamemasters' review queue. Gamemasters only.
-    ReviewQueueChanged {
-        game_id: i64,
-    },
     /// The Gamemaster drew, renamed, restacked or removed an *Echo* sector.
     SectorsChanged {
         game_id: i64,

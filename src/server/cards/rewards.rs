@@ -1,8 +1,10 @@
 use super::*;
 use card_studio::card_table::{CardStatus, CheckpointState};
+use proof::server::{submissions::withdraw, Ask};
 use std::collections::BTreeSet;
 
 use super::prompt::Proof;
+use crate::api::submissions::card_step;
 
 impl Turn<'_, '_> {
     #[allow(clippy::too_many_arguments)]
@@ -59,21 +61,11 @@ impl Turn<'_, '_> {
             sqlx::query("INSERT INTO checkpoint_approvals(instance_id,checkpoint_id,approved_by,approved_at,submission_id)
                 VALUES (?,?,?,?,?)").bind(id).bind(key).bind(approver.by).bind(self.now).bind(approver.submission)
                 .execute(&mut **self.tx).await?;
-            // A Mark complete settles any attempt still waiting at this step.
-            // A settled submission is already approved, so this never touches it.
-            let queued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM submissions
-                WHERE asked_by = 'card' AND subject_id = ? AND step_id = ? AND status IN ('needs_review', 'appealed'))")
-                .bind(id).bind(key).fetch_one(&mut **self.tx).await?;
-            self.changes.queue |= queued;
-            sqlx::query("UPDATE submissions SET status = 'cancelled', next_attempt_at = NULL
-                WHERE asked_by = 'card' AND subject_id = ? AND step_id = ? AND status IN ('pending', 'needs_review', 'appealed')")
-                .bind(id).bind(key).execute(&mut **self.tx).await?;
-            // Nothing sent or turned down at this step matters any more, so
-            // the card's deadline stops waiting for it.
-            sqlx::query("UPDATE submissions SET appeal_until = NULL WHERE asked_by = 'card' AND subject_id = ? AND step_id = ?")
-                .bind(id).bind(key).execute(&mut **self.tx).await?;
-            sqlx::query("UPDATE capture_tokens SET sending = 0 WHERE asked_by = 'card' AND subject_id = ? AND step_id = ?")
-                .bind(id).bind(key).execute(&mut **self.tx).await?;
+            // A Mark complete settles any attempt still waiting at this step,
+            // and the card's deadline stops waiting for one. A settled
+            // submission is already approved, so this never touches it.
+            let ask = Ask { game: self.game, team: self.team, subject: card_step(id, key) };
+            self.changes.queue |= withdraw(self.tx, &ask).await?;
             approved.insert(key.to_owned());
             self.changes.changed = true;
             earned = Some((format!("{} · {label}", card.title), payout));

@@ -6,6 +6,7 @@
 //! effect ends.
 use super::*;
 use card_studio::schema::ActionHook;
+use proof::server::submissions::UPLOAD_GRACE_SECS;
 use sqlx::Connection;
 
 use super::{
@@ -166,7 +167,7 @@ macro_rules! due_at {
     };
 }
 // The SQL above spells it out.
-const _: () = assert!(super::prompt::UPLOAD_GRACE_SECS == 600);
+const _: () = assert!(UPLOAD_GRACE_SECS == 600);
 
 /// End every running effect in `game` whose clock ran out by `now`, with its
 /// hooks. A channel cooldown dates from the curse's own deadline, so it may

@@ -2,7 +2,10 @@
 //! tag is one: a photo of the Hunted with The Box, approved within two
 //! minutes, outside tag immunity. Blue holds The Box, and has for ten minutes.
 use super::*;
-use crate::server::gps_tag::{BoxOp, Field};
+use crate::server::{
+    cards::standing::require_playable,
+    gps_tag::{BoxOp, Field},
+};
 use card_studio::{
     card_table::{AttemptStage, Countdown, PlayBlock, TableState, Wait, WaitKind},
     schema::SINGLE_STEP_CHECKPOINT,
@@ -94,18 +97,13 @@ impl Game {
 
     /// The Gamemaster approves photo `id`: what changed, and what the team is told.
     async fn approve_photo(&self, id: i64) -> (Changes, Option<String>) {
-        let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let settled = settle_tx(&mut tx, &mut StdRng::seed_from_u64(5), id, "gm", Settle::Approve { option: None }, unix_now())
-            .await
-            .unwrap()
-            .unwrap();
-        tx.commit().await.unwrap();
+        let changes = self.settle(id, "gm", Settle::Approve { option: None }).await;
         let note = sqlx::query_scalar("SELECT reason FROM submissions WHERE id = ?")
             .bind(id)
             .fetch_one(&self.pool)
             .await
             .unwrap();
-        (settled.changes, note)
+        (changes, note)
     }
 
     async fn view(&self, team: i64) -> TableState {

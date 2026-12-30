@@ -8,6 +8,7 @@ mod rules;
 mod signature;
 
 use card_studio::schema::Role;
+use flow::gps::Position;
 use leptos::prelude::ServerFnError;
 use sqlx::SqliteConnection;
 
@@ -19,7 +20,7 @@ pub use rules::GpsTag;
 pub(crate) use rules::{resume_tx, stop_tx};
 pub(crate) use readings::{dowse, place_type, press, BearingState, Place, BEARING};
 pub(crate) use signature::{signature, BoxFix, Spoof, SPOOFS};
-use super::{cards::Changes, state::AppState};
+use super::{cards::Changes, mqtt::BoxManager, state::AppState};
 use crate::models::GameSession;
 
 type Result<T> = std::result::Result<T, ServerFnError>;
@@ -38,6 +39,28 @@ pub(crate) fn publish(state: &AppState, changes: &Changes) {
     if !changes.boxes.is_empty() {
         state.boxes.report(BoxReport::Curses(changes.boxes.clone()));
     }
+}
+
+/// The freshest fix any box has reported, with its time.
+pub(crate) fn latest_box_fix(boxes: &BoxManager) -> Option<(Position, i64)> {
+    boxes
+        .list_boxes()
+        .into_iter()
+        .filter_map(|b| {
+            let telemetry = b.telemetry?;
+            let fix = telemetry.fix?;
+            // A fix without its accuracy can't be judged, and one without the
+            // receiver's time may be old (a packet can repeat it), so either
+            // sends the attempt to review.
+            let position = Position {
+                lat: fix.latitude,
+                lon: fix.longitude,
+                accuracy_m: f64::from(fix.accuracy_m?),
+            };
+            let at = (fix.utc_ms? / 1000) as i64;
+            Some((position, at))
+        })
+        .max_by_key(|(_, at)| *at)
 }
 
 /// The team holding The Box, which makes it the Hunted.

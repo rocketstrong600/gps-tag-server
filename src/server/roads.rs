@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{
-    ai::latest_box_fix,
     cards::{self, Changes, Ending},
+    gps_tag::latest_box_fix,
     places::{answer, client, hundredth},
     state::AppState,
     unix_now,
@@ -346,7 +346,7 @@ pub fn watch(state: AppState) {
         let mut wait = CHECK_EVERY;
         loop {
             tokio::time::sleep(wait).await;
-            let Some((at, _)) = latest_box_fix(&saver) else { continue };
+            let Some((at, _)) = latest_box_fix(&saver.boxes) else { continue };
             wait = match save_around(&saver.flow.pool, &saver.server_config.places_api_urls, at, unix_now()).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
@@ -364,7 +364,7 @@ pub fn watch(state: AppState) {
         loop {
             every.tick().await;
             let ribbon_out = state.boxes.list_boxes().iter().any(|b| b.telemetry.as_ref().is_some_and(|t| t.ribbon_pulled));
-            let round = match judge(&state.flow.pool, &mut watches, latest_box_fix(&state), ribbon_out, unix_now()).await {
+            let round = match judge(&state.flow.pool, &mut watches, latest_box_fix(&state.boxes), ribbon_out, unix_now()).await {
                 Ok(round) => round,
                 Err(e) => {
                     eprintln!("Road check failed: {e}");

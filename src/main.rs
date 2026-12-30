@@ -5,12 +5,12 @@ use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
 use flow::server::{games::check_time_zone, Flow};
 use gps_tag_server::server::{
-    ai, audio, box_keys, box_ota, comms::CommsQueue, config,
+    audio, box_keys, box_ota, comms::CommsQueue, config,
     events::{self, EventBus},
     gps_tag::GpsTag,
-    media, team_photos,
+    team_photos,
     mqtt::BoxManager,
-    pack_snapshot, packs, places, roads, submissions,
+    pack_snapshot, packs, places, roads,
     state::AppState,
 };
 use std::time::Duration;
@@ -49,21 +49,9 @@ async fn main() {
     }
     audio::ensure_default_audio(&server_config.audio_dir);
     packs::ensure_starter_pack(&server_config.packs_dir);
-    media::sweep_partials(&server_config.uploads_dir);
 
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
-
-    let cleanup_pool = pool.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60)); // every hour
-        loop {
-            interval.tick().await;
-            if let Err(e) = submissions::clear_tokens(&cleanup_pool).await {
-                eprintln!("Capture token cleanup failed: {e}");
-            }
-        }
-    });
 
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
@@ -88,14 +76,13 @@ async fn main() {
         server_config,
         boxes: box_mgr,
         comms: comms_queue,
-        decisions: ai::Decisions::new(),
+        worker: Default::default(),
     };
     let flow = Flow::new(pool, event_bus, rules.server_config.flow(), rules.clone());
     let app_state = rules.state(&flow);
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());
-    app_state.decisions.start(app_state.clone());
-    submissions::abandon_all(&app_state.flow.pool).await.expect("failed to clear cut-off uploads");
+    app_state.proof.start().await.expect("failed to clear cut-off uploads");
     flow.start();
     places::keep_saved(app_state.clone());
     roads::watch(app_state.clone());
@@ -111,22 +98,26 @@ async fn main() {
             box_keys::require_box_token,
         ));
 
-    // Leptos provides the whole state by itself. Flow's own functions look for their part of it.
-    let provide_flow = move || provide_context(flow.clone());
+    // Leptos provides the whole state by itself. Flow's and Proof's own functions look for their part of it.
+    let proof = app_state.proof.clone();
+    let provide_parts = move || {
+        provide_context(flow.clone());
+        provide_context(proof.clone());
+    };
     let app = Router::<AppState>::new()
         .merge(events::routes())
         .merge(box_routes)
         .merge(packs::routes())
-        .merge(media::routes())
+        .merge(proof::server::media::routes())
         .merge(team_photos::routes())
         .route(
             "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
             get(pack_snapshot::snapshot_asset_handler),
         )
-        .leptos_routes_with_context(&app_state, routes, provide_flow.clone(), move || shell(shell_options.clone()))
+        .leptos_routes_with_context(&app_state, routes, provide_parts.clone(), move || shell(shell_options.clone()))
         .nest(&pkg_path, pkg_files)
         .nest("/vendor", vendor)
-        .fallback(leptos_axum::file_and_error_handler_with_context::<AppState, _>(provide_flow, shell))
+        .fallback(leptos_axum::file_and_error_handler_with_context::<AppState, _>(provide_parts, shell))
         .layer(axum::Extension(studio_state))
         .with_state(app_state); // run our app with hyper
 

@@ -1,5 +1,6 @@
-//! Flow's tables were GPS Tag's before the split, so GPS Tag's migrations make
-//! them. They have to stay what Flow says it reads and writes.
+//! Flow's and Proof's tables were GPS Tag's before the split, so GPS Tag's
+//! migrations make them. They have to stay what each part says it reads and
+//! writes.
 use std::collections::BTreeMap;
 
 use sqlx::{Connection, SqliteConnection};
@@ -31,18 +32,22 @@ async fn guards(db: &mut SqliteConnection) -> BTreeMap<String, String> {
 }
 
 #[tokio::test]
-async fn the_migrations_make_every_table_flow_uses() {
-    let mut flow = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    sqlx::raw_sql(flow::server::SCHEMA).execute(&mut flow).await.unwrap();
+async fn the_migrations_make_every_table_the_parts_use() {
+    let mut parts = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(flow::server::SCHEMA).execute(&mut parts).await.unwrap();
+    sqlx::raw_sql(proof::server::SCHEMA).execute(&mut parts).await.unwrap();
     let mut ours = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     sqlx::migrate!().run(&mut ours).await.unwrap();
 
     let have = columns(&mut ours).await;
-    for (column, wanted) in columns(&mut flow).await {
-        assert_eq!(have.get(&column), Some(&wanted), "{column:?}");
+    for (column, (kind, required, default)) in columns(&mut parts).await {
+        let ours = have.get(&column).unwrap_or_else(|| panic!("no {column:?}"));
+        assert_eq!((&ours.0, ours.1), (&kind, required), "{column:?}");
+        // A column added to rows that were already there had to have one.
+        assert!(ours.2 == default || default.is_none(), "{column:?} defaults to {:?}", ours.2);
     }
     let have = guards(&mut ours).await;
-    for (name, wanted) in guards(&mut flow).await {
+    for (name, wanted) in guards(&mut parts).await {
         assert_eq!(have.get(&name), Some(&wanted), "{name}");
     }
 }

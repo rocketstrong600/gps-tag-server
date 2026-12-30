@@ -1,29 +1,20 @@
 //! Reading the Gamemaster's review queue and settling its entries. Rulings go
-//! through `cards::settle_tx`, like the Decision worker's.
+//! through [`settle_tx`], like the Decision worker's.
 use std::collections::BTreeMap;
 
-use card_studio::{card_table::CardFace, card_view::interpolate_vars, schema::CardDef};
-use proof::{
+use flow::{gps::Position, server::Result};
+use leptos::prelude::ServerFnError;
+use sqlx::SqliteConnection;
+
+use super::{settle::settle_tx, Ask, Proof, Settle, Settled};
+use crate::{
     decision::{
         decision_checks, fail_confidence, pass_confidence, CheckOutcome, CHOICE_QUESTION_KEY,
         DEFAULT_CHOICE_MIN_CONFIDENCE,
     },
+    model::{GmRuling, ReviewCheck, ReviewChoice, ReviewFix, ReviewItem, ReviewOption, Subject},
     spec::{Place, ReviewerMode, Spec},
 };
-use flow::gps::Position;
-use leptos::prelude::ServerFnError;
-use rand::{rngs::StdRng, SeedableRng};
-use sqlx::SqlitePool;
-
-use super::{
-    ai::clock_time,
-    cards::{settle_tx, Settle, Settled},
-};
-use crate::api::review::{
-    GmRuling, ReviewCheck, ReviewChoice, ReviewFix, ReviewItem, ReviewOption,
-};
-
-type Result<T> = std::result::Result<T, ServerFnError>;
 
 /// Longest reason the Gamemaster can give the team.
 const MAX_REASON_CHARS: usize = 200;
@@ -35,8 +26,9 @@ struct QueueRow {
     id: i64,
     team_id: i64,
     team_name: String,
-    hunted_team_id: Option<i64>,
     player_name: Option<String>,
+    asked_by: String,
+    subject_id: i64,
     step_id: String,
     status: String,
     created_at: i64,
@@ -48,10 +40,6 @@ struct QueueRow {
     accuracy_m: Option<f64>,
     last_error: Option<String>,
     reason: Option<String>,
-    vars_json: String,
-    pack_id: String,
-    definition_json: String,
-    time_zone: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -68,29 +56,19 @@ struct AnswerRow {
 }
 
 /// The game's queue, oldest first.
-pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
-    let mut tx = pool.begin().await?;
+pub async fn queue(proof: &Proof, conn: &mut SqliteConnection, game: i64) -> Result<Vec<ReviewItem>> {
     let rows: Vec<QueueRow> = sqlx::query_as(
-        "SELECT s.id, s.team_id, t.team_name, p.player_name, s.step_id,
+        "SELECT s.id, s.team_id, t.team_name, p.player_name, s.asked_by, s.subject_id, s.step_id,
             s.status, s.created_at, s.mime_type, s.text_answer, s.label, s.lat, s.lon,
-            s.accuracy_m, s.last_error, s.reason, i.vars_json, d.pack_id, d.definition_json,
-            g.time_zone,
-            (SELECT h.team_id FROM box_holds h
-             WHERE h.game_id = s.game_id AND h.started_at <= s.created_at
-               AND (h.ended_at IS NULL OR h.ended_at > s.created_at)
-             ORDER BY h.started_at DESC, h.id DESC LIMIT 1) AS hunted_team_id
+            s.accuracy_m, s.last_error, s.reason
          FROM submissions s
-         JOIN game_sessions g ON g.id = s.game_id
          JOIN teams t ON t.id = s.team_id
          LEFT JOIN players p ON p.id = s.player_id
-         JOIN game_card_instances i ON i.id = s.subject_id
-         JOIN game_card_copies c ON c.id = i.copy_id
-         JOIN game_cards d ON d.id = c.game_card_id
          WHERE s.game_id = ? AND s.status IN ('needs_review', 'appealed')
          ORDER BY s.created_at, s.id",
     )
     .bind(game)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     let answers: Vec<AnswerRow> = sqlx::query_as(
         "SELECT a.submission_id, a.question_key, a.p_yes, a.pass_confidence, a.fail_confidence,
@@ -99,7 +77,7 @@ pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
          WHERE s.game_id = ? AND s.status IN ('needs_review', 'appealed')",
     )
     .bind(game)
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *conn)
     .await?;
     let mut by_submission = BTreeMap::<i64, BTreeMap<String, AnswerRow>>::new();
     for answer in answers {
@@ -108,32 +86,18 @@ pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
             .or_default()
             .insert(answer.question_key.clone(), answer);
     }
-    rows.into_iter()
-        .map(|row| {
-            let answers = by_submission.remove(&row.id).unwrap_or_default();
-            item(row, &answers)
-        })
-        .collect()
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let subject = Subject { asked_by: row.asked_by.clone(), id: row.subject_id, step: row.step_id.clone() };
+        let ask = Ask { game, team: row.team_id, subject };
+        let spec = proof.asker(&ask)?.asked(conn, &ask, row.created_at).await?;
+        let answers = by_submission.remove(&row.id).unwrap_or_default();
+        items.push(item(row, ask.subject, spec, &answers));
+    }
+    Ok(items)
 }
 
-fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewItem> {
-    let card: CardDef = serde_json::from_str(&row.definition_json)?;
-    let vars: BTreeMap<String, String> = serde_json::from_str(&row.vars_json)?;
-    // What the Decision Model was asked, with the time it was given.
-    let mut asked = vars.clone();
-    asked.insert(
-        "current_time".into(),
-        clock_time(row.created_at, &row.time_zone),
-    );
-    let fill = |s: &str| interpolate_vars(s, &asked);
-    let spec = card
-        .asks(&row.step_id, &asked)
-        .ok_or_else(|| ServerFnError::new("The card has no such checkpoint"))?;
-    let step = card
-        .checkpoints
-        .iter()
-        .find(|c| c.id == row.step_id)
-        .map(|c| fill(&c.label));
+fn item(row: QueueRow, subject: Subject, spec: Spec, answers: &BTreeMap<String, AnswerRow>) -> ReviewItem {
     let appealed = (row.status == "appealed").then(|| row.reason.clone().unwrap_or_default());
     let why = if appealed.is_some() {
         "The team appealed".to_string()
@@ -149,15 +113,12 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         .as_deref()
         .zip(row.label.clone())
         .map(|(prompt, label)| (prompt.to_string(), label));
-    Ok(ReviewItem {
+    ReviewItem {
         id: row.id,
+        subject,
         team_id: row.team_id,
         team_name: row.team_name,
-        hunted_team_id: row.hunted_team_id,
         player_name: row.player_name,
-        face: CardFace::new(row.pack_id, card.clone(), vars.clone()),
-        card_title: fill(&card.title),
-        step,
         sent_at: row.created_at,
         why,
         appealed,
@@ -169,7 +130,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         checks: checks(&spec, answers),
         choice: choice(&spec, answers.get(CHOICE_QUESTION_KEY)),
         gm_notes: spec.gm_notes,
-    })
+    }
 }
 
 fn fix(
@@ -191,7 +152,7 @@ fn fix(
     })
 }
 
-/// Every question asked, in the order the card lists them, with its answer.
+/// Every question asked, in the order the spec lists them, with its answer.
 fn checks(
     spec: &Spec,
     answers: &BTreeMap<String, AnswerRow>,
@@ -252,8 +213,8 @@ fn choice(
 }
 
 /// Settle a queued attempt in game `game`.
-pub(crate) async fn settle(
-    pool: &SqlitePool,
+pub async fn settle(
+    proof: &Proof,
     game: i64,
     id: i64,
     ruling: GmRuling,
@@ -279,7 +240,7 @@ pub(crate) async fn settle(
             }
         }
     };
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     // Only what's in this game's queue; the worker settles the rest.
     let queued: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM submissions
@@ -293,7 +254,7 @@ pub(crate) async fn settle(
     if !queued {
         return Err(gone());
     }
-    let settled = settle_tx(&mut tx, &mut StdRng::from_os_rng(), id, "gm", settle, now)
+    let settled = settle_tx(proof, &mut tx, id, "gm", settle, now)
         .await?
         .ok_or_else(gone)?;
     tx.commit().await?;

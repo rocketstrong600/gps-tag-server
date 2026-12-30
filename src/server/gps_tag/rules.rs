@@ -6,22 +6,22 @@ use flow::server::{
     unix_now, Flow, Rules,
 };
 use leptos::config::LeptosOptions;
+use proof::server::{media::remove_game_uploads, Proof, Worker};
 use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Map, Value};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{BoxOp, BoxReport, Result};
+use super::{latest_box_fix, BoxOp, BoxReport, Result};
 use crate::{
+    api::submissions::CARD,
     models::{Game, HoldEndReason, HoldStartReason},
     server::{
-        ai::Decisions,
-        cards::{self, Changes},
+        cards::{self, asker::CardAsker, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
-        effects::{expire_due_game_effects_tx, extend_appeals_tx},
+        effects::expire_due_game_effects_tx,
         games::generate_claim_code,
         ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
-        media::remove_game_uploads,
         mqtt::BoxManager,
         pack_snapshot::snapshot_game_packs_tx,
         state::AppState,
@@ -36,11 +36,12 @@ pub struct GpsTag {
     pub server_config: ServerConfig,
     pub boxes: BoxManager,
     pub comms: CommsQueue,
-    pub decisions: Decisions,
+    /// Judges the proof teams send.
+    pub worker: Worker,
 }
 
 impl GpsTag {
-    /// The whole app's state, these rules' part of it and Flow's.
+    /// The whole app's state: these rules' part of it, Flow's and Proof's.
     pub fn state(&self, flow: &Flow) -> AppState {
         AppState {
             leptos_options: self.leptos_options.clone(),
@@ -48,8 +49,18 @@ impl GpsTag {
             server_config: self.server_config.clone(),
             boxes: self.boxes.clone(),
             comms: self.comms.clone(),
-            decisions: self.decisions.clone(),
+            proof: self.proof(flow),
         }
+    }
+
+    /// Proof, asked for by the cards.
+    fn proof(&self, flow: &Flow) -> Proof {
+        let (rules, boxes) = (self.clone(), self.boxes.clone());
+        let cards = CardAsker::new(
+            move |flow, game, team, changes| cards::publish(&rules.state(flow), game, team, &changes),
+            move || latest_box_fix(&boxes),
+        );
+        Proof::new(flow.clone(), self.server_config.proof(), self.worker.clone()).asked_by(CARD, cards)
     }
 
     /// Tell pages and The Box what `changes` touched, once they're saved.
@@ -100,7 +111,14 @@ pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game
     };
     open_hold_tx(tx, game, hunted, now, reason, HoldEndReason::AdminOverride).await?;
     ensure_holder_tx(tx, game).await?;
-    extend_appeals_tx(tx, game, now).await?;
+    let paused: Option<i64> =
+        sqlx::query_scalar("SELECT max(ended_at) FROM box_holds WHERE game_id = ? AND end_reason = 'paused'")
+            .bind(game)
+            .fetch_one(&mut **tx)
+            .await?;
+    if let Some(paused) = paused {
+        proof::server::resumed(tx, game, paused, now).await?;
+    }
     Ok(resync())
 }
 
@@ -173,11 +191,11 @@ impl Rules for GpsTag {
 
     async fn resumed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
         let resumed = self.publish(game, resume_tx(tx, game, now).await?);
-        let decisions = self.decisions.clone();
+        let worker = self.worker.clone();
         Ok(Box::new(move |flow| {
             resumed(flow);
             // Evidence waits while a game is paused.
-            decisions.notify();
+            worker.notify();
         }))
     }
 

@@ -19,10 +19,9 @@ use crate::{
     },
     models::{Finding, GameStatus, ServerEvent},
     server::{
-        ai::latest_box_fix,
         cards::{self, Action},
         games::game_on,
-        gps_tag::{self, BoxFix, Field},
+        gps_tag::{self, latest_box_fix, BoxFix, Field},
         places, unix_now,
     },
 };
@@ -41,7 +40,7 @@ pub struct PlayOutcome {
 /// Where The Box is, as the server last heard, and when it took that fix.
 #[cfg(feature = "ssr")]
 fn box_fix() -> Result<Option<BoxFix>, ServerFnError> {
-    Ok(latest_box_fix(&app_state()?).map(|(position, fixed_at)| BoxFix { position, fixed_at }))
+    Ok(latest_box_fix(&app_state()?.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at }))
 }
 
 #[cfg(feature = "ssr")]

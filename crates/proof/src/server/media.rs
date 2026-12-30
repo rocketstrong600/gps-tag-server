@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use axum::{
     body::Body,
     extract::{
-        multipart::MultipartError, DefaultBodyLimit, Multipart, Path as AxumPath, Request, State,
+        multipart::MultipartError, DefaultBodyLimit, FromRef, Multipart, Path as AxumPath, Request, State,
     },
     http::{header, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
@@ -18,23 +18,28 @@ use axum::{
     Json, Router,
 };
 use axum_extra::extract::CookieJar;
-use proof::capture::{file_extension, playback_mime, upload_mime, MAX_UPLOAD_BYTES};
+use flow::server::{
+    cookies::{ADMIN_COOKIE, PLAYER_COOKIE},
+    unix_now,
+};
 use leptos::prelude::ServerFnError;
 use serde::{Deserialize, Serialize};
 use tokio::{fs, io::AsyncWriteExt};
 use tower_http::services::ServeFile;
 
 use super::{
-    cookies::{ADMIN_COOKIE, PLAYER_COOKIE},
-    state::AppState,
     submissions::{self, Media, UploadMeta},
+    Proof,
 };
-use crate::server::unix_now;
+use crate::capture::{file_extension, playback_mime, upload_mime, MAX_UPLOAD_BYTES};
 
 /// Bytes read before the file's type is checked against its first bytes.
 const HEAD_BYTES: usize = 12;
 
-pub fn routes() -> Router<AppState> {
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S>
+where
+    Proof: FromRef<S>,
+{
     Router::new()
         .route(
             "/api/upload",
@@ -53,7 +58,7 @@ type Refusal = (StatusCode, String);
 /// The form is `token`, then `meta` (an [`UploadMeta`] as JSON), then `file`,
 /// in that order, so the token is checked before any of the file is stored.
 pub async fn upload_handler(
-    State(state): State<AppState>,
+    State(proof): State<Proof>,
     jar: CookieJar,
     mut form: Multipart,
 ) -> Result<Json<Uploaded>, Refusal> {
@@ -64,15 +69,14 @@ pub async fn upload_handler(
     let token = text_field(&mut form, "token").await?;
     let meta: UploadMeta = serde_json::from_str(&text_field(&mut form, "meta").await?)
         .map_err(|e| bad(format!("Unreadable recording details: {e}")))?;
-    let pool = &state.flow.pool;
     let sent_at = unix_now();
     // On a task of its own, which ends the wait it started even if the phone
     // goes away while the claim is being saved.
     let claiming = {
-        let (state, session, token, meta) = (state.clone(), session.clone(), token.clone(), meta.clone());
+        let (proof, session, token, meta) = (proof.clone(), session.clone(), token.clone(), meta.clone());
         tokio::spawn(async move {
-            let claim = submissions::claim(&state.flow.pool, &session, &token, &meta, sent_at).await?;
-            Ok::<_, ServerFnError>((claim, Arriving { state, token, landed: false }))
+            let claim = submissions::claim(&proof, &session, &token, &meta, sent_at).await?;
+            Ok::<_, ServerFnError>((claim, Arriving { proof, token, landed: false }))
         })
     };
     let (claim, mut arriving) = claiming.await.map_err(internal)?.map_err(refused)?;
@@ -93,7 +97,7 @@ pub async fn upload_handler(
             "This kind of recording can't be sent".to_owned(),
         )
     };
-    let dir = Path::new(&state.server_config.uploads_dir).join(claim.game.to_string());
+    let dir = Path::new(&proof.config.uploads_dir).join(claim.game.to_string());
     fs::create_dir_all(&dir).await.map_err(internal)?;
     let name = uuid::Uuid::new_v4().simple().to_string();
     let mut stored = Stored::new(dir.join(format!("{name}.part")));
@@ -141,28 +145,27 @@ pub async fn upload_handler(
         meta,
         sent_at,
     };
-    let recorded = submissions::record_upload(pool, &session, &token, &media, unix_now())
+    let recorded = submissions::record_upload(&proof, &session, &token, &media, unix_now())
         .await
         .map_err(refused)?;
     stored.keep();
     arriving.landed = true;
-    submissions::announce(&state, recorded);
-    Ok(Json(Uploaded {
-        submission_id: recorded.id,
-    }))
+    let submission_id = recorded.id;
+    proof.announce(recorded);
+    Ok(Json(Uploaded { submission_id }))
 }
 
-/// A submission's recording, for its team and Gamemasters. Anyone else gets
-/// the same 404 as a missing one.
+/// A submission's recording, for its team, Gamemasters and any team the game
+/// has shown it to. Anyone else gets the same 404 as a missing one.
 pub async fn media_handler(
-    State(state): State<AppState>,
+    State(proof): State<Proof>,
     jar: CookieJar,
     AxumPath(id): AxumPath<i64>,
     req: Request,
 ) -> Response {
     let admin = jar.get(ADMIN_COOKIE).map(|c| c.value());
     let player = jar.get(PLAYER_COOKIE).map(|c| c.value());
-    let found = submissions::media_for(&state.flow.pool, admin, player, id, unix_now()).await;
+    let found = submissions::media_for(&proof, admin, player, id, unix_now()).await;
     let (path, mime) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -171,7 +174,7 @@ pub async fn media_handler(
     let Ok(mime) = HeaderValue::from_str(playback_mime(&mime)) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let full = Path::new(&state.server_config.uploads_dir).join(path);
+    let full = Path::new(&proof.config.uploads_dir).join(path);
     match ServeFile::new(full).try_call(req).await {
         Ok(served) => {
             let mut resp = served.map(Body::new).into_response();
@@ -257,11 +260,10 @@ impl Drop for Stored {
     }
 }
 
-/// An upload under way, which its card's deadline waits for. Dropped before
-/// it lands, because it was refused or the phone went away, it stops that
-/// wait.
+/// An upload under way, which any deadline waits for. Dropped before it lands,
+/// because it was refused or the phone went away, it stops that wait.
 struct Arriving {
-    state: AppState,
+    proof: Proof,
     token: String,
     landed: bool,
 }
@@ -271,10 +273,10 @@ impl Drop for Arriving {
         if self.landed {
             return;
         }
-        let (state, token) = (self.state.clone(), std::mem::take(&mut self.token));
+        let (proof, token) = (self.proof.clone(), std::mem::take(&mut self.token));
         tokio::spawn(async move {
-            match submissions::abandon(&state.flow.pool, &token).await {
-                Ok(()) => state.flow.timers.notify(),
+            match submissions::abandon(&proof.flow.pool, &token).await {
+                Ok(()) => proof.flow.timers.notify(),
                 Err(e) => eprintln!("Couldn't stop waiting for a failed upload: {e}"),
             }
         });
@@ -299,7 +301,7 @@ fn multipart(e: MultipartError) -> Refusal {
     (e.status(), e.body_text())
 }
 
-/// The token, seat, game or checkpoint no longer allows this upload.
+/// The token, seat, game or whoever asked no longer allows this upload.
 fn refused(e: ServerFnError) -> Refusal {
     let message = match e {
         ServerFnError::ServerError(message) => message,

@@ -127,6 +127,11 @@ class Session:
         return json.loads(body)
 
 
+def card_step(instance, step="default"):
+    """What proof of a card's step is for, as `open_capture` takes it."""
+    return {"asked_by": "card", "id": instance, "step": step}
+
+
 def site_hashes(binary=BINARY):
     # A build with LEPTOS_HASH_FILES=true puts a hash in each client file's name and
     # lists them in hash.txt beside the server binary. Each build empties pkg/, so an

@@ -1058,12 +1058,22 @@ mod prompts {
     //! Proof for cards played on a team, through the same submissions as a
     //! challenge's.
     use super::*;
-    use crate::server::{
-        cards::prompt::{notice_tx, require_in_time, Notice, APPEAL_SECS, UPLOAD_GRACE_SECS},
-        submissions::{self, media_for, Media, Step, UploadMeta},
+    use crate::{
+        api::submissions::card_step,
+        server::cards::{
+            evidence::open_checkpoint,
+            prompt::{notice_tx, require_in_time, Notice},
+        },
     };
     use card_studio::schema::SINGLE_STEP_CHECKPOINT;
-    use proof::capture::CaptureMeta;
+    use proof::{
+        capture::CaptureMeta,
+        server::{
+            settle::APPEAL_SECS,
+            submissions::{self, media_for, Media, UploadMeta, UPLOAD_GRACE_SECS},
+            Ask,
+        },
+    };
 
     const SCRYING: &str = r#"{"targeting": {"target": "hunted", "deadline_secs": 180},
         "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"},
@@ -1129,14 +1139,9 @@ mod prompts {
 
         /// Blue begins sending a photo for `instance` at `at`, and gets its token.
         async fn begins_sending(&self, instance: i64, at: i64) -> Result<String> {
-            let step = Step {
-                game: 1,
-                team: BLUE,
-                instance,
-                checkpoint: SINGLE_STEP_CHECKPOINT,
-            };
-            let token = submissions::issue_token(&self.pool, "blue", step, at).await?.token;
-            submissions::claim(&self.pool, "blue", &token, &photo_meta(), at).await?;
+            let ask = Ask { game: 1, team: BLUE, subject: card_step(instance, SINGLE_STEP_CHECKPOINT) };
+            let token = submissions::issue_token(&self.proof(), "blue", &ask, at).await?.token;
+            submissions::claim(&self.proof(), "blue", &token, &photo_meta(), at).await?;
             Ok(token)
         }
 
@@ -1149,17 +1154,11 @@ mod prompts {
                 meta: photo_meta(),
                 sent_at,
             };
-            submissions::record_upload(&self.pool, "blue", token, &media, sent_at + 1).await.unwrap().id
+            submissions::record_upload(&self.proof(), "blue", token, &media, sent_at + 1).await.unwrap().id
         }
 
-        async fn settle(&self, submission: i64, by: &'static str, settle: Settle) -> Changes {
-            let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            let settled = settle_tx(&mut tx, &mut StdRng::seed_from_u64(5), submission, by, settle, unix_now())
-                .await
-                .unwrap()
-                .unwrap();
-            tx.commit().await.unwrap();
-            settled.changes
+        async fn appeal(&self, session: &str, team: i64, submission: i64, at: i64) -> Result<()> {
+            submissions::record_appeal(&self.proof(), session, 1, team, submission, at).await.map(|_| ())
         }
 
         async fn status_of(&self, submission: i64) -> String {
@@ -1228,8 +1227,8 @@ mod prompts {
         assert_eq!(shown.fix, None);
         assert_eq!(report.face.unwrap().card().title, "scrying");
         let now = unix_now();
-        assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
-        assert!(media_for(&game.pool, None, Some("green"), proof, now).await.unwrap().is_none());
+        assert!(media_for(&game.proof(), None, Some("red"), proof, now).await.unwrap().is_some());
+        assert!(media_for(&game.proof(), None, Some("green"), proof, now).await.unwrap().is_none());
 
         // The card itself is back in Red's hand, and only Red's, with the photo on it.
         let back = game.table_of(RED).await.cards;
@@ -1251,7 +1250,7 @@ mod prompts {
         game.refused("red", RED, away(), "already left").await;
         // Red's log keeps it, photo and all.
         assert_eq!(game.intel(RED).await, ["Blue did scrying in time."]);
-        assert!(media_for(&game.pool, None, Some("red"), proof, now).await.unwrap().is_some());
+        assert!(media_for(&game.proof(), None, Some("red"), proof, now).await.unwrap().is_some());
     }
 
     #[tokio::test]
@@ -1352,9 +1351,7 @@ mod prompts {
         assert!(rejected.effects, "the scheduler is woken");
         game.run_clock(0).await;
         assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
-        crate::server::submissions::record_appeal(&game.pool, "green", 1, GREEN, in_time, unix_now())
-            .await
-            .unwrap();
+        game.appeal("green", GREEN, in_time, unix_now()).await.unwrap();
         // The appeal holds it as long as the Gamemaster takes.
         game.run_clock(APPEAL_SECS + 60).await;
         assert_eq!(game.active().await, [("deadline".into(), Some(GREEN))]);
@@ -1416,7 +1413,7 @@ mod prompts {
         let in_time = game.sent(BLUE, prompt, 60).await;
         game.settle(in_time, "ai", Settle::Reject { option: None, reason: "Blurry".into() }).await;
         let now = unix_now();
-        let appeal = |at| crate::server::submissions::record_appeal(&game.pool, "blue", 1, BLUE, in_time, at);
+        let appeal = |at| game.appeal("blue", BLUE, in_time, at);
         let late = appeal(now + APPEAL_SECS).await.unwrap_err();
         assert!(late.to_string().contains("too late"), "{late}");
         assert_eq!(game.status_of(in_time).await, "rejected");
@@ -1519,28 +1516,28 @@ mod prompts {
         let now = unix_now();
         // Sent twice, it waits until neither is on its way, whichever fails.
         let token = game.begins_sending(prompt, now - 5).await.unwrap();
-        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        submissions::claim(&game.proof(), "blue", &token, &photo_meta(), now - 5).await.unwrap();
         submissions::abandon(&game.pool, &token).await.unwrap();
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 5 + UPLOAD_GRACE_SECS));
         submissions::abandon(&game.pool, &token).await.unwrap();
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1), "nothing is on its way");
         // Opening the camera again, or the hourly tidy-up, leaves it be.
-        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        submissions::claim(&game.proof(), "blue", &token, &photo_meta(), now - 5).await.unwrap();
         game.run_sql("UPDATE capture_tokens SET expires_at = unixepoch() - 1").await;
-        let step = Step { game: 1, team: BLUE, instance: prompt, checkpoint: SINGLE_STEP_CHECKPOINT };
-        submissions::issue_token(&game.pool, "blue", step, now - 4).await.unwrap();
+        let ask = Ask { game: 1, team: BLUE, subject: card_step(prompt, SINGLE_STEP_CHECKPOINT) };
+        submissions::issue_token(&game.proof(), "blue", &ask, now - 4).await.unwrap();
         submissions::clear_tokens(&game.pool).await.unwrap();
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 5 + UPLOAD_GRACE_SECS));
         game.run_sql("UPDATE capture_tokens SET expires_at = unixepoch() + 900").await;
         submissions::abandon(&game.pool, &token).await.unwrap();
         // Nor is anything after a restart.
-        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        submissions::claim(&game.proof(), "blue", &token, &photo_meta(), now - 5).await.unwrap();
         submissions::abandon_all(&game.pool).await.unwrap();
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
 
         // One that lands waits for the Gamemaster, and only for them: turned
         // down, the card is over the moment they say so.
-        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 4).await.unwrap();
+        submissions::claim(&game.proof(), "blue", &token, &photo_meta(), now - 4).await.unwrap();
         let proof = game.lands(&token, now - 4).await;
         game.run_clock(0).await;
         assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
@@ -1576,10 +1573,10 @@ mod prompts {
             .unwrap();
         game.started(passed, 181).await;
         // Two of the team send the first step, and one of them stalls.
-        let step = Step { game: 1, team: BLUE, instance: passed, checkpoint: "red" };
+        let ask = Ask { game: 1, team: BLUE, subject: card_step(passed, "red") };
         let now = unix_now();
-        let token = submissions::issue_token(&game.pool, "blue", step, now - 5).await.unwrap().token;
-        submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
+        let token = submissions::issue_token(&game.proof(), "blue", &ask, now - 5).await.unwrap().token;
+        submissions::claim(&game.proof(), "blue", &token, &photo_meta(), now - 5).await.unwrap();
         let first = game.sent(BLUE, passed, 5).await;
         game.run_sql("UPDATE submissions SET step_id = 'red'").await;
         assert_eq!(next_due(&game.pool).await.unwrap(), None, "it waits for the verdict");
@@ -1619,7 +1616,7 @@ mod prompts {
 
         // A Gamemaster upholding a rejection leaves nothing to appeal.
         game.run_sql(&format!("UPDATE submissions SET decided_by = 'ai', appeal_until = {} WHERE id = {second}", now + 90)).await;
-        submissions::record_appeal(&game.pool, "blue", 1, BLUE, second, now).await.unwrap();
+        game.appeal("blue", BLUE, second, now).await.unwrap();
         game.settle(second, "gm", blurry()).await;
         assert_eq!(next_due(&game.pool).await.unwrap(), Some(now - 1));
     }
@@ -2408,13 +2405,8 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
     .fetch_one(&game.pool)
     .await
     .unwrap();
-    let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let settled = settle_tx(&mut tx, &mut StdRng::seed_from_u64(5), sub, "gps", Settle::Approve { option: None }, now)
-        .await
-        .unwrap()
-        .unwrap();
-    tx.commit().await.unwrap();
-    assert!(settled.changes.effects);
+    let settled = game.settle(sub, "gps", Settle::Approve { option: None }).await;
+    assert!(settled.effects);
 
     assert_eq!(game.table_of(RED).await.claim_blocked_by, None);
     let mut conn = game.pool.acquire().await.unwrap();

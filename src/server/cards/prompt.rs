@@ -156,12 +156,6 @@ impl Turn<'_, '_> {
     }
 }
 
-/// How long a deadline waits for a clip that began sending in time.
-pub(crate) const UPLOAD_GRACE_SECS: i64 = 10 * 60;
-/// How long a deadline waits for the team to appeal when proof it sent in
-/// time is turned down automatically.
-pub(crate) const APPEAL_SECS: i64 = 2 * 60;
-
 /// Whether `instance` has to be done by a deadline that hasn't ended.
 pub(super) async fn on_the_clock(conn: &mut sqlx::SqliteConnection, instance: i64) -> Result<bool> {
     Ok(sqlx::query_scalar(

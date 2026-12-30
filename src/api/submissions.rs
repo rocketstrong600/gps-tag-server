@@ -1,66 +1,40 @@
 //! Sending a checkpoint's evidence. Recordings go through the camera: open it
-//! here for a capture token, then upload to `POST /api/upload`. Typed answers,
-//! locations and honor-system checkpoints are sent with [`submit_answer`].
+//! with [`proof::api::open_capture`], then upload to `POST /api/upload`. Typed
+//! answers, locations and honor-system checkpoints are sent with
+//! [`submit_answer`].
 use card_studio::card_table::{InstanceId, TableState};
-use proof::capture::{CaptureProfile, GpsFix};
 use leptos::prelude::*;
-use serde::{Deserialize, Serialize};
+use proof::{capture::GpsFix, model::Subject};
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{
-        app_state,
-        auth::seat,
-        hand::read_table,
-    },
-    server::{
-        submissions::{self, Answer, Step},
-        unix_now,
-    },
+    api::{auth::seat, hand::read_table},
+    server::unix_now,
+};
+#[cfg(feature = "ssr")]
+use proof::server::{
+    proof,
+    submissions::{record_answer, record_appeal, Answer},
+    Ask,
 };
 
-/// What the phone needs to record and send one checkpoint's evidence. The
-/// profile stands in for the card's verify spec, which players never receive.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CaptureTicket {
-    pub token: String,
-    pub profile: CaptureProfile,
-    pub expires_at: i64,
-}
+/// The name cards ask for proof by.
+pub const CARD: &str = "card";
 
-/// Open the camera for a checkpoint. `checkpoint_id` is `"default"` for a card
+/// What proof of a card's step is for. `checkpoint` is `"default"` for a card
 /// with a single verify step.
-#[server]
-pub async fn open_capture(
-    instance_id: InstanceId,
-    checkpoint_id: String,
-) -> Result<CaptureTicket, ServerFnError> {
-    let seat = seat().await?;
-    let pool = app_state()?.flow.pool;
-    let step = Step {
-        game: seat.game,
-        team: seat.team,
-        instance: instance_id,
-        checkpoint: &checkpoint_id,
-    };
-    submissions::issue_token(&pool, &seat.token, step, unix_now()).await
+pub fn card_step(instance: InstanceId, checkpoint: &str) -> Subject {
+    Subject { asked_by: CARD.into(), id: instance, step: checkpoint.into() }
 }
 
 /// Send an automatic rejection to the Gamemaster, when the card allows it.
 #[server]
 pub async fn appeal_submission(submission_id: i64) -> Result<TableState, ServerFnError> {
     let seat = seat().await?;
-    let state = app_state()?;
-    let appealed = submissions::record_appeal(
-        &state.flow.pool,
-        &seat.token,
-        seat.game,
-        seat.team,
-        submission_id,
-        unix_now(),
-    )
-    .await?;
-    submissions::announce(&state, appealed);
+    let proof = proof()?;
+    let appealed =
+        record_appeal(&proof, &seat.token, seat.game, seat.team, submission_id, unix_now()).await?;
+    proof.announce(appealed);
     read_table(seat.game, seat.team)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))
@@ -76,17 +50,11 @@ pub async fn submit_answer(
     gps: Option<GpsFix>,
 ) -> Result<TableState, ServerFnError> {
     let seat = seat().await?;
-    let state = app_state()?;
+    let proof = proof()?;
     let answer = Answer { text, gps };
-    let step = Step {
-        game: seat.game,
-        team: seat.team,
-        instance: instance_id,
-        checkpoint: &checkpoint_id,
-    };
-    let recorded =
-        submissions::record_answer(&state.flow.pool, &seat.token, step, answer, unix_now()).await?;
-    submissions::announce(&state, recorded);
+    let ask = Ask { game: seat.game, team: seat.team, subject: card_step(instance_id, &checkpoint_id) };
+    let recorded = record_answer(&proof, &seat.token, &ask, answer, unix_now()).await?;
+    proof.announce(recorded);
     read_table(seat.game, seat.team)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))

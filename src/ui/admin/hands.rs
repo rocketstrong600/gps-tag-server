@@ -7,6 +7,7 @@ use card_studio::{
     schema::{CardDef, VerifyChoiceSpec},
 };
 use leptos::prelude::*;
+use proof::events::ProofEvent;
 use leptos_router::{
     hooks::{use_location, use_navigate, use_query_map},
     NavigateOptions,
@@ -191,7 +192,7 @@ fn GmHand(
             ServerEvent::DecksChanged { game_id }.into(),
             FlowEvent::ScoresChanged { game_id }.into(),
             // Approving or removing a card cancels its queued attempts.
-            ServerEvent::ReviewQueueChanged { game_id }.into(),
+            ProofEvent::ReviewQueueChanged { game_id }.into(),
         ]
     };
     let report = move |outcome: GmCardOutcome| {

@@ -18,7 +18,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from live_box import TestBox, eventually, public_key
-from live_game import ROOT, Session, TestServer, free_port
+from live_game import ROOT, Session, TestServer, card_step, free_port
 from media_upload import routes as media_routes, upload
 
 # The Box waits on the Cairns Esplanade.
@@ -75,12 +75,12 @@ def answer(gm, game, team, title):
         fix = dict(lat=team["at"][0], lon=team["at"][1], accuracy_m=9, age_ms=0)
         player.call("submit_answer", as_json=True, instance_id=instance, checkpoint_id="default", text=None, gps=fix)
     else:
-        token = player.call("open_capture", instance_id=instance, checkpoint_id="default")["token"]
+        token = player.call("open_capture", as_json=True, subject=card_step(instance))["token"]
         status, _, body = upload(player, token, ("image/jpeg", PHOTO), json.dumps(dict(width=240, height=320)))
         assert status == 200, (status, body)
         sent = json.loads(body)["submission_id"]
         # The server has no Decision Model key, so the photo waits for the Gamemaster.
-        eventually(lambda: any(item["id"] == sent for item in gm.call("admin_review_queue", game_id=game)))
+        eventually(lambda: any(item["attempt"]["id"] == sent for item in gm.call("admin_review_queue", game_id=game)))
         gm.call("admin_review_submission", as_json=True, game_id=game, submission_id=sent,
                 ruling=dict(Approve=dict(option=None)))
 

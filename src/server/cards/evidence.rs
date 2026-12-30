@@ -1,13 +1,12 @@
-//! Whether a checkpoint can take evidence right now. The upload pipeline asks
-//! when it issues a capture token and again when it records the submission.
+//! Whether a checkpoint can take evidence right now. Proof asks when it opens
+//! the camera and again when it records what was sent.
 use super::*;
 use card_studio::card_table::{CardStatus, CheckpointState};
 use proof::Spec;
 
 /// What an open checkpoint asks for, of a challenge the team holds or a card
 /// played on the team that's waiting for proof, or why it can't take evidence:
-/// the card is gone, the step is approved or waiting on an earlier one, or an
-/// attempt is already in flight.
+/// the card is gone, or the step is approved or waiting on an earlier one.
 pub(crate) async fn open_checkpoint(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
@@ -42,19 +41,6 @@ pub(crate) async fn open_checkpoint(
                 return Err(ServerFnError::new("Finish the earlier checkpoint first"))
             }
         }
-    }
-    let in_flight: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM submissions WHERE asked_by = 'card' AND subject_id = ? AND step_id = ?
-         AND status IN ('pending', 'needs_review', 'appealed'))",
-    )
-    .bind(instance)
-    .bind(checkpoint)
-    .fetch_one(&mut *conn)
-    .await?;
-    if in_flight {
-        return Err(ServerFnError::new(
-            "This checkpoint is already waiting for a decision",
-        ));
     }
     Ok(asks)
 }

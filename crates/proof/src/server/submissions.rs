@@ -1,34 +1,40 @@
-//! Evidence for a checkpoint: capture tokens, uploads, and typed or located
-//! answers. Each piece of evidence becomes one `submissions` row, for the
-//! Decision worker or the Gamemaster's queue.
+//! Taking evidence: capture tokens, uploads, and typed or located answers. Each
+//! piece of evidence becomes one `submissions` row, for the Decision worker or
+//! the Gamemaster's queue.
 //!
 //! Every write runs in a `BEGIN IMMEDIATE` transaction that rechecks the
-//! player's seat, the game and the checkpoint, so evidence never lands on a
-//! card that left the hand, a paused game, or a player who left the team.
-pub use proof::capture::UploadMeta;
-use proof::{
-    capture::{answer_text, CaptureProfile, GpsFix},
-    spec::{CaptureMode, ReviewerMode, Spec},
+//! player's seat, the game and whoever asked, so evidence never lands on
+//! something nobody wants any more, a paused game, or a player who left the
+//! team.
+use std::time::Duration;
+
+use flow::{
+    model::GameStatus,
+    server::{
+        cookies::SESSION_MAX_AGE_SECS,
+        games::game_on,
+        rules::{After, Tx},
+        unix_now, Result,
+    },
 };
 use leptos::prelude::ServerFnError;
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{
-    cards::{self, bump, open_checkpoint},
-    cookies::SESSION_MAX_AGE_SECS,
-    games::game_on,
-    state::AppState,
-};
+use super::{Ask, Proof, To};
+pub use crate::capture::UploadMeta;
 use crate::{
-    api::submissions::CaptureTicket,
-    models::{GameStatus, ServerEvent},
+    capture::{answer_text, CaptureProfile, GpsFix},
+    model::{CaptureTicket, Subject},
+    spec::{CaptureMode, ReviewerMode, Spec},
 };
-
-type Result<T> = std::result::Result<T, ServerFnError>;
 
 /// How long the phone has between opening the camera and the upload finishing.
 /// Covers a two-minute clip, a retake or two, and a slow connection.
 pub const TOKEN_TTL_SECS: i64 = 15 * 60;
+
+/// How long anything waiting for proof waits for a clip that began sending in
+/// time.
+pub const UPLOAD_GRACE_SECS: i64 = 10 * 60;
 
 /// The refusal for a capture token that is missing, used or out of time. The
 /// upload route answers it with `410 Gone`, so the camera knows to fetch a new
@@ -59,91 +65,73 @@ pub struct Media {
     pub sent_at: i64,
 }
 
-/// The row a submission went in as.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The row a submission went in as. Pass it to [`Proof::announce`].
+#[must_use]
 pub struct Recorded {
     pub id: i64,
     pub game: i64,
-    pub team: i64,
     /// It went straight to the Gamemaster's queue instead of the worker.
     pub queued: bool,
+    pub after: After,
 }
 
-/// After the commit: the team's table changed, and either the worker has
-/// something to decide or the Gamemaster has something to review.
-pub fn announce(state: &AppState, recorded: Recorded) {
-    let (game_id, team_id) = (recorded.game, recorded.team);
-    let hand = ServerEvent::HandChanged { game_id, team_id };
-    state.flow.events.emit_team_and_admins(game_id, team_id, hand);
-    if recorded.queued {
-        state.flow
-            .events
-            .emit_admins(ServerEvent::ReviewQueueChanged { game_id });
-    } else {
-        state.decisions.notify();
+impl Proof {
+    /// Tell pages, and whoever asked for it, about evidence that has come in or
+    /// been appealed. Either the worker has something to decide or the
+    /// Gamemaster has something to review.
+    pub fn announce(&self, recorded: Recorded) {
+        (recorded.after)(&self.flow);
+        match recorded.queued {
+            true => self.queue_changed(recorded.game),
+            false => self.worker.notify(),
+        }
     }
 }
 
-/// One checkpoint of a card in a team's hand. `checkpoint` is `"default"` for
-/// a card with a single verify step.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Step<'a> {
-    pub game: i64,
-    pub team: i64,
-    pub instance: i64,
-    pub checkpoint: &'a str,
-}
-
-/// What a checkpoint without a recording takes.
+/// What's sent without a recording.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Answer {
     pub text: Option<String>,
     pub gps: Option<GpsFix>,
 }
 
-/// Open the camera for one checkpoint: a single-use token and the settings to
-/// record with. Opening it again replaces the player's earlier token, unless
+/// Open the camera for `ask`: a single-use token and the settings to record
+/// with. Opening it again replaces the player's earlier token, unless
 /// a recording is on its way with it.
 pub async fn issue_token(
-    pool: &SqlitePool,
+    proof: &Proof,
     session: &str,
-    step: Step<'_>,
+    ask: &Ask,
     now: i64,
 ) -> Result<CaptureTicket> {
-    let Step {
-        game,
-        team,
-        instance,
-        checkpoint,
-    } = step;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let player = seated(&mut tx, session, game, team, now).await?;
-    running(&mut tx, game).await?;
-    let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
-    cards::require_in_time(&mut tx, instance, now).await?;
-    cards::require_playable(&mut tx, game, team, instance, now).await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let player = seated(&mut tx, session, ask, now).await?;
+    running(&mut tx, ask.game).await?;
+    let spec = open(proof, &mut tx, ask, To::Send(now)).await?;
     let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
-        "DELETE FROM capture_tokens WHERE player_id = ? AND subject_id = ? AND step_id = ?
+        "DELETE FROM capture_tokens WHERE player_id = ? AND asked_by = ? AND subject_id = ? AND step_id = ?
          AND used_at IS NULL AND sending = 0",
     )
     .bind(player)
-    .bind(instance)
-    .bind(checkpoint)
+    .bind(&ask.subject.asked_by)
+    .bind(ask.subject.id)
+    .bind(&ask.subject.step)
     .execute(&mut *tx)
     .await?;
     let token = uuid::Uuid::new_v4().simple().to_string();
     let expires_at = now + TOKEN_TTL_SECS;
     sqlx::query(
-        "INSERT INTO capture_tokens(token, game_id, team_id, subject_id, step_id, player_id,
-         created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO capture_tokens(token, game_id, team_id, asked_by, subject_id, step_id, player_id,
+         created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&token)
-    .bind(game)
-    .bind(team)
-    .bind(instance)
-    .bind(checkpoint)
+    .bind(ask.game)
+    .bind(ask.team)
+    .bind(&ask.subject.asked_by)
+    .bind(ask.subject.id)
+    .bind(&ask.subject.step)
     .bind(player)
     .bind(now)
     .bind(expires_at)
@@ -160,25 +148,24 @@ pub async fn issue_token(
 /// Check a token before the file streams in, so a stale or stolen one fails
 /// before the upload instead of after. [`record_upload`] checks it all again.
 pub async fn claim(
-    pool: &SqlitePool,
+    proof: &Proof,
     session: &str,
     token: &str,
     meta: &UploadMeta,
     now: i64,
 ) -> Result<Claim> {
     // One commit, so the deadline can't run out between the check and the hold.
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = live_token(&mut tx, token, now).await?;
-    let spec = admit(&mut tx, session, &row, now, Sending::Starting).await?;
+    admit(&mut tx, session, &row, now).await?;
+    running(&mut tx, row.ask.game).await?;
+    let spec = open(proof, &mut tx, &row.ask, To::Send(now)).await?;
     let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     profile.check(&meta.capture).map_err(ServerFnError::new)?;
     check_fix(&spec, meta.gps)?;
     check_label(&spec, meta.label.as_deref())?;
-    // The clip counts from now, so its card's deadline waits for it to land
-    // or fail.
-    cards::require_in_time(&mut tx, row.instance, now).await?;
-    cards::require_playable(&mut tx, row.game, row.team, row.instance, now).await?;
+    // The clip counts from now, so any deadline waits for it to land or fail.
     sqlx::query("UPDATE capture_tokens SET sending = sending + 1, sending_at = ? WHERE token = ?")
         .bind(now)
         .bind(token)
@@ -186,14 +173,14 @@ pub async fn claim(
         .await?;
     tx.commit().await?;
     Ok(Claim {
-        game: row.game,
-        team: row.team,
+        game: row.ask.game,
+        team: row.ask.team,
         profile,
     })
 }
 
-/// An upload that was claimed won't land, so its card's deadline stops waiting
-/// for it. The token is still good for another try, and the deadline still
+/// An upload that was claimed won't land, so any deadline stops waiting for
+/// it. The token is still good for another try, and the deadline still
 /// waits for any other under way.
 pub async fn abandon(pool: &SqlitePool, token: &str) -> Result<()> {
     sqlx::query("UPDATE capture_tokens SET sending = max(0, sending - 1) WHERE token = ?")
@@ -207,10 +194,21 @@ pub async fn abandon(pool: &SqlitePool, token: &str) -> Result<()> {
 /// while its recording was being sent is kept until that has had time to land.
 pub async fn clear_tokens(pool: &SqlitePool) -> Result<()> {
     sqlx::query("DELETE FROM capture_tokens WHERE used_at IS NOT NULL OR expires_at < ?")
-        .bind(crate::server::unix_now() - cards::UPLOAD_GRACE_SECS)
+        .bind(unix_now() - UPLOAD_GRACE_SECS)
         .execute(pool)
         .await?;
     Ok(())
+}
+
+/// [`clear_tokens`] every hour, for as long as the server runs.
+pub(crate) async fn clear_old_tokens(pool: SqlitePool) {
+    let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
+    loop {
+        interval.tick().await;
+        if let Err(e) = clear_tokens(&pool).await {
+            eprintln!("Capture token cleanup failed: {e}");
+        }
+    }
 }
 
 /// Uploads don't outlive the server, so no deadline waits for one that a
@@ -224,17 +222,19 @@ pub async fn abandon_all(pool: &SqlitePool) -> Result<()> {
 
 /// Spend the token on a stored file and queue it for a decision.
 pub async fn record_upload(
-    pool: &SqlitePool,
+    proof: &Proof,
     session: &str,
     token: &str,
     media: &Media,
     now: i64,
 ) -> Result<Recorded> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     // Evidence counts from when it was sent, so an upload that began in time
     // lands even if its token runs out or the game pauses before it finishes.
     let row = live_token(&mut tx, token, media.sent_at).await?;
-    let spec = admit(&mut tx, session, &row, now, Sending::Finishing).await?;
+    admit(&mut tx, session, &row, now).await?;
+    still_on(&mut tx, row.ask.game).await?;
+    let spec = open(proof, &mut tx, &row.ask, To::Land).await?;
     let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     profile
@@ -254,36 +254,21 @@ pub async fn record_upload(
         gps: media.meta.gps,
         sent_at: media.sent_at,
     };
-    let id = insert(&mut tx, &row, &spec, now, evidence).await?;
-    tx.commit().await?;
-    Ok(Recorded {
-        id,
-        game: row.game,
-        team: row.team,
-        queued: spec.reviewer == ReviewerMode::GmOnly,
-    })
+    record(proof, tx, &row, &spec, now, evidence).await
 }
 
-/// Send a typed answer, a location, or (for an honor card) nothing at all.
+/// Send a typed answer, a location, or (for an honor check) nothing at all.
 pub async fn record_answer(
-    pool: &SqlitePool,
+    proof: &Proof,
     session: &str,
-    step: Step<'_>,
+    ask: &Ask,
     answer: Answer,
     now: i64,
 ) -> Result<Recorded> {
-    let Step {
-        game,
-        team,
-        instance,
-        checkpoint,
-    } = step;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    let player = seated(&mut tx, session, game, team, now).await?;
-    running(&mut tx, game).await?;
-    let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
-    cards::require_in_time(&mut tx, instance, now).await?;
-    cards::require_playable(&mut tx, game, team, instance, now).await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let player = seated(&mut tx, session, ask, now).await?;
+    running(&mut tx, ask.game).await?;
+    let spec = open(proof, &mut tx, ask, To::Send(now)).await?;
     let text = match (spec.capture, answer.text.as_deref()) {
         (CaptureMode::Photo | CaptureMode::Video | CaptureMode::Audio, _) => {
             return Err(ServerFnError::new(
@@ -296,51 +281,32 @@ pub async fn record_answer(
         (_, None) => None,
     };
     check_fix(&spec, answer.gps)?;
-    let row = TokenRow {
-        game,
-        team,
-        instance,
-        checkpoint: checkpoint.to_owned(),
-        player,
+    let row = Sender { ask: ask.clone(), player };
+    let evidence = Evidence {
+        media: None,
+        text,
+        label: None,
+        gps: answer.gps,
+        sent_at: now,
     };
-    let id = insert(
-        &mut tx,
-        &row,
-        &spec,
-        now,
-        Evidence {
-            media: None,
-            text,
-            label: None,
-            gps: answer.gps,
-            sent_at: now,
-        },
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(Recorded {
-        id,
-        game,
-        team,
-        queued: spec.reviewer == ReviewerMode::GmOnly,
-    })
+    record(proof, tx, &row, &spec, now, evidence).await
 }
 
-/// Ask the Gamemaster to look again at an automatic rejection. The card must
-/// allow appeals, still be in the hand, and have no newer attempt in flight.
+/// Ask the Gamemaster to look again at an automatic rejection. The proof must
+/// still be wanted, allow appeals, and have no newer attempt in flight.
 pub async fn record_appeal(
-    pool: &SqlitePool,
+    proof: &Proof,
     session: &str,
     game: i64,
     team: i64,
     submission: i64,
     now: i64,
 ) -> Result<Recorded> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-    seated(&mut tx, session, game, team, now).await?;
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+    player_in(&mut tx, session, game, team, now).await?;
     running(&mut tx, game).await?;
-    let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT subject_id, step_id, status, decided_by FROM submissions
+    let row: Option<(String, i64, String, String, Option<String>)> = sqlx::query_as(
+        "SELECT asked_by, subject_id, step_id, status, decided_by FROM submissions
          WHERE id = ? AND game_id = ? AND team_id = ?",
     )
     .bind(submission)
@@ -348,31 +314,32 @@ pub async fn record_appeal(
     .bind(team)
     .fetch_optional(&mut *tx)
     .await?;
-    let (instance, checkpoint, status, by) =
+    let (asked_by, id, step, status, by) =
         row.ok_or_else(|| ServerFnError::new("Submission not found"))?;
     if status != "rejected" || !matches!(by.as_deref(), Some("ai" | "gps")) {
         return Err(ServerFnError::new(
             "Only an automatic rejection can be appealed",
         ));
     }
-    let spec = open_checkpoint(&mut tx, game, team, instance, &checkpoint).await?;
+    let ask = Ask { game, team, subject: Subject { asked_by, id, step } };
+    let spec = open(proof, &mut tx, &ask, To::Appeal { submission, now }).await?;
     if !spec.allow_appeal {
         return Err(ServerFnError::new(format!("This {} doesn't allow appeals", spec.noun)));
     }
     // Only the step's latest attempt: an older rejection was already retried.
     let later: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM submissions WHERE subject_id = ? AND step_id = ?
+        "SELECT EXISTS(SELECT 1 FROM submissions WHERE asked_by = ? AND subject_id = ? AND step_id = ?
          AND id > ? AND status <> 'cancelled')",
     )
-    .bind(instance)
-    .bind(&checkpoint)
+    .bind(&ask.subject.asked_by)
+    .bind(ask.subject.id)
+    .bind(&ask.subject.step)
     .bind(submission)
     .fetch_one(&mut *tx)
     .await?;
     if later {
         return Err(ServerFnError::new("Only the latest attempt can be appealed"));
     }
-    cards::require_appeal_in_time(&mut tx, submission, now).await?;
     // An appeal reopens the decision, so nobody has made it yet.
     sqlx::query(
         "UPDATE submissions SET status = 'appealed', appealed_at = ?, decided_by = NULL,
@@ -382,53 +349,94 @@ pub async fn record_appeal(
     .bind(submission)
     .execute(&mut *tx)
     .await?;
-    bump(&mut tx, game).await?;
+    let after = proof.asker(&ask)?.waiting(&mut tx, &ask).await?;
     tx.commit().await?;
-    Ok(Recorded {
-        id: submission,
-        game,
-        team,
-        queued: true,
-    })
+    Ok(Recorded { id: submission, game, queued: true, after })
+}
+
+/// Nothing sent for `ask` matters any more: it got what it wanted another way.
+/// Whatever waits for a decision is called off, nobody can appeal, and no
+/// deadline waits for an upload. Whether the Gamemasters' queue lost one.
+pub async fn withdraw(conn: &mut SqliteConnection, ask: &Ask) -> Result<bool> {
+    let Subject { asked_by, id, step } = &ask.subject;
+    let queued: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM submissions WHERE asked_by = ? AND subject_id = ? AND step_id = ?
+         AND status IN ('needs_review', 'appealed'))",
+    )
+    .bind(asked_by)
+    .bind(id)
+    .bind(step)
+    .fetch_one(&mut *conn)
+    .await?;
+    for sql in [
+        "UPDATE submissions SET status = 'cancelled', next_attempt_at = NULL
+         WHERE asked_by = ? AND subject_id = ? AND step_id = ? AND status IN ('pending', 'needs_review', 'appealed')",
+        "UPDATE submissions SET appeal_until = NULL WHERE asked_by = ? AND subject_id = ? AND step_id = ?",
+        "UPDATE capture_tokens SET sending = 0 WHERE asked_by = ? AND subject_id = ? AND step_id = ?",
+    ] {
+        sqlx::query(sql).bind(asked_by).bind(id).bind(step).execute(&mut *conn).await?;
+    }
+    Ok(queued)
 }
 
 /// Where a submission's file is, for a viewer allowed to see it: a Gamemaster,
-/// a player on the team that sent it, or a player on a team it was shown to
-/// (`share_evidence_with`), once it was approved.
+/// a player on the team that sent it, or a player on a team the game has shown
+/// it to.
 pub async fn media_for(
-    pool: &SqlitePool,
+    proof: &Proof,
     admin_session: Option<&str>,
     player_session: Option<&str>,
     id: i64,
     now: i64,
 ) -> Result<Option<(String, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT sub.media_path, sub.mime_type FROM submissions sub
-         WHERE sub.id = ? AND sub.media_path IS NOT NULL AND (
-            EXISTS(SELECT 1 FROM auth_sessions s
-                   WHERE s.token = ? AND s.is_admin = 1 AND s.created_at > ?)
-            OR EXISTS(SELECT 1 FROM auth_sessions s JOIN players p ON p.id = s.player_id
-                   WHERE s.token = ? AND s.is_admin = 0 AND s.created_at > ?
-                   AND p.game_id = sub.game_id AND p.number_confirmed = 1
-                   AND (p.team_id = sub.team_id OR EXISTS(SELECT 1 FROM team_intel_reports r
-                        WHERE r.submission_id = sub.id AND r.game_id = sub.game_id
-                        AND r.team_id = p.team_id))))",
+    let mut conn = proof.flow.pool.acquire().await?;
+    let row: Option<(i64, i64, String, i64, String, String, String)> = sqlx::query_as(
+        "SELECT game_id, team_id, asked_by, subject_id, step_id, media_path, mime_type FROM submissions
+         WHERE id = ? AND media_path IS NOT NULL",
     )
     .bind(id)
-    .bind(admin_session)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some((game, team, asked_by, subject, step, path, mime)) = row else { return Ok(None) };
+    let found = Ok(Some((path, mime)));
+    if let Some(session) = admin_session {
+        let admin: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE token = ? AND is_admin = 1 AND created_at > ?)",
+        )
+        .bind(session)
+        .bind(now - SESSION_MAX_AGE_SECS)
+        .fetch_one(&mut *conn)
+        .await?;
+        if admin {
+            return found;
+        }
+    }
+    let Some(session) = player_session else { return Ok(None) };
+    let viewer: Option<i64> = sqlx::query_scalar(
+        "SELECT p.team_id FROM auth_sessions s JOIN players p ON p.id = s.player_id
+         WHERE s.token = ? AND s.is_admin = 0 AND s.created_at > ?
+         AND p.game_id = ? AND p.team_id IS NOT NULL AND p.number_confirmed = 1",
+    )
+    .bind(session)
     .bind(now - SESSION_MAX_AGE_SECS)
-    .bind(player_session)
-    .bind(now - SESSION_MAX_AGE_SECS)
-    .fetch_optional(pool)
-    .await?)
+    .bind(game)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(viewer) = viewer else { return Ok(None) };
+    if viewer == team {
+        return found;
+    }
+    let ask = Ask { game, team, subject: Subject { asked_by, id: subject, step } };
+    match proof.asker(&ask)?.shown_to(&mut conn, id, viewer).await? {
+        true => found,
+        false => Ok(None),
+    }
 }
 
+/// Who is sending evidence, and what for.
 #[derive(Clone, Debug)]
-struct TokenRow {
-    game: i64,
-    team: i64,
-    instance: i64,
-    checkpoint: String,
+struct Sender {
+    ask: Ask,
     player: i64,
 }
 
@@ -443,47 +451,57 @@ struct Evidence<'a> {
     sent_at: i64,
 }
 
-async fn live_token(conn: &mut SqliteConnection, token: &str, now: i64) -> Result<TokenRow> {
-    let row: Option<(i64, i64, i64, String, i64)> = sqlx::query_as(
-        "SELECT game_id, team_id, subject_id, step_id, player_id FROM capture_tokens
+async fn live_token(conn: &mut SqliteConnection, token: &str, now: i64) -> Result<Sender> {
+    let row: Option<(i64, i64, String, i64, String, i64)> = sqlx::query_as(
+        "SELECT game_id, team_id, asked_by, subject_id, step_id, player_id FROM capture_tokens
          WHERE token = ? AND used_at IS NULL AND expires_at > ?",
     )
     .bind(token)
     .bind(now)
     .fetch_optional(conn)
     .await?;
-    let (game, team, instance, checkpoint, player) =
+    let (game, team, asked_by, id, step, player) =
         row.ok_or_else(|| ServerFnError::new(TOKEN_EXPIRED))?;
-    Ok(TokenRow {
-        game,
-        team,
-        instance,
-        checkpoint,
-        player,
-    })
+    Ok(Sender { ask: Ask { game, team, subject: Subject { asked_by, id, step } }, player })
 }
 
-/// The token's player must still hold the session and the seat, and the
-/// checkpoint must still be open.
-async fn admit(
-    conn: &mut SqliteConnection,
-    session: &str,
-    row: &TokenRow,
-    now: i64,
-    sending: Sending,
-) -> Result<Spec> {
-    if seated(conn, session, row.game, row.team, now).await? != row.player {
-        return Err(ServerFnError::new(UNAUTHORIZED));
+/// The token's player must still hold the session and the seat.
+async fn admit(conn: &mut SqliteConnection, session: &str, row: &Sender, now: i64) -> Result<()> {
+    match seated(conn, session, &row.ask, now).await? == row.player {
+        true => Ok(()),
+        false => Err(ServerFnError::new(UNAUTHORIZED)),
     }
-    match sending {
-        Sending::Starting => running(conn, row.game).await?,
-        Sending::Finishing => still_on(conn, row.game).await?,
-    }
-    open_checkpoint(conn, row.game, row.team, row.instance, &row.checkpoint).await
 }
 
-/// The confirmed player this session seats on the team.
-async fn seated(
+/// What `ask` wants, if its team may do `to` about it now. It takes one
+/// attempt at a time.
+async fn open(proof: &Proof, conn: &mut SqliteConnection, ask: &Ask, to: To) -> Result<Spec> {
+    let in_flight: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM submissions WHERE game_id = ? AND team_id = ?
+         AND asked_by = ? AND subject_id = ? AND step_id = ?
+         AND status IN ('pending', 'needs_review', 'appealed'))",
+    )
+    .bind(ask.game)
+    .bind(ask.team)
+    .bind(&ask.subject.asked_by)
+    .bind(ask.subject.id)
+    .bind(&ask.subject.step)
+    .fetch_one(&mut *conn)
+    .await?;
+    if in_flight {
+        return Err(ServerFnError::new(
+            "This checkpoint is already waiting for a decision",
+        ));
+    }
+    proof.asker(ask)?.open(conn, ask, to).await
+}
+
+/// The confirmed player this session seats on the team asked.
+async fn seated(conn: &mut SqliteConnection, session: &str, ask: &Ask, now: i64) -> Result<i64> {
+    player_in(conn, session, ask.game, ask.team, now).await
+}
+
+async fn player_in(
     conn: &mut SqliteConnection,
     session: &str,
     game: i64,
@@ -502,15 +520,6 @@ async fn seated(
     .fetch_optional(conn)
     .await?
     .ok_or_else(|| ServerFnError::new(UNAUTHORIZED))
-}
-
-/// Which end of an upload is being checked.
-#[derive(Clone, Copy)]
-enum Sending {
-    /// Evidence arriving now, or an upload beginning.
-    Starting,
-    /// An upload that began while the game was running.
-    Finishing,
 }
 
 /// An upload under way when the game pauses still lands, and is decided once
@@ -540,7 +549,7 @@ async fn running(conn: &mut SqliteConnection, game: i64) -> Result<()> {
 }
 
 /// The team's label for a recording: required, trimmed and short when the
-/// card asks for one, and refused when it doesn't.
+/// spec asks for one, and refused when it doesn't.
 fn check_label<'a>(spec: &Spec, label: Option<&'a str>) -> Result<Option<&'a str>> {
     match (&spec.label_prompt, label) {
         (Some(_), Some(label)) => answer_text(label).map(Some).map_err(ServerFnError::new),
@@ -550,7 +559,7 @@ fn check_label<'a>(spec: &Spec, label: Option<&'a str>) -> Result<Option<&'a str
     }
 }
 
-/// GPS checkpoints and `require_gps` cards need a fresh fix; any fix sent must
+/// A location, and anything with `require_gps`, needs a fresh fix; any fix sent must
 /// make sense.
 fn check_fix(spec: &Spec, gps: Option<GpsFix>) -> Result<()> {
     match gps {
@@ -562,14 +571,30 @@ fn check_fix(spec: &Spec, gps: Option<GpsFix>) -> Result<()> {
     }
 }
 
+/// Store the evidence, tell whoever asked for it, and commit.
+async fn record(
+    proof: &Proof,
+    mut tx: Tx,
+    row: &Sender,
+    spec: &Spec,
+    now: i64,
+    evidence: Evidence<'_>,
+) -> Result<Recorded> {
+    let id = insert(&mut tx, row, spec, now, evidence).await?;
+    let after = proof.asker(&row.ask)?.waiting(&mut tx, &row.ask).await?;
+    tx.commit().await?;
+    Ok(Recorded { id, game: row.ask.game, queued: spec.reviewer == ReviewerMode::GmOnly, after })
+}
+
 async fn insert(
     conn: &mut SqliteConnection,
-    row: &TokenRow,
+    row: &Sender,
     spec: &Spec,
     now: i64,
     evidence: Evidence<'_>,
 ) -> Result<i64> {
-    // Cards the Gamemaster reviews go straight to the queue. Everything else
+    let subject = &row.ask.subject;
+    // What the Gamemaster reviews goes straight to the queue. Everything else
     // waits for the worker: the Decision Model, a GPS rule, or honor.
     let (status, next_attempt) = match spec.reviewer {
         ReviewerMode::GmOnly => ("needs_review", None),
@@ -590,16 +615,17 @@ async fn insert(
     let gps = evidence.gps;
     let located_at = gps.map(|fix| evidence.sent_at - i64::from(fix.age_ms / 1000));
     let id = sqlx::query_scalar(
-        "INSERT INTO submissions(game_id, team_id, subject_id, step_id, player_id, capture,
+        "INSERT INTO submissions(game_id, team_id, asked_by, subject_id, step_id, player_id, capture,
             status, created_at, media_path, mime_type, bytes, width, height, duration_ms,
             frame_rate, text_answer, label, lat, lon, accuracy_m, located_at, next_attempt_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          RETURNING id",
     )
-    .bind(row.game)
-    .bind(row.team)
-    .bind(row.instance)
-    .bind(&row.checkpoint)
+    .bind(row.ask.game)
+    .bind(row.ask.team)
+    .bind(&subject.asked_by)
+    .bind(subject.id)
+    .bind(&subject.step)
     .bind(row.player)
     .bind(capture)
     .bind(status)
@@ -622,13 +648,13 @@ async fn insert(
     .await?;
     // Only a step's latest attempt can be appealed.
     sqlx::query(
-        "UPDATE submissions SET appeal_until = NULL WHERE subject_id = ? AND step_id = ? AND id < ?",
+        "UPDATE submissions SET appeal_until = NULL WHERE asked_by = ? AND subject_id = ? AND step_id = ? AND id < ?",
     )
-    .bind(row.instance)
-    .bind(&row.checkpoint)
+    .bind(&subject.asked_by)
+    .bind(subject.id)
+    .bind(&subject.step)
     .bind(id)
     .execute(&mut *conn)
     .await?;
-    bump(conn, row.game).await?;
     Ok(id)
 }

@@ -3,15 +3,17 @@
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
 use card_studio::{card_table::CardFaceView, schema::CaptureMode};
-use proof::decision::CheckOutcome;
 use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
+use proof::{
+    api::admin_review_submission,
+    decision::CheckOutcome,
+    events::ProofEvent,
+    model::{GmRuling, ReviewCheck, ReviewChoice, ReviewFix, ReviewItem as Attempt},
+};
 
 use crate::{
-    api::review::{
-        admin_review_queue, admin_review_submission, GmRuling, ReviewCheck, ReviewChoice,
-        ReviewFix, ReviewItem,
-    },
+    api::review::{admin_review_queue, ReviewItem},
     duration::ago,
     models::{FlowEvent, GameStatus, LiveEvent, Sector, ServerEvent},
     ui::{
@@ -53,8 +55,8 @@ pub fn AdminReviewPanel(
             let items = q.as_ref()?.as_ref().ok()?;
             match picked.get() {
                 Pick::Closed => None,
-                Pick::Item(id) if items.iter().any(|item| item.id == id) => Some(id),
-                _ => items.first().map(|item| item.id),
+                Pick::Item(id) if items.iter().any(|item| item.attempt.id == id) => Some(id),
+                _ => items.first().map(|item| item.attempt.id),
             }
         })
     });
@@ -83,9 +85,9 @@ pub fn AdminReviewPanel(
                 })}
                 // Mounted once and keyed, so a refresh keeps each entry's draft.
                 <ul class="space-y-2.5" aria-label="Attempts to review" hidden=move || count() == 0>
-                    <For each=items key=|item| item.id let:item>
+                    <For each=items key=|item| item.attempt.id let:item>
                         {
-                            let id = item.id;
+                            let id = item.attempt.id;
                             let is_open = Memo::new(move |_| open.get() == Some(id));
                             let toggle = move |()| picked.set(if is_open.get_untracked() { Pick::Closed } else { Pick::Item(id) });
                             view! {
@@ -120,12 +122,12 @@ fn ReviewEntry(
     #[prop(into)] on_toggle: Callback<()>,
 ) -> impl IntoView {
     let live = use_live_events();
-    let (id, team_id, sent_at) = (item.id, item.team_id, item.sent_at);
+    let (id, team_id, sent_at) = (item.attempt.id, item.attempt.team_id, item.attempt.sent_at);
     let busy = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let option = RwSignal::new(None::<String>);
     let reason = RwSignal::new(String::new());
-    let needs_option = item.choice.is_some();
+    let needs_option = item.attempt.choice.is_some();
     let rule = move |ruling: GmRuling| {
         busy.set(true);
         error.set(String::new());
@@ -138,7 +140,7 @@ fn ReviewEntry(
                 // stand in for them while the live feed is down.
                 Ok(()) => {
                     let changed: [LiveEvent; 5] = [
-                        ServerEvent::ReviewQueueChanged { game_id }.into(),
+                        ProofEvent::ReviewQueueChanged { game_id }.into(),
                         ServerEvent::HandChanged { game_id, team_id }.into(),
                         FlowEvent::ScoresChanged { game_id }.into(),
                         ServerEvent::DecksChanged { game_id }.into(),
@@ -158,14 +160,15 @@ fn ReviewEntry(
         None => item.card_title.clone(),
     };
     let sender = item
+        .attempt
         .player_name
         .clone()
-        .map_or_else(|| item.team_name.clone(), |p| format!("{p} ({})", item.team_name));
+        .map_or_else(|| item.attempt.team_name.clone(), |p| format!("{p} ({})", item.attempt.team_name));
     let label = heading.clone();
 
     let rejecting = RwSignal::new(false);
-    let has_details = !item.checks.is_empty() || item.choice.is_some() || item.gm_notes.is_some();
-    let why_class = if item.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
+    let has_details = !item.attempt.checks.is_empty() || item.attempt.choice.is_some() || item.attempt.gm_notes.is_some();
+    let why_class = if item.attempt.appealed.is_some() { "badge-cyan" } else { "badge-amber" };
     // The photo or clip loads the first time the attempt opens. After that the
     // body only hides, so a half-written reason stays.
     let seen = Memo::new(move |seen| open.get() || seen == Some(&true));
@@ -189,8 +192,8 @@ fn ReviewEntry(
             <Show when=move || seen.get()>
                 <div class="review-body" hidden=move || !open.get()>
                     <div class="review-why">
-                        <span class=why_class>{item.why.clone()}</span>
-                        {item.appealed.clone().map(|reason| view! {
+                        <span class=why_class>{item.attempt.why.clone()}</span>
+                        {item.attempt.appealed.clone().map(|reason| view! {
                             <p class="text-sm text-slate-300">"Rejected automatically: " {reason}</p>
                         })}
                     </div>
@@ -200,17 +203,17 @@ fn ReviewEntry(
                             <CardFaceView face=Signal::stored(Some(item.face.clone())) />
                         </div>
                         <div class="review-proof">
-                            <Evidence item=item.clone() open=open />
-                            {matches!(item.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
+                            <Evidence item=item.attempt.clone() open=open />
+                            {matches!(item.attempt.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
                                 <super::teams::ReviewPhotos team_id=team_id hunted=item.hunted_team_id />
                             })}
                         </div>
                     </div>
                     {has_details.then(|| view! {
                         <div class="review-details">
-                            <Checks checks=item.checks.clone() />
-                            {item.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
-                            {item.gm_notes.clone().map(|notes| view! {
+                            <Checks checks=item.attempt.checks.clone() />
+                            {item.attempt.choice.clone().map(|choice| view! { <Choice choice=choice /> })}
+                            {item.attempt.gm_notes.clone().map(|notes| view! {
                                 <div class="space-y-1">
                                     <p class="field-label">"Your notes"</p>
                                     <ul class="gm-notes" aria-label="Gamemaster notes"><li>{notes}</li></ul>
@@ -220,7 +223,7 @@ fn ReviewEntry(
                     })}
                     <footer class="review-actions">
                         <div class="review-buttons" hidden=move || rejecting.get()>
-                            {item.choice.clone().map(|choice| view! {
+                            {item.attempt.choice.clone().map(|choice| view! {
                                 <label class="field-label grow">
                                     {choice.prompt}
                                     <select class="input" on:change=move |ev| {
@@ -275,7 +278,7 @@ fn ReviewEntry(
 
 /// The recording, answer or location the team sent.
 #[component]
-fn Evidence(item: ReviewItem, open: Memo<bool>) -> impl IntoView {
+fn Evidence(item: Attempt, open: Memo<bool>) -> impl IntoView {
     let src = format!("/api/media/{}", item.id);
     let media = item.mime_type.as_ref().map(|_| match item.capture {
         CaptureMode::Photo => {

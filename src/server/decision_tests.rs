@@ -22,14 +22,17 @@ use sqlx::{
     SqlitePool,
 };
 
-use super::{
-    ai::{self, Job, Ruling},
-    cards::{Settle, Settled},
-    config::ServerConfig,
-    review, submissions,
+use super::cards::{asker::TestProof, queued, Changes};
+use crate::api::review::ReviewItem;
+use proof::{
+    decision::CheckOutcome,
+    model::GmRuling,
+    server::{
+        review, submissions,
+        worker::{self, Job, Ruling},
+        Config, Settle,
+    },
 };
-use crate::api::review::GmRuling;
-use proof::decision::CheckOutcome;
 
 const NOW: i64 = 1_800_000_000;
 const PHOTO: i64 = 1;
@@ -109,7 +112,7 @@ async fn stub() -> (Shared, String) {
 struct Game {
     pool: SqlitePool,
     dir: PathBuf,
-    config: ServerConfig,
+    tests: TestProof,
     stub: Shared,
     client: reqwest::Client,
 }
@@ -239,16 +242,16 @@ async fn game() -> Game {
         .unwrap();
     }
     let (stub, base) = stub().await;
-    let config = ServerConfig {
+    let config = Config {
         uploads_dir: dir.join("uploads").display().to_string(),
+        decision_model: "gemini-decision-2".into(),
         decision_api_key: Some("test-key".into()),
         decision_api_base: base,
-        ..ServerConfig::default()
     };
     Game {
+        tests: TestProof::new(&pool, config),
         pool,
         dir,
-        config,
         stub,
         client: reqwest::Client::new(),
     }
@@ -325,22 +328,23 @@ impl Game {
     }
 
     async fn job(&self, id: i64) -> Job {
-        Job::load(&self.pool, id).await.unwrap().unwrap()
+        Job::load(&self.tests.proof, id).await.unwrap().unwrap()
     }
 
     async fn ruling(&self, id: i64, box_fix: Option<(Position, i64)>) -> Ruling {
         let job = self.job(id).await;
-        ai::rule(&self.client, &self.config, &job, || box_fix).await
+        worker::rule(&self.client, &self.tests.proof.config, &job, async { box_fix }).await
     }
 
-    async fn decide(&self, id: i64) -> Option<Settled> {
+    async fn decide(&self, id: i64) -> Option<Changes> {
         self.decide_with_box(id, None).await
     }
 
-    async fn decide_with_box(&self, id: i64, box_fix: Option<(Position, i64)>) -> Option<Settled> {
+    async fn decide_with_box(&self, id: i64, box_fix: Option<(Position, i64)>) -> Option<Changes> {
         let job = self.job(id).await;
-        let ruling = ai::rule(&self.client, &self.config, &job, || box_fix).await;
-        ai::apply(&self.pool, &job, ruling, NOW + 10).await.unwrap()
+        let ruling = worker::rule(&self.client, &self.tests.proof.config, &job, async { box_fix }).await;
+        let settled = worker::apply(&self.tests.proof, &job, ruling, NOW + 10).await.unwrap();
+        settled.map(|settled| self.tests.changed(settled))
     }
 
     async fn status(&self, id: i64) -> (String, Option<String>, Option<String>, Option<String>) {
@@ -378,7 +382,7 @@ async fn a_confident_photo_is_approved_and_paid_like_mark_complete() {
         json!({ "live-capture": noul(0.97), "statue": noul(0.95) }),
     ));
     let settled = game.decide(id).await.unwrap();
-    assert!(settled.changes.changed && settled.changes.scores && !settled.changes.queue);
+    assert!(settled.changed && settled.scores && !settled.queue);
 
     // The request: the key in its header, the photo inline at ultra_high, the
     // card's vars filled in, and the live-capture check asked first.
@@ -430,7 +434,7 @@ async fn a_confident_photo_is_approved_and_paid_like_mark_complete() {
             .unwrap();
     assert_eq!(closed.as_deref(), Some("completed"));
     // Settled once: a second pass finds nothing pending.
-    assert!(Job::load(&game.pool, id).await.unwrap().is_none());
+    assert!(Job::load(&game.tests.proof, id).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -441,7 +445,7 @@ async fn a_confident_fail_is_rejected_with_a_reason_and_can_be_appealed() {
         json!({ "live-capture": noul(0.97), "statue": noul(0.02) }),
     ));
     let settled = game.decide(id).await.unwrap();
-    assert!(!settled.changes.queue);
+    assert!(!settled.queue);
     assert_eq!(
         game.status(id).await,
         (
@@ -453,15 +457,15 @@ async fn a_confident_fail_is_rejected_with_a_reason_and_can_be_appealed() {
     );
     assert_eq!(game.cash().await, 0);
 
-    let appealed = submissions::record_appeal(&game.pool, "red", 1, 1, id, NOW + 20)
+    let appealed = submissions::record_appeal(&game.tests.proof, "red", 1, 1, id, NOW + 20)
         .await
         .unwrap();
     assert!(appealed.queued);
     assert_eq!(game.status(id).await.0, "appealed");
-    let again = submissions::record_appeal(&game.pool, "red", 1, 1, id, NOW + 30).await;
+    let again = submissions::record_appeal(&game.tests.proof, "red", 1, 1, id, NOW + 30).await;
     assert!(again.is_err());
     // The Gamemaster's queue takes it from here; the worker leaves it alone.
-    assert!(Job::load(&game.pool, id).await.unwrap().is_none());
+    assert!(Job::load(&game.tests.proof, id).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -471,7 +475,7 @@ async fn doubt_blocks_and_refusals_go_to_the_gamemaster() {
     game.reply(answered(
         json!({ "live-capture": noul(0.97), "statue": noul(0.5) }),
     ));
-    assert!(game.decide(unsure).await.unwrap().changes.queue);
+    assert!(game.decide(unsure).await.unwrap().queue);
     let (status, _, _, note) = game.status(unsure).await;
     assert_eq!(
         (status.as_str(), note.as_deref()),
@@ -515,10 +519,10 @@ async fn doubt_blocks_and_refusals_go_to_the_gamemaster() {
 async fn transient_failures_back_off_then_reach_the_gamemaster() {
     let game = game().await;
     let id = game.photo(PHOTO, JPEG).await;
-    let claimed = ai::claim_due(&game.pool, NOW, 3).await.unwrap();
+    let claimed = worker::claim_due(&game.pool, NOW, 3).await.unwrap();
     assert_eq!(claimed, [id]);
     assert!(
-        ai::claim_due(&game.pool, NOW, 3).await.unwrap().is_empty(),
+        worker::claim_due(&game.pool, NOW, 3).await.unwrap().is_empty(),
         "leased"
     );
 
@@ -536,8 +540,8 @@ async fn transient_failures_back_off_then_reach_the_gamemaster() {
     );
 
     // After a restart everything pending is due again at once.
-    ai::recover(&game.pool, NOW + 11).await.unwrap();
-    assert_eq!(ai::claim_due(&game.pool, NOW + 11, 3).await.unwrap(), [id]);
+    worker::recover(&game.pool, NOW + 11).await.unwrap();
+    assert_eq!(worker::claim_due(&game.pool, NOW + 11, 3).await.unwrap(), [id]);
 
     game.sql("UPDATE submissions SET attempts = 4").await;
     game.reply((429, json!({})));
@@ -556,15 +560,15 @@ async fn a_submission_that_wont_load_is_retried_then_reaches_the_gamemaster() {
     game.sql("UPDATE game_card_instances SET vars_json = '{\"n\": 1}'").await;
     let mut now = NOW;
     for _ in 1..4 {
-        assert_eq!(ai::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
-        assert!(Job::load(&game.pool, id).await.is_err());
-        assert!(ai::unreadable(&game.pool, id, "bad card", now).await.unwrap().is_none());
+        assert_eq!(worker::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
+        assert!(Job::load(&game.tests.proof, id).await.is_err());
+        assert!(worker::unreadable(&game.tests.proof, id, "bad card", now).await.unwrap().is_none());
         assert_eq!(game.status(id).await.0, "pending");
         now += 15;
     }
-    assert_eq!(ai::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
+    assert_eq!(worker::claim_due(&game.pool, now, 3).await.unwrap(), [id]);
     game.sql("UPDATE game_card_instances SET vars_json = '{}'").await;
-    assert!(ai::unreadable(&game.pool, id, "bad card", now).await.unwrap().is_some());
+    assert!(worker::unreadable(&game.tests.proof, id, "bad card", now).await.unwrap().is_some());
     assert_eq!(game.status(id).await.0, "needs_review");
 }
 
@@ -574,7 +578,7 @@ async fn paused_games_wait_and_unconfigured_servers_send_to_review() {
     let id = game.photo(PHOTO, JPEG).await;
     game.sql("UPDATE submissions SET attempts = 1; UPDATE game_sessions SET status = 'paused'")
         .await;
-    assert!(ai::claim_due(&game.pool, NOW, 3).await.unwrap().is_empty());
+    assert!(worker::claim_due(&game.pool, NOW, 3).await.unwrap().is_empty());
     // Paused while the model was answering: nothing is stored or paid.
     game.reply(answered(
         json!({ "live-capture": noul(0.97), "statue": noul(0.95) }),
@@ -598,7 +602,7 @@ async fn paused_games_wait_and_unconfigured_servers_send_to_review() {
     game.sql("UPDATE game_sessions SET status = 'running'")
         .await;
     let mut game = game;
-    game.config.decision_api_key = Some("  ".into());
+    game.tests.proof.config.decision_api_key = None;
     game.decide(id).await.unwrap();
     assert_eq!(
         game.status(id).await.3.as_deref(),
@@ -766,8 +770,8 @@ async fn gps_rules_judge_the_fix() {
         .await;
     game.decide(chosen_vague).await.unwrap();
     assert_eq!(game.status(chosen_vague).await.0, "needs_review");
-    let queue = review::queue(&game.pool, 1).await.unwrap();
-    let item = queue.iter().find(|i| i.id == chosen_vague).unwrap();
+    let queue = queued(&game.tests.proof, 1).await.unwrap();
+    let item = &queue.iter().find(|i| i.attempt.id == chosen_vague).unwrap().attempt;
     let gps_info = item.gps.as_ref().expect("GM review should show ChosenPoint GPS info");
     let target = gps_info.target.expect("GM review should include chosen target coordinates");
     assert!((target.lat - lagoon.0).abs() < 1e-5 && (target.lon - lagoon.1).abs() < 1e-5);
@@ -904,8 +908,8 @@ async fn the_queue_shows_every_answer_and_the_gamemaster_picks_the_option() {
         "type": "choice", "choice": "ferry", "confidence": 0.55,
         "probabilities": { "ferry": 0.55, "other": 0.45 } } })));
     game.decide(id).await.unwrap();
-    let queue = review::queue(&game.pool, 1).await.unwrap();
-    let [item] = &queue[..] else {
+    let queue = queued(&game.tests.proof, 1).await.unwrap();
+    let [ReviewItem { attempt: item, .. }] = &queue[..] else {
         panic!("{queue:?}")
     };
     assert_eq!(
@@ -937,20 +941,21 @@ async fn the_queue_shows_every_answer_and_the_gamemaster_picks_the_option() {
     let approve = |option: &str| GmRuling::Approve {
         option: Some(option.into()),
     };
-    assert!(review::settle(&game.pool, 1, id, approve("other"), NOW + 20)
+    assert!(review::settle(&game.tests.proof, 1, id, approve("other"), NOW + 20)
         .await
         .is_err());
-    let settled = review::settle(&game.pool, 1, id, approve("ferry"), NOW + 20)
+    let settled = review::settle(&game.tests.proof, 1, id, approve("ferry"), NOW + 20)
         .await
         .unwrap();
-    assert!(settled.changes.queue && settled.changes.scores);
+    let settled = game.tests.changed(settled);
+    assert!(settled.queue && settled.scores);
     let (status, by, ..) = game.status(id).await;
     assert_eq!((status.as_str(), by.as_deref()), ("approved", Some("gm")));
     assert_eq!(game.cash().await, 100);
-    assert!(review::queue(&game.pool, 1).await.unwrap().is_empty());
-    let again = review::settle(&game.pool, 1, id, approve("ferry"), NOW + 30).await;
+    assert!(queued(&game.tests.proof, 1).await.unwrap().is_empty());
+    let again = review::settle(&game.tests.proof, 1, id, approve("ferry"), NOW + 30).await;
     assert_eq!(
-        again.unwrap_err().to_string(),
+        again.err().unwrap().to_string(),
         "error running server function: This attempt has already been settled"
     );
 }
@@ -963,18 +968,18 @@ async fn an_appeal_the_gamemaster_rejects_is_final() {
         json!({ "live-capture": noul(0.97), "statue": noul(0.02) }),
     ));
     game.decide(id).await.unwrap();
-    submissions::record_appeal(&game.pool, "red", 1, 1, id, NOW + 20)
-        .await
-        .unwrap();
-    let queue = review::queue(&game.pool, 1).await.unwrap();
-    assert_eq!(queue[0].why, "The team appealed");
+    let appealed = submissions::record_appeal(&game.tests.proof, "red", 1, 1, id, NOW + 20).await;
+    assert!(appealed.is_ok());
+    let queue = queued(&game.tests.proof, 1).await.unwrap();
+    assert_eq!(queue[0].attempt.why, "The team appealed");
     assert_eq!(
-        queue[0].appealed.as_deref(),
+        queue[0].attempt.appealed.as_deref(),
         Some("Not convinced: Is there a statue in the photo?")
     );
     // Both checks are listed, the built-in one first, with the card's vars filled in.
     assert_eq!(
         queue[0]
+            .attempt
             .checks
             .iter()
             .map(|c| c.question.as_str())
@@ -985,19 +990,19 @@ async fn an_appeal_the_gamemaster_rejects_is_final() {
         ]
     );
     // Another game's Gamemaster view can't reach it, and a pause holds it.
-    assert!(review::settle(&game.pool, 2, id, reject(""), NOW + 30)
+    assert!(review::settle(&game.tests.proof, 2, id, reject(""), NOW + 30)
         .await
         .is_err());
     game.sql("UPDATE game_sessions SET status = 'paused'").await;
-    assert!(review::settle(&game.pool, 1, id, reject(""), NOW + 30)
+    assert!(review::settle(&game.tests.proof, 1, id, reject(""), NOW + 30)
         .await
         .is_err());
     game.sql("UPDATE game_sessions SET status = 'running'").await;
 
-    let settled = review::settle(&game.pool, 1, id, reject("  "), NOW + 30)
+    let settled = review::settle(&game.tests.proof, 1, id, reject("  "), NOW + 30)
         .await
         .unwrap();
-    assert!(settled.changes.queue);
+    assert!(settled.queue);
     assert_eq!(
         game.status(id).await,
         (
@@ -1007,7 +1012,7 @@ async fn an_appeal_the_gamemaster_rejects_is_final() {
             None
         )
     );
-    assert!(submissions::record_appeal(&game.pool, "red", 1, 1, id, NOW + 40)
+    assert!(submissions::record_appeal(&game.tests.proof, "red", 1, 1, id, NOW + 40)
         .await
         .is_err());
 }

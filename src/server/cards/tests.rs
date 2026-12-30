@@ -1,6 +1,7 @@
 //! The card service against a real SQLite file, so `BEGIN IMMEDIATE` and the
 //! schema's constraints and triggers behave as they do in a game.
-use super::*;
+use super::{asker::TestProof, *};
+use proof::server::{Proof, Settle};
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::time::Duration;
@@ -129,6 +130,15 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
 }
 
 impl Game {
+    fn proof(&self) -> Proof {
+        TestProof::new(&self.pool, Default::default()).proof
+    }
+
+    /// Settle proof `submission`: what that changed.
+    async fn settle(&self, submission: i64, by: &'static str, settle: Settle) -> Changes {
+        TestProof::new(&self.pool, Default::default()).settle(submission, by, settle, unix_now()).await
+    }
+
     async fn buy(&self, team: i64, spend: i64) -> Action {
         let mut conn = self.pool.acquire().await.unwrap();
         let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();

@@ -1,38 +1,38 @@
 //! The Decision worker. It takes pending submissions in order, rules on each
-//! one (the Decision Model for AI-reviewed cards, the card's GPS rule for
-//! `auto_gps`, straight approval for honor cards), stores what the model
-//! answered, and settles the submission through the card service.
+//! one (the Decision Model for what it reviews, the GPS rule for `auto_gps`,
+//! straight approval for honor checks), stores what the model answered, and
+//! settles the submission.
 //!
 //! The worker runs inside the server. A claim leases a submission by pushing
 //! its `next_attempt_at` forward, so nothing is decided twice. After a restart
 //! every pending submission is due again at once. Transient API failures are
 //! retried with backoff, then sent to the Gamemaster. Everything the worker
 //! can't settle with confidence goes to the Gamemaster's queue.
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, future::Future, path::Path, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use card_studio::schema::CardDef;
-use proof::{
-    capture::{decision_mime, MediaKind},
-    decision::{
-        evaluate, input, notes, questions, rejection_reason, text_input, CheckOutcome, DecisionAnswer,
-        DecisionRequest, DecisionResponse, Evaluation, MediaSource, Verdict, CHOICE_QUESTION_KEY,
-    },
-    gps::judge,
-    spec::{CaptureMode, Near, Place, ReviewerMode, Spec},
+use flow::{
+    gps::Position,
+    server::{unix_now, Result},
 };
-use flow::gps::Position;
 use leptos::prelude::ServerFnError;
-use rand::{rngs::StdRng, SeedableRng};
-use serde_json::json;
 use sqlx::SqlitePool;
 use tokio::{sync::Notify, task::JoinSet};
 
 use super::{
-    cards::{self, Settle, Settled},
-    config::ServerConfig,
-    state::AppState,
-    unix_now,
+    gemini::{Api, Failure},
+    settle::{settle_tx, NOT_RUNNING},
+    Ask, Config, Proof, Settle, Settled,
+};
+use crate::{
+    capture::{decision_mime, MediaKind},
+    decision::{
+        evaluate, input, notes, questions, rejection_reason, text_input, CheckOutcome, DecisionAnswer,
+        DecisionRequest, Evaluation, MediaSource, Verdict, CHOICE_QUESTION_KEY,
+    },
+    gps::judge,
+    model::Subject,
+    spec::{CaptureMode, Near, Place, ReviewerMode, Spec},
 };
 
 /// Submissions decided at once. Each holds its evidence in memory.
@@ -51,24 +51,20 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(180);
 /// The whole ruling, counted from the claim, so it ends inside its lease with
 /// time left to store the result.
 const RULING_TIMEOUT: Duration = Duration::from_secs(LEASE_SECS as u64 - 60);
-/// Deleting a Files API upload, which happens after the ruling.
-const CLEANUP_TIMEOUT: Duration = Duration::from_secs(15);
 /// Largest request body sent inline. The API's guides allow 20 MB inline.
 const INLINE_LIMIT_BYTES: usize = 20_000_000;
 /// Room in an inline request for the questions and context around the media.
 const INLINE_SLACK_BYTES: usize = 256_000;
-/// How long a Files API upload may take to become usable.
-const FILE_READY_TIMEOUT: Duration = Duration::from_secs(90);
-/// The Box's fix must be this close in time to the team's for `within_box_m`.
-const BOX_FIX_MAX_GAP_SECS: i64 = 120;
+/// Where a moving place was must be known this close in time to the team's fix.
+const PLACE_MAX_GAP_SECS: i64 = 120;
 
 /// Handle for waking the worker. Cheap to clone.
 #[derive(Clone, Debug, Default)]
-pub struct Decisions {
+pub struct Worker {
     wake: Arc<Notify>,
 }
 
-impl Decisions {
+impl Worker {
     pub fn new() -> Self {
         Self::default()
     }
@@ -78,32 +74,32 @@ impl Decisions {
         self.wake.notify_one();
     }
 
-    /// Start the worker. Call once, after the state is built.
-    pub fn start(&self, state: AppState) {
+    /// Start the worker. [`Proof::start`] calls this once.
+    pub(crate) fn start(&self, proof: Proof) {
         let wake = self.wake.clone();
         tokio::spawn(async move {
             let client = match reqwest::Client::builder().timeout(REQUEST_TIMEOUT).build() {
                 Ok(client) => client,
                 Err(e) => return eprintln!("Decision worker couldn't start: {e}"),
             };
-            if let Err(e) = recover(&state.flow.pool, unix_now()).await {
+            if let Err(e) = recover(&proof.flow.pool, unix_now()).await {
                 eprintln!("Decision worker recovery failed: {e}");
             }
             let mut running = JoinSet::new();
             loop {
                 let free = MAX_IN_FLIGHT.saturating_sub(running.len());
                 if free > 0 {
-                    match claim_due(&state.flow.pool, unix_now(), free).await {
+                    match claim_due(&proof.flow.pool, unix_now(), free).await {
                         Ok(ids) => {
                             let deadline = tokio::time::Instant::now() + RULING_TIMEOUT;
                             for id in ids {
-                                running.spawn(decide(state.clone(), client.clone(), id, deadline));
+                                running.spawn(decide(proof.clone(), client.clone(), id, deadline));
                             }
                         }
                         Err(e) => eprintln!("Decision worker claim failed: {e}"),
                     }
                 }
-                let wait = match next_due(&state.flow.pool).await {
+                let wait = match next_due(&proof.flow.pool).await {
                     Ok(Some(at)) => Duration::from_secs((at - unix_now()).clamp(1, 60) as u64),
                     Ok(None) => IDLE_POLL,
                     Err(e) => {
@@ -123,7 +119,7 @@ impl Decisions {
 
 /// Nothing was in flight before the server started, so every pending
 /// submission is due now, leased or backing off.
-pub(crate) async fn recover(pool: &SqlitePool, now: i64) -> sqlx::Result<()> {
+pub async fn recover(pool: &SqlitePool, now: i64) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE submissions SET next_attempt_at = ?
          WHERE status = 'pending' AND (next_attempt_at IS NULL OR next_attempt_at > ?)",
@@ -136,7 +132,7 @@ pub(crate) async fn recover(pool: &SqlitePool, now: i64) -> sqlx::Result<()> {
 }
 
 /// Lease up to `limit` due submissions from running games.
-pub(crate) async fn claim_due(pool: &SqlitePool, now: i64, limit: usize) -> sqlx::Result<Vec<i64>> {
+pub async fn claim_due(pool: &SqlitePool, now: i64, limit: usize) -> sqlx::Result<Vec<i64>> {
     sqlx::query_scalar(
         "UPDATE submissions SET attempts = attempts + 1, next_attempt_at = ?
          WHERE id IN (
@@ -163,12 +159,12 @@ async fn next_due(pool: &SqlitePool) -> sqlx::Result<Option<i64>> {
 }
 
 async fn decide(
-    state: AppState,
+    proof: Proof,
     client: reqwest::Client,
     id: i64,
     deadline: tokio::time::Instant,
 ) {
-    let loaded = tokio::time::timeout_at(deadline, Job::load(&state.flow.pool, id))
+    let loaded = tokio::time::timeout_at(deadline, Job::load(&proof, id))
         .await
         .unwrap_or_else(|_| Err(ServerFnError::new("Loading it took too long")));
     let job = match loaded {
@@ -176,20 +172,17 @@ async fn decide(
         Ok(None) => return,
         Err(e) => {
             eprintln!("Decision worker couldn't load submission {id}: {e}");
-            match unreadable(&state.flow.pool, id, &message(&e), unix_now()).await {
-                Ok(Some(settled)) => {
-                    cards::publish(&state, settled.game, settled.team, &settled.changes)
-                }
+            match unreadable(&proof, id, &message(&e), unix_now()).await {
+                Ok(Some(settled)) => proof.publish(settled),
                 Ok(None) => {}
                 Err(e) => eprintln!("Decision worker couldn't hand submission {id} over: {e}"),
             }
             return;
         }
     };
-    let box_fix = || latest_box_fix(&state);
     let ruling = tokio::time::timeout_at(
         deadline,
-        rule(&client, &state.server_config, &job, box_fix),
+        rule(&client, &proof.config, &job, locate(&proof, &job)),
     )
     .await
     .unwrap_or_else(|_| {
@@ -198,21 +191,27 @@ async fn decide(
             Failure::Transient("The Decision Model took too long".into()),
         )
     });
-    match apply(&state.flow.pool, &job, ruling, unix_now()).await {
-        Ok(Some(settled)) => cards::publish(&state, settled.game, settled.team, &settled.changes),
+    match apply(&proof, &job, ruling, unix_now()).await {
+        Ok(Some(settled)) => proof.publish(settled),
         Ok(None) => {}
         Err(e) => eprintln!("Decision worker couldn't settle submission {id}: {e}"),
     }
 }
 
+/// Where the moving place this job must be near is, if it has one.
+async fn locate(proof: &Proof, job: &Job) -> Option<(Position, i64)> {
+    let Some(Near { place: Place::Moving(name), .. }) = &job.spec.near else { return None };
+    proof.asker(&job.ask).ok()?.locate(&proof.flow, name).await
+}
+
 /// A submission that wouldn't load is tried again soon, like a failed call,
 /// then goes to the Gamemaster.
-pub(crate) async fn unreadable(
-    pool: &SqlitePool,
+pub async fn unreadable(
+    proof: &Proof,
     id: i64,
     error: &str,
     now: i64,
-) -> Result<Option<Settled>, ServerFnError> {
+) -> Result<Option<Settled>> {
     let retried = sqlx::query(
         "UPDATE submissions SET next_attempt_at = ?, last_error = ?
          WHERE id = ? AND status = 'pending' AND attempts < ?",
@@ -221,7 +220,7 @@ pub(crate) async fn unreadable(
     .bind(error)
     .bind(id)
     .bind(MAX_ATTEMPTS)
-    .execute(pool)
+    .execute(&proof.flow.pool)
     .await?
     .rows_affected();
     if retried > 0 {
@@ -230,15 +229,16 @@ pub(crate) async fn unreadable(
     let note = Settle::Review {
         note: Some(format!("The game couldn't read this one: {error}")),
     };
-    settle_with(pool, id, "ai", note, None, now).await
+    settle_with(proof, id, "ai", note, None, now).await
 }
 
 /// A pending submission with everything needed to rule on it.
 #[derive(Clone, Debug)]
-pub(crate) struct Job {
+pub struct Job {
     pub id: i64,
     pub attempts: i64,
-    pub spec: Option<Spec>,
+    pub ask: Ask,
+    pub spec: Spec,
     pub media: Option<(String, String)>,
     pub duration_ms: Option<i64>,
     pub text: Option<String>,
@@ -249,6 +249,10 @@ pub(crate) struct Job {
 
 #[derive(sqlx::FromRow)]
 struct JobRow {
+    game_id: i64,
+    team_id: i64,
+    asked_by: String,
+    subject_id: i64,
     step_id: String,
     attempts: i64,
     created_at: i64,
@@ -261,36 +265,29 @@ struct JobRow {
     lon: Option<f64>,
     accuracy_m: Option<f64>,
     located_at: Option<i64>,
-    vars_json: String,
-    definition_json: String,
-    time_zone: String,
 }
 
 impl Job {
-    pub(crate) async fn load(pool: &SqlitePool, id: i64) -> Result<Option<Self>, ServerFnError> {
+    pub async fn load(proof: &Proof, id: i64) -> Result<Option<Self>> {
+        let mut conn = proof.flow.pool.acquire().await?;
         let row: Option<JobRow> = sqlx::query_as(
-            "SELECT s.step_id, s.attempts, s.created_at, s.media_path, s.mime_type,
-                s.duration_ms, s.text_answer, s.label, s.lat, s.lon, s.accuracy_m, s.located_at,
-                i.vars_json, d.definition_json, g.time_zone
-             FROM submissions s
-             JOIN game_card_instances i ON i.id = s.subject_id
-             JOIN game_card_copies c ON c.id = i.copy_id
-             JOIN game_cards d ON d.id = c.game_card_id
-             JOIN game_sessions g ON g.id = s.game_id
-             WHERE s.id = ? AND s.status = 'pending'",
+            "SELECT game_id, team_id, asked_by, subject_id, step_id, attempts, created_at,
+                media_path, mime_type, duration_ms, text_answer, label, lat, lon, accuracy_m,
+                located_at
+             FROM submissions WHERE id = ? AND status = 'pending'",
         )
         .bind(id)
-        .fetch_optional(pool)
+        .fetch_optional(&mut *conn)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
-        let card: CardDef = serde_json::from_str(&row.definition_json)?;
-        let mut vars: BTreeMap<String, String> = serde_json::from_str(&row.vars_json)?;
-        vars.insert(
-            "current_time".into(),
-            clock_time(row.created_at, &row.time_zone),
-        );
+        let ask = Ask {
+            game: row.game_id,
+            team: row.team_id,
+            subject: Subject { asked_by: row.asked_by, id: row.subject_id, step: row.step_id },
+        };
+        let spec = proof.asker(&ask)?.asked(&mut conn, &ask, row.created_at).await?;
         let fix = match (row.lat, row.lon, row.located_at) {
             (Some(lat), Some(lon), Some(at)) => Some((
                 Position {
@@ -302,13 +299,12 @@ impl Job {
             )),
             _ => None,
         };
-        let spec = card.asks(&row.step_id, &vars);
-        let notes = spec.as_ref().map_or_else(Vec::new, |spec| notes(spec, row.label.as_deref()));
         Ok(Some(Self {
             id,
             attempts: row.attempts,
+            ask,
+            notes: notes(&spec, row.label.as_deref()),
             spec,
-            notes,
             media: row.media_path.zip(row.mime_type),
             duration_ms: row.duration_ms,
             text: row.text_answer,
@@ -317,19 +313,9 @@ impl Job {
     }
 }
 
-/// `{{current_time}}`: when the team sent the evidence, on the game's clock.
-pub(crate) fn clock_time(at: i64, time_zone: &str) -> String {
-    let zone = jiff::tz::db()
-        .get(time_zone)
-        .unwrap_or(jiff::tz::TimeZone::UTC);
-    jiff::Timestamp::from_second(at)
-        .map(|t| t.to_zoned(zone).strftime("%H:%M").to_string())
-        .unwrap_or_default()
-}
-
 /// What the worker decided to do with a submission.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Ruling {
+pub enum Ruling {
     Settle {
         by: &'static str,
         settle: Settle,
@@ -353,14 +339,14 @@ impl Ruling {
 
 /// What the model said, for `decision_answers` and the submission.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Record {
+pub struct Record {
     pub model: String,
     pub input_tokens: Option<u64>,
     pub answers: Vec<AnswerRow>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct AnswerRow {
+pub struct AnswerRow {
     pub key: String,
     pub kind: &'static str,
     pub p_yes: Option<f32>,
@@ -373,40 +359,39 @@ pub(crate) struct AnswerRow {
     pub outcome: &'static str,
 }
 
-/// Rule on a job. `box_fix` is asked only for `within_box_m` cards.
-pub(crate) async fn rule(
+/// Rule on a job. `locate` finds the moving place it must be near, and is only
+/// waited for when there is one.
+pub async fn rule(
     client: &reqwest::Client,
-    config: &ServerConfig,
+    config: &Config,
     job: &Job,
-    box_fix: impl FnOnce() -> Option<(Position, i64)>,
+    locate: impl Future<Output = Option<(Position, i64)>>,
 ) -> Ruling {
-    let Some(spec) = &job.spec else {
-        return Ruling::review("The card has no such checkpoint", None);
-    };
+    let spec = &job.spec;
     match spec.reviewer {
         ReviewerMode::Honor => Ruling::Settle {
             by: "honor",
             settle: Settle::Approve { option: None },
             record: None,
         },
-        ReviewerMode::AutoGps => rule_gps(spec, job.fix, box_fix),
+        ReviewerMode::AutoGps => rule_gps(spec, job.fix, locate).await,
         ReviewerMode::GmOnly => Ruling::review("Reviewed by the Gamemaster", None),
         ReviewerMode::AiWithGmFallback => {
             let ruling = ask(client, config, job, spec).await;
-            far_from_box(spec, job.fix, box_fix, ruling)
+            far_from_place(spec, job.fix, locate, ruling).await
         }
     }
 }
 
-/// A photo the model approves goes to the Gamemaster instead when its card
-/// wants the player near The Box (`within_box_m`) and the location sent with
-/// it clearly puts them elsewhere: the photo may be old, or of something
-/// else. The two fixes must be close enough in time to trust, as for
-/// `auto_gps`; otherwise the model's word stands.
-fn far_from_box(
+/// A photo the model approves goes to the Gamemaster instead when the player
+/// had to be near something that moves and the location sent with it clearly
+/// puts them elsewhere: the photo may be old, or of something else. The two
+/// fixes must be close enough in time to trust, as for `auto_gps`; otherwise
+/// the model's word stands.
+async fn far_from_place(
     spec: &Spec,
     fix: Option<(Position, i64)>,
-    box_fix: impl FnOnce() -> Option<(Position, i64)>,
+    locate: impl Future<Output = Option<(Position, i64)>>,
     ruling: Ruling,
 ) -> Ruling {
     let Some(Near { place: Place::Moving(name), radius_m }) = &spec.near else {
@@ -420,10 +405,10 @@ fn far_from_box(
     else {
         return ruling;
     };
-    let (Some((here, located_at)), Some((the_box, at))) = (fix, box_fix()) else {
+    let (Some((here, located_at)), Some((target, at))) = (fix, locate.await) else {
         return ruling;
     };
-    if (at - located_at).abs() > BOX_FIX_MAX_GAP_SECS || judge(here, the_box, *radius_m).outcome != CheckOutcome::Fail {
+    if (at - located_at).abs() > PLACE_MAX_GAP_SECS || judge(here, target, *radius_m).outcome != CheckOutcome::Fail {
         return ruling;
     }
     Ruling::review(
@@ -435,15 +420,15 @@ fn far_from_box(
     )
 }
 
-fn rule_gps(
+async fn rule_gps(
     spec: &Spec,
     fix: Option<(Position, i64)>,
-    box_fix: impl FnOnce() -> Option<(Position, i64)>,
+    locate: impl Future<Output = Option<(Position, i64)>>,
 ) -> Ruling {
     let Some((fix, located_at)) = fix else {
         return Ruling::review("No location was sent", None);
     };
-    // Some cards only want a location (Radar): any fresh fix passes.
+    // Sometimes only a location is wanted: any fresh fix passes.
     let Some(Near { place, radius_m: radius }) = &spec.near else {
         return Ruling::Settle {
             by: "gps",
@@ -456,8 +441,8 @@ fn rule_gps(
         Place::Unrecorded => {
             return Ruling::review(format!("No target location was recorded on this {}", spec.noun), None)
         }
-        Place::Moving(name) => match box_fix() {
-            Some((target, at)) if (at - located_at).abs() <= BOX_FIX_MAX_GAP_SECS => (target, Some(name)),
+        Place::Moving(name) => match locate.await {
+            Some((target, at)) if (at - located_at).abs() <= PLACE_MAX_GAP_SECS => (target, Some(name)),
             _ => return Ruling::review(format!("{name}'s location at that time isn't known"), None),
         },
     };
@@ -497,57 +482,16 @@ fn rule_gps(
     }
 }
 
-/// The freshest fix any box has reported, with its time.
-pub(crate) fn latest_box_fix(state: &AppState) -> Option<(Position, i64)> {
-    state
-        .boxes
-        .list_boxes()
-        .into_iter()
-        .filter_map(|b| {
-            let telemetry = b.telemetry?;
-            let fix = telemetry.fix?;
-            // A fix without its accuracy can't be judged, and one without the
-            // receiver's time may be old (a packet can repeat it), so either
-            // sends the attempt to review.
-            let position = Position {
-                lat: fix.latitude,
-                lon: fix.longitude,
-                accuracy_m: f64::from(fix.accuracy_m?),
-            };
-            let at = (fix.utc_ms? / 1000) as i64;
-            Some((position, at))
-        })
-        .max_by_key(|(_, at)| *at)
-}
-
-/// Why a call failed, and whether it's worth trying again.
-enum Failure {
-    Transient(String),
-    Permanent(String),
-}
-
-impl From<reqwest::Error> for Failure {
-    fn from(e: reqwest::Error) -> Self {
-        // Timeouts and dropped connections are worth another go; a request
-        // that couldn't be built won't be any better next time.
-        if e.is_builder() {
-            Self::Permanent(e.to_string())
-        } else {
-            Self::Transient(e.without_url().to_string())
-        }
-    }
-}
-
 /// Ask the Decision Model, and judge its answers.
 async fn ask(
     client: &reqwest::Client,
-    config: &ServerConfig,
+    config: &Config,
     job: &Job,
     spec: &Spec,
 ) -> Ruling {
     let questions = questions(spec);
     let model = config.decision_model.clone();
-    // A card with nothing to ask (no checks, no choice, no live-capture
+    // A spec with nothing to ask (no checks, no choice, no live-capture
     // check) passes on the evidence alone.
     if questions.is_empty() {
         return verdict(spec, evaluate(spec, &BTreeMap::new()), None);
@@ -561,7 +505,7 @@ async fn ask(
         };
         verdict(spec, evaluation, Some(record))
     };
-    let Some(key) = config.decision_key() else {
+    let Some(key) = config.decision_api_key.as_deref() else {
         return Ruling::review("No Decision Model is configured", None);
     };
     let api = Api {
@@ -717,13 +661,13 @@ fn answer_rows(
 }
 
 /// Store the ruling and settle the submission in one transaction. `None` when
-/// the submission was settled elsewhere or its card left the hand first.
-pub(crate) async fn apply(
-    pool: &SqlitePool,
+/// the submission was settled elsewhere or called off first.
+pub async fn apply(
+    proof: &Proof,
     job: &Job,
     ruling: Ruling,
     now: i64,
-) -> Result<Option<Settled>, ServerFnError> {
+) -> Result<Option<Settled>> {
     let (by, settle, record) = match ruling {
         Ruling::Retry { error } => {
             let backoff = 15 * (1 << (job.attempts.clamp(1, 5) - 1));
@@ -734,14 +678,14 @@ pub(crate) async fn apply(
             .bind(now + backoff)
             .bind(error)
             .bind(job.id)
-            .execute(pool)
+            .execute(&proof.flow.pool)
             .await?;
             return Ok(None);
         }
         Ruling::Settle { by, settle, record } => (by, settle, record),
     };
-    match settle_with(pool, job.id, by, settle, record.as_ref(), now).await {
-        Err(e) if message(&e) == cards::NOT_RUNNING => {
+    match settle_with(proof, job.id, by, settle, record.as_ref(), now).await {
+        Err(e) if message(&e) == NOT_RUNNING => {
             // Paused mid-call. Decide again once the game runs.
             sqlx::query(
                 "UPDATE submissions SET next_attempt_at = ?, attempts = MAX(attempts - 1, 0)
@@ -749,31 +693,31 @@ pub(crate) async fn apply(
             )
             .bind(now)
             .bind(job.id)
-            .execute(pool)
+            .execute(&proof.flow.pool)
             .await?;
             Ok(None)
         }
         Err(e) => {
-            // The verdict couldn't be applied (say, a payout the card can't
-            // make): keep the answers and let the Gamemaster finish it.
+            // The verdict couldn't be applied (say, a payout that can't be
+            // made): keep the answers and let the Gamemaster finish it.
             let note = Settle::Review {
                 note: Some(format!("Couldn't apply the decision: {}", message(&e))),
             };
-            settle_with(pool, job.id, by, note, record.as_ref(), now).await
+            settle_with(proof, job.id, by, note, record.as_ref(), now).await
         }
         settled => settled,
     }
 }
 
 async fn settle_with(
-    pool: &SqlitePool,
+    proof: &Proof,
     id: i64,
     by: &'static str,
     settle: Settle,
     record: Option<&Record>,
     now: i64,
-) -> Result<Option<Settled>, ServerFnError> {
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+) -> Result<Option<Settled>> {
+    let mut tx = proof.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     if let Some(record) = record {
         let open = sqlx::query(
             "UPDATE submissions SET decision_model = ?, input_tokens = ?
@@ -814,8 +758,7 @@ async fn settle_with(
             .await?;
         }
     }
-    let mut rng = StdRng::from_os_rng();
-    let settled = cards::settle_tx(&mut tx, &mut rng, id, by, settle, now).await?;
+    let settled = settle_tx(proof, &mut tx, id, by, settle, now).await?;
     if settled.is_some() {
         tx.commit().await?;
     }
@@ -826,166 +769,5 @@ fn message(e: &ServerFnError) -> String {
     match e {
         ServerFnError::ServerError(message) => message.clone(),
         other => other.to_string(),
-    }
-}
-
-/// The Gemini API, for one ruling.
-struct Api<'a> {
-    client: &'a reqwest::Client,
-    base: &'a str,
-    key: &'a str,
-}
-
-/// A Files API upload.
-#[derive(serde::Deserialize)]
-struct GeminiFile {
-    name: String,
-    uri: String,
-    #[serde(default)]
-    state: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-struct Uploaded {
-    file: GeminiFile,
-}
-
-impl Api<'_> {
-    async fn decide(&self, request: &DecisionRequest<'_>) -> Result<DecisionResponse, Failure> {
-        let response = self
-            .client
-            .post(format!("{}/v1beta/decisions", self.base))
-            .header("x-goog-api-key", self.key)
-            .json(request)
-            .send()
-            .await?;
-        let response = checked(response).await?;
-        response
-            .json()
-            .await
-            .map_err(|e| Failure::Permanent(format!("Unreadable response: {e}")))
-    }
-
-    /// Upload through the Files API's resumable protocol and wait until the
-    /// file can be used.
-    async fn upload(&self, bytes: Vec<u8>, mime: &str) -> Result<RemoteFile, Failure> {
-        let start = self
-            .client
-            .post(format!("{}/upload/v1beta/files", self.base))
-            .header("x-goog-api-key", self.key)
-            .header("X-Goog-Upload-Protocol", "resumable")
-            .header("X-Goog-Upload-Command", "start")
-            .header("X-Goog-Upload-Header-Content-Length", bytes.len())
-            .header("X-Goog-Upload-Header-Content-Type", mime)
-            .json(&json!({ "file": { "display_name": "evidence" } }))
-            .send()
-            .await?;
-        let start = checked(start).await?;
-        let url = start
-            .headers()
-            .get("x-goog-upload-url")
-            .and_then(|v| v.to_str().ok())
-            .ok_or_else(|| Failure::Permanent("The Files API gave no upload URL".into()))?
-            .to_owned();
-        let done = self
-            .client
-            .post(url)
-            .header("X-Goog-Upload-Offset", "0")
-            .header("X-Goog-Upload-Command", "upload, finalize")
-            .body(bytes)
-            .send()
-            .await?;
-        let file = checked(done)
-            .await?
-            .json::<Uploaded>()
-            .await
-            .map_err(|e| Failure::Permanent(format!("Unreadable upload response: {e}")))?
-            .file;
-        let mut remote = RemoteFile {
-            client: self.client.clone(),
-            url: format!("{}/v1beta/{}", self.base, file.name),
-            key: self.key.to_owned(),
-            uri: String::new(),
-        };
-        remote.uri = self.ready(file).await?.uri;
-        Ok(remote)
-    }
-
-    /// Wait until an uploaded file can be used.
-    async fn ready(&self, mut file: GeminiFile) -> Result<GeminiFile, Failure> {
-        let deadline = tokio::time::Instant::now() + FILE_READY_TIMEOUT;
-        loop {
-            match file.state.as_deref() {
-                Some("ACTIVE") | None => return Ok(file),
-                Some("FAILED") => {
-                    return Err(Failure::Permanent(
-                        "The Files API couldn't process it".into(),
-                    ));
-                }
-                _ if tokio::time::Instant::now() >= deadline => {
-                    return Err(Failure::Transient("The Files API took too long".into()));
-                }
-                _ => tokio::time::sleep(Duration::from_secs(2)).await,
-            }
-            let polled = self
-                .client
-                .get(format!("{}/v1beta/{}", self.base, file.name))
-                .header("x-goog-api-key", self.key)
-                .send()
-                .await?;
-            file = checked(polled)
-                .await?
-                .json()
-                .await
-                .map_err(|e| Failure::Permanent(format!("Unreadable file status: {e}")))?;
-        }
-    }
-}
-
-/// A Files API upload, deleted when dropped: after the ruling, when it fails,
-/// or when its deadline cuts it short. The delete runs on its own so it
-/// doesn't hold up the ruling, and is best effort: uploads expire on their
-/// own after two days.
-struct RemoteFile {
-    client: reqwest::Client,
-    url: String,
-    key: String,
-    uri: String,
-}
-
-impl Drop for RemoteFile {
-    fn drop(&mut self) {
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let request = self
-            .client
-            .delete(std::mem::take(&mut self.url))
-            .header("x-goog-api-key", std::mem::take(&mut self.key))
-            .timeout(CLEANUP_TIMEOUT);
-        runtime.spawn(async move {
-            let _ = request.send().await;
-        });
-    }
-}
-
-/// A response that succeeded, or why it didn't. Rate limits and server
-/// errors are worth retrying; any other refusal won't change.
-async fn checked(response: reqwest::Response) -> Result<reqwest::Response, Failure> {
-    let status = response.status();
-    if status.is_success() {
-        return Ok(response);
-    }
-    let body = response.text().await.unwrap_or_default();
-    let detail = serde_json::from_str::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
-        .unwrap_or(body);
-    let detail: String = detail.chars().take(300).collect();
-    let error = format!("HTTP {}: {detail}", status.as_u16());
-    if status.as_u16() == 429 || status.is_server_error() {
-        Err(Failure::Transient(error))
-    } else {
-        Err(Failure::Permanent(error))
     }
 }

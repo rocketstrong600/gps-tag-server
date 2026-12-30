@@ -1,6 +1,7 @@
 //! What each live message makes stale on a page of this app.
 pub use flow::live::{provide_live_events, use_live_events, ConnectionState, FlowFeed, LiveEvents};
 use flow::live::FeedKey;
+use proof::events::ProofEvent;
 
 use crate::models::{FlowEvent, LiveEvent, ServerEvent};
 
@@ -53,7 +54,8 @@ impl From<Feed> for FeedKey {
 pub fn stale(event: &LiveEvent) -> Vec<FeedKey> {
     let ours = event.read().map(ours).unwrap_or_default();
     let of_flows = event.read().map(of_flows).unwrap_or_default();
-    [ours, of_flows].concat()
+    let of_proof = event.read().map(of_proof).unwrap_or_default();
+    [ours, of_flows, of_proof].concat()
 }
 
 fn ours(event: ServerEvent) -> Vec<FeedKey> {
@@ -70,11 +72,16 @@ fn ours(event: ServerEvent) -> Vec<FeedKey> {
             vec![Intel { game_id, team_id }.into(), GameIntel(game_id).into()]
         }
         ServerEvent::CardNoticesChanged { game_id } => vec![CardNotices(game_id).into()],
-        ServerEvent::ReviewQueueChanged { game_id } => vec![ReviewQueue(game_id).into()],
         ServerEvent::DecksChanged { game_id } => vec![Decks(game_id).into()],
         ServerEvent::SectorsChanged { game_id } => vec![Sectors(game_id).into()],
         ServerEvent::BoxUpdated { .. } => vec![Boxes.into()],
         ServerEvent::CommsChanged => vec![Comms.into()],
+    }
+}
+
+fn of_proof(event: ProofEvent) -> Vec<FeedKey> {
+    match event {
+        ProofEvent::ReviewQueueChanged { game_id } => vec![Feed::ReviewQueue(game_id).into()],
     }
 }
 

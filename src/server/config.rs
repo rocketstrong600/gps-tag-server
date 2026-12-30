@@ -102,17 +102,22 @@ impl ServerConfig {
         }
     }
 
+    /// The settings Proof has a use for.
+    pub fn proof(&self) -> proof::server::Config {
+        proof::server::Config {
+            uploads_dir: self.uploads_dir.clone(),
+            decision_model: self.decision_model.clone(),
+            decision_api_base: self.decision_api_base.clone(),
+            decision_api_key: set(&self.decision_api_key).map(str::to_owned),
+        }
+    }
+
     pub fn effective_secure_cookies(&self) -> bool {
         !self.dev_mode || self.secure_cookies
     }
 
     pub fn effective_log_conf_codes(&self) -> bool {
         self.dev_mode && self.dev_log_conf_codes
-    }
-
-    /// The Decision Model's API key, if one is set.
-    pub fn decision_key(&self) -> Option<&str> {
-        set(&self.decision_api_key)
     }
 
     /// The Google Maps Platform key, if one is set.

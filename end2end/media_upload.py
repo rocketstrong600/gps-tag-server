@@ -13,7 +13,7 @@ import sqlite3
 import time
 from urllib import error, request
 
-from live_game import BINARY, ROOT, Session, client_routes, server
+from live_game import BINARY, ROOT, Session, card_step, client_routes, server
 
 JPEG = b"\xff\xd8\xff\xe0" + secrets.token_bytes(40_000)
 PNG = b"\x89PNG\r\n\x1a\n" + secrets.token_bytes(1_000)
@@ -113,10 +113,10 @@ def exercise(url, password, database):
     hand = red.call("get_team_table")["cards"]
     instance = next(c["instance_id"] for c in hand if c["face"]["card"]["title"] == "Rainbows")
 
-    ticket = red.call("open_capture", instance_id=instance, checkpoint_id="red")
+    ticket = red.call("open_capture", as_json=True, subject=card_step(instance, "red"))
     assert ticket["profile"]["kind"] == "photo" and ticket["profile"]["max_edge"] == 1600, ticket
-    blue.call("open_capture", instance_id=instance, checkpoint_id="red", reject="Card not found")
-    red.call("open_capture", instance_id=instance, checkpoint_id="orange", reject="earlier checkpoint")
+    blue.call("open_capture", as_json=True, subject=card_step(instance, "red"), reject="Card not found")
+    red.call("open_capture", as_json=True, subject=card_step(instance, "orange"), reject="earlier checkpoint")
     token = ticket["token"]
     print("Capture token issued")
 
@@ -146,7 +146,7 @@ def exercise(url, password, database):
     assert len(stored) == 1 and stored[0].suffix == ".jpg" and stored[0].read_bytes() == JPEG, stored
     status, _, body = upload(red, token, ("image/jpeg", JPEG))
     assert status == 410 and b"expired" in body, (status, body)
-    red.call("open_capture", instance_id=instance, checkpoint_id="red", reject="already waiting")
+    red.call("open_capture", as_json=True, subject=card_step(instance, "red"), reject="already waiting")
     print("Photo stored and queued; the token is spent")
 
     # This server has no Decision Model key, so the worker hands it to the Gamemaster.

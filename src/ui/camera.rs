@@ -13,11 +13,12 @@ use card_studio::{
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
+use proof::{api::open_capture, model::CaptureTicket};
 use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::submissions::{open_capture, submit_answer, CaptureTicket},
+    api::submissions::{card_step, submit_answer},
     models::{FlowEvent, ServerEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };
@@ -350,7 +351,7 @@ fn Camera(
                 (_, Some(current)) => (current.profile, chosen),
                 (CameraJob::Proof(proof, _), None) => {
                     let r = proof.get_value();
-                    let issued = open_capture(r.instance, r.step.id).await;
+                    let issued = open_capture(card_step(r.instance, &r.step.id)).await;
                     if phase.is_disposed() {
                         return;
                     }
@@ -540,7 +541,7 @@ fn Camera(
                     Err(refused) if refused.expired && !renewed => {
                         renewed = true;
                         let r = proof.get_value();
-                        match open_capture(r.instance, r.step.id).await {
+                        match open_capture(card_step(r.instance, &r.step.id)).await {
                             Ok(issued) => ticket.set(Some(issued)),
                             Err(e) => return fail(error_text(&e)),
                         }

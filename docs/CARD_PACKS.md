@@ -805,7 +805,7 @@ flowchart TD
 
 ### How the Decisions API Works
 
-The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** and returns **calibrated probabilities**. The shared input is the evidence, then the card's title and body (with the checkpoint's label, for a checkpoint), then the team's label when the card has a `label_prompt`, marked as the team's own claim, then the optional `context` text. So a question can refer to "the task" or "what the team says it shows". Each question is answered on its own: questions never see each other or their own keys. The API applies no thresholds and never combines answers, so the server does both in `card_studio::decision` (`questions` builds the request, `evaluate` judges the response).
+The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** and returns **calibrated probabilities**. The shared input is the evidence, then the card's title and body (with the checkpoint's label, for a checkpoint), then the team's label when the card has a `label_prompt`, marked as the team's own claim, then the optional `context` text. So a question can refer to "the task" or "what the team says it shows". Each question is answered on its own: questions never see each other or their own keys. The API applies no thresholds and never combines answers, so the server does both in `proof::decision` (`questions` builds the request, `evaluate` judges the response).
 
 | Card field | Decisions API |
 | :--- | :--- |

@@ -19,7 +19,7 @@ use flow::gps::{distance_m, Position};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-use super::{ai::latest_box_fix, config::ServerConfig, state::AppState, unix_now};
+use super::{config::ServerConfig, gps_tag::latest_box_fix, state::AppState, unix_now};
 use crate::models::GooglePlace;
 
 pub mod google;
@@ -218,7 +218,7 @@ pub fn keep_saved(state: AppState) {
         let mut wait = CHECK_EVERY;
         loop {
             tokio::time::sleep(wait).await;
-            let Some((at, _)) = latest_box_fix(&state) else { continue };
+            let Some((at, _)) = latest_box_fix(&state.boxes) else { continue };
             wait = match save_around(&state.flow.pool, &state.server_config.places_api_urls, at, unix_now()).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
