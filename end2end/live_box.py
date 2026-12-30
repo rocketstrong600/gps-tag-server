@@ -160,7 +160,9 @@ def exercise(url, password, database):
         call = box.expect("place_call")
         assert call["to"] == "0400000001" and call["clip_url"].startswith(url + "/")
         assert box.expect("send_sms")["text"] == "Test fallback"
-        print("Active-game verification, SMS acknowledgement and call fallback passed")
+        assert gm.call("admin_power_off_box", box_id="testbox")["ok"]
+        assert box.expect("power_off") == {"wake_on_nfc": True}
+        print("Active-game verification, SMS acknowledgement, call fallback and power-off passed")
 
         game = gm.call("admin_start_game", game_id=gid)
         code = info()["claim_code"]

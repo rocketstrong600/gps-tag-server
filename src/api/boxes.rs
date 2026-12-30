@@ -106,6 +106,12 @@ pub async fn admin_beep_box(box_id: String) -> Result<CommandAck, ServerFnError>
     .await
 }
 
+/// Turns a Box off. A phone writing its NFC tag turns it back on.
+#[server]
+pub async fn admin_power_off_box(box_id: String) -> Result<CommandAck, ServerFnError> {
+    admin_send_box_command(box_id, BoxCommand::PowerOff { wake_on_nfc: true }).await
+}
+
 #[server]
 pub async fn admin_sync_box_nfc(box_id: String) -> Result<CommandAck, ServerFnError> {
     require_admin().await?;

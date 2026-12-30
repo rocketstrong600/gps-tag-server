@@ -13,7 +13,7 @@ Splitting the box software into a **native Rust host** (`gps-tag-box`) and a **s
 1. **Fast game-rule iteration without reflashing the box:** Tweaking curse warmups, IMU thresholds, rolling speed-limit windows, LED priorities, or Pin 3 debounce only requires rebuilding a ~51 KiB `.wasm` file and pressing **Update Box software** on the Gamemaster's Boxes page.
 2. **Offline autonomy in LTE dead zones:** The guest runs 1 Hz ticks and processes IMU/GNSS/GPIO events directly on the box, arming/disarming STM32 guards on schedule and emitting timestamped events into the host's `/data/` store-and-forward outbox.
 3. **Zero native FFI sprawl:** Instead of exposing 30 individual C host functions (`set_led`, `arm_guard`, `play_sound`, ...), the guest is a **pure state machine** with **zero host imports** and **4 tiny C ABI exports**, communicating via typed `postcard`-serialized Rust enums shared with the server through `crates/box-proto`.
-4. **Unbrickable OTA & recovery:** Infrastructure commands (`Ping`, `SendSms`, `PowerOff`, `UpdateWasm`) stay in the native host. Even if a pushed `.wasm` module traps, runs out of fuel, or exceeds its memory cap, MQTT stays up and the Gamemaster can push a fix immediately.
+4. **Unbrickable OTA & recovery:** Infrastructure commands (`Ping`, `SendSms`, `UpdateWasm`) stay in the native host. Even if a pushed `.wasm` module traps, runs out of fuel, or exceeds its memory cap, MQTT stays up and the Gamemaster can push a fix immediately.
 
 ---
 
@@ -110,12 +110,12 @@ This lets the exact same Rust types serialize cleanly to:
 - **Infrastructure commands** (cannot be bricked by a faulty guest):
   - `BoxCommand::Ping`
   - `BoxCommand::SendSms`
-  - `BoxCommand::PowerOff`
   - `BoxCommand::UpdateWasm`
+- **Turning off:** `PowerOff` goes to `box-logic`, which plays `RTTTL_POWER_OFF` and returns `HostAction::PowerOff`. If it doesn't, because it's an older module or it trapped, the host turns the Box off anyway. The host runs `/sbin/poweroff`: Linux shuts down, then the STM32 cuts the power, two minutes later at most. From then on a phone **writing** the NFC tag turns the Box back on. Reading the tag doesn't. The server writes the claim link again once the Box is back.
 
 ### Delegated to WASM Guest (`box-logic`)
-- **Inputs (`GuestInput`):** `Init`, 1 Hz `Tick`, `GnssFix`, `ImuMoved`, `ImuShock`, `Pin3Changed`, `NfcWritten`, `LinkState`, and game/hardware `Command`s (`StartCurse`, `CancelCurse`, `SyncCurses`, `SetRibbonLock`, `SetClaimNfc`, `SetGnss`, `SetGuard`, `SetLed`, `PlaySound`, `PlayRtttl`, `BuzzerStop`, `SetVolume`).
-- **Outputs (`Vec<HostAction>`):** `SetGuard`, `SetLed`, `PlaySound`, `PlayRtttl`, `BuzzerStop`, `SetVolume`, `SetClaimNfc`, `SetGnss`, `EmitEvent`, `SendAck`, `SetActiveCurses`, `Log`.
+- **Inputs (`GuestInput`):** `Init`, 1 Hz `Tick`, `GnssFix`, `ImuMoved`, `ImuShock`, `Pin3Changed`, `NfcWritten`, `LinkState`, and game/hardware `Command`s (`StartCurse`, `CancelCurse`, `SyncCurses`, `SetRibbonLock`, `SetClaimNfc`, `SetGnss`, `SetGuard`, `SetLed`, `PlaySound`, `PlayRtttl`, `BuzzerStop`, `SetVolume`, `PowerOff`).
+- **Outputs (`Vec<HostAction>`):** `SetGuard`, `SetLed`, `PlaySound`, `PlayRtttl`, `BuzzerStop`, `SetVolume`, `SetClaimNfc`, `SetGnss`, `EmitEvent`, `SendAck`, `SetActiveCurses`, `Log`, `PowerOff`.
 - **Unified Guard Reconciliation:** Pin 3 pull-ribbon lock and active `DontMove` curses share the single STM32 `Move` guard; `FragileBox` curses drive the `Shock` guard. `box-logic` reconciles the tightest active thresholds across all active sources and only emits a `SetGuard` action when the desired config changes — so reinserting Pin 3 during a `DontMove` curse will **not** prematurely disarm the curse.
 - **Settling the pose:** The `Move` guard measures from the pose the Box was in the moment it was armed, so a pose taken while the Box is carried reads as movement for good once it's put down. `box-logic` treats every new pose as unsettled: on each `Tick` after the guard has tripped it disarms and arms again, and once the Box has gone 2 s without tripping it takes the pose one last time and leaves it. Until then the ribbon alarm still sounds, but `RibbonViolation` and `CurseViolation` are held back until the Box has gone 5 s without lying still, so carrying on through the start still counts. After any movement the pose settles again, wherever the Box ends up.
 - **Movement alarm:** The ribbon lock and `DontMove` sound `RTTTL_MOVED`, a tune in `box-logic`, not the board's `error` sound: that one is 330 and 262 Hz, and the piezo is only loud from about 2.5 to 6 kHz.

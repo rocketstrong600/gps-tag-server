@@ -5,7 +5,7 @@ use crate::{
     api::{
         boxes::{
             admin_box_wasm_info, admin_list_box_keys, admin_list_boxes, AdminBeepBox,
-            AdminPingBox, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
+            AdminPingBox, AdminPowerOffBox, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
             AdminUpdateBoxWasm,
         },
         comms::AdminPrefetchBoxAudio,
@@ -65,8 +65,9 @@ pub fn AdminBoxPanel() -> impl IntoView {
     let sync_nfc = ServerAction::<AdminSyncBoxNfc>::new();
     let prefetch_audio = ServerAction::<AdminPrefetchBoxAudio>::new();
     let ota = ServerAction::<AdminUpdateBoxWasm>::new();
+    let power_off = ServerAction::<AdminPowerOffBox>::new();
 
-    let actions = BoxActions { ping, beep, sync_nfc, prefetch_audio, update: ota };
+    let actions = BoxActions { ping, beep, sync_nfc, prefetch_audio, update: ota, power_off };
 
     let boxes = Resource::new(move || live.version(Feed::Boxes), |_| admin_list_boxes());
     let server_wasm = Resource::new(move || ota.version().get(), |_| admin_box_wasm_info());
@@ -100,6 +101,7 @@ pub fn AdminBoxPanel() -> impl IntoView {
                 None => ().into_any(),
             }}
             {ack_note(ota.value(), "The Box is running the new software.")}
+            {ack_note(power_off.value(), "The Box is turning off. Give it two minutes before you wake it.")}
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading Boxes…"</p> }>
                 {move || {
@@ -137,6 +139,7 @@ struct BoxActions {
     sync_nfc: ServerAction<AdminSyncBoxNfc>,
     prefetch_audio: ServerAction<AdminPrefetchBoxAudio>,
     update: ServerAction<AdminUpdateBoxWasm>,
+    power_off: ServerAction<AdminPowerOffBox>,
 }
 
 #[component]
@@ -147,7 +150,7 @@ fn BoxCard(
     actions: BoxActions,
 ) -> impl IntoView {
     let BoxSnapshot { box_id, online, status, telemetry, recent_events, .. } = state;
-    let BoxActions { ping, beep, sync_nfc, prefetch_audio, update } = actions;
+    let BoxActions { ping, beep, sync_nfc, prefetch_audio, update, power_off } = actions;
     let (link_up, running) = match status {
         Some(BoxOnlineStatus::Online { stm32_link_up, wasm_sha256, .. }) => (Some(stm32_link_up), wasm_sha256),
         _ => (None, None),
@@ -225,6 +228,13 @@ fn BoxCard(
                         on:click=move |_| { update.dispatch(AdminUpdateBoxWasm { box_id: id.get_value() }); }>
                         {move || if update.pending().get() { "Updating…" } else { "Update Box software" }}
                     </button>
+                })}
+                // Its controller is what turns it back on.
+                {(online && !link_down).then(|| view! {
+                    <Confirm label="Turn off" title=format!("Turn off {}?", id.get_value())
+                        text="While it's off, it can't share its location, check curses, send texts or make calls. To turn it back on, write anything to its NFC tag with a phone app such as NFC Tools. Just tapping the tag won't wake it."
+                        action="Turn off" disabled=power_off.pending()
+                        on_confirm=move |()| { power_off.dispatch(AdminPowerOffBox { box_id: id.get_value() }); } />
                 })}
             </div>
 

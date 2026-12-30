@@ -50,6 +50,8 @@ const MOVED_REPEATS: u8 = 4;
 /// The last curse is over: a quick run up the scale, like a spell lifting. No
 /// other sound runs. An octave up is louder, but too shrill.
 pub const RTTTL_CURSE_CLEAR: &str = "clear:d=32,o=6,b=150:c,d,e,f,g,a,b,4c7";
+/// The Box is turning off: three slow notes down.
+pub const RTTTL_POWER_OFF: &str = "off:d=8,o=6,b=150:g,e,4c";
 
 /// Imperative action builder passed through guest handlers.
 struct Ctx {
@@ -719,13 +721,18 @@ impl BoxLogic {
                 ctx.actions.push(HostAction::SetVolume { percent });
                 ctx.ack_ok(req_id, None);
             }
-            // Safety/infra commands (`Ping`, `SendSms`, `PlaceCall`, `PrefetchAudio`, `AckEvent`, `PowerOff`, `UpdateWasm`) are handled by host directly.
+            BoxCommand::PowerOff { .. } => {
+                ctx.play_rtttl(RTTTL_POWER_OFF, 0);
+                ctx.actions.push(HostAction::PowerOff);
+                // Last, so that the host can answer that it didn't work.
+                ctx.ack_ok(req_id, None);
+            }
+            // Safety/infra commands (`Ping`, `SendSms`, `PlaceCall`, `PrefetchAudio`, `AckEvent`, `UpdateWasm`) are handled by host directly.
             BoxCommand::Ping
             | BoxCommand::SendSms { .. }
             | BoxCommand::PlaceCall { .. }
             | BoxCommand::PrefetchAudio { .. }
             | BoxCommand::AckEvent { .. }
-            | BoxCommand::PowerOff { .. }
             | BoxCommand::UpdateWasm { .. } => {
                 ctx.ack_ok(req_id, Some("handled by host".into()));
             }
@@ -1544,6 +1551,20 @@ mod tests {
         // Reported at 7005 and 7010: until then the Box may only have been
         // moving when the guard was armed.
         assert_eq!(total, 2);
+    }
+
+    #[test]
+    fn turning_off_plays_a_tune_and_answers_last() {
+        let acts = BoxLogic::new().handle(GuestInput::Command {
+            now_unix: 1000,
+            req_id: "off".into(),
+            cmd: BoxCommand::PowerOff { wake_on_nfc: true },
+        });
+        assert!(
+            matches!(&acts[..], [HostAction::PlayRtttl { tune, .. }, HostAction::PowerOff, HostAction::SendAck(ack)]
+                if tune == RTTTL_POWER_OFF && ack.ok && ack.req_id == "off"),
+            "{acts:?}"
+        );
     }
 
     #[test]
