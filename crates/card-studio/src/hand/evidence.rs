@@ -1,17 +1,17 @@
 //! The evidence sheet: what a card's tab, or a checkpoint's row, opens on the
 //! player's table. The evidence lands as a submission, and the card shows how
 //! its check is going.
-use card_studio::{
+use leptos::prelude::*;
+use proof::sheet::{Answer, ProofRequest, ProofSheet, Sending};
+
+use super::LiveTable;
+use crate::{
     api::evidence::submit_answer,
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, TableState},
     events::CardEvent,
     proving::card_step,
     schema::SINGLE_STEP_CHECKPOINT,
 };
-use leptos::prelude::*;
-use proof::sheet::{Answer, ProofRequest, ProofSheet, Sending};
-
-use crate::ui::hand::LiveTable;
 
 /// The step a swipe or a row's tap names: one of the card's checkpoints, or
 /// else its single proof for [`SINGLE_STEP_CHECKPOINT`].

@@ -10,6 +10,7 @@ pub mod card_type;
 pub mod card_view;
 pub mod effect;
 pub mod events;
+pub mod hand;
 pub mod model;
 pub mod proving;
 pub mod registry;

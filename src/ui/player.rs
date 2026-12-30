@@ -2,7 +2,14 @@ pub mod auth;
 pub mod hud;
 pub mod lobby;
 
-use card_studio::{card_table::InstanceId, role::Role};
+use std::sync::Arc;
+
+use card_studio::{
+    card_table::InstanceId,
+    hand::{player_table, HandScreen, PlayerHand, Rival, TeamIntel},
+    model::Report,
+    role::Role,
+};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -15,16 +22,14 @@ use crate::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
         games::get_session_state,
     },
-    models::{Game, GameStatus, IntelReport, Player, SessionState},
+    models::{Game, GameStatus, Player, SessionState},
     ui::{
         error_note,
         drawer::{Side, SideDrawer},
         events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
-        hand::{player_table, PlayerHand},
+        hand::GpsTagHand,
         live_game::{same_game_page, LiveGames, Viewer},
-        intel::TeamIntel,
-        play::Rival,
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             hud::GameHud,
@@ -187,7 +192,7 @@ fn GameRunningUI(
     let my_team_id = player.team_id;
     let table = my_team_id.map(|team| player_table(game.id, team));
     let reveal = RwSignal::new(None::<InstanceId>);
-    let revealed = RwSignal::new(None::<IntelReport>);
+    let revealed = RwSignal::new(None::<Report>);
     let choose = RwSignal::new(false);
     let map_focus = RwSignal::new(None::<String>);
     // A link to the hand opens that card (`/?hand=<card>`) or the choice of
@@ -259,10 +264,11 @@ fn GameRunningUI(
                 .collect::<Vec<_>>()
         })
     });
+    let screen: Arc<dyn HandScreen> = Arc::new(GpsTagHand { game_id: game.id });
     let hand = my_team_id.zip(table).map(|(team_id, table)| {
         view! {
-            <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance hunted=hunted
-                rivals=rivals now=live.now reveal=reveal choose=choose revealed=revealed map_focus=map_focus />
+            <PlayerHand game_id=game.id team_id=team_id table=table paused=is_paused balance=balance holder=hunted
+                rivals=rivals now=live.now reveal=reveal choose=choose revealed=revealed map_focus=map_focus screen=screen.clone() />
         }
     });
     let game_id = game.id;

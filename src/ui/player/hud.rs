@@ -4,7 +4,10 @@
 //! aren't on a card.
 //! A Hunter team's own claim lock is the notice above its table, with the card
 //! that lifts it. The scores and the history ledger are in the side drawers.
-use card_studio::card_table::{InstanceId, TableState};
+use card_studio::{
+    card_table::{InstanceId, TableState},
+    hand::{ActiveCards, LiveTable},
+};
 use leptos::prelude::*;
 
 use crate::{
@@ -13,7 +16,6 @@ use crate::{
     models::{Game, GameStatus, Player, Scoreboard, TimedEffectView},
     ui::{
         game_log::{effect_timer, EffectRules},
-        hand::{ActiveCards, LiveTable},
         live_game::LiveGame,
     },
 };
@@ -73,7 +75,7 @@ pub fn GameHud(
             <AccountMenu game=game player=player logout=logout />
             {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id focus_indicator=map_focus /> })}
             <div class="hud-effects">
-                {table.map(|table| view! { <ActiveCards table=table hunted=hunted now=live.now reveal=reveal /> })}
+                {table.map(|table| view! { <ActiveCards table=table holder=hunted now=live.now reveal=reveal /> })}
                 <Transition fallback=|| ()>{effects}</Transition>
             </div>
         </header>

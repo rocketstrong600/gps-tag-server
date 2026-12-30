@@ -2,9 +2,13 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
-use card_studio::{card_table::CardFaceView, events::CardEvent, model::CardReview, schema::CaptureMode};
-use flow::gps::{circle_outline, distance_m};
-use flow::ui::Photo;
+use card_studio::{
+    card_table::CardFaceView, events::CardEvent, hand::CatalogScope, model::CardReview, schema::CaptureMode,
+};
+use flow::{
+    gps::{circle_outline, distance_m},
+    ui::Photo,
+};
 use leptos::prelude::*;
 use proof::{
     api::admin_review_submission,
@@ -20,7 +24,6 @@ use crate::{
     ui::{
         error_note, error_text,
         events::{use_live_events, Feed},
-        hand::CatalogScope,
         live_game::LiveGame,
         map::SectorMap,
         ClientOnly,

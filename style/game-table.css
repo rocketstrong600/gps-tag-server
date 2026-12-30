@@ -140,7 +140,7 @@
         font-size: .82rem;
         cursor: pointer;
     }
-    .hud-card.curse { border-color: #ff8a96; background: color-mix(in oklab, var(--color-rose-700) 70%, transparent); color: white; }
+    .hud-card.hostile { border-color: #ff8a96; background: color-mix(in oklab, var(--color-rose-700) 70%, transparent); color: white; }
     .hud-card.benefit { border-color: var(--color-teal-300); background: color-mix(in oklab, var(--color-teal-800) 70%, transparent); color: white; }
     .hud-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
     .hud-card .timer { flex-shrink: 0; font: inherit; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }

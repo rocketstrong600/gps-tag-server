@@ -1156,6 +1156,11 @@ impl SealKind {
         })
     }
 
+    /// What the team has to do now, when that's more use than the card's title.
+    pub fn errand(&self) -> Option<&'static str> {
+        matches!(self, Self::GetBack).then_some("Go back across the road")
+    }
+
     /// What the seal means on a card of `kind`, for a screen reader.
     pub fn spoken(&self, kind: CardKind) -> String {
         match self {

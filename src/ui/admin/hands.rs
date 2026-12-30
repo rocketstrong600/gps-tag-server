@@ -5,6 +5,7 @@ use card_studio::{
     events::CardEvent,
     card_table::payout_text,
     card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
+    hand::{CatalogScope, LiveTable},
     schema::{CardDef, VerifyChoiceSpec},
 };
 use leptos::prelude::*;
@@ -24,7 +25,6 @@ use crate::{
     ui::{
         alert, error_note, error_text,
         events::{use_live_events, CardFeed},
-        hand::{CatalogScope, LiveTable},
         live_game::LiveGame,
         ClientOnly,
     },

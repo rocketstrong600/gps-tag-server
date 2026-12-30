@@ -1,23 +1,24 @@
-//! Playing curses and power-ups from the player's table. A swiped card that
+//! Playing cards from the player's table. A swiped card that
 //! needs choices holds up over the [`PlayTray`]; a card in play gets its
 //! actions as inspector buttons ([`InPlayButtons`]); what the team learns
-//! is drawn on the card ([`intel`](crate::ui::intel)).
+//! is drawn on the card ([`intel`](super::intel)).
 use std::collections::BTreeMap;
 
-use card_studio::{
-    card_type::one_of,
-    card_table::{HandOver, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
-    schema::{PlayInputSpec, PlayInputType, Role, TargetKind},
-};
+use flow::{duration::format_duration, events::LiveEvent, ui::TeamBubble};
 use leptos::prelude::*;
+use proof::camera::position;
 
+use super::{
+    intel::show_outcome,
+    screen::{PlaceQuestion, Screen},
+    LiveTable,
+};
 use crate::{
     api::play::{clear_blocker, press_card},
-    models::IntelReport,
-    ui::{
-        hand::LiveTable,
-        intel::show_outcome,
-    },
+    card_table::{HandOver, InPlay, InstanceId, PlayRequest, PlayShape, PlayerCard, TableState},
+    card_type::one_of,
+    model::Report,
+    schema::{PlayInputSpec, PlayInputType, Role, TargetKind},
 };
 
 /// Another team in the game, as a card can be played on it.
@@ -167,7 +168,6 @@ const COMPASS: [(&str, u16); 8] = [
 /// cards themselves: swiping one up sends it.
 #[component]
 pub fn PlayTray(
-    game_id: i64,
     id: InstanceId,
     card: PlayerCard,
     shape: PlayShape,
@@ -321,7 +321,7 @@ pub fn PlayTray(
                                                 on_play.run(request());
                                             }
                                         }>
-                                        <flow::ui::TeamBubble team_id=rid />
+                                        <TeamBubble team_id=rid />
                                         <span class="min-w-0 flex-1 wrap-anywhere">{rival.name.clone()}</span>
                                         <small>{status}</small>
                                     </button>
@@ -365,7 +365,6 @@ pub fn PlayTray(
                 });
                 view! {
                     <Question
-                        game_id=game_id
                         question=q
                         answers=answers
                         commit_label=commit_label
@@ -392,8 +391,8 @@ pub fn PlayTray(
     }
 }
 
-/// The last step of a play that hands a challenge over: the team's own, in a
-/// fan where the played card was. Escape, the back gesture and a tap beside
+/// The last step of a play that hands a card over: the team's own, in a fan
+/// where the played card was. Escape, the back gesture and a tap beside
 /// the cards go back a step, as the arrow does.
 #[component]
 fn PassOn(
@@ -443,7 +442,6 @@ fn PassOn(
 /// One of a card's play inputs.
 #[component]
 fn Question(
-    game_id: i64,
     question: PlayInputSpec,
     answers: RwSignal<BTreeMap<String, String>>,
     commit_label: Option<Signal<Option<String>>>,
@@ -510,18 +508,9 @@ fn Question(
             </div>
         }
         .into_any(),
-        (PlayInputType::Location, _) => view! {
-            <crate::ui::map::LocationPicker
-                game_id=game_id
-                label=label.clone()
-                value=value
-                on_pick=set
-                commit_label=commit_label
-                on_commit=on_commit
-                busy=Some(busy)
-            />
+        (PlayInputType::Location, _) => {
+            Screen::get().pick_place(PlaceQuestion { label: label.clone(), value, on_pick: set, commit_label, on_commit, busy })
         }
-        .into_any(),
         _ => view! {
             <input type="text" class="play-text" aria-label=label.clone() prop:value=move || value.get()
                 on:input=move |ev| set.run(event_target_value(&ev)) />
@@ -536,7 +525,7 @@ fn Question(
     }
 }
 
-/// The buttons on a card in play: take a reading, or pay off a curse filling
+/// The buttons on a card in play: take a reading, or pay off a card filling
 /// a slot. Each asks the server. What it learned shows on the card: the one in
 /// play, or `revealed` once the card is spent.
 #[component]
@@ -547,11 +536,11 @@ pub fn InPlayButtons(
     now: Signal<i64>,
     blocked: Signal<bool>,
     note: RwSignal<String>,
-    revealed: RwSignal<Option<IntelReport>>,
+    revealed: RwSignal<Option<Report>>,
     /// The card whose Clear waits for a second tap.
     confirm: RwSignal<Option<InstanceId>>,
     /// What a change to the table announces.
-    hand_events: Vec<crate::models::LiveEvent>,
+    hand_events: Vec<LiveEvent>,
 ) -> impl IntoView {
     // What stops a card being played stops one in play being used.
     let state = table.state();
@@ -571,7 +560,7 @@ pub fn InPlayButtons(
                         note.set("Finding your location…".into());
                         table.run(
                             async move {
-                                let fix = proof::camera::position().await;
+                                let fix = position().await;
                                 note.try_set(String::new());
                                 press_card(id, fix.map_err(ServerFnError::new)?).await
                             },
@@ -580,7 +569,7 @@ pub fn InPlayButtons(
                         );
                     }>
                     {move || match waiting() {
-                        Some(secs) => format!("Next reading in {}", crate::duration::format_duration(secs)),
+                        Some(secs) => format!("Next reading in {}", format_duration(secs)),
                         None if spent => "No readings left".into(),
                         None => match blocked_by() {
                             Some(by) => format!("{by} blocks readings"),

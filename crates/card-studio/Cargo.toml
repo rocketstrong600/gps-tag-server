@@ -51,6 +51,8 @@ web-sys = { version = "0.3", features = [
     "ResizeObserver",
     "ScrollBehavior",
     "ScrollToOptions",
+    "Storage",
+    "VisibilityState",
     "File",
     "FileList",
     "FormData",
