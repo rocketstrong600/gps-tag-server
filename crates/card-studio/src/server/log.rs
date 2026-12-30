@@ -34,7 +34,8 @@ pub async fn show(conn: &mut SqliteConnection, game: i64, viewer: Viewer, log: &
 
     let holders: Vec<(i64, i64)> = sqlx::query_as(
         "SELECT e.id, i.team_id FROM timed_effects e
-         JOIN game_card_instances i ON i.id = e.card_instance_id AND i.closed_at IS NULL WHERE e.game_id = ?",
+         JOIN game_card_instances i ON i.id = e.card_instance_id AND i.closed_at IS NULL
+         WHERE e.game_id = ? AND e.status = 'active'",
     )
     .bind(game)
     .fetch_all(conn)

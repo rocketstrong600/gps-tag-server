@@ -29,6 +29,7 @@ A game tells it three things. The first has to be written, and the other two hav
 | `server` | `Cards`, which holds everything the server needs, and `Action`, everything that can be done with a card |
 | `server::snapshot` | A game's own copy of its packs, made as it starts |
 | `server::settings` | The numbers the Gamemaster can change for each card type |
+| `server::log` | What each viewer may know of a card in the game's log |
 | `server::asker` | `CardAsker`, which asks for proof and pays it out |
 
 ## What the game decides
@@ -85,6 +86,19 @@ impl Rules for Assassin {
         Ok(Box::new(move |flow| publish_game(flow, &rules, game, &changes)))
     }
 
+    // The Gamemaster ends a card's effect by hand. Without this, nothing the card
+    // says about its end happens.
+    async fn end_timer(&self, tx: &mut Tx, game: i64, timer: i64, status: TimerStatus, now: i64) -> Result<Option<After>> {
+        let Some(changes) = end_by_hand(self, tx, game, timer, status, now).await? else { return Ok(None) };
+        let rules = self.clone();
+        Ok(Some(Box::new(move |flow| publish_game(flow, &rules, game, &changes))))
+    }
+
+    // Without this, the log tells everyone who played a card against whom.
+    async fn log(&self, conn: &mut SqliteConnection, game: &Game, viewer: Viewer, log: &mut Log) -> Result<()> {
+        card_studio::server::log::show(conn, game.id, viewer, log).await
+    }
+
     // `games_due` and `next_due` pass on what `card_studio::server` says: a
     // card's deadline waits while its proof is being decided.
 }
@@ -99,9 +113,8 @@ let cards = Cards::new(flow.clone(), rules, packs_dir);
 ```
 
 As it makes a game, it also calls `new_game_tx`, which stores each type's numbers and turns on packs.
-When a team joins late, `team_added` can call
-`deal_standing_tx`. If one team holds something, the game calls `claim_block` before the thing
-changes hands and `handoff_tx` as it does.
+When a team joins late, `team_added` can call `deal_standing_tx`. If one team holds something, the
+game calls `claim_block` before the thing changes hands and `handoff_tx` as it does.
 
 Then, in the web server:
 

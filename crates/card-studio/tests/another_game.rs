@@ -26,11 +26,15 @@ use card_studio::{
 };
 use flow::{
     live::provide_live_events,
-    model::{from_extra, to_extra, Game, LedgerCurrency},
+    model::{from_extra, to_extra, Game, LedgerCurrency, TimerStatus},
     server::{
+        games::game_on,
         ledger::balance,
+        log::{game_log, Log},
         rules::{nothing, After, Tx},
-        unix_now, EventBus, Flow, Result, Rules,
+        unix_now,
+        view::Viewer,
+        EventBus, Flow, Result, Rules,
     },
     ui::{provide_screens, AdminGamePage, GmPage, GmScreens, LiveGame, Screens, Tab},
 };
@@ -221,6 +225,17 @@ impl Rules for Assassin {
         let changes = engine::expire_due(self, tx, &mut StdRng::from_os_rng(), game, now).await?;
         let rules = self.clone();
         Ok(Box::new(move |flow| engine::publish_game(flow, &rules, game, &changes)))
+    }
+
+    async fn end_timer(&self, tx: &mut Tx, game: i64, timer: i64, status: TimerStatus, now: i64) -> Result<Option<After>> {
+        let Some(changes) = engine::end_by_hand(self, tx, game, timer, status, now).await? else { return Ok(None) };
+        let rules = self.clone();
+        Ok(Some(Box::new(move |flow| engine::publish_game(flow, &rules, game, &changes))))
+    }
+
+    /// Who played a poison stays secret until it ends.
+    async fn log(&self, conn: &mut SqliteConnection, game: &Game, viewer: Viewer, log: &mut Log) -> Result<()> {
+        engine::log::show(conn, game.id, viewer, log).await
     }
 
     async fn games_due(&self, pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
@@ -431,6 +446,13 @@ async fn another_game_deals_plays_and_pays_out() {
     let poison = held(&cards, RED, "poison").await;
     play(&cards, "red", RED, poison, Some(BLUE)).await.unwrap();
     assert!(refused(play(&cards, "blue", BLUE, theirs, None).await).contains("Jammer: your team can't use gadgets yet"));
+    // Anyone watching sees that there's something on Blue, but not what or whose.
+    let mut conn = cards.flow.pool.acquire().await.unwrap();
+    let game = game_on(&mut *conn, 1).await.unwrap().unwrap();
+    let seen = game_log(&*cards.flow.rules, &mut conn, &game, Viewer::Spectator, 60, unix_now()).await.unwrap();
+    let [poison] = &seen.active_effects[..] else { panic!("one poison: {:?}", seen.active_effects) };
+    assert_eq!((poison.label.as_str(), poison.source_team_id), ("Active Poison", None));
+    drop(conn);
     held(&cards, BLUE, "poison").await;
     sqlx::query("UPDATE timed_effects SET started_at = started_at - 60").execute(&cards.flow.pool).await.unwrap();
     cards.flow.start();
