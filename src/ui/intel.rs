@@ -11,6 +11,7 @@ use card_studio::{
     card_view::BlankCard,
     schema::CaptureMode,
 };
+use flow::ui::Photo;
 use leptos::prelude::*;
 
 use crate::{
@@ -26,7 +27,6 @@ use crate::{
         error_note, error_text,
         events::{use_live_events, CardFeed, Feed},
         map::{SectorMap, Spot},
-        photo::Photo,
     },
 };
 

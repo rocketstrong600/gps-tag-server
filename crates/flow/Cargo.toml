@@ -13,7 +13,10 @@ js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 web-sys = { version = "0.3", features = [
     "Document",
+    "Element",
     "EventSource",
+    "HtmlDialogElement",
+    "HtmlElement",
     "MessageEvent",
     "VisibilityState",
     "Window",

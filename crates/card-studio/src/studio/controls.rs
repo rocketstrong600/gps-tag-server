@@ -1,11 +1,11 @@
 //! Controls shared by the pack editors. Drafts stay mounted when a save completes.
 use std::collections::BTreeMap;
 
+use flow::ui::failure;
 use leptos::prelude::*;
 
 use crate::{
     api::StudioSavePackManifest,
-    errors::failure,
     schema::{CardDef, Choice, LoadedPack, PackManifest},
 };
 

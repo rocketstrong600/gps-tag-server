@@ -9,7 +9,6 @@ pub mod card_table;
 pub mod card_type;
 pub mod card_view;
 pub mod effect;
-pub mod errors;
 pub mod events;
 pub mod model;
 pub mod proving;

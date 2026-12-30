@@ -4,6 +4,7 @@
 //! as the override.
 use card_studio::{card_table::CardFaceView, events::CardEvent, model::CardReview, schema::CaptureMode};
 use flow::gps::{circle_outline, distance_m};
+use flow::ui::Photo;
 use leptos::prelude::*;
 use proof::{
     api::admin_review_submission,
@@ -22,7 +23,6 @@ use crate::{
         hand::CatalogScope,
         live_game::LiveGame,
         map::SectorMap,
-        photo::Photo,
         ClientOnly,
     },
 };

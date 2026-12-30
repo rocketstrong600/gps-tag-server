@@ -299,7 +299,7 @@ pub(super) fn TeamPhoto(team_id: i64) -> impl IntoView {
         ))
     }));
     move || photo.get().map(|(src, alt)| view! {
-        <crate::ui::photo::Photo src=src alt=alt class="team-photo" lazy=true />
+        <flow::ui::Photo src=src alt=alt class="team-photo" lazy=true />
     })
 }
 

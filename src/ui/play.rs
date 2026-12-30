@@ -321,7 +321,7 @@ pub fn PlayTray(
                                                 on_play.run(request());
                                             }
                                         }>
-                                        <crate::ui::teams::TeamBubble team_id=rid />
+                                        <flow::ui::TeamBubble team_id=rid />
                                         <span class="min-w-0 flex-1 wrap-anywhere">{rival.name.clone()}</span>
                                         <small>{status}</small>
                                     </button>

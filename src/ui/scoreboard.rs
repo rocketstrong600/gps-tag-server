@@ -151,7 +151,7 @@ pub fn ScoreboardUI(
                                                                                         format!("#{rank}")
                                                                                     }}
                                                                                 </span>
-                                                                                <crate::ui::teams::TeamBubble team_id=tid />
+                                                                                <flow::ui::TeamBubble team_id=tid />
                                                                                 <span class="font-semibold text-slate-100 wrap-anywhere">
                                                                                     {team.team_name}
                                                                                 </span>

@@ -8,6 +8,7 @@ pub mod upload;
 
 use controls::{sample_vars, FlipButton};
 
+use flow::ui::{error_note, failure};
 use leptos::prelude::*;
 
 use crate::{
@@ -16,7 +17,6 @@ use crate::{
     },
     card_type::{those, CardKind, CardType},
     card_view::{CardView, PackFontsStyle},
-    errors::{error_note, failure},
     schema::LoadedPack,
     studio::{
         assets_editor::PackAssetsAndFontsEditor, card_editor::PackCardEditor,
