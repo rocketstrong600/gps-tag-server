@@ -163,7 +163,7 @@ pub async fn table(
 
     let now = unix_now();
     let waits = Waits::load(conn, game, team, now).await?;
-    let mut areas: Option<Option<Areas>> = None;
+    let mut areas: Option<Areas> = None;
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
@@ -196,7 +196,7 @@ pub async fn table(
                 Some(areas) => areas,
                 None => areas.insert(game.rules.areas(conn, game.id).await?),
             };
-            let sector = areas.as_ref().and_then(|areas| areas.name(target.pos));
+            let sector = areas.name(target.pos);
             let (indicator_id, indicator_expires_at) = active_deadline
                 .and_then(|row| {
                     let exp = target_spot_expires_at(

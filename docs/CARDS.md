@@ -43,7 +43,7 @@ Every question has a plain answer already, so a game only writes the ones it has
 | `thing_at` | Where is it? | The Box's latest fix |
 | `immunity` | How long is its holder safe from cards that wait for that? | Tag immunity |
 | `secs_played` | How long has play gone on since then? | The time The Box was held, which leaves out pauses |
-| `areas` | Which named parts of the map can a player pick a spot in? | The Echo sectors |
+| `areas` | Where on the map can a player pick a spot? Without this, anywhere | Inside the Echo sectors |
 | `send` | How does a message get to a team's phones? | A text or a call from The Box |
 | `lasts`, `start`, `press` | What does one of the game's own effects do? | The Box curses, *Projection*, *Dowsing*… |
 | `look_up` | What does a card need from outside the database first? | The Box's fix, and the nearest place for *Take-Out* |

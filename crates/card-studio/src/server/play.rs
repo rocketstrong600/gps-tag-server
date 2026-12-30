@@ -155,8 +155,8 @@ impl Turn<'_, '_> {
             messages: Vec::new(),
         };
 
-        // Validate any chosen map locations (must lie inside a named part of the
-        // map) and store them in the delivered card's vars.
+        // Validate any chosen map locations (must lie where the game allows) and
+        // store them in the delivered card's vars.
         let mut extra_vars = BTreeMap::new();
         let mut location_areas = BTreeMap::new();
         let location_inputs: Vec<_> = card
@@ -165,9 +165,10 @@ impl Turn<'_, '_> {
             .filter(|i| i.input_type == crate::schema::PlayInputType::Location)
             .collect();
         if !location_inputs.is_empty() {
-            let areas = self.rules.areas(self.tx, self.game).await?.ok_or_else(|| {
-                ServerFnError::new(format!("{} needs the Gamemaster to draw at least one sector first", card.title))
-            })?;
+            let areas = self.rules.areas(self.tx, self.game).await?;
+            if let Areas::NoneDrawn = areas {
+                return Err(ServerFnError::new(format!("{} needs the Gamemaster to draw at least one sector first", card.title)));
+            }
             for input in location_inputs {
                 let raw = req
                     .inputs
@@ -175,12 +176,11 @@ impl Turn<'_, '_> {
                     .ok_or_else(|| ServerFnError::new(format!("Choose {} on the map", input.label)))?;
                 let pos = Position::parse_lat_lon(raw)
                     .ok_or_else(|| ServerFnError::new(format!("Choose a valid spot for {}", input.label)))?;
-                let Some(area) = areas.name(pos) else {
-                    return Err(ServerFnError::new(
-                        "Choose a location inside the game's sectors",
-                    ));
-                };
-                location_areas.insert(input.key.clone(), area);
+                if let Some(area) = areas.name(pos) {
+                    location_areas.insert(input.key.clone(), area);
+                } else if !matches!(areas, Areas::Anywhere) {
+                    return Err(ServerFnError::new("Choose a location inside the game's sectors"));
+                }
                 extra_vars.insert(input.key.clone(), pos.format_lat_lon());
             }
         }

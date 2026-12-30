@@ -58,10 +58,9 @@ pub trait CardRules: Rules {
         Ok(now - since)
     }
 
-    /// The parts of the map the Gamemaster has named, if there are any. A card
-    /// that has a player choose a spot only takes one inside them.
-    async fn areas(&self, _conn: &mut SqliteConnection, _game: i64) -> Result<Option<Areas>> {
-        Ok(None)
+    /// Where a player can choose a spot for a card that needs one.
+    async fn areas(&self, _conn: &mut SqliteConnection, _game: i64) -> Result<Areas> {
+        Ok(Areas::Anywhere)
     }
 
     /// Send `message` to `team`'s phones: whether it went to any. Once a message
@@ -155,17 +154,22 @@ pub enum Message<'a> {
     Call { clip: &'a str, fallback: Option<&'a str> },
 }
 
-/// The named parts of a game's map.
-pub struct Areas(Box<dyn Fn(Position) -> Option<String> + Send + Sync>);
+/// Where on a game's map a player can choose a spot.
+pub enum Areas {
+    Anywhere,
+    /// Only in the sectors, and the Gamemaster hasn't drawn any yet.
+    NoneDrawn,
+    /// Only in a sector. This gives the name of the one a spot is in.
+    Sectors(Box<dyn Fn(Position) -> Option<String> + Send + Sync>),
+}
 
 impl Areas {
-    /// `name` gives the name of the part a spot is in.
-    pub fn new(name: impl Fn(Position) -> Option<String> + Send + Sync + 'static) -> Self {
-        Self(Box::new(name))
-    }
-
+    /// The name of the sector `spot` is in.
     pub fn name(&self, spot: Position) -> Option<String> {
-        (self.0)(spot)
+        match self {
+            Self::Sectors(name) => name(spot),
+            Self::Anywhere | Self::NoneDrawn => None,
+        }
     }
 }
 

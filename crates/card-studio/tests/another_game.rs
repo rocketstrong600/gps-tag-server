@@ -122,6 +122,7 @@ fn pack() -> [Value; 3] {
         card("wiretap", "gadget", json!({
             "economy": { "cost_cash": 15 }, "effects": [{ "type": "tip_off", "mins_ago": 10 }],
             "on_play": [{ "type": "grant_poison_card", "count": 1 }],
+            "play_inputs": [{ "key": "spot", "label": "where to plant it", "type": "location" }],
         })),
     ]
 }
@@ -242,7 +243,6 @@ impl CardRules for Assassin {
     }
 }
 
-/// Assassin under way with three teams, whose one player each is signed in as
 /// A catch is proved without a card.
 struct Catches;
 
@@ -261,6 +261,7 @@ impl Asker for Catches {
     }
 }
 
+/// Assassin under way with three teams, whose one player each is signed in as
 /// `red`, `blue` and `green`.
 async fn playing() -> (Cards, Proof) {
     install(CardGame::parse(GAME).unwrap());
@@ -329,7 +330,8 @@ async fn buy_wiretap(cards: &Cards, session: &str, team: i64) -> Result<engine::
 }
 
 async fn play(cards: &Cards, session: &str, team: i64, instance_id: i64, on: Option<i64>) -> Result<engine::Changes> {
-    let request = PlayRequest { instance_id, target_team_id: on, ..Default::default() };
+    let inputs = [("spot".to_string(), "52.2, 0.12".to_string())].into();
+    let request = PlayRequest { instance_id, target_team_id: on, inputs, ..Default::default() };
     cards.execute(session, 1, team, Action::Play(request, Found::default())).await
 }
 

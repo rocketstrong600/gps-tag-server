@@ -96,12 +96,12 @@ impl CardRules for GpsTag {
         .await?)
     }
 
-    async fn areas(&self, conn: &mut SqliteConnection, game: i64) -> Result<Option<Areas>> {
+    async fn areas(&self, conn: &mut SqliteConnection, game: i64) -> Result<Areas> {
         let drawn = sectors::list(conn, game).await?;
         if drawn.is_empty() {
-            return Ok(None);
+            return Ok(Areas::NoneDrawn);
         }
-        Ok(Some(Areas::new(move |at| sectors::on_top(&drawn, at).map(|sector| sector.name.clone()))))
+        Ok(Areas::Sectors(Box::new(move |at| sectors::on_top(&drawn, at).map(|sector| sector.name.clone()))))
     }
 
     async fn send(
