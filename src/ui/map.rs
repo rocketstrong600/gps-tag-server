@@ -27,6 +27,9 @@ pub use gm::GmLiveMap;
 pub use picker::LocationPicker;
 pub use player::PlayerMap;
 
+/// What an indicator last seen a while ago is drawn in, whatever its colour.
+const STALE_COLOUR: &str = "#f59e0b";
+
 /// Work that stops when this is dropped. A map still opening when its
 /// component goes, or its tab closes, goes with it: it can't keep a WebGL
 /// context or reach the component's signals after they're gone.

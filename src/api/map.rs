@@ -38,7 +38,9 @@ pub async fn get_player_map() -> Result<MapView, ServerFnError> {
     let state = app_state()?;
     let box_fix = latest_box_fix(&state.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at });
     let mut conn = state.flow.pool.acquire().await?;
-    map_indicators::for_player(&mut conn, seat.game, seat.team, box_fix, unix_now()).await
+    let (sectors, now) = (sectors::list(&mut conn, seat.game).await?, unix_now());
+    let seen = map_indicators::for_player(&mut conn, seat.game, seat.team, box_fix, now).await?;
+    Ok(seen.view(sectors, now))
 }
 
 /// The full live map for the Gamemaster: sectors, The Box, active spoofs, and
@@ -49,7 +51,8 @@ pub async fn admin_get_live_map(game_id: i64) -> Result<MapView, ServerFnError> 
     let state = app_state()?;
     let box_fix = latest_box_fix(&state.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at });
     let mut conn = state.flow.pool.acquire().await?;
-    map_indicators::for_admin(&mut conn, game_id, box_fix, unix_now()).await
+    let (sectors, now) = (sectors::list(&mut conn, game_id).await?, unix_now());
+    Ok(map_indicators::for_admin(&mut conn, game_id, box_fix, now).await?.view(sectors, now))
 }
 
 /// A game's sectors, for the Gamemaster to draw on.

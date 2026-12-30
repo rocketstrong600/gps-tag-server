@@ -2,19 +2,13 @@
 //! this team is allowed to see (The Box and active spoofs while Hunted, plus
 //! the team's own Radar, target spots and intel indicators). Phone GPS stays on
 //! the device.
-use card_studio::card_table::Heat;
 use leptos::{html, prelude::*};
 
 use crate::{
     api::map::get_player_map,
-    duration::format_duration,
-    models::{IndicatorKind, MapIndicator, MapView},
+    models::{Indicator, MapView},
     ui::events::{use_live_events, CardFeed, Feed, FlowFeed},
 };
-
-/// A Box fix older than this is flagged stale on live maps so a disconnected
-/// Box doesn't look current indefinitely.
-const BOX_STALE_SECS: i64 = 120;
 
 /// Outside the live score row so a score update can't close the map.
 #[component]
@@ -72,119 +66,6 @@ pub fn PlayerMap(
     }
 }
 
-/// Active objectives come first so compulsory spots are never pushed off-screen
-/// by secondary intel chips.
-pub(super) fn indicator_priority(kind: IndicatorKind) -> u8 {
-    match kind {
-        IndicatorKind::TargetSpot => 0,
-        IndicatorKind::Box => 1,
-        IndicatorKind::Spoof => 2,
-        IndicatorKind::Bearing => 3,
-        IndicatorKind::TeamPin => 4,
-        IndicatorKind::Echo => 5,
-        IndicatorKind::RadiusIn | IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure => 6,
-        IndicatorKind::Heat(_) => 7,
-    }
-}
-
-pub(super) fn indicator_dot_class(kind: IndicatorKind) -> &'static str {
-    match kind {
-        IndicatorKind::Box => "ind-dot ind-box",
-        IndicatorKind::Spoof => "ind-dot ind-spoof",
-        IndicatorKind::TeamPin => "ind-dot ind-pin",
-        IndicatorKind::Echo => "ind-dot ind-echo",
-        IndicatorKind::RadiusIn => "ind-dot ind-in",
-        IndicatorKind::RadiusOut => "ind-dot ind-out",
-        IndicatorKind::RadiusUnsure => "ind-dot ind-echo",
-        IndicatorKind::Bearing => "ind-dot ind-bearing",
-        IndicatorKind::TargetSpot => "ind-dot ind-target",
-        IndicatorKind::Heat(heat) => match heat {
-            Heat::ReallyCold => "ind-dot ind-heat-really-cold",
-            Heat::Cold => "ind-dot ind-heat-cold",
-            Heat::Lukewarm => "ind-dot ind-heat-lukewarm",
-            Heat::Warm => "ind-dot ind-heat-warm",
-            Heat::Hot => "ind-dot ind-heat-hot",
-            Heat::ReallyHot => "ind-dot ind-heat-really-hot",
-            Heat::Burning => "ind-dot ind-heat-burning",
-            Heat::OnFire => "ind-dot ind-heat-on-fire",
-        },
-    }
-}
-
-fn format_age(secs: i64) -> String {
-    let secs = secs.max(0);
-    if secs < 5 {
-        "just now".to_string()
-    } else if secs < 60 {
-        format!("{secs}s ago")
-    } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
-    } else {
-        format!("{}h ago", secs / 3600)
-    }
-}
-
-pub(super) fn indicator_stale(ind: &MapIndicator, server_now: i64) -> bool {
-    ind.kind == IndicatorKind::Box
-        && ind.at_unix.is_some_and(|at| server_now - at >= BOX_STALE_SECS)
-}
-
-/// Concise primary metadata shown on the chip for quick outdoor scanning.
-pub(super) fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
-    let age = ind.at_unix.map(|at| (server_now - at).max(0));
-    match ind.kind {
-        IndicatorKind::Box => age.map(|secs| {
-            if secs >= BOX_STALE_SECS {
-                format!("stale · {}", format_age(secs))
-            } else {
-                format_age(secs)
-            }
-        }),
-        IndicatorKind::TeamPin => age.map(format_age).or_else(|| {
-            ind.expires_at
-                .map(|exp| format_duration((exp - server_now).max(0)))
-        }),
-        IndicatorKind::TargetSpot => ind
-            .expires_at
-            .map(|exp| format_duration((exp - server_now).max(0)))
-            .or_else(|| (!ind.detail.is_empty()).then(|| ind.detail.clone())),
-        IndicatorKind::Spoof => ind
-            .expires_at
-            .map(|exp| format_duration((exp - server_now).max(0))),
-        _ => ind
-            .expires_at
-            .map(|exp| format_duration((exp - server_now).max(0)))
-            .or_else(|| age.map(format_age)),
-    }
-}
-
-/// Full secondary metadata (accuracy and remaining time) exposed on hover/focus
-/// and for assistive tech without crowding every chip.
-pub(super) fn indicator_detail_title(ind: &MapIndicator, server_now: i64) -> Option<String> {
-    let age = ind.at_unix.map(|at| (server_now - at).max(0));
-    let mut parts = Vec::new();
-    if let Some(secs) = age {
-        if indicator_stale(ind, server_now) {
-            parts.push(format!("stale ({})", format_age(secs)));
-        } else {
-            parts.push(format_age(secs));
-        }
-    }
-    if let Some(exp) = ind.expires_at {
-        parts.push(format!("{} left", format_duration((exp - server_now).max(0))));
-    }
-    if !ind.detail.is_empty() {
-        parts.push(ind.detail.clone());
-    }
-    (!parts.is_empty()).then(|| parts.join(" · "))
-}
-
-fn strip_privileged(view: &mut MapView) {
-    view.indicators
-        .retain(|ind| !matches!(ind.kind, IndicatorKind::Box | IndicatorKind::Spoof));
-    view.live_tracking = false;
-}
-
 /// Lives only while the dialog is open. The opening task and any map it
 /// created are dropped together, even if the style hasn't finished loading.
 #[component]
@@ -215,7 +96,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
 
     // On a player session change (reassignment/kick), clear all team-scoped
     // indicators while keeping sector outlines; on a holder change alone, drop
-    // Hunted-only Box/Spoof indicators immediately while refetching.
+    // those only a role may see immediately while refetching.
     Effect::new(move |prev_gen: Option<(u64, u64)>| {
         let (holder, session) = role_gen.get();
         if let Some((prev_holder, prev_session)) = prev_gen {
@@ -223,13 +104,13 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                 shown.update(|slot| {
                     if let Some(Ok(view)) = slot {
                         view.indicators.clear();
-                        view.live_tracking = false;
+                        view.live = false;
                     }
                 });
             } else if holder != prev_holder {
                 shown.update(|slot| {
                     if let Some(Ok(view)) = slot {
-                        strip_privileged(view);
+                        view.indicators.retain(|ind| !ind.role_only);
                     }
                 });
             }
@@ -290,13 +171,13 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                             if let Some(ref target_id) = target {
                                 consume_focus = true;
                                 if let Some(ind) = view_data.indicators.iter().find(|i| i.id == *target_id) {
-                                    view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, false);
+                                    view.show_live(&view_data.sectors, &view_data.indicators, false);
                                     view.frame_indicator(ind);
                                     did_frame = true;
                                     return;
                                 }
                             }
-                            if view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, !framed) {
+                            if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
                                 did_frame = true;
                             }
                         }
@@ -321,12 +202,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
         // or after a failed load so stale/missing indicators recover.
         let needs_poll = Memo::new(move |_| {
             shown.with(|result| match result {
-                Some(Ok(v)) => {
-                    v.live_tracking
-                        || v.indicators
-                            .iter()
-                            .any(|i| i.expires_at.is_some() || i.at_unix.is_some())
-                }
+                Some(Ok(v)) => v.live,
                 Some(Err(())) => true,
                 None => false,
             })
@@ -408,9 +284,8 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
             if view_data.sectors.is_empty() && view_data.indicators.is_empty() {
                 return None;
             }
-            let now = view_data.server_now;
-            let mut sorted: Vec<&MapIndicator> = view_data.indicators.iter().collect();
-            sorted.sort_by_key(|ind| indicator_priority(ind.kind));
+            let mut sorted: Vec<&Indicator> = view_data.indicators.iter().collect();
+            sorted.sort_by_key(|ind| ind.order);
             let has_sectors = !view_data.sectors.is_empty();
             let single_sector_only = sorted.is_empty() && view_data.sectors.len() == 1;
             let multiple_sectors = view_data.sectors.len() > 1;
@@ -436,22 +311,8 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                     }
                 })}
                 <nav aria-label="Jump to an indicator or sector">
-                    {sorted.into_iter().map(|ind| {
-                        let id = ind.id.clone();
-                        let dot = indicator_dot_class(ind.kind);
-                        let meta = indicator_meta(ind, now);
-                        let title = indicator_detail_title(ind, now);
-                        let stale = indicator_stale(ind, now);
-                        view! {
-                            <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
-                                title=title
-                                disabled=move || !ready.get()
-                                on:click=move |_| frame_indicator(id.clone())>
-                                <span class=dot aria-hidden="true"></span>
-                                <span>{ind.label.clone()}</span>
-                                {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
-                            </button>
-                        }
+                    {sorted.into_iter().map(|ind| view! {
+                        <IndicatorChip indicator=ind.clone() ready=ready go=Callback::new(frame_indicator) />
                     }).collect_view()}
                     {if single_sector_only {
                         let sector = &view_data.sectors[0];
@@ -480,44 +341,19 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::models::IndicatorShape;
-    use flow::gps::Position;
-
-    fn sample(kind: IndicatorKind, detail: &str, expires_at: Option<i64>, at_unix: Option<i64>) -> MapIndicator {
-        MapIndicator {
-            id: "x".into(),
-            kind,
-            label: "X".into(),
-            detail: detail.into(),
-            expires_at,
-            at_unix,
-            shape: IndicatorShape::Point {
-                at: Position { lat: -16.92, lon: 145.77, accuracy_m: 8.0 },
-                accuracy_m: 8.0,
-            },
-        }
-    }
-
-    #[test]
-    fn indicator_meta_reports_fix_age_and_stale_box() {
-        let fresh_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
-        assert!(!indicator_stale(&fresh_box, 1015));
-        assert_eq!(indicator_meta(&fresh_box, 1015).as_deref(), Some("15s ago"));
-        assert_eq!(indicator_detail_title(&fresh_box, 1015).as_deref(), Some("15s ago · ±8 m"));
-
-        let stale_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
-        assert!(indicator_stale(&stale_box, 1250));
-        assert_eq!(indicator_meta(&stale_box, 1250).as_deref(), Some("stale · 4m ago"));
-
-        let radar = sample(IndicatorKind::TeamPin, "±10 m", Some(1300), Some(1000));
-        assert_eq!(indicator_meta(&radar, 1070).as_deref(), Some("1m ago"));
-        assert_eq!(indicator_detail_title(&radar, 1070).as_deref(), Some("1m ago · 03:50 left · ±10 m"));
-
-        let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
-        assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
-        assert!(indicator_priority(IndicatorKind::TargetSpot) < indicator_priority(IndicatorKind::Echo));
+/// A button that jumps to `indicator` on the map.
+#[component]
+pub(super) fn IndicatorChip(indicator: Indicator, ready: RwSignal<bool>, go: Callback<String>) -> impl IntoView {
+    let Indicator { id, label, colour, note, title, stale, .. } = indicator;
+    let dot = format!("background:{}", if stale { super::STALE_COLOUR } else { &colour });
+    view! {
+        <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
+            title=title
+            disabled=move || !ready.get()
+            on:click=move |_| go.run(id.clone())>
+            <span class="ind-dot" style=dot aria-hidden="true"></span>
+            <span>{label}</span>
+            {note.map(|note| view! { <span class="ind-meta">{note}</span> })}
+        </button>
     }
 }

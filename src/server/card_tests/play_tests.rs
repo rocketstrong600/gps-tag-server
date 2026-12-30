@@ -2349,7 +2349,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
         let red_spot = red_map
             .indicators
             .iter()
-            .find(|i| i.kind == crate::models::IndicatorKind::TargetSpot)
+            .find(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot)
             .expect("target team should see TargetSpot");
         assert_eq!(red_spot.label, "Voodoo Doll");
         assert_eq!(red_spot.expires_at, None);
@@ -2361,7 +2361,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
             blue_map
                 .indicators
                 .iter()
-                .any(|i| i.kind == crate::models::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll"),
+                .any(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll"),
             "caster should see TargetSpot labelled with target team"
         );
 
@@ -2372,7 +2372,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
             gm_map
                 .indicators
                 .iter()
-                .any(|i| i.kind == crate::models::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll")
+                .any(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll")
         );
 
         let green_map = crate::server::map_indicators::for_player(&mut conn, 1, GREEN, None, now)
@@ -2382,7 +2382,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
             green_map
                 .indicators
                 .iter()
-                .all(|i| i.kind != crate::models::IndicatorKind::TargetSpot),
+                .all(|i| i.kind != crate::server::map_indicators::IndicatorKind::TargetSpot),
             "unrelated hunter team must not see Red's TargetSpot"
         );
     }
@@ -2414,6 +2414,6 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
         red_map_after
             .indicators
             .iter()
-            .all(|i| i.kind != crate::models::IndicatorKind::TargetSpot)
+            .all(|i| i.kind != crate::server::map_indicators::IndicatorKind::TargetSpot)
     );
 }

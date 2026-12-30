@@ -346,60 +346,42 @@ pub const MAX_SECTOR_NAME: usize = 40;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MapView {
     pub sectors: Vec<Sector>,
-    pub indicators: Vec<MapIndicator>,
-    /// Server unix timestamp when this snapshot was built.
-    pub server_now: i64,
-    /// True when the view contains live-moving indicators (The Box or an active
-    /// *Decoy* / *Projection*) that benefit from periodic refreshes while open.
-    pub live_tracking: bool,
+    pub indicators: Vec<Indicator>,
+    /// Something on it moves, ages or runs out, so an open map asks again every
+    /// few seconds.
+    pub live: bool,
+    /// What the Gamemaster should know isn't on it.
+    pub missing: Option<String>,
 }
 
-/// One indicator drawn over the game map (The Box, a spoof, a Radar pin, or
-/// card intel). Computed server-side per viewer so nothing restricted leaks.
+/// Something drawn over the map, and the button that jumps to it. The server
+/// works each out for one viewer, so nothing restricted leaks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MapIndicator {
+pub struct Indicator {
     pub id: String,
-    pub kind: IndicatorKind,
     pub label: String,
-    #[serde(default)]
-    pub detail: String,
-    /// Unix timestamp when a temporary indicator disappears (`None` = persistent
-    /// for the hold/game, or frozen while paused).
-    #[serde(default)]
-    pub expires_at: Option<i64>,
-    /// Unix timestamp when the fix or reading was recorded.
-    #[serde(default)]
-    pub at_unix: Option<i64>,
+    /// A CSS colour.
+    pub colour: String,
+    /// How big its dot is, in pixels from the middle.
+    pub size: f64,
+    /// How solid its area is, from 0 to 1.
+    pub fill: f64,
+    /// Its area has a dashed edge.
+    pub dashed: bool,
+    /// Where its button goes: the lowest is first.
+    pub order: u8,
+    /// What its button says after the label, such as the time left.
+    pub note: Option<String>,
+    /// More about it, for a pointer or a screen reader.
+    pub title: Option<String>,
+    /// It was last seen a while ago, so it may not be there now.
+    pub stale: bool,
+    /// Only for whoever has a role now: it goes as soon as roles change.
+    pub role_only: bool,
     pub shape: IndicatorShape,
 }
 
-/// Semantic kind of a [`MapIndicator`], controlling colour and layering.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum IndicatorKind {
-    /// The Box's live position (Hunted + Gamemaster only).
-    Box,
-    /// Active *Projection* or *Decoy* signature (Hunted + Gamemaster only).
-    Spoof,
-    /// *Radar* or other shared team location pin.
-    TeamPin,
-    /// *Echo* sector highlight.
-    Echo,
-    /// *Farsighted* / *Nearsighted* — inside the radius.
-    RadiusIn,
-    /// *Farsighted* / *Nearsighted* — outside the radius.
-    RadiusOut,
-    /// *Farsighted* / *Nearsighted* — too close to call.
-    RadiusUnsure,
-    /// *Dowsing* bearing ray.
-    Bearing,
-    /// *Thermometer* reading dot.
-    Heat(Heat),
-    /// Required GPS destination for an active card (e.g. a map-pinned curse).
-    TargetSpot,
-}
-
-/// Geometry of a [`MapIndicator`].
+/// Geometry of an [`Indicator`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IndicatorShape {

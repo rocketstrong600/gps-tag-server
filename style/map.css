@@ -64,22 +64,6 @@
         height: .6rem;
         border-radius: 999px;
     }
-    .ind-box { background: #a855f7; }
-    .ind-spoof { background: #f472b6; }
-    .ind-pin { background: #34d399; }
-    .ind-echo { background: #fbbf24; }
-    .ind-in { background: #22c55e; }
-    .ind-out { background: #f43f5e; }
-    .ind-bearing { background: #38bdf8; }
-    .ind-heat-really-cold { background: #60a5fa; }
-    .ind-heat-cold { background: #38bdf8; }
-    .ind-heat-lukewarm { background: #2dd4bf; }
-    .ind-heat-warm { background: #facc15; }
-    .ind-heat-hot { background: #fb923c; }
-    .ind-heat-really-hot { background: #f97316; }
-    .ind-heat-burning { background: #ef4444; }
-    .ind-heat-on-fire { background: #dc2626; }
-    .ind-target { background: #f97316; }
     .ind-meta {
         font-family: var(--font-mono);
         font-size: .78rem;
@@ -87,7 +71,6 @@
         font-variant-numeric: tabular-nums;
     }
     .sector-chip.indicator-chip.ind-stale { border-color: rgb(251 191 36 / .55); }
-    .ind-stale .ind-box { background: #f59e0b; }
     .ind-stale .ind-meta { color: var(--color-amber-300); }
     .gm-live-map-card {
         display: flex;
@@ -105,7 +88,7 @@
         padding-bottom: .15rem;
     }
     .gm-indicator-strip .sector-chip { flex: none; min-height: 2.75rem; white-space: nowrap; }
-    .gm-no-box {
+    .gm-map-missing {
         flex: none;
         padding: .3rem .65rem;
         border: 1px solid rgb(251 191 36 / .4);

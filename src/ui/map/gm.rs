@@ -5,13 +5,10 @@ use leptos::{html, prelude::*};
 
 use crate::{
     api::map::admin_get_live_map,
-    models::{IndicatorKind, MapIndicator},
+    models::Indicator,
     ui::{
         events::{use_live_events, CardFeed, Feed, FlowFeed, ProofFeed},
-        map::player::{
-            indicator_detail_title, indicator_dot_class, indicator_meta, indicator_priority,
-            indicator_stale,
-        },
+        map::player::IndicatorChip,
     },
 };
 
@@ -85,7 +82,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
                     let mut did_frame = framed;
                     map.with_value(|view| {
                         if let Some(view) = view {
-                            if view.show_live(&view_data.sectors, &view_data.indicators, view_data.server_now, !framed) {
+                            if view.show_live(&view_data.sectors, &view_data.indicators, !framed) {
                                 did_frame = true;
                             }
                         }
@@ -105,12 +102,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
         });
         let needs_poll = Memo::new(move |_| {
             data.with(|result| match result {
-                Some(Ok(v)) => {
-                    v.live_tracking
-                        || v.indicators
-                            .iter()
-                            .any(|i| i.expires_at.is_some() || i.at_unix.is_some())
-                }
+                Some(Ok(v)) => v.live,
                 Some(Err(_)) => true,
                 None => false,
             })
@@ -191,10 +183,8 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
         </div>
         {move || data.with(|result| {
             let Some(Ok(view_data)) = result else { return None };
-            let now = view_data.server_now;
-            let mut sorted: Vec<&MapIndicator> = view_data.indicators.iter().collect();
-            sorted.sort_by_key(|ind| indicator_priority(ind.kind));
-            let has_box = sorted.iter().any(|ind| ind.kind == IndicatorKind::Box);
+            let mut sorted: Vec<&Indicator> = view_data.indicators.iter().collect();
+            sorted.sort_by_key(|ind| ind.order);
             let has_sectors = !view_data.sectors.is_empty();
             let multiple_sectors = view_data.sectors.len() > 1;
             let sector_items: Vec<(i64, String)> = view_data
@@ -205,25 +195,11 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
             Some(view! {
                 <div class="gm-map-controls">
                     <div class="gm-indicator-strip" aria-label="Active map indicators">
-                        {(!has_box).then(|| view! {
-                            <span class="gm-no-box" role="status">"No Box fix"</span>
+                        {view_data.missing.clone().map(|missing| view! {
+                            <span class="gm-map-missing" role="status">{missing}</span>
                         })}
-                        {sorted.into_iter().map(|ind| {
-                            let id = ind.id.clone();
-                            let dot = indicator_dot_class(ind.kind);
-                            let meta = indicator_meta(ind, now);
-                            let title = indicator_detail_title(ind, now);
-                            let stale = indicator_stale(ind, now);
-                            view! {
-                                <button type="button" class="sector-chip indicator-chip" class:ind-stale=stale
-                                    title=title
-                                    disabled=move || !ready.get()
-                                    on:click=move |_| frame_indicator(id.clone())>
-                                    <span class=dot aria-hidden="true"></span>
-                                    <span>{ind.label.clone()}</span>
-                                    {meta.map(|m| view! { <span class="ind-meta">{m}</span> })}
-                                </button>
-                            }
+                        {sorted.into_iter().map(|ind| view! {
+                            <IndicatorChip indicator=ind.clone() ready=ready go=Callback::new(frame_indicator) />
                         }).collect_view()}
                         {has_sectors.then(|| view! {
                             <button type="button" class="sector-chip sectors-toggle"

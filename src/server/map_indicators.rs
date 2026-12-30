@@ -25,7 +25,8 @@ use serde::Deserialize;
 use sqlx::SqliteConnection;
 
 use crate::{
-    models::{GameStatus, IndicatorKind, IndicatorShape, MapIndicator, MapView, Sector},
+    duration::format_duration,
+    models::{GameStatus, Indicator, IndicatorShape, MapView, Sector},
     server::{
         cards::{
             effect,
@@ -33,12 +34,220 @@ use crate::{
         },
         games::game_on,
         gps_tag::{BearingState, BoxFix, Spoof, BEARING},
-        sectors,
     },
 };
 
 /// Length of a *Dowsing* bearing ray drawn on the map, in metres.
 const BEARING_RAY_M: f64 = 2_000.0;
+
+/// A Box fix older than this is flagged stale on live maps so a disconnected
+/// Box doesn't look current indefinitely.
+const BOX_STALE_SECS: i64 = 120;
+
+/// What one viewer may see on the map beside its sectors.
+#[derive(Debug, Default)]
+pub struct Seen {
+    pub indicators: Vec<MapIndicator>,
+    /// The Box or an active *Decoy* / *Projection* is among them, and moves.
+    pub live_tracking: bool,
+    /// The Gamemaster looks for The Box, and it hasn't said where it is.
+    no_box_fix: bool,
+}
+
+impl Seen {
+    /// The map that shows these over `sectors`, `now`.
+    pub fn view(self, sectors: Vec<Sector>, now: i64) -> MapView {
+        let timed = self.indicators.iter().any(|i| i.expires_at.is_some() || i.at_unix.is_some());
+        MapView {
+            sectors,
+            live: self.live_tracking || timed,
+            missing: self.no_box_fix.then(|| "No Box fix".to_string()),
+            indicators: self.indicators.into_iter().map(|i| i.drawn(now)).collect(),
+        }
+    }
+}
+
+/// One indicator over the game map: The Box, a spoof, a Radar pin, or card
+/// intel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MapIndicator {
+    pub id: String,
+    pub kind: IndicatorKind,
+    pub label: String,
+    pub detail: String,
+    /// Unix timestamp when a temporary indicator disappears (`None` = persistent
+    /// for the hold/game, or frozen while paused).
+    pub expires_at: Option<i64>,
+    /// Unix timestamp when the fix or reading was recorded.
+    pub at_unix: Option<i64>,
+    pub shape: IndicatorShape,
+}
+
+impl MapIndicator {
+    /// How the map draws it, `now`.
+    fn drawn(self, now: i64) -> Indicator {
+        use IndicatorKind::*;
+        let kind = self.kind;
+        Indicator {
+            colour: indicator_colour(kind).to_string(),
+            size: match kind {
+                Box => 9.0,
+                Spoof | TeamPin => 8.0,
+                TargetSpot => 7.5,
+                Heat(_) => 7.0,
+                Bearing => 6.0,
+                Echo | RadiusIn | RadiusOut | RadiusUnsure => 5.5,
+            },
+            fill: match kind {
+                Echo => 0.24,
+                TargetSpot => 0.18,
+                RadiusIn => 0.14,
+                _ => 0.06,
+            },
+            dashed: matches!(kind, RadiusOut | RadiusUnsure),
+            order: indicator_priority(kind),
+            note: indicator_meta(&self, now),
+            title: indicator_detail_title(&self, now),
+            stale: indicator_stale(&self, now),
+            role_only: matches!(kind, Box | Spoof),
+            id: self.id,
+            label: self.label,
+            shape: self.shape,
+        }
+    }
+}
+
+/// What a [`MapIndicator`] is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndicatorKind {
+    /// The Box's live position (Hunted + Gamemaster only).
+    Box,
+    /// Active *Projection* or *Decoy* signature (Hunted + Gamemaster only).
+    Spoof,
+    /// *Radar* or other shared team location pin.
+    TeamPin,
+    /// *Echo* sector highlight.
+    Echo,
+    /// *Farsighted* / *Nearsighted* — inside the radius.
+    RadiusIn,
+    /// *Farsighted* / *Nearsighted* — outside the radius.
+    RadiusOut,
+    /// *Farsighted* / *Nearsighted* — too close to call.
+    RadiusUnsure,
+    /// *Dowsing* bearing ray.
+    Bearing,
+    /// *Thermometer* reading dot.
+    Heat(Heat),
+    /// Required GPS destination for an active card (e.g. a map-pinned curse).
+    TargetSpot,
+}
+
+fn indicator_colour(kind: IndicatorKind) -> &'static str {
+    match kind {
+        IndicatorKind::Box => "#a855f7",
+        IndicatorKind::Spoof => "#f472b6",
+        IndicatorKind::TeamPin => "#34d399",
+        IndicatorKind::Echo => "#fbbf24",
+        IndicatorKind::RadiusIn => "#22c55e",
+        IndicatorKind::RadiusOut => "#f43f5e",
+        IndicatorKind::RadiusUnsure => "#fbbf24",
+        IndicatorKind::Bearing => "#38bdf8",
+        IndicatorKind::TargetSpot => "#f97316",
+        IndicatorKind::Heat(heat) => match heat {
+            Heat::ReallyCold => "#60a5fa",
+            Heat::Cold => "#38bdf8",
+            Heat::Lukewarm => "#2dd4bf",
+            Heat::Warm => "#facc15",
+            Heat::Hot => "#fb923c",
+            Heat::ReallyHot => "#f97316",
+            Heat::Burning => "#ef4444",
+            Heat::OnFire => "#dc2626",
+        },
+    }
+}
+
+/// Active objectives come first so compulsory spots are never pushed off-screen
+/// by secondary intel chips.
+fn indicator_priority(kind: IndicatorKind) -> u8 {
+    match kind {
+        IndicatorKind::TargetSpot => 0,
+        IndicatorKind::Box => 1,
+        IndicatorKind::Spoof => 2,
+        IndicatorKind::Bearing => 3,
+        IndicatorKind::TeamPin => 4,
+        IndicatorKind::Echo => 5,
+        IndicatorKind::RadiusIn | IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure => 6,
+        IndicatorKind::Heat(_) => 7,
+    }
+}
+
+fn format_age(secs: i64) -> String {
+    let secs = secs.max(0);
+    if secs < 5 {
+        "just now".to_string()
+    } else if secs < 60 {
+        format!("{secs}s ago")
+    } else if secs < 3600 {
+        format!("{}m ago", secs / 60)
+    } else {
+        format!("{}h ago", secs / 3600)
+    }
+}
+
+fn indicator_stale(ind: &MapIndicator, server_now: i64) -> bool {
+    ind.kind == IndicatorKind::Box
+        && ind.at_unix.is_some_and(|at| server_now - at >= BOX_STALE_SECS)
+}
+
+/// Concise primary metadata shown on the chip for quick outdoor scanning.
+fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
+    let age = ind.at_unix.map(|at| (server_now - at).max(0));
+    match ind.kind {
+        IndicatorKind::Box => age.map(|secs| {
+            if secs >= BOX_STALE_SECS {
+                format!("stale · {}", format_age(secs))
+            } else {
+                format_age(secs)
+            }
+        }),
+        IndicatorKind::TeamPin => age.map(format_age).or_else(|| {
+            ind.expires_at
+                .map(|exp| format_duration((exp - server_now).max(0)))
+        }),
+        IndicatorKind::TargetSpot => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0)))
+            .or_else(|| (!ind.detail.is_empty()).then(|| ind.detail.clone())),
+        IndicatorKind::Spoof => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0))),
+        _ => ind
+            .expires_at
+            .map(|exp| format_duration((exp - server_now).max(0)))
+            .or_else(|| age.map(format_age)),
+    }
+}
+
+/// Full secondary metadata (accuracy and remaining time) exposed on hover/focus
+/// and for assistive tech without crowding every chip.
+fn indicator_detail_title(ind: &MapIndicator, server_now: i64) -> Option<String> {
+    let age = ind.at_unix.map(|at| (server_now - at).max(0));
+    let mut parts = Vec::new();
+    if let Some(secs) = age {
+        if indicator_stale(ind, server_now) {
+            parts.push(format!("stale ({})", format_age(secs)));
+        } else {
+            parts.push(format_age(secs));
+        }
+    }
+    if let Some(exp) = ind.expires_at {
+        parts.push(format!("{} left", format_duration((exp - server_now).max(0))));
+    }
+    if !ind.detail.is_empty() {
+        parts.push(ind.detail.clone());
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
+}
 
 #[derive(Clone, Copy)]
 enum Audience {
@@ -59,24 +268,24 @@ impl Audience {
     }
 }
 
-/// Build the live map view for a player on `team_id` in `game_id`.
+/// What a player on `team_id` may see in `game_id`.
 pub async fn for_player(
     conn: &mut SqliteConnection,
     game_id: i64,
     team_id: i64,
     box_fix: Option<BoxFix>,
     now: i64,
-) -> Result<MapView, ServerFnError> {
+) -> Result<Seen, ServerFnError> {
     build(conn, game_id, Audience::Player(team_id), box_fix, now).await
 }
 
-/// Build the full live map view for the Gamemaster.
+/// What the Gamemaster sees: everything.
 pub async fn for_admin(
     conn: &mut SqliteConnection,
     game_id: i64,
     box_fix: Option<BoxFix>,
     now: i64,
-) -> Result<MapView, ServerFnError> {
+) -> Result<Seen, ServerFnError> {
     build(conn, game_id, Audience::Admin, box_fix, now).await
 }
 
@@ -86,15 +295,9 @@ async fn build(
     audience: Audience,
     box_fix: Option<BoxFix>,
     now: i64,
-) -> Result<MapView, ServerFnError> {
-    let sectors = sectors::list(conn, game_id).await?;
+) -> Result<Seen, ServerFnError> {
     let Some(game) = game_on(&mut *conn, game_id).await? else {
-        return Ok(MapView {
-            sectors,
-            indicators: Vec::new(),
-            server_now: now,
-            live_tracking: false,
-        });
+        return Ok(Seen::default());
     };
 
     let team_names: HashMap<i64, String> = sqlx::query_as::<_, (i64, String)>(
@@ -488,12 +691,7 @@ async fn build(
         }
     }
 
-    Ok(MapView {
-        sectors,
-        indicators,
-        server_now: now,
-        live_tracking,
-    })
+    Ok(Seen { indicators, live_tracking, no_box_fix: audience.is_admin() && real_box.is_none() })
 }
 
 fn prefixed(audience: Audience, team: Option<&String>, text: &str) -> String {
@@ -1041,5 +1239,40 @@ mod tests {
         let post = for_player(&mut conn, 1, 2, None, 1190).await.unwrap();
         assert_eq!(post.indicators.len(), 1);
         assert_eq!(post.indicators[0].kind, IndicatorKind::Heat(Heat::Warm));
+    }
+
+    fn sample(kind: IndicatorKind, detail: &str, expires_at: Option<i64>, at_unix: Option<i64>) -> MapIndicator {
+        MapIndicator {
+            id: "x".into(),
+            kind,
+            label: "X".into(),
+            detail: detail.into(),
+            expires_at,
+            at_unix,
+            shape: IndicatorShape::Point {
+                at: Position { lat: -16.92, lon: 145.77, accuracy_m: 8.0 },
+                accuracy_m: 8.0,
+            },
+        }
+    }
+
+    #[test]
+    fn indicator_meta_reports_fix_age_and_stale_box() {
+        let fresh_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
+        assert!(!indicator_stale(&fresh_box, 1015));
+        assert_eq!(indicator_meta(&fresh_box, 1015).as_deref(), Some("15s ago"));
+        assert_eq!(indicator_detail_title(&fresh_box, 1015).as_deref(), Some("15s ago · ±8 m"));
+
+        let stale_box = sample(IndicatorKind::Box, "±8 m", None, Some(1000));
+        assert!(indicator_stale(&stale_box, 1250));
+        assert_eq!(indicator_meta(&stale_box, 1250).as_deref(), Some("stale · 4m ago"));
+
+        let radar = sample(IndicatorKind::TeamPin, "±10 m", Some(1300), Some(1000));
+        assert_eq!(indicator_meta(&radar, 1070).as_deref(), Some("1m ago"));
+        assert_eq!(indicator_detail_title(&radar, 1070).as_deref(), Some("1m ago · 03:50 left · ±10 m"));
+
+        let target = sample(IndicatorKind::TargetSpot, "30 m", None, None);
+        assert_eq!(indicator_meta(&target, 1070).as_deref(), Some("30 m"));
+        assert!(indicator_priority(IndicatorKind::TargetSpot) < indicator_priority(IndicatorKind::Echo));
     }
 }

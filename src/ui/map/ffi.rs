@@ -13,11 +13,11 @@ use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 
-use card_studio::{card_drawing::Tone, card_table::Heat};
+use card_studio::card_drawing::Tone;
 use flow::gps::{self, LonLat, Position};
 
-use super::Spot;
-use crate::models::{IndicatorKind, IndicatorShape, MapIndicator, Sector};
+use super::{Spot, STALE_COLOUR};
+use crate::models::{Indicator, IndicatorShape, Sector};
 
 const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
 const MAPLIBRE_CSS: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.css";
@@ -413,40 +413,6 @@ fn geojson_source(map: &Map, id: &str) -> GeoJsonSource {
     map.get_source(id).unchecked_into()
 }
 
-fn indicator_colour(kind: IndicatorKind) -> &'static str {
-    match kind {
-        IndicatorKind::Box => "#a855f7",
-        IndicatorKind::Spoof => "#f472b6",
-        IndicatorKind::TeamPin => "#34d399",
-        IndicatorKind::Echo => "#fbbf24",
-        IndicatorKind::RadiusIn => "#22c55e",
-        IndicatorKind::RadiusOut => "#f43f5e",
-        IndicatorKind::RadiusUnsure => "#fbbf24",
-        IndicatorKind::Bearing => "#38bdf8",
-        IndicatorKind::TargetSpot => "#f97316",
-        IndicatorKind::Heat(heat) => match heat {
-            Heat::ReallyCold => "#60a5fa",
-            Heat::Cold => "#38bdf8",
-            Heat::Lukewarm => "#2dd4bf",
-            Heat::Warm => "#facc15",
-            Heat::Hot => "#fb923c",
-            Heat::ReallyHot => "#f97316",
-            Heat::Burning => "#ef4444",
-            Heat::OnFire => "#dc2626",
-        },
-    }
-}
-
-fn indicator_radius(kind: IndicatorKind) -> f64 {
-    match kind {
-        IndicatorKind::Box => 9.0,
-        IndicatorKind::Spoof | IndicatorKind::TeamPin => 8.0,
-        IndicatorKind::Bearing => 6.0,
-        IndicatorKind::Heat(_) => 7.0,
-        _ => 5.0,
-    }
-}
-
 fn point_feature(at: Position, color: &str, radius: f64, label: &str) -> Value {
     json!({
         "type": "Feature",
@@ -455,7 +421,7 @@ fn point_feature(at: Position, color: &str, radius: f64, label: &str) -> Value {
     })
 }
 
-fn indicator_bounds_outline(indicator: &MapIndicator) -> Vec<LonLat> {
+fn indicator_bounds_outline(indicator: &Indicator) -> Vec<LonLat> {
     match &indicator.shape {
         IndicatorShape::Point { at, accuracy_m } => gps::circle_outline(*at, accuracy_m.max(120.0)),
         IndicatorShape::Path { points, marker } => {
@@ -473,15 +439,13 @@ fn indicator_bounds_outline(indicator: &MapIndicator) -> Vec<LonLat> {
     }
 }
 
-fn indicator_collections(sectors: &[Sector], indicators: &[MapIndicator], server_now: i64) -> (JsValue, JsValue, JsValue) {
+fn indicator_collections(sectors: &[Sector], indicators: &[Indicator]) -> (JsValue, JsValue, JsValue) {
     let mut areas = Vec::new();
     let mut lines = Vec::new();
     let mut points = Vec::new();
     for ind in indicators {
-        let stale_box = ind.kind == IndicatorKind::Box
-            && ind.at_unix.is_some_and(|at| server_now - at >= 120);
-        let color = if stale_box { "#f59e0b" } else { indicator_colour(ind.kind) };
-        let label_text: std::borrow::Cow<'_, str> = if stale_box {
+        let color = if ind.stale { STALE_COLOUR } else { &ind.colour };
+        let label_text: std::borrow::Cow<'_, str> = if ind.stale {
             std::borrow::Cow::Owned(format!("{} (stale)", ind.label))
         } else {
             std::borrow::Cow::Borrowed(&ind.label)
@@ -496,7 +460,7 @@ fn indicator_collections(sectors: &[Sector], indicators: &[MapIndicator], server
                         "properties": { "color": color, "opacity": 0.12, "width": 1.25, "dashed": true },
                     }));
                 }
-                points.push(point_feature(*at, color, indicator_radius(ind.kind), &label_text));
+                points.push(point_feature(*at, color, ind.size, &label_text));
             }
             IndicatorShape::Path { points: coords, marker } => {
                 if coords.len() >= 2 {
@@ -506,30 +470,20 @@ fn indicator_collections(sectors: &[Sector], indicators: &[MapIndicator], server
                         "properties": { "color": color },
                     }));
                 }
-                points.push(point_feature(*marker, color, indicator_radius(ind.kind), &label_text));
+                points.push(point_feature(*marker, color, ind.size, &label_text));
             }
             IndicatorShape::Area { outline, centre } => {
-                let dashed = matches!(ind.kind, IndicatorKind::RadiusOut | IndicatorKind::RadiusUnsure);
-                let opacity = match ind.kind {
-                    IndicatorKind::Echo => 0.24,
-                    IndicatorKind::TargetSpot => 0.18,
-                    IndicatorKind::RadiusIn => 0.14,
-                    _ => 0.06,
-                };
                 if outline.len() >= 3 {
                     areas.push(json!({
                         "type": "Feature",
                         "geometry": polygon(outline),
-                        "properties": { "color": color, "opacity": opacity, "width": 2.5, "dashed": dashed },
+                        "properties": { "color": color, "opacity": ind.fill, "width": 2.5, "dashed": ind.dashed },
                     }));
                 }
-                // Avoid drawing a duplicate Echo label directly on top of a matching
-                // sector polygon that already renders its own name.
-                let matches_sector = ind.kind == IndicatorKind::Echo
-                    && sectors.iter().any(|s| s.outline == *outline);
+                // A label on a matching sector would cover the sector's own name.
+                let matches_sector = sectors.iter().any(|s| s.outline == *outline);
                 if let Some(c) = centre {
-                    let dot_r = if ind.kind == IndicatorKind::TargetSpot { 7.5 } else { 5.5 };
-                    points.push(point_feature(*c, color, dot_r, &label_text));
+                    points.push(point_feature(*c, color, ind.size, &label_text));
                 } else if !matches_sector {
                     if let Some([lo, hi]) = gps::outline_bounds([outline.as_slice()]) {
                         let mid = Position {
@@ -742,9 +696,9 @@ impl SectorView {
     /// frame the sectors (or indicators if no sectors exist yet); subsequent
     /// updates leave the user's camera alone. Returns true only when framing
     /// succeeded.
-    pub fn show_live(&self, sectors: &[Sector], indicators: &[MapIndicator], server_now: i64, first: bool) -> bool {
+    pub fn show_live(&self, sectors: &[Sector], indicators: &[Indicator], first: bool) -> bool {
         sectors_source(&self.map).set_data(&collection(sectors.iter().map(|s| (s, false))));
-        let (areas, lines, points) = indicator_collections(sectors, indicators, server_now);
+        let (areas, lines, points) = indicator_collections(sectors, indicators);
         geojson_source(&self.map, "indicator-areas").set_data(&areas);
         geojson_source(&self.map, "indicator-lines").set_data(&lines);
         geojson_source(&self.map, "indicator-points").set_data(&points);
@@ -837,7 +791,7 @@ impl SectorView {
         pos.is_valid().then_some(pos)
     }
 
-    pub fn frame_indicator(&self, indicator: &MapIndicator) {
+    pub fn frame_indicator(&self, indicator: &Indicator) {
         let outline = indicator_bounds_outline(indicator);
         let _ = place(&self.map, [outline.as_slice()], live_padding(&self.map));
     }
