@@ -15,33 +15,7 @@ leptos_axum = { version = "0.8.0", optional = true }
 leptos_meta = { version = "0.8.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "fs", "io-util"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = [
-    "Document",
-    "Element",
-    "EventSource",
-    "File",
-    "FileList",
-    "Headers",
-    "HtmlDialogElement",
-    "HtmlDivElement",
-    "HtmlInputElement",
-    "HtmlMediaElement",
-    "MediaQueryList",
-    "MessageEvent",
-    "MutationObserver",
-    "MutationObserverInit",
-    "Navigator",
-    "RequestInit",
-    "ResizeObserver",
-    "Response",
-    "ScrollBehavior",
-    "ScrollToOptions",
-    "Storage",
-    "VisibilityState",
-    "Window",
-], optional = true }
 
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
 rumqttd =  { version = "0.20.0", optional = true }
@@ -63,8 +37,6 @@ uuid = { version = "1.29.3", optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
-# Magnetic north against true north, for the compass on Dowsing.
-world_magnetic_model = { version = "1.2025.0", optional = true }
 
 [dev-dependencies]
 # Asks the real Decision Model (src/server/decision_tests.rs).
@@ -81,9 +53,7 @@ hydrate = [
     "ui-kit/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
-    "dep:wasm-bindgen-futures",
     "dep:js-sys",
-    "dep:web-sys",
 ]
 ssr = [
     "card-studio/ssr",
@@ -106,7 +76,6 @@ ssr = [
     "dep:tower-http",
     "dep:base64",
     "dep:sha2",
-    "dep:world_magnetic_model",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",

@@ -7,6 +7,7 @@ use leptos::prelude::ServerFnError;
 use map::{
     model::{GooglePlace, Sector},
     server::{
+        magnetic,
         places::{self, NoPlace},
         sectors,
     },
@@ -27,7 +28,6 @@ use crate::{
             effect::{self, Clock, CHARGE_COOLDOWN},
             live, require_unblocked, Ending, Found, Live, Playing, Turn,
         },
-        magnetic,
     },
 };
 

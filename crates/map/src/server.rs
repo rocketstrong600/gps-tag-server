@@ -13,6 +13,7 @@ use sqlx::SqliteConnection;
 
 use crate::model::{Indicator, MapView};
 
+pub mod magnetic;
 pub mod places;
 pub mod sectors;
 

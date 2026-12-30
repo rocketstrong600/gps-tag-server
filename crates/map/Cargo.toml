@@ -19,6 +19,8 @@ wasm-bindgen-futures = { version = "0.4", optional = true }
 web-sys = { version = "0.3", features = [
     "Document",
     "Element",
+    "Event",
+    "EventTarget",
     "HtmlDialogElement",
     "HtmlDivElement",
     "HtmlElement",
@@ -32,6 +34,8 @@ leptos_axum = { version = "0.8.0", optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
 tokio = { version = "1", features = ["rt", "time"], optional = true }
+# Magnetic north against true north, for a compass.
+world_magnetic_model = { version = "1.2025.0", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
@@ -56,4 +60,5 @@ ssr = [
     "dep:reqwest",
     "dep:sqlx",
     "dep:tokio",
+    "dep:world_magnetic_model",
 ]

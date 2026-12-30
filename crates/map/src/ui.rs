@@ -1,11 +1,12 @@
 //! The map on a page: the live map for a player ([`PlayerMap`]) and for the
 //! Gamemaster ([`GmLiveMap`]), the sectors on their own ([`SectorMap`]) or to
-//! draw ([`SectorEditor`]), and choosing a spot ([`LocationPicker`]). MapLibre
-//! GL draws the map and Terra Draw the outlines, both loaded from
-//! `public/vendor` only when a map opens. The page's
+//! draw ([`SectorEditor`]), choosing a spot ([`LocationPicker`]), and the
+//! phone's [`compass`]. MapLibre GL draws the map and Terra Draw the outlines,
+//! both loaded from `public/vendor` only when a map opens. The page's
 //! [`LiveEvents`](flow::live::LiveEvents) have to know this crate's messages.
 use flow::gps::Position;
 
+pub mod compass;
 #[cfg(feature = "hydrate")]
 mod ffi;
 mod gm;

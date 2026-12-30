@@ -5,7 +5,6 @@ pub mod config;
 pub mod games;
 pub mod gps_tag;
 pub mod ledger;
-pub mod magnetic;
 pub mod mqtt;
 pub mod packs;
 pub mod roads;
