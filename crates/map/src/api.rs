@@ -58,9 +58,11 @@ pub async fn admin_get_live_map(game_id: i64) -> Result<MapView, ServerFnError> 
 #[server]
 pub async fn admin_get_sectors(game_id: i64) -> Result<GmSectors, ServerFnError> {
     require_admin().await?;
+    // First, as the game may need a connection of its own to answer.
+    let near = map()?.rules.near().await;
     let mut conn = flow()?.pool.acquire().await?;
     let sectors = sectors::list(&mut conn, game_id).await?;
-    let near = match map()?.rules.near().await {
+    let near = match near {
         Some(at) => vec![[at.lon, at.lat]],
         None => sectors::last_mapped(&mut conn).await?.into_iter().flat_map(|s| s.outline).collect(),
     };

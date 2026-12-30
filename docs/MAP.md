@@ -69,8 +69,11 @@ Then, in the web server:
 And on the pages:
 
 - Put `PlayerMap` in the player's top bar, `GmLiveMap` in a tab of the Gamemaster's page and
-  `SectorEditor` on the Setup tab. `watch` lists what else the game reads its marks from, so an open map
-  changes with them. `SectorWords` says what sectors are for.
+  `SectorEditor` on the Setup tab. `SectorWords` says what sectors are for.
+- `watch` lists what else the game reads its marks from, so an open map asks again when they change. It
+  shows the old marks until the answer comes. For one that only a role may see, set `role_only` on the
+  `Indicator` and give `PlayerMap` the feed that says who has which `role`. Then it goes at once when roles
+  change.
 - Import [`map.css`](../crates/map/style/map.css), as [`UI_KIT.md`](UI_KIT.md#styles) shows.
 - Serve `public/vendor`, which holds the map libraries. `scripts/vendor-map.sh` fetches them. They load
   only when a map opens.

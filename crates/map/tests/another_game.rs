@@ -1,6 +1,5 @@
 //! The map with a game that isn't GPS Tag. In Assassin each team sees where the
-//! team it's after was last seen, the Gamemaster sees everyone, and the nearest
-//! cafe is a safe house.
+//! team it's after was last seen, and the Gamemaster sees everyone.
 #![recursion_limit = "256"]
 #![cfg(feature = "ssr")]
 use async_trait::async_trait;
@@ -20,10 +19,7 @@ use map::{
     api::{AdminAddSector, AdminGetLiveMap, AdminGetSectors, GetPlayerMap, GmSectors},
     events::stale,
     model::{age, Indicator, IndicatorShape, MapView, Sector},
-    server::{
-        places::{self, Found, NoPlace, Services},
-        Map, MapRules, Marks,
-    },
+    server::{Map, MapRules, Marks},
     ui::{GmLiveMap, PlayerMap, SectorEditor},
 };
 use serde::de::DeserializeOwned;
@@ -72,10 +68,6 @@ impl MapRules for Assassin {
 
     async fn near(&self) -> Option<Position> {
         Some(OFFICE)
-    }
-
-    async fn places_to_save(&self, _conn: &mut SqliteConnection) -> Result<Vec<String>> {
-        Ok(vec!["cafe".into()])
     }
 }
 
@@ -180,24 +172,6 @@ async fn the_gamemaster_draws_a_sector_that_players_see() {
     assert_eq!(stale(&bus.try_recv().unwrap().event), [map::events::MapFeed::Sectors(GAME).into()]);
     let red: MapView = read(call::<GetPlayerMap>(&map, "player_session=alex", FORM, String::new()).await);
     assert_eq!(red.sectors, [drawn]);
-}
-
-#[tokio::test]
-async fn the_nearest_cafe_is_a_safe_house() {
-    let map = server().await;
-    let pool = &map.flow.pool;
-    let nearest = |at| async move { places::nearest(pool, &Services::default(), at, "cafe").await };
-    assert_eq!(nearest(OFFICE).await, Err(NoPlace::Busy), "nothing is saved, and there's nothing to ask");
-    sqlx::raw_sql(
-        r#"INSERT INTO saved_places(place_type, lat, lon, radius_m, places_json, saved_at) VALUES ('cafe', -27.47, 153.03, 6000,
-           '[{"name": "Bean There", "lat": -27.4700, "lon": 153.0260}, {"name": "Far Brew", "lat": -27.4750, "lon": 153.0251}]', 0)"#,
-    )
-    .execute(pool)
-    .await
-    .unwrap();
-    assert_eq!(nearest(OFFICE).await, Ok(Found::Osm("Bean There".into())));
-    let suburbs = Position { lat: -27.45, ..OFFICE };
-    assert_eq!(nearest(suburbs).await, Err(NoPlace::NoneNear));
 }
 
 #[tokio::test]

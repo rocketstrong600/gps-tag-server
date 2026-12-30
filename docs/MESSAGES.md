@@ -40,8 +40,10 @@ What sends the messages is a `Carrier`.
 `ready`, `text` and `code_text` have to be written. Without the rest, a game sends texts only. A call
 then fails at once, and the text that would follow it goes instead.
 
-`delivered` is saved together with the message being sent, so a timer can't be left waiting for a text
-that went. What should only happen once that's saved goes in the `After` it returns.
+**A timer that waits for its text needs `delivered`,** which has to start it. Without that, the text goes and
+the timer waits for good. What `delivered` changes is saved together with the message being sent. If it
+fails, the message still counts as sent, so it isn't sent twice, and the server's console says which timer
+didn't start. What should only happen once that's saved goes in the `After` it returns.
 
 ## Making a game
 
@@ -73,8 +75,8 @@ And in the game's `Rules`:
 
 - `send_code` calls `queue_code_tx`, `drop_code` calls `cancel_code_tx`, and `completed` calls
   `cancel_codes_tx`.
-- For a text of the game's own to a team, call `queue_team_tx`, with the timer it's about if there is
-  one.
+- For a text of the game's own to a team, call `queue_team_tx`. If a timer waits for it, pass that too
+  and write `delivered`.
 - After any of these, the `After` calls `Worker::changed`.
 
 [`another_game.rs`](../crates/messages/tests/another_game.rs) texts targets in Assassin this way.

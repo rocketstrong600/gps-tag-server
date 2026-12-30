@@ -454,7 +454,11 @@ async fn process_next(messages: &Messages) -> sqlx::Result<bool> {
     flow.events.emit_admins(MessageEvent::CommsChanged);
 
     let outcome = match (item.channel, code) {
-        (Channel::Sms, Some(code)) => carrier.text(&item.to_number, &carrier.code_text(&code)).await,
+        (Channel::Sms, Some(code)) => {
+            let sent = carrier.text(&item.to_number, &carrier.code_text(&code)).await;
+            // An error can quote the text, and the Gamemaster's list never shows a code.
+            sent.map_err(|why| why.replace(&code, "••••••"))
+        }
         (Channel::Sms, None) => carrier.text(&item.to_number, &item.body).await,
         (Channel::Call, _) => carrier.call(&item.to_number, &item.body).await,
     };
@@ -565,8 +569,8 @@ mod tests {
         fn ready(&self) -> bool {
             true
         }
-        async fn text(&self, _to: &str, _text: &str) -> std::result::Result<(), String> {
-            Ok(())
+        async fn text(&self, _to: &str, text: &str) -> std::result::Result<(), String> {
+            Err(format!("no signal for {text:?}"))
         }
         fn code_text(&self, code: &str) -> String {
             code.into()
@@ -680,6 +684,14 @@ mod tests {
             .await
             .unwrap();
         assert!(queue.retry_item(id).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn why_a_code_didnt_send_never_shows_it() {
+        let queue = verification_fixture().await;
+        assert!(process_next(&queue).await.unwrap());
+        let error = queue.list_recent(1).await.unwrap().remove(0).item.last_error;
+        assert_eq!(error.as_deref(), Some("no signal for \"••••••\""));
     }
 
     #[tokio::test]
