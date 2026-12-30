@@ -12,9 +12,12 @@ use flow::{
         games::{self, NewGame, Own},
         ledger::{self, Entry, Standing},
         rules::{nothing, After, Tx},
+        scores::scoreboard,
         teams,
         timers::{self, NewTimer},
-        unix_now, Config, EventBus, Flow, Result, Rules, SCHEMA,
+        unix_now,
+        view::Viewer,
+        Config, EventBus, Flow, Result, Rules, SCHEMA,
     },
 };
 use serde_json::{json, Map, Value};
@@ -220,6 +223,13 @@ async fn another_game_runs_from_start_to_end() {
     let standings = ledger::standings(&mut flow.pool.acquire().await.unwrap(), game).await.unwrap();
     let standing = |score| Standing { cash: 40, score };
     assert_eq!(standings.into_iter().collect::<Vec<_>>(), [(red, standing(0)), (blue, standing(1))]);
+    let mut conn = flow.pool.acquire().await.unwrap();
+    let over = games::game_on(&mut *conn, game).await.unwrap().unwrap();
+    let blues = Viewer::Player { team_id: Some(blue) };
+    let board = scoreboard(&*flow.rules, &mut conn, &over, blues, unix_now()).await.unwrap();
+    let lines: Vec<_> = board.teams.iter().map(|t| (t.team_id, t.total(board.server_now), t.cash)).collect();
+    assert_eq!(lines, [(blue, 1, Some(40)), (red, 0, None)]);
+    drop(conn);
     assert!(refused(add_timer(&flow, game, hide(red, 5)).await).contains("running or paused"));
 
     // Nothing of a deleted game stays, in the game's own tables either.

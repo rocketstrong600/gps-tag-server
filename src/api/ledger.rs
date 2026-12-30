@@ -1,138 +1,26 @@
 use leptos::prelude::*;
 
-pub use flow::api::ledger::*;
+pub use flow::api::{ledger::*, scores::*};
 
-use crate::models::{ClaimPageState, Scoreboard, ViewerMode};
+use crate::models::ClaimPageState;
 
-#[cfg(feature = "ssr")]
-use flow::server::{
-    ledger::{standings, Standing},
-    view::Viewer,
-};
 #[cfg(feature = "ssr")]
 use rand::{rngs::StdRng, SeedableRng};
-#[cfg(feature = "ssr")]
-use std::collections::HashMap;
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
         auth::{active_player_on, require_admin},
         boxes, db,
-        effects::game_view,
         events,
     },
-    models::{
-        BoxHold, GameStatus, HoldEndReason, HoldStartReason, ServerEvent, Team, TeamScore,
-    },
+    models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
         games::{active_game_on, generate_claim_code},
-        ledger::{
-            close_open_hold_tx, ensure_holder_tx, immunity_secs, open_hold_tx, remaining_immunity_secs,
-        },
+        ledger::{close_open_hold_tx, ensure_holder_tx, open_hold_tx, remaining_immunity_secs},
         unix_now,
     },
 };
-
-/// Get per-team hold totals, economy balances, active curse counts, and hold history.
-/// Accessible to Gamemasters, verified players in the game, authorized spectators, or anyone once Completed.
-#[server]
-pub async fn get_scoreboard(
-    game_id: i64,
-    viewer_mode: ViewerMode,
-    spectator_code: Option<String>,
-) -> Result<Scoreboard, ServerFnError> {
-    let mut tx = db()?.begin().await?;
-    let (game, viewer) =
-        game_view(&mut tx, game_id, viewer_mode, spectator_code.as_deref()).await?;
-    let (can_see_all_cash, viewer_team_id) = match viewer {
-        Viewer::Player { team_id } => (false, team_id),
-        _ => (true, None),
-    };
-    let now = unix_now();
-
-    let teams: Vec<Team> = sqlx::query_as(
-        "SELECT id, game_id, team_name
-         FROM teams
-         WHERE game_id = ?
-         ORDER BY id ASC",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let history: Vec<BoxHold> = sqlx::query_as(
-        "SELECT id, game_id, team_id, started_at, ended_at, start_reason, end_reason
-         FROM box_holds
-         WHERE game_id = ?
-         ORDER BY started_at DESC, id DESC",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let standings = standings(&mut tx, game_id).await?;
-
-    let active_curses: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT target_team_id, COUNT(*)
-         FROM timed_effects
-         WHERE game_id = ? AND kind = 'curse' AND status = 'active' AND target_team_id IS NOT NULL
-         GROUP BY target_team_id",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let immunity_remaining_secs = immunity_secs(&mut tx, &game, now).await?;
-    tx.commit().await?;
-    let curse_count_by_team: HashMap<i64, i64> = active_curses.into_iter().collect();
-
-    let mut team_scores: Vec<TeamScore> = teams
-        .into_iter()
-        .map(|team| {
-            let mut banked_secs = 0i64;
-            let mut holding_since = None;
-            let mut hold_count = 0i64;
-
-            for hold in history.iter().filter(|h| h.team_id == team.id) {
-                if hold.start_reason != HoldStartReason::Resume {
-                    hold_count += 1;
-                }
-                match hold.ended_at {
-                    Some(end) => banked_secs += (end - hold.started_at).max(0),
-                    None => holding_since = Some(hold.started_at),
-                }
-            }
-
-            let Standing { cash, score: bonus_secs } = standings.get(&team.id).copied().unwrap_or_default();
-            let cash = (can_see_all_cash || viewer_team_id == Some(team.id)).then_some(cash);
-            let active_curse_count = *curse_count_by_team.get(&team.id).unwrap_or(&0);
-
-            TeamScore {
-                team_id: team.id,
-                team_name: team.team_name,
-                banked_secs,
-                holding_since,
-                bonus_secs,
-                cash,
-                active_curse_count,
-                is_hunted: game.hunted_team_id == Some(team.id),
-                hold_count,
-            }
-        })
-        .collect();
-
-    team_scores.sort_by_key(|team| (std::cmp::Reverse(team.total_secs(now)), team.team_id));
-
-    Ok(Scoreboard {
-        immunity_remaining_secs,
-        game_id: game.id,
-        status: game.status,
-        hunted_team_id: game.hunted_team_id,
-        server_now: now,
-        teams: team_scores,
-        history,
-    })
-}
 
 /// Inspect whether the current browser/player can claim The Box using a rolling NFC `code`.
 #[server]
@@ -502,6 +390,7 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::server::games::game_on;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
     #[tokio::test]
@@ -530,9 +419,7 @@ mod tests {
              INSERT INTO box_holds (game_id,team_id,start_reason) VALUES (1,1,'game_start');",
         ).execute(&pool).await.unwrap();
         let mut reader = pool.begin().await.unwrap();
-        let (before, _) = game_view(&mut reader, 1, ViewerMode::Spectator, Some("SPECTATE"))
-            .await
-            .unwrap();
+        let before = game_on(&mut *reader, 1).await.unwrap().unwrap();
         assert_eq!(before.hunted_team_id, Some(1));
         let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
         assert!(claim_for_session(&rules, &pool, "revoked", "CLAIM").await.is_err());

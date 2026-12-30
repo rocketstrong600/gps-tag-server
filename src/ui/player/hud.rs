@@ -13,7 +13,7 @@ use leptos::prelude::*;
 use crate::{
     api::auth::PlayerLogout,
     duration::format_duration,
-    models::{Game, GameStatus, Player, Scoreboard, TimedEffectView},
+    models::{BoxScore, BoxScores, Game, GameStatus, Player, Scoreboard, TimedEffectView},
     ui::{
         game_log::{effect_timer, EffectRules},
         live_game::LiveGame,
@@ -100,12 +100,13 @@ fn TeamSummary(
         }
         .into_any();
     };
-    let hunted = me.is_hunted;
+    let hunted = BoxScore::of(&me).is_hunted;
+    let immunity_secs = BoxScores::of(&scores).immunity_remaining_secs;
     let paused = scores.status == GameStatus::Paused;
     let holder = scores
         .teams
         .iter()
-        .find(|t| t.is_hunted)
+        .find(|t| BoxScore::of(t).is_hunted)
         .map(|t| t.team_name.clone());
     let now = move || now.get().max(scores.server_now);
     let immunity = move || {
@@ -114,7 +115,7 @@ fn TeamSummary(
         } else {
             (now() - scores.server_now).max(0)
         };
-        (scores.immunity_remaining_secs - elapsed).max(0)
+        (immunity_secs - elapsed).max(0)
     };
     let state = move || match immunity() {
         secs if paused => ClaimState::Paused(secs),
@@ -145,7 +146,7 @@ fn TeamSummary(
                     <circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" />
                 </svg>
                 <span class="sr-only">"Your time"</span>
-                {move || format_duration(score.total_secs(now()))}
+                {move || format_duration(score.total(now()))}
             </span>
             {me.cash.map(|cash| view! {
                 <span class="hud-stat hud-cash"><span class="sr-only">"Team cash"</span>{format!("${cash}")}</span>

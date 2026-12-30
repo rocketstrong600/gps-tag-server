@@ -10,7 +10,7 @@ use leptos_router::{
 use crate::{
     api::ledger::AdminSetHunted,
     duration::format_duration,
-    models::{GameStatus, ServerEvent, TeamScore},
+    models::{BoxScore, GameStatus, ServerEvent, TeamScore},
     ui::{
         admin::controls::{plural, AdjustForm, MessageForm, TimerForm},
         events::use_live_events,
@@ -122,7 +122,7 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                 let _ = ev;
             }>
             {move || team_id.get().map(|team_id| {
-                let hunted = move || score.with(|s| s.as_ref().is_some_and(|(t, _)| t.is_hunted));
+                let hunted = move || score.with(|s| s.as_ref().is_some_and(|(t, _)| BoxScore::of(t).is_hunted));
                 let can_give = move || in_play() && !hunted();
                 view! {
                     <header class="sheet-header">
@@ -135,16 +135,16 @@ pub fn TeamSheet(game: LiveGame, team: RwSignal<Option<i64>>) -> impl IntoView {
                                         {stat(|t| Some(t.team_name.clone()))}
                                     </h2>
                                     <span class="badge-amber" hidden=move || !hunted() || status.get() == Some(GameStatus::Completed)>"Hunted"</span>
-                                    {move || stat(|t| (t.active_curse_count > 0)
-                                        .then(|| plural(t.active_curse_count as usize, "curse", "curses")))()
+                                    {move || stat(|t| Some(BoxScore::of(t).active_curse_count).filter(|n| *n > 0)
+                                        .map(|n| plural(n as usize, "curse", "curses")))()
                                         .map(|text| view! { <span class="badge-rose">{text}</span> })}
                                 </div>
                                 <p class="meta-text">
                                     <span class="timer text-base text-slate-100">{move || score.with(|s| s.as_ref().map(|(t, snapshot_now)| {
-                                        format_duration(t.total_secs(game.now.get().max(*snapshot_now)))
+                                        format_duration(t.total(game.now.get().max(*snapshot_now)))
                                     }))}</span>
                                     {stat(|t| t.cash.map(|c| format!(" · ${c}")))}
-                                    {stat(|t| Some(format!(" · {}", plural(t.hold_count as usize, "hold", "holds"))))}
+                                    {stat(|t| Some(format!(" · {}", plural(BoxScore::of(t).hold_count as usize, "hold", "holds"))))}
                                 </p>
                             </div>
                             <button type="button" class="btn-ghost" aria-label="Close" on:click=move |_| close()>"✕"</button>

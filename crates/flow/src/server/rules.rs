@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
 use super::{timers, Flow, Result};
-use crate::model::Game;
+use crate::model::{Game, Scoreboard};
 
 pub type Tx = Transaction<'static, Sqlite>;
 
@@ -69,6 +69,15 @@ pub trait Rules: Send + Sync + 'static {
     /// ledger. By default every point is a ledger entry.
     async fn earned(&self, _conn: &mut SqliteConnection, _game: i64, _team: i64, _now: i64) -> Result<i64> {
         Ok(0)
+    }
+
+    /// Add what play has given each team to `board`, which has what's in the
+    /// ledger, and whatever else the game's scoreboard shows.
+    async fn scores(&self, conn: &mut SqliteConnection, _game: &Game, board: &mut Scoreboard) -> Result<()> {
+        for team in &mut board.teams {
+            team.points += self.earned(conn, board.game_id, team.team_id, board.server_now).await?;
+        }
+        Ok(())
     }
 
     /// What to add to a penalty's reason when a team had fewer points than it

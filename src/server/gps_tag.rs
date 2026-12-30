@@ -6,6 +6,7 @@ mod cards;
 mod effects;
 mod readings;
 mod rules;
+mod scores;
 mod signature;
 
 use flow::gps::Position;

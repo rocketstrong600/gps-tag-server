@@ -12,6 +12,7 @@ pub mod ledger;
 mod life;
 pub mod login;
 pub mod rules;
+pub mod scores;
 mod start_check;
 pub mod team_photos;
 pub mod teams;

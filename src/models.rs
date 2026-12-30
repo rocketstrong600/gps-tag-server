@@ -134,43 +134,39 @@ pub struct BoxHold {
     pub end_reason: Option<HoldEndReason>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamScore {
-    pub team_id: i64,
-    pub team_name: String,
-    /// Total closed hold seconds already banked in `box_holds`.
-    pub banked_secs: i64,
-    /// Unix timestamp (`started_at`) if this team currently has an open hold span.
-    pub holding_since: Option<i64>,
-    /// Net bonus/penalty seconds from `team_ledger` (`currency = 'time_secs'`).
-    pub bonus_secs: i64,
-    /// Current team cash balance (`None` when hidden from opposing player teams).
-    pub cash: Option<i64>,
-    /// Count of currently active curses on this team (always visible, anonymised).
-    pub active_curse_count: i64,
-    pub is_hunted: bool,
-    pub hold_count: i64,
+/// What GPS Tag's scoreboard has beside each team's score.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxScores {
+    /// How long nobody can claim The Box for yet.
+    pub immunity_remaining_secs: i64,
+    pub hunted_team_id: Option<i64>,
+    /// Every hold, the newest first.
+    pub history: Vec<BoxHold>,
 }
 
-impl TeamScore {
-    pub fn total_secs(&self, now: i64) -> i64 {
-        self.banked_secs
-            .saturating_add(self.holding_since.map_or(0, |s| (now - s).max(0)))
-            .saturating_add(self.bonus_secs)
-            .max(0)
+impl BoxScores {
+    pub fn of(board: &Scoreboard) -> Self {
+        from_extra(&board.extra)
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Scoreboard {
-    pub immunity_remaining_secs: i64,
-    pub game_id: i64,
-    pub status: GameStatus,
-    pub hunted_team_id: Option<i64>,
-    /// Server Unix epoch seconds when this snapshot was built (for client clock-skew adjustment).
-    pub server_now: i64,
-    pub teams: Vec<TeamScore>,
-    pub history: Vec<BoxHold>,
+/// What GPS Tag adds to a team's line on it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BoxScore {
+    pub is_hunted: bool,
+    pub hold_count: i64,
+    /// Curses on it now. Everyone may know how many.
+    pub active_curse_count: i64,
+    /// What the ledger added to its time, or took.
+    pub bonus_secs: i64,
+}
+
+impl BoxScore {
+    pub fn of(team: &TeamScore) -> Self {
+        from_extra(&team.extra)
+    }
 }
 
 /// What a ledger entry was for, stored and sent as one word: the ones below,

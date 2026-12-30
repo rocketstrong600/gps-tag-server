@@ -2,7 +2,7 @@
 use leptos::prelude::ServerFnError;
 use sqlx::SqliteConnection;
 
-use super::Result;
+use super::{games::game_on, Result};
 use crate::{
     api::{
         auth::{active_player_on, is_admin_on},
@@ -42,4 +42,26 @@ pub async fn viewer(
             .map(|p| Viewer::Player { team_id: p.team_id }),
     };
     viewer.ok_or_else(|| ServerFnError::new("Unauthorized"))
+}
+
+/// `game` and what whoever asks may see of it, as [`viewer`] says.
+pub async fn game_view(
+    conn: &mut SqliteConnection,
+    game: i64,
+    mode: ViewerMode,
+    spectator_code: Option<&str>,
+) -> Result<(Game, Viewer)> {
+    let game = game_on(&mut *conn, game).await?.ok_or_else(|| ServerFnError::new("Game not found"))?;
+    let viewer = viewer(conn, &game, mode, spectator_code).await?;
+    Ok((game, viewer))
+}
+
+impl Viewer {
+    /// Whether they may know what `team` has to spend.
+    pub fn sees_cash_of(self, team: i64) -> bool {
+        match self {
+            Self::Admin | Self::Spectator | Self::PublicCompleted => true,
+            Self::Player { team_id } => team_id == Some(team),
+        }
+    }
 }

@@ -22,7 +22,7 @@ use crate::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
         games::get_session_state,
     },
-    models::{Game, GameStatus, Player, SessionState},
+    models::{BoxScore, Game, GameStatus, Player, SessionState},
     ui::{
         events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
@@ -242,7 +242,7 @@ fn GameRunningUI(
                 .is_some_and(|s| {
                     s.teams
                         .iter()
-                        .any(|t| Some(t.team_id) == my_team_id && t.is_hunted)
+                        .any(|t| Some(t.team_id) == my_team_id && BoxScore::of(t).is_hunted)
                 })
         })
     });
@@ -258,7 +258,7 @@ fn GameRunningUI(
                 .map(|t| Rival {
                     id: t.team_id,
                     name: t.team_name.clone(),
-                    role: Role::of_team(t.is_hunted),
+                    role: Role::of_team(BoxScore::of(t).is_hunted),
                 })
                 .collect::<Vec<_>>()
         })

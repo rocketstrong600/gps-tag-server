@@ -4,7 +4,7 @@ use leptos::prelude::*;
 
 use crate::{
     duration::format_duration,
-    models::{GameStatus, TeamScore},
+    models::{BoxScore, GameStatus, TeamScore},
     ui::live_game::LiveGame,
 };
 use ui_kit::error_note;
@@ -75,7 +75,7 @@ pub fn ScoreboardUI(
                                         let rankings = Memo::new(move |_| {
                                             let now = now_secs.get().max(snapshot_now);
                                             teams_store.with_value(|teams| standings(teams.values()
-                                                .map(|t| (t.team_id, t.total_secs(now))).collect()))
+                                                .map(|t| (t.team_id, t.total(now))).collect()))
                                         });
                                         let first_place = move |tid| rankings.with_untracked(|rows| {
                                             if status != GameStatus::Completed || !rows.contains(&(tid, 1)) {
@@ -100,11 +100,9 @@ pub fn ScoreboardUI(
                                                         });
                                                         team.map(|team| {
                                                             let is_mine = my_team_id == Some(tid);
-                                                            let is_hunted = team.is_hunted;
+                                                            let BoxScore { is_hunted, hold_count, active_curse_count: active_curses, bonus_secs } = BoxScore::of(&team);
                                                             let timing = team.clone();
-                                                            let bonus_secs = team.bonus_secs;
                                                             let cash = team.cash;
-                                                            let active_curses = team.active_curse_count;
                                                             let result = first_place(tid);
                                                             let row_class = if is_hunted && status != GameStatus::Completed {
                                                                 "panel-row border-amber-500/50 bg-amber-500/10"
@@ -116,10 +114,10 @@ pub fn ScoreboardUI(
                                                                 "panel-row"
                                                             };
 
-                                                            let holds_text = if team.hold_count == 1 {
+                                                            let holds_text = if hold_count == 1 {
                                                                 "1 hold".to_string()
                                                             } else {
-                                                                format!("{} holds", team.hold_count)
+                                                                format!("{hold_count} holds")
                                                             };
                                                             let bonus_text = if bonus_secs > 0 {
                                                                 format!(" · +{} bonus", format_duration(bonus_secs))
@@ -215,7 +213,7 @@ pub fn ScoreboardUI(
                                                                         <span class="timer text-xl">
                                                                             {move || {
                                                                                 let now = now_secs.get().max(snapshot_now);
-                                                                                format_duration(timing.total_secs(now))
+                                                                                format_duration(timing.total(now))
                                                                             }}
                                                                         </span>
 

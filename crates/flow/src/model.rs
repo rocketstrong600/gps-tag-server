@@ -1,8 +1,23 @@
 //! What the server and the browser both know about a game and who's in it.
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// `fields` as something the rules can add to one of the types here, which
+/// have an `extra` for it.
+pub fn to_extra(fields: &impl Serialize) -> Map<String, Value> {
+    match serde_json::to_value(fields) {
+        Ok(Value::Object(fields)) => fields,
+        _ => Map::new(),
+    }
+}
+
+/// What the rules added, back in a type of their own. Empty when it isn't all
+/// there.
+pub fn from_extra<T: DeserializeOwned + Default>(extra: &Map<String, Value>) -> T {
+    serde_json::from_value(Value::Object(extra.clone())).unwrap_or_default()
+}
 
 /// Who puts players on teams.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +185,44 @@ pub struct LedgerAdjustment {
     pub applied: i64,
 }
 
+/// How a game stands, as one viewer may see it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Scoreboard {
+    pub game_id: i64,
+    pub status: GameStatus,
+    /// The server's time when it was read, in Unix seconds, to set clocks by.
+    pub server_now: i64,
+    /// The highest score first.
+    pub teams: Vec<TeamScore>,
+    /// What the rules add to it, sent beside the fields above.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// A team's line on the scoreboard.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TeamScore {
+    pub team_id: i64,
+    pub team_name: String,
+    /// From the ledger and from play, up to `rising_since` if that's set.
+    pub points: i64,
+    /// When play began giving it a point a second, if it's doing so now.
+    pub rising_since: Option<i64>,
+    /// `None` when it's not for this viewer to know.
+    pub cash: Option<i64>,
+    /// What the rules add to it, sent beside the fields above.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl TeamScore {
+    /// Its score at `now`. Never below zero.
+    pub fn total(&self, now: i64) -> i64 {
+        let rise = self.rising_since.map_or(0, |since| (now - since).max(0));
+        self.points.saturating_add(rise).max(0)
+    }
+}
+
 /// One message the server sent, for the Gamemaster's developer tools.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DevBusEventRecord {
@@ -193,5 +246,22 @@ mod tests {
         let game: Game = serde_json::from_value(json.clone()).unwrap();
         assert_eq!(game.extra["targets_left"], 4);
         assert_eq!(serde_json::to_value(&game).unwrap(), json);
+    }
+
+    #[test]
+    fn a_score_can_rise_by_itself_but_never_shows_below_zero() {
+        let team = |points, rising_since| TeamScore {
+            team_id: 1,
+            team_name: "Red".into(),
+            points,
+            rising_since,
+            cash: None,
+            extra: Map::new(),
+        };
+        assert_eq!(team(40, None).total(1000), 40);
+        assert_eq!(team(-30, None).total(1000), 0);
+        assert_eq!(team(-30, Some(900)).total(1000), 70);
+        // This page's clock is behind the server's.
+        assert_eq!(team(5, Some(1001)).total(1000), 5);
     }
 }

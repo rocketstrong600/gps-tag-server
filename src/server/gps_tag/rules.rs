@@ -14,9 +14,9 @@ use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Map, Value};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{box_curses::BoxOp, BoxReport, Result};
+use super::{box_curses::BoxOp, scores, BoxReport, Result};
 use crate::{
-    models::{Game, HoldEndReason, HoldStartReason},
+    models::{Game, HoldEndReason, HoldStartReason, Scoreboard},
     server::{
         cards::{self, asker::CardAsker, snapshot::snapshot_game_packs_tx, Cards, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
@@ -235,6 +235,10 @@ impl Rules for GpsTag {
     /// A team scores a point for each second it holds The Box.
     async fn earned(&self, conn: &mut SqliteConnection, game: i64, team: i64, now: i64) -> Result<i64> {
         held_secs(conn, game, team, now).await
+    }
+
+    async fn scores(&self, conn: &mut SqliteConnection, game: &Game, board: &mut Scoreboard) -> Result<()> {
+        scores::add(conn, game, board).await
     }
 
     fn capped(&self, asked: i64, applied: i64) -> String {
