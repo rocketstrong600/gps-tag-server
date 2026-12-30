@@ -4,8 +4,9 @@ use super::*;
 use crate::{
     models::{Finding, GooglePlace, HoldEndReason, IntelReport},
     server::{
-        gps_tag::{self, dowse, resume_tx, signature, stop_tx, BoxFix, BoxOp, Field, Place},
-        places::Found,
+        gps_tag::{self, box_ops, dowse, google_place_id, resume_tx, signature, stop_tx, BoxFix, BoxOp, Field, GpsTag, Place},
+        games::game_on,
+        places,
     },
 };
 use card_studio::{
@@ -71,19 +72,19 @@ fn located(instance_id: i64, fix: Position) -> PlayRequest {
     }
 }
 
-/// Pause game 1 at `now` in Flow's order, and say what that changed.
-async fn pause(tx: &mut Tx<'_>, now: i64) -> Changes {
-    let mut changes = stop_tx(tx, 1, now, HoldEndReason::Paused).await.unwrap();
-    changes.absorb_ending(expire_due(tx, &mut StdRng::seed_from_u64(1), 1, now).await.unwrap());
-    changes.effects |= timers::freeze(tx, 1, now).await.unwrap();
-    changes
+/// Pause game 1 at `now` in Flow's order: what The Box is told.
+async fn pause(rules: &GpsTag, tx: &mut Tx<'_>, now: i64) -> BoxOp {
+    let told = stop_tx(tx, 1, now, HoldEndReason::Paused).await.unwrap();
+    expire_due(rules, tx, &mut StdRng::seed_from_u64(1), 1, now).await.unwrap();
+    timers::freeze(tx, 1, now).await.unwrap();
+    told
 }
 
 /// Resume it at `now`.
-async fn resume(tx: &mut Tx<'_>, now: i64) -> Changes {
-    let mut changes = resume_tx(tx, 1, now).await.unwrap();
-    changes.effects |= timers::restart(tx, 1, now).await.unwrap();
-    changes
+async fn resume(tx: &mut Tx<'_>, now: i64) -> BoxOp {
+    let told = resume_tx(tx, 1, now).await.unwrap();
+    timers::restart(tx, 1, now).await.unwrap();
+    told
 }
 
 fn token(team: i64) -> &'static str {
@@ -96,7 +97,7 @@ fn token(team: i64) -> &'static str {
 
 impl Game {
     async fn play_with(&self, team: i64, req: PlayRequest, field: Field) -> Result<Changes> {
-        self.act(token(team), team, Action::Play(req, field)).await
+        self.act(token(team), team, Action::Play(req, Found::new(field))).await
     }
 
     async fn play(&self, team: i64, req: PlayRequest) -> Result<Changes> {
@@ -127,7 +128,7 @@ impl Game {
 
     async fn table_of(&self, team: i64) -> TableState {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = Session::load(&self.rules, &mut conn, 1).await.unwrap();
         table(&mut conn, &session, team).await.unwrap()
     }
 
@@ -146,7 +147,7 @@ impl Game {
         ))
         .await;
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let changes = expire_due(&mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now())
+        let changes = expire_due(&self.rules, &mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now())
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -198,9 +199,9 @@ impl Game {
     /// The report a play made, as the team reads it.
     async fn learned(&self, team: i64, changes: &Changes) -> IntelReport {
         let mut conn = self.pool.acquire().await.unwrap();
-        let mut found = reports(&mut conn, 1, team, changes.learned).await.unwrap();
+        let mut found = reports(&self.rules, &mut conn, 1, team, changes.learned, None).await.unwrap();
         assert_eq!(found.len(), 1);
-        found.remove(0)
+        found.remove(0).into()
     }
 }
 
@@ -228,7 +229,7 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     let mut conn = game.pool.acquire().await.unwrap();
     let jobs = gps_tag::box_curses::jobs_for(&mut conn, None, unix_now()).await.unwrap();
     drop(conn);
-    assert!(matches!((changes.boxes.as_slice(), jobs.as_slice()),
+    assert!(matches!((box_ops(&changes).as_slice(), jobs.as_slice()),
         ([BoxOp::Start(id)], [job]) if *id == job.curse_id && job.warmup_secs == 10));
     assert_eq!(changes.teams, [BLUE].into());
     game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is busy")
@@ -264,7 +265,7 @@ async fn channels_limit_curses_by_scope_and_cool_down_after_the_last_one() {
     let changes = game.run_clock(71).await;
     assert!(changes.effects && changes.teams.contains(&BLUE));
     // The Box also times it, but its clock may lag the server's.
-    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
+    assert!(matches!(box_ops(&changes).as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
     assert_eq!(game.fate(fragile_on_blue).await, ("discard".into(), Some("expired".into())));
     game.play_refused(GREEN, play(second, Some(BLUE)), "Box Movement is cooling down")
         .await;
@@ -392,12 +393,12 @@ async fn a_handoff_clears_box_curses_and_spoofs_but_not_proof_requests() {
     let curse_id = game.effect_id("box_fragile", BLUE).await;
 
     let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    let changes = handoff_tx(&mut tx, 1, RED, unix_now(), "claim", &mut StdRng::seed_from_u64(3))
+    let changes = handoff_tx(&game.rules, &mut tx, 1, RED, unix_now(), "claim", &mut StdRng::seed_from_u64(3))
         .await
         .unwrap();
     tx.commit().await.unwrap();
 
-    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
+    assert!(matches!(box_ops(&changes).as_slice(), [BoxOp::Cancel(id)] if *id == curse_id));
     assert_eq!(game.fate(projection).await, ("spent".into(), Some("removed".into())));
     // No cooldown follows a handoff, and the proof request still stands.
     assert_eq!(game.active().await, [("deadline".into(), Some(BLUE))]);
@@ -534,7 +535,7 @@ async fn a_thermometer_rolls_its_scale_once_and_keeps_it() {
         game.play_with(RED, located(card, at(-16.93, 145.7781)), field()).await.unwrap();
         let first = scale(card).await;
         assert!((26.0..=60.0).contains(&first.0) && (1333.0..=3000.0).contains(&first.1), "{first:?}");
-        game.act("red", RED, Action::Press { instance_id: card, fix: THE_BOX, field: field() }).await.unwrap();
+        game.act("red", RED, Action::Press { instance_id: card, fix: THE_BOX, found: Found::new(field()) }).await.unwrap();
         let after = scale(card).await;
         assert!((after.0 - first.0).abs() < 1e-6 && (after.1 - first.1).abs() < 1e-6, "{first:?} became {after:?}");
         rolled.push(first);
@@ -565,8 +566,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     game.run_clock(50).await;
     let north = at(-16.91, 145.7781);
     let mut conn = game.pool.acquire().await.unwrap();
-    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
-    let spot = signature(&mut conn, &session, fixed(north), unix_now()).await.unwrap().position;
+    let spot = signature(&mut conn, 1, fixed(north), unix_now()).await.unwrap().position;
     drop(conn);
     assert!((gps::distance_m(THE_BOX, spot) - 100.0).abs() < 2.0);
 
@@ -586,7 +586,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     );
     assert_eq!(report.face.unwrap().card().title, report.title);
     let mut conn = game.pool.acquire().await.unwrap();
-    assert_eq!(reports(&mut conn, 1, BLUE, answer.learned).await.unwrap(), [], "only its own team's");
+    assert_eq!(reports(&game.rules, &mut conn, 1, BLUE, answer.learned, None).await.unwrap(), [], "only its own team's");
     drop(conn);
 
     // Dowsing gives a bearing only, and stays live to read again.
@@ -611,7 +611,7 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     let press = || Action::Press {
         instance_id: thermometer,
         fix: THE_BOX,
-        field: field(),
+        found: Found::new(field()),
     };
     game.refused("red", RED, press(), "Wait for the next reading").await;
     game.run_clock(61).await;
@@ -626,12 +626,12 @@ async fn spoofs_fool_location_power_ups_and_the_thermometer_counts_its_charges()
     // signature has moved off it since.
     let takeout = game.grant(RED, "takeout").await;
     let mut conn = game.pool.acquire().await.unwrap();
-    let near = signature(&mut conn, &session, fixed(north), unix_now()).await.unwrap().position;
+    let near = signature(&mut conn, 1, fixed(north), unix_now()).await.unwrap().position;
     drop(conn);
     let place = |near| Field {
         box_fix: fixed(north),
         place: Some(Place {
-            found: Found::Osm("Coral Diner".into()),
+            found: places::Found::Osm("Coral Diner".into()),
             near,
         }),
     };
@@ -652,7 +652,7 @@ async fn googles_name_for_a_place_is_never_kept() {
     let place = GooglePlace { name: "Reef Grill".into(), providers: vec![] };
     let field = Field {
         box_fix: fixed(THE_BOX),
-        place: Some(Place { found: Found::Google { id: "reef-1".into(), place }, near: THE_BOX }),
+        place: Some(Place { found: places::Found::Google { id: "reef-1".into(), place }, near: THE_BOX }),
     };
     let changes = game.play_with(RED, play(takeout, None), field).await.unwrap();
     assert_eq!(changes.played.as_ref().unwrap(), &fresh("The nearest restaurant to The Box."));
@@ -708,7 +708,7 @@ async fn a_reading_says_how_old_the_boxs_fix_was() {
     let dowsing = game.grant(RED, "dowsing").await;
     game.play_with(RED, play(dowsing, None), stale()).await.unwrap();
     let mut conn = game.pool.acquire().await.unwrap();
-    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+    let session = game_on(&mut *conn, 1).await.unwrap().unwrap();
     let box_fix = stale().box_fix;
     let read = dowse(&mut conn, &session, RED, dowsing, at(-16.93, 145.7781), box_fix, unix_now()).await.unwrap();
     assert_eq!(read.text, "The Box is 0° N from you. Based on where The Box was 5 min ago.");
@@ -794,7 +794,7 @@ async fn each_hunters_radar_clock_waits_until_they_have_seen_it() {
 
     // A pause and resume doesn't start a clock nobody has seen.
     let mut tx = game.pool.begin().await.unwrap();
-    pause(&mut tx, unix_now()).await;
+    pause(&game.rules, &mut tx, unix_now()).await;
     resume(&mut tx, unix_now()).await;
     tx.commit().await.unwrap();
     assert!(!game.run_clock(1000).await.effects);
@@ -1037,11 +1037,10 @@ async fn dowsing_and_spoofs_stop_at_their_own_end_before_the_sweep() {
     let decoy = game.grant(BLUE, "decoy").await;
     game.play(BLUE, play(decoy, None)).await.unwrap();
     let mut conn = game.pool.acquire().await.unwrap();
-    let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
     let now = unix_now();
-    let spoofed = signature(&mut conn, &session, fixed(THE_BOX), now + 50).await.unwrap().position;
+    let spoofed = signature(&mut conn, 1, fixed(THE_BOX), now + 50).await.unwrap().position;
     assert!(gps::distance_m(THE_BOX, spoofed) > 50.0);
-    let real = signature(&mut conn, &session, fixed(THE_BOX), now + 301).await.unwrap().position;
+    let real = signature(&mut conn, 1, fixed(THE_BOX), now + 301).await.unwrap().position;
     assert_eq!(real, THE_BOX);
 }
 
@@ -1049,7 +1048,7 @@ impl Game {
     /// Read a *Dowsing* bearing at `now` from just south of The Box.
     async fn dowsed(&self, team: i64, instance: i64, now: i64) -> Result<crate::models::BearingReading> {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = game_on(&mut *conn, 1).await.unwrap().unwrap();
         dowse(&mut conn, &session, team, instance, at(-16.93, 145.7781), fixed(THE_BOX), now).await
     }
 }
@@ -1220,7 +1219,7 @@ mod prompts {
         assert_eq!(shared, Some(proof));
         // Red's report shows the photo, but not where Blue was with The Box.
         let mut conn = game.pool.acquire().await.unwrap();
-        let report = reports(&mut conn, 1, RED, None).await.unwrap().remove(0);
+        let report = IntelReport::from(reports(&game.rules, &mut conn, 1, RED, None, None).await.unwrap().remove(0));
         drop(conn);
         let Finding::SharedEvidence(shown) = report.finding else { panic!("{:?}", report.finding) };
         assert_eq!(shown.media, Some((proof, CaptureMode::Photo)));
@@ -1239,7 +1238,7 @@ mod prompts {
         assert_eq!(game.table_of(BLUE).await.cards, []);
         assert_eq!(game.table_of(GREEN).await.cards, []);
         // It can't be played again, and only Red can put it away.
-        game.refused("red", RED, Action::Play(play(scrying, Some(BLUE)), Field::default()), "can't be played now").await;
+        game.refused("red", RED, Action::Play(play(scrying, Some(BLUE)), Found::default()), "can't be played now").await;
         let away = || Action::PutAway { instance_id: scrying };
         game.refused("blue", BLUE, away(), "already left").await;
         let revision = game.table_of(RED).await.revision;
@@ -1389,12 +1388,12 @@ mod prompts {
         ))
         .await;
         let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        pause(&mut tx, paused).await;
+        pause(&game.rules, &mut tx, paused).await;
         resume(&mut tx, resumed).await;
         // It still has the minute it had left.
         let left = APPEAL_SECS - 60;
-        assert!(expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left - 1).await.unwrap().teams.is_empty());
-        assert!(!expire_due(&mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left).await.unwrap().teams.is_empty());
+        assert!(expire_due(&game.rules, &mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left - 1).await.unwrap().teams.is_empty());
+        assert!(!expire_due(&game.rules, &mut tx, &mut StdRng::seed_from_u64(1), 1, resumed + left).await.unwrap().teams.is_empty());
         tx.commit().await.unwrap();
     }
 
@@ -1477,7 +1476,7 @@ mod prompts {
         let proof = game.sent(BLUE, prompt, 0).await;
         let deadline = game.effect_id("deadline", BLUE).await;
         let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let changes = end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[deadline], Ending::Cancelled)
+        let changes = end(&game.rules, &mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[deadline], Ending::Cancelled)
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -1811,7 +1810,7 @@ mod box_curses {
     impl Game {
         async fn caught(&self, curse: i64, at: i64) -> Option<Changes> {
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            let caught = violation_tx(&mut tx, &mut StdRng::seed_from_u64(4), curse, at, unix_now())
+            let caught = violation_tx(&self.rules, &mut tx, &mut StdRng::seed_from_u64(4), curse, at, unix_now())
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1844,7 +1843,7 @@ mod box_curses {
         for _ in 0..2 {
             let changes = game.caught(curse, now).await.unwrap();
             assert!(changes.effects && changes.teams.contains(&BLUE));
-            assert!(changes.boxes.is_empty());
+            assert!(box_ops(&changes).is_empty());
         }
         assert_eq!(game.violations(curse).await, 2);
         assert_eq!(game.balance(BLUE, "time_secs").await, 240);
@@ -1858,7 +1857,7 @@ mod box_curses {
         let curse = game.effect_id("box_fragile", BLUE).await;
         let at = unix_now();
         let changes = game.caught(curse, at).await.unwrap();
-        assert!(matches!(changes.boxes.as_slice(), [BoxOp::Cancel(id)] if *id == curse));
+        assert!(matches!(box_ops(&changes).as_slice(), [BoxOp::Cancel(id)] if *id == curse));
         let (status, ended): (String, i64) =
             sqlx::query_as("SELECT status, ended_at FROM timed_effects WHERE id = ?")
                 .bind(curse)
@@ -1922,13 +1921,13 @@ mod box_curses {
         assert!(matches!(running.as_slice(), [job] if job.curse_id == curse && job.expires_at_unix == now + 70));
 
         let mut tx = game.pool.begin().await.unwrap();
-        let paused = pause(&mut tx, now + 20).await;
+        let paused = pause(&game.rules, &mut tx, now + 20).await;
         game_status(&mut tx, "paused").await;
-        assert_eq!(paused.boxes, [BoxOp::Resync]);
+        assert_eq!(paused, BoxOp::Resync);
         assert!(jobs_for(&mut tx, None, now + 20).await.unwrap().is_empty());
         game_status(&mut tx, "running").await;
         let resumed = resume(&mut tx, now + 500).await;
-        assert_eq!(resumed.boxes, [BoxOp::Resync]);
+        assert_eq!(resumed, BoxOp::Resync);
         // Fifty seconds were left, warm-up included.
         let jobs = jobs_for(&mut tx, None, now + 500).await.unwrap();
         tx.commit().await.unwrap();
@@ -2011,7 +2010,7 @@ mod box_curses {
         let curse = game.effect_id("box_fragile", BLUE).await;
         let on_blue = game.hand(BLUE).await.into_iter().find(|c| c.1 == "fragile").unwrap().0;
         let changes = game.act("gm", BLUE, Action::Remove { instance_id: on_blue }).await.unwrap();
-        assert_eq!(changes.boxes, [BoxOp::Cancel(curse)]);
+        assert_eq!(box_ops(&changes), [BoxOp::Cancel(curse)]);
         assert_eq!(game.active().await, [("channel_cooldown".into(), Some(BLUE))]);
     }
 
@@ -2024,7 +2023,7 @@ mod box_curses {
         let curse = game.effect_id("box_fragile", BLUE).await;
         for _ in 0..2 {
             let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[curse], Ending::Violated)
+            end(&game.rules, &mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[curse], Ending::Violated)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2044,7 +2043,7 @@ mod box_curses {
             game.play(RED, play(card, Some(BLUE))).await.unwrap();
             let effect = game.effect_id("stranded", BLUE).await;
             let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[effect], ending).await.unwrap();
+            end(&game.rules, &mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &[effect], ending).await.unwrap();
             tx.commit().await.unwrap();
             assert_eq!(game.balance(BLUE, "time_secs").await, left, "{ending:?}");
         }
@@ -2072,7 +2071,7 @@ mod box_curses {
         let mut watches = std::collections::HashMap::new();
         let mut at = async |lon: f64, secs: i64, ribbon_out: bool| {
             let fix = Position { lat: -16.92, lon, accuracy_m: 8.0 };
-            judge(&game.pool, &mut watches, Some((fix, now + secs)), ribbon_out, now + secs).await.unwrap()
+            judge(&game.rules, &game.pool, &mut watches, Some((fix, now + secs)), ribbon_out, now + secs).await.unwrap()
         };
         let (home, across) = (145.7798, 145.7802);
 
@@ -2165,7 +2164,7 @@ mod box_curses {
         .unwrap();
         for expected in [true, false] {
             let mut tx = game.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            let caught = apply_event_tx(&mut tx, &mut StdRng::seed_from_u64(5), id, &json, now, now)
+            let caught = apply_event_tx(&game.rules, &mut tx, &mut StdRng::seed_from_u64(5), id, &json, now, now)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -2191,7 +2190,7 @@ mod box_curses {
                 .await
                 .unwrap();
             let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-            end(&mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &ids, Ending::Cancelled)
+            end(&self.rules, &mut tx, &mut StdRng::seed_from_u64(2), 1, unix_now(), &ids, Ending::Cancelled)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Result;
 use crate::{
-    models::{GameSession, TimedEffectKind},
+    models::TimedEffectKind,
     server::cards::{
         effect::{self, Clock},
         Playing, Turn,
@@ -96,7 +96,7 @@ impl Spoof {
 /// or *Decoy* the holder of The Box has running.
 pub(crate) async fn signature(
     conn: &mut sqlx::SqliteConnection,
-    game: &GameSession,
+    game: i64,
     box_fix: Option<BoxFix>,
     now: i64,
 ) -> Result<Signature> {
@@ -105,13 +105,13 @@ pub(crate) async fn signature(
         .ok_or_else(|| ServerFnError::new("The Box hasn't reported its position yet"))?;
     let spoof: Option<(String, i64, i64, Option<i64>)> = sqlx::query_as(
         "SELECT params_json, duration_secs, remaining_secs, started_at FROM timed_effects
-         WHERE game_id = ? AND status = 'active' AND source_team_id IS ?
+         WHERE game_id = ?1 AND status = 'active'
+         AND source_team_id IS (SELECT hunted_team_id FROM game_sessions WHERE id = ?1)
          AND effect_type IN ('box_projection', 'box_decoy')
-         AND (started_at IS NULL OR started_at + remaining_secs > ?)
+         AND (started_at IS NULL OR started_at + remaining_secs > ?2)
          ORDER BY id DESC LIMIT 1",
     )
-    .bind(game.id)
-    .bind(game.hunted_team_id)
+    .bind(game)
     .bind(now)
     .fetch_optional(conn)
     .await?;

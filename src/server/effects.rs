@@ -9,7 +9,7 @@ use rand::{rngs::StdRng, SeedableRng};
 use crate::{
     models::{TimedEffectKind, TimedEffectStatus, TimedEffectView},
     server::{
-        cards::{self, Changes},
+        cards::{self, CardRules, Changes},
         gps_tag::SPOOFS,
     },
 };
@@ -17,11 +17,12 @@ use crate::{
 /// Settle any running effects in `game_id` whose deadline has already elapsed
 /// at `now`, running their hooks. Publish the changes after commit.
 pub async fn expire_due_game_effects_tx(
+    rules: &dyn CardRules,
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game_id: i64,
     now: i64,
 ) -> Result<Changes, ServerFnError> {
-    cards::expire_due(tx, &mut StdRng::from_os_rng(), game_id, now).await
+    cards::expire_due(rules, tx, &mut StdRng::from_os_rng(), game_id, now).await
 }
 
 #[derive(Clone, Debug, sqlx::FromRow)]

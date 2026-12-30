@@ -2,8 +2,9 @@
 use std::ops::{Deref, DerefMut};
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::{rules::MysteryOdds, schema::CardKind};
+use crate::{card_table::CardFace, rules::MysteryOdds, schema::CardKind};
 
 /// Largest hand limit the Gamemaster can set.
 pub const MAX_HAND_LIMIT: i64 = 50;
@@ -127,4 +128,39 @@ impl TimedEffectKind {
             Self::Other => "Effect",
         }
     }
+}
+
+/// Something a team learned from a card. Only that team and the Gamemasters
+/// can read it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    pub id: i64,
+    pub title: String,
+    /// What the team was told, in words.
+    pub summary: String,
+    pub created_at: i64,
+    /// The same thing to draw on the card: what the game's rules say of it. A
+    /// team's proof is [`SHARED_PROOF`] in `kind`, beside a
+    /// [`SharedProof`](crate::card_table::SharedProof).
+    pub finding: Value,
+    /// The card it came from, to draw it on. `None` once the card is gone
+    /// from the game.
+    pub face: Option<CardFace>,
+}
+
+/// The kind of a [`Report`] that's proof another team sent.
+pub const SHARED_PROOF: &str = "shared_evidence";
+
+/// One attempt waiting for the Gamemaster, and the card it's for.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CardReview {
+    pub attempt: proof::model::ReviewItem,
+    /// Who had the thing one team holds at the time, even if it has since
+    /// changed hands.
+    pub holder: Option<i64>,
+    /// The card as the team holds it.
+    pub face: CardFace,
+    pub card_title: String,
+    /// The checkpoint's label, on a card with several.
+    pub step: Option<String>,
 }

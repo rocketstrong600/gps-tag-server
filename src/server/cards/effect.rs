@@ -42,7 +42,7 @@ pub(crate) struct Blocker {
 
 /// When a new effect's clock starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Clock {
+pub enum Clock {
     /// Counts down from now, or from the resume if the game is paused.
     Runs(i64),
     /// Waits until its team has been told (`notice`).
@@ -52,7 +52,7 @@ pub(crate) enum Clock {
 }
 
 /// A new `timed_effects` row.
-pub(crate) struct NewEffect<'a> {
+pub struct NewEffect<'a> {
     pub kind: TimedEffectKind,
     pub effect_type: &'a str,
     pub label: &'a str,

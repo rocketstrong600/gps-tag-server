@@ -1,5 +1,5 @@
 //! Running a card's action lists: `on_play` when it's played, `on_violation`
-//! when The Box catches a broken curse, and `on_expire` when a target misses
+//! when the game catches a team breaking a card's rule, and `on_expire` when a target misses
 //! its deadline. Completion rewards go through `Payout` in `rewards.rs`.
 use std::collections::BTreeMap;
 
@@ -8,8 +8,6 @@ use card_studio::{
     card_view::interpolate_vars,
     schema::{ActionHook, Recipient, TargetKind},
 };
-
-use crate::server::comms::{queue_team_tx, Outgoing};
 
 /// Who an action list runs for, relative to the play.
 pub(super) struct Hook<'a> {
@@ -20,7 +18,8 @@ pub(super) struct Hook<'a> {
     pub player: Option<i64>,
     /// The team it was played on, if any.
     pub target: Option<i64>,
-    pub source: LedgerSourceType,
+    /// The card's type, for the ledger.
+    pub source: &'a str,
     /// The card instance, for the ledger.
     pub source_id: i64,
     /// The target's deadline a message announces, so its delivery starts
@@ -60,24 +59,13 @@ impl Turn<'_, '_> {
                 }
                 CardActionSpec::AddTimeSecs { delta, reason: why, .. } => {
                     for team in teams {
-                        record_time_delta_tx(
-                            self.tx,
-                            self.game,
-                            team,
-                            *delta,
-                            &reason(why),
-                            hook.source,
-                            Some(hook.source_id),
-                            self.now,
-                        )
-                        .await?;
-                        self.changes.scores = true;
+                        self.record(team, LedgerCurrency::Score, *delta, &reason(why), hook.source, hook.source_id).await?;
                     }
                 }
                 CardActionSpec::SendSms { body, .. } => {
                     for team in teams {
                         let text = self.fill(body, team, hook).await?;
-                        if self.queue(team, Outgoing::Sms(&text), hook.notice_for(team)).await? {
+                        if self.queue(team, Message::Sms(&text), hook.notice_for(team)).await? {
                             messaged.push(team);
                         }
                     }
@@ -90,7 +78,7 @@ impl Turn<'_, '_> {
                             Some(text) => Some(self.fill(text, team, hook).await?),
                             None => None,
                         };
-                        let call = Outgoing::Call {
+                        let call = Message::Call {
                             clip,
                             fallback: fallback.as_deref(),
                         };
@@ -121,7 +109,7 @@ impl Turn<'_, '_> {
             Recipient::SelfTeam => hook.player.into_iter().collect(),
             Recipient::Target => hook.target.into_iter().collect(),
             Recipient::Role(role) if role.is_holder() => {
-                gps_tag::holder(&self.session().await?).into_iter().collect()
+                self.session().await?.holder.into_iter().collect()
             }
             Recipient::Role(role) => self.teams_in(role).await?,
         })
@@ -147,20 +135,7 @@ impl Turn<'_, '_> {
             0 => format!("{reason} (-${} waived: the team had no cash)", -delta),
             _ => format!("{reason} (-${} capped to -${})", -delta, -applied),
         };
-        record_ledger_tx(
-            self.tx,
-            self.game,
-            team,
-            LedgerCurrency::Cash,
-            applied,
-            &reason,
-            hook.source,
-            Some(hook.source_id),
-            self.now,
-        )
-        .await?;
-        self.changes.scores = true;
-        Ok(())
+        self.record(team, LedgerCurrency::Cash, applied, &reason, hook.source, hook.source_id).await
     }
 
     /// Fill a message's `{vars}`, plus `{team_name}` and the holder's name:
@@ -170,7 +145,7 @@ impl Turn<'_, '_> {
             .bind(self.game)
             .fetch_all(&mut **self.tx)
             .await?;
-        let holder = gps_tag::holder(&self.session().await?);
+        let holder = self.session().await?.holder;
         let name = |id: Option<i64>| {
             id.and_then(|id| names.iter().find(|(t, _)| *t == id))
                 .map(|(_, name)| name.clone())
@@ -184,9 +159,9 @@ impl Turn<'_, '_> {
         Ok(interpolate_vars(text, &vars))
     }
 
-    pub(super) async fn queue(&mut self, team: i64, message: Outgoing<'_>, notice: Option<i64>) -> Result<bool> {
-        let queued = queue_team_tx(self.tx, self.game, team, "card", message, notice).await?;
-        self.changes.comms |= queued > 0;
-        Ok(queued > 0)
+    pub(super) async fn queue(&mut self, team: i64, message: Message<'_>, notice: Option<i64>) -> Result<bool> {
+        let sent = self.rules.send(self.tx, self.game, team, message, notice).await?;
+        self.changes.comms |= sent;
+        Ok(sent)
     }
 }

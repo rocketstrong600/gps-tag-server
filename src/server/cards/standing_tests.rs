@@ -4,7 +4,7 @@
 use super::*;
 use crate::server::{
     cards::standing::require_playable,
-    gps_tag::{BoxOp, Field},
+    gps_tag::{box_ops, BoxOp},
 };
 use card_studio::{
     card_table::{AttemptStage, Countdown, PlayBlock, TableState, Wait, WaitKind},
@@ -64,7 +64,7 @@ impl Game {
     async fn can_tag(&self, team: i64) -> Result<()> {
         let instance = self.photo_tag(team).await;
         let mut conn = self.pool.acquire().await.unwrap();
-        require_playable(&mut conn, 1, team, instance, unix_now()).await
+        require_playable(&self.rules, &mut conn, 1, team, instance, unix_now()).await
     }
 
     async fn cant_tag(&self, team: i64, message: &str) {
@@ -108,7 +108,7 @@ impl Game {
 
     async fn view(&self, team: i64) -> TableState {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = Session::load(&self.rules, &mut conn, 1).await.unwrap();
         table(&mut conn, &session, team).await.unwrap()
     }
 
@@ -126,7 +126,7 @@ impl Game {
         .await
         .unwrap();
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        expire_due(&mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now()).await.unwrap();
+        expire_due(&self.rules, &mut tx, &mut StdRng::seed_from_u64(9), 1, unix_now()).await.unwrap();
         tx.commit().await.unwrap();
     }
 }
@@ -146,7 +146,7 @@ async fn every_team_holds_photo_tag_outside_the_deck_and_the_hand_limits() {
     game.refused("gm", RED, Action::Grant { game_card_id: photo_tag }, "Every team already holds this card").await;
     let red = game.photo_tag(RED).await;
     game.refused("gm", RED, Action::Remove { instance_id: red }, "Every team holds this card").await;
-    game.refused("red", RED, Action::Play(PlayRequest { instance_id: red, ..PlayRequest::default() }, Field::default()),
+    game.refused("red", RED, Action::Play(PlayRequest { instance_id: red, ..PlayRequest::default() }, Found::default()),
         "played by sending its proof").await;
     game.refused("gm", RED, Action::Approve { instance_id: red, checkpoint: None, checkpoint_option: None, completion_option: None },
         "nothing to mark complete").await;
@@ -173,7 +173,7 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
         Some(Err(PlayBlock::new("Waiting for a decision"))));
     let (changes, note) = game.approve_photo(photo).await;
     assert_eq!(note.as_deref(), Some("Photo Tag landed on Blue."));
-    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(_)]), "{:?}", changes.boxes);
+    assert!(matches!(box_ops(&changes).as_slice(), [BoxOp::Start(_)]), "{:?}", box_ops(&changes));
     assert!(changes.teams.contains(&BLUE));
 
     // Blue have Don't Move on their table; Red still hold their card, which
@@ -188,7 +188,7 @@ async fn an_approved_photo_freezes_the_hunted_and_the_card_stays_in_hand() {
     // It shares Box Movement with the deck's curses.
     game.cant_tag(GREEN, "Box Movement is busy").await;
     let fragile = game.grant(GREEN, "fragile").await;
-    let error = game.act("green", GREEN, Action::Play(PlayRequest { instance_id: fragile, target_team_id: Some(BLUE), ..PlayRequest::default() }, Field::default()))
+    let error = game.act("green", GREEN, Action::Play(PlayRequest { instance_id: fragile, target_team_id: Some(BLUE), ..PlayRequest::default() }, Found::default()))
         .await.unwrap_err().to_string();
     assert!(error.contains("Box Movement is busy"), "{error}");
 
@@ -220,7 +220,7 @@ async fn a_photo_tag_lands_only_within_two_minutes_of_game_time() {
     let late = game.snap(RED, 130).await;
     let (changes, note) = game.approve_photo(late).await;
     assert_eq!(note.as_deref(), Some("Approved, but it didn't land: It was approved more than 2 minutes after the proof was sent."));
-    assert!(changes.boxes.is_empty());
+    assert!(box_ops(&changes).is_empty());
     game.can_tag(RED).await.unwrap();
 
     // Time paused doesn't count: 10 s before the pause and 20 s since.
@@ -247,7 +247,7 @@ async fn a_photo_tag_misses_once_the_box_has_changed_hands() {
     .await;
     let (changes, note) = game.approve_photo(photo).await;
     assert_eq!(note.as_deref(), Some("Approved, but it didn't land: The Box changed hands after the proof was sent."));
-    assert!(changes.boxes.is_empty());
+    assert!(box_ops(&changes).is_empty());
 }
 
 #[tokio::test]
@@ -293,7 +293,7 @@ async fn a_standing_card_holds_back_only_for_what_it_says() {
     game.run_sql_str("UPDATE game_sessions SET tag_immunity_secs = 900").await;
     // Nor can it backfire on the immune Hunted.
     let mut conn = game.pool.acquire().await.unwrap();
-    let blue = super::stock::Buyer::load(&mut conn, 1, BLUE).await.unwrap();
+    let blue = super::stock::Buyer::load(&game.rules, &mut conn, 1, BLUE).await.unwrap();
     assert!(!blue.can_take(game.id_of("frozen").await, &frozen_card));
     drop(conn);
 
@@ -301,7 +301,7 @@ async fn a_standing_card_holds_back_only_for_what_it_says() {
     assert_eq!(game.view(RED).await.card(red).unwrap().status.blocked, None);
     let frozen = game.grant(GREEN, "frozen").await;
     let error = game
-        .act("green", GREEN, Action::Play(PlayRequest { instance_id: frozen, ..PlayRequest::default() }, Field::default()))
+        .act("green", GREEN, Action::Play(PlayRequest { instance_id: frozen, ..PlayRequest::default() }, Found::default()))
         .await
         .unwrap_err()
         .to_string();
@@ -311,5 +311,5 @@ async fn a_standing_card_holds_back_only_for_what_it_says() {
     let late = game.prove(RED, "spotted", 500).await;
     let (changes, note) = game.approve_photo(late).await;
     assert_eq!(note.as_deref(), Some("Spotted landed on Blue."));
-    assert!(matches!(changes.boxes.as_slice(), [BoxOp::Start(_)]), "{:?}", changes.boxes);
+    assert!(matches!(box_ops(&changes).as_slice(), [BoxOp::Start(_)]), "{:?}", box_ops(&changes));
 }

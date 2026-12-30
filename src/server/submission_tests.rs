@@ -8,7 +8,7 @@ use sqlx::{
 };
 use std::time::Duration;
 
-use super::cards::asker::TestProof;
+use super::{cards::asker::TestProof, gps_tag::GpsTag};
 use crate::api::submissions::card_step;
 use proof::server::{
     submissions::{self, Answer, Media, UploadMeta},
@@ -133,7 +133,7 @@ async fn game() -> Game {
         .await
         .unwrap();
     }
-    let proof = TestProof::new(&pool, Default::default()).proof;
+    let proof = TestProof::new(GpsTag::offline(&pool).await, &pool, Default::default()).proof;
     Game { pool, proof, path }
 }
 

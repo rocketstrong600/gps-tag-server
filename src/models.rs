@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, ops::Deref};
 
 use card_studio::card_table::{CardFace, Heat, SharedProof};
+use card_studio::model::Report;
 pub use card_studio::model::{CardSettings, CardTypeSettings, TimedEffectKind};
 use proof::decision::CheckOutcome;
 pub use flow::{
@@ -557,6 +558,14 @@ pub struct IntelReport {
     /// The card it came from, to draw it on. `None` once the card is gone
     /// from the game.
     pub face: Option<CardFace>,
+}
+
+impl From<Report> for IntelReport {
+    fn from(report: Report) -> Self {
+        let Report { id, title, summary, created_at, finding, face } = report;
+        let finding = serde_json::from_value(finding).unwrap_or(Finding::Words);
+        Self { id, title, summary, created_at, finding, face }
+    }
 }
 
 /// Which way The Box's signature is, for the compass on a *Dowsing* in play.

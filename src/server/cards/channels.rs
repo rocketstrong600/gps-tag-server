@@ -10,7 +10,7 @@ use sqlx::SqliteConnection;
 
 use super::effect::{Clock, NewEffect, CHANNEL_COOLDOWN};
 use crate::{
-    models::{GameSession, TimedEffectKind},
+    models::TimedEffectKind,
     server::pack_snapshot::scope_from_db,
 };
 
@@ -52,17 +52,15 @@ async fn active(conn: &mut SqliteConnection, game: i64, team: i64, key: &str) ->
 
 /// Start channel `key`'s cooldown on `team` once its last curse there has
 /// ended, if the channel protects the team. The clock waits while paused.
-pub(crate) async fn cool_down(tx: &mut Tx<'_>, game: i64, team: i64, key: &str, now: i64) -> Result<bool> {
+pub(crate) async fn cool_down(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, team: i64, key: &str, now: i64) -> Result<bool> {
     let Some(ch) = channel(tx, game, key).await? else {
         return Ok(false);
     };
-    let session = games::game_on(&mut **tx, game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    let session = Session::load(rules, tx, game).await?;
     let live = matches!(session.status, GameStatus::Running | GameStatus::Paused);
     if !live
         || ch.cooldown_secs <= 0
-        || !ch.scope.protects(gps_tag::role_of(&session, team))
+        || !ch.scope.protects(session.role_of(team))
         || active(tx, game, team, key).await? > 0
     {
         return Ok(false);
@@ -105,7 +103,7 @@ struct OneChannel {
 }
 
 impl ChannelWaits {
-    pub(super) async fn load(conn: &mut SqliteConnection, game: &GameSession, now: i64) -> Result<Self> {
+    pub(super) async fn load(conn: &mut SqliteConnection, game: &Session<'_>, now: i64) -> Result<Self> {
         let channels: Vec<(String, String, String, i64, i64)> = sqlx::query_as(
             "SELECT channel_key, name, applies_to, max_active, cooldown_secs FROM game_curse_channels
              WHERE game_id = ?",
@@ -129,7 +127,7 @@ impl ChannelWaits {
                 .map(|(key, name, scope, max_active, cooldown_secs)| {
                     let scope = scope_from_db(&scope);
                     let mut on_team = BTreeMap::<i64, Vec<&ChannelEffect>>::new();
-                    let limits = |team| scope.protects(gps_tag::role_of(game, team));
+                    let limits = |team| scope.protects(game.role_of(team));
                     for effect in effects.iter().filter(|e| e.channel_key == key && limits(e.team)) {
                         on_team.entry(effect.team).or_default().push(effect);
                     }

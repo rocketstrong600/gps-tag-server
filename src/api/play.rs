@@ -17,11 +17,11 @@ use crate::{
         db, events,
         hand::read_table,
     },
-    models::{Finding, GameStatus, ServerEvent},
+    models::ServerEvent,
     server::{
-        cards::{self, Action},
+        cards::{self, Action, Found},
         games::game_on,
-        gps_tag::{self, latest_box_fix, BoxFix, Field},
+        gps_tag,
         places, unix_now,
     },
 };
@@ -37,94 +37,47 @@ pub struct PlayOutcome {
     pub learned: Option<IntelReport>,
 }
 
-/// Where The Box is, as the server last heard, and when it took that fix.
-#[cfg(feature = "ssr")]
-fn box_fix() -> Result<Option<BoxFix>, ServerFnError> {
-    Ok(latest_box_fix(&app_state()?.boxes).map(|(position, fixed_at)| BoxFix { position, fixed_at }))
-}
-
 #[cfg(feature = "ssr")]
 async fn act(seat: &Seat, action: Action) -> Result<PlayOutcome, ServerFnError> {
-    let changes = cards::execute(&app_state()?, &seat.token, seat.game, seat.team, action).await?;
+    let cards = app_state()?.cards;
+    let found = action.found().cloned();
+    let changes = cards.execute(&seat.token, seat.game, seat.team, action).await?;
     let table = read_table(seat.game, seat.team)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
     let learned = match changes.learned {
         Some(id) => {
             let mut conn = db()?.acquire().await?;
-            cards::reports(&mut conn, seat.game, seat.team, Some(id)).await?.pop()
+            let (only, found) = (Some(id), found.as_ref());
+            cards::reports(&*cards.rules, &mut conn, seat.game, seat.team, only, found).await?.pop()
         }
         None => None,
     };
     Ok(PlayOutcome {
         table,
         message: changes.played,
-        learned,
+        learned: learned.map(IntelReport::from),
     })
-}
-
-/// *Take-Out* may have to ask an outside service for the nearest place to the
-/// signature, so look it up before the play's write transaction. The play
-/// checks everything again.
-#[cfg(feature = "ssr")]
-async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -> Result<Option<gps_tag::Place>, ServerFnError> {
-    let mut tx = db()?.begin().await?;
-    let json: Option<String> = sqlx::query_scalar(
-        "SELECT d.definition_json FROM game_card_instances i
-         JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
-         WHERE i.game_id = ? AND i.team_id = ? AND i.id = ? AND i.closed_at IS NULL",
-    )
-    .bind(seat.game)
-    .bind(seat.team)
-    .bind(instance)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(json) = json else { return Ok(None) };
-    let card: card_studio::schema::CardDef = serde_json::from_str(&json)?;
-    let Some(kind) = gps_tag::place_type(&card) else { return Ok(None) };
-    let game = game_on(&mut *tx, seat.game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    if game.status != GameStatus::Running {
-        return Err(ServerFnError::new("Cards can only change while the active game is running"));
-    }
-    let signature = gps_tag::signature(&mut tx, &game, box_fix, unix_now()).await?;
-    drop(tx);
-    let state = app_state()?;
-    let near = signature.position;
-    let found = places::nearest(&state.flow.pool, &state.server_config, near, kind)
-        .await
-        .map_err(ServerFnError::new)?;
-    Ok(Some(gps_tag::Place { found, near }))
 }
 
 /// Play a curse or power-up from the calling player's hand.
 #[server(input = leptos::server_fn::codec::Json)]
 pub async fn play_card(req: PlayRequest) -> Result<PlayOutcome, ServerFnError> {
     let seat = seat().await?;
-    let box_fix = box_fix()?;
-    let place = place_for(&seat, req.instance_id, box_fix).await?;
-    let from_google = place.as_ref().and_then(|p| match &p.found {
-        places::Found::Google { place, .. } => Some(place.clone()),
-        places::Found::Osm(_) => None,
-    });
-    let mut outcome = act(&seat, Action::Play(req, Field { box_fix, place })).await?;
-    // The report doesn't keep Google's name for the place, so hand it over now.
-    if let Some(IntelReport { finding: Finding::GooglePlace { place }, .. }) = &mut outcome.learned {
-        *place = from_google;
-    }
-    Ok(outcome)
+    let card = cards::in_hand(&mut *db()?.acquire().await?, seat.game, seat.team, req.instance_id).await?;
+    let found = match card {
+        Some(card) => app_state()?.cards.look_up(seat.game, seat.team, Some(&card)).await?,
+        None => Found::default(),
+    };
+    act(&seat, Action::Play(req, found)).await
 }
 
 /// Use one charge of a power-up in play (*Thermometer*).
 #[server(input = leptos::server_fn::codec::Json)]
 pub async fn press_power_up(instance_id: InstanceId, fix: Position) -> Result<PlayOutcome, ServerFnError> {
     let seat = seat().await?;
-    let field = Field {
-        box_fix: box_fix()?,
-        place: None,
-    };
-    act(&seat, Action::Press { instance_id, fix, field }).await
+    let found = app_state()?.cards.look_up(seat.game, seat.team, None).await?;
+    act(&seat, Action::Press { instance_id, fix, found }).await
 }
 
 /// Pay off a curse that's blocking a slot in the hand.
@@ -138,7 +91,7 @@ pub async fn clear_blocker(instance_id: InstanceId) -> Result<PlayOutcome, Serve
 #[server(input = leptos::server_fn::codec::Json)]
 pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<BearingReading, ServerFnError> {
     let seat = seat().await?;
-    let box_fix = box_fix()?;
+    let box_fix = gps_tag::box_fix(&app_state()?.boxes);
     let mut tx = db()?.begin_with("BEGIN IMMEDIATE").await?;
     let game = game_on(&mut *tx, seat.game)
         .await?
@@ -166,7 +119,7 @@ pub async fn acknowledge_card(instance_id: InstanceId) -> Result<(), ServerFnErr
         team: seat.team,
         instance: instance_id,
     };
-    cards::notice(&app_state()?, seat.game, notice).await
+    cards::notice(&app_state()?.cards, seat.game, notice).await
 }
 
 /// What the calling player's team has learned from its cards, newest first.
@@ -174,7 +127,9 @@ pub async fn acknowledge_card(instance_id: InstanceId) -> Result<(), ServerFnErr
 pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
     let seat = seat().await?;
     let mut conn = db()?.acquire().await?;
-    cards::reports(&mut conn, seat.game, seat.team, None).await
+    let rules = app_state()?.cards.rules;
+    let reports = cards::reports(&*rules, &mut conn, seat.game, seat.team, None, None).await?;
+    Ok(reports.into_iter().map(IntelReport::from).collect())
 }
 
 /// The place one of the calling team's reports found on Google Maps, asked for
@@ -183,7 +138,7 @@ pub async fn get_team_intel() -> Result<Vec<IntelReport>, ServerFnError> {
 pub async fn get_google_place(report: i64) -> Result<GooglePlace, ServerFnError> {
     let seat = seat().await?;
     let mut conn = db()?.acquire().await?;
-    let id = cards::google_place_id(&mut conn, seat.game, seat.team, report)
+    let id = gps_tag::google_place_id(&mut conn, seat.game, seat.team, report)
         .await?
         .ok_or_else(|| ServerFnError::new("Report not found"))?;
     drop(conn);

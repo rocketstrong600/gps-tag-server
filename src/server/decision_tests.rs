@@ -22,8 +22,11 @@ use sqlx::{
     SqlitePool,
 };
 
-use super::cards::{asker::TestProof, queued, Changes};
-use crate::api::review::ReviewItem;
+use super::{
+    cards::{asker::TestProof, queued, Changes},
+    gps_tag::GpsTag,
+};
+use card_studio::model::CardReview;
 use proof::{
     decision::CheckOutcome,
     model::GmRuling,
@@ -110,6 +113,7 @@ async fn stub() -> (Shared, String) {
 }
 
 struct Game {
+    rules: GpsTag,
     pool: SqlitePool,
     dir: PathBuf,
     tests: TestProof,
@@ -248,8 +252,10 @@ async fn game() -> Game {
         decision_api_key: Some("test-key".into()),
         decision_api_base: base,
     };
+    let rules = GpsTag::offline(&pool).await;
     Game {
-        tests: TestProof::new(&pool, config),
+        tests: TestProof::new(rules.clone(), &pool, config),
+        rules,
         pool,
         dir,
         stub,
@@ -770,7 +776,7 @@ async fn gps_rules_judge_the_fix() {
         .await;
     game.decide(chosen_vague).await.unwrap();
     assert_eq!(game.status(chosen_vague).await.0, "needs_review");
-    let queue = queued(&game.tests.proof, 1).await.unwrap();
+    let queue = queued(&game.rules, &game.tests.proof, 1).await.unwrap();
     let item = &queue.iter().find(|i| i.attempt.id == chosen_vague).unwrap().attempt;
     let gps_info = item.gps.as_ref().expect("GM review should show ChosenPoint GPS info");
     let target = gps_info.target.expect("GM review should include chosen target coordinates");
@@ -908,8 +914,8 @@ async fn the_queue_shows_every_answer_and_the_gamemaster_picks_the_option() {
         "type": "choice", "choice": "ferry", "confidence": 0.55,
         "probabilities": { "ferry": 0.55, "other": 0.45 } } })));
     game.decide(id).await.unwrap();
-    let queue = queued(&game.tests.proof, 1).await.unwrap();
-    let [ReviewItem { attempt: item, .. }] = &queue[..] else {
+    let queue = queued(&game.rules, &game.tests.proof, 1).await.unwrap();
+    let [CardReview { attempt: item, .. }] = &queue[..] else {
         panic!("{queue:?}")
     };
     assert_eq!(
@@ -952,7 +958,7 @@ async fn the_queue_shows_every_answer_and_the_gamemaster_picks_the_option() {
     let (status, by, ..) = game.status(id).await;
     assert_eq!((status.as_str(), by.as_deref()), ("approved", Some("gm")));
     assert_eq!(game.cash().await, 100);
-    assert!(queued(&game.tests.proof, 1).await.unwrap().is_empty());
+    assert!(queued(&game.rules, &game.tests.proof, 1).await.unwrap().is_empty());
     let again = review::settle(&game.tests.proof, 1, id, approve("ferry"), NOW + 30).await;
     assert_eq!(
         again.err().unwrap().to_string(),
@@ -970,7 +976,7 @@ async fn an_appeal_the_gamemaster_rejects_is_final() {
     game.decide(id).await.unwrap();
     let appealed = submissions::record_appeal(&game.tests.proof, "red", 1, 1, id, NOW + 20).await;
     assert!(appealed.is_ok());
-    let queue = queued(&game.tests.proof, 1).await.unwrap();
+    let queue = queued(&game.rules, &game.tests.proof, 1).await.unwrap();
     assert_eq!(queue[0].attempt.why, "The team appealed");
     assert_eq!(
         queue[0].attempt.appealed.as_deref(),

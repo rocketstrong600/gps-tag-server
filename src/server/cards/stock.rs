@@ -6,17 +6,22 @@ use std::collections::BTreeSet;
 use super::{play, waits::Waits};
 
 /// What a backfire could do to the buyer as things stand.
-pub(super) struct Buyer {
+pub(super) struct Buyer<'a> {
     /// Cards already in play on the buyer, by snapshot card.
     under: BTreeSet<i64>,
     /// What would hold a cast on the buyer back.
-    waits: Waits,
+    waits: Waits<'a>,
     team: i64,
     has_card_to_pass: bool,
 }
 
-impl Buyer {
-    pub(super) async fn load(conn: &mut sqlx::SqliteConnection, game: i64, team: i64) -> Result<Self> {
+impl<'a> Buyer<'a> {
+    pub(super) async fn load(
+        rules: &'a dyn CardRules,
+        conn: &mut sqlx::SqliteConnection,
+        game: i64,
+        team: i64,
+    ) -> Result<Self> {
         // A card in play is one of the buyer's, or put another on the buyer's
         // clock (*Not It*) and is held by nobody.
         let under: Vec<i64> = sqlx::query_scalar(
@@ -36,9 +41,7 @@ impl Buyer {
         .bind(team)
         .fetch_all(&mut *conn)
         .await?;
-        let session = games::game_on(&mut *conn, game)
-            .await?
-            .ok_or_else(|| ServerFnError::new("Game not found"))?;
+        let session = Session::load(rules, conn, game).await?;
         Ok(Self {
             under: under.into_iter().collect(),
             waits: Waits::load(conn, &session, team, unix_now()).await?,
@@ -73,7 +76,7 @@ pub(super) enum Order {
 }
 
 /// Called in the same transaction as the immutable pack snapshot.
-pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdRng) -> Result<()> {
+pub(crate) async fn deal_tx(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdRng) -> Result<()> {
     sqlx::query(
         "WITH RECURSIVE stock(id,kind,n) AS (
            SELECT id,kind,copies FROM game_cards
@@ -100,7 +103,7 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
         // One round at a time, including when the pack is smaller than the deal.
         'deal: for _ in 0..set.starting {
             for &team in &teams {
-                if Turn::new(tx, rng, game, team, now)
+                if Turn::new(rules, tx, rng, game, team, now)
                     .draw(set.kind, "deal")
                     .await?
                     .is_none()
@@ -255,7 +258,7 @@ impl Turn<'_, '_> {
             .into_iter()
             .map(|(id, json, n)| Ok((id, serde_json::from_str::<CardDef>(&json)?, n)))
             .collect::<Result<Vec<_>>>()?;
-        let buyer = Buyer::load(self.tx, self.game, self.team).await?;
+        let buyer = Buyer::load(self.rules, self.tx, self.game, self.team).await?;
         let deck = cards
             .iter()
             .map(|(id, card, n)| DeckEntry {
@@ -303,7 +306,7 @@ impl Turn<'_, '_> {
              VALUES (?,?,?,?,?,?)"
         ).bind(self.game).bind(copy).bind(self.team).bind(serde_json::to_string(&vars)?)
             .bind(via).bind(self.now).execute(&mut **self.tx).await?.last_insert_rowid();
-        self.charge(id, paid, &format!("Mystery {}", card.kind.one()), LedgerSourceType::Shop).await?;
+        self.charge(id, paid, &format!("Mystery {}", card.kind.one()), SHOP).await?;
         if backfire {
             // A backfire's own hooks can draw cards that backfire in turn.
             Box::pin(self.backfire(id)).await?;

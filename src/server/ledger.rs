@@ -1,11 +1,10 @@
 //! Who held The Box and for how long, and each team's cash and time. Every
 //! change to a score is a row here, written inside the caller's transaction.
-use flow::server::ledger::{balance, record, record_score, Entry};
 use leptos::prelude::ServerFnError;
 
 use crate::{
     duration::format_duration,
-    models::{GameSession, GameStatus, HoldEndReason, HoldStartReason, LedgerAdjustment, LedgerCurrency, LedgerSourceType},
+    models::{GameSession, GameStatus, HoldEndReason, HoldStartReason},
 };
 
 /// Close any currently open `box_holds` span for `game_id` at `now` with `end_reason`.
@@ -87,23 +86,6 @@ pub(crate) async fn ensure_holder_tx(
     Ok(())
 }
 
-/// Append a single `team_ledger` entry inside an existing transaction.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn record_ledger_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    game_id: i64,
-    team_id: i64,
-    currency: LedgerCurrency,
-    delta: i64,
-    reason: &str,
-    source_type: LedgerSourceType,
-    source_id: Option<i64>,
-    now: i64,
-) -> Result<i64, ServerFnError> {
-    let source = source_type.as_str();
-    record(tx, Entry { game: game_id, team: team_id, currency, delta, reason, source, source_id, now }).await
-}
-
 /// How long `team_id` has held The Box by `now`. An open hold counts so far.
 pub(crate) async fn held_secs(
     conn: &mut sqlx::SqliteConnection,
@@ -122,18 +104,6 @@ pub(crate) async fn held_secs(
     .await?)
 }
 
-/// A team's live score in seconds: holding time (an open hold counts up to `now`)
-/// plus its time ledger, floored at 0 like the scoreboard.
-pub(crate) async fn team_score_secs_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    game_id: i64,
-    team_id: i64,
-    now: i64,
-) -> Result<i64, ServerFnError> {
-    let held = held_secs(tx, game_id, team_id, now).await?;
-    Ok((held + balance(tx, game_id, team_id, LedgerCurrency::Score).await?).max(0))
-}
-
 /// What a penalty's reason adds when a team had less time than it `asked` for.
 pub(crate) fn capped(asked: i64, applied: i64) -> String {
     let asked = format_duration(asked.abs());
@@ -141,26 +111,6 @@ pub(crate) fn capped(asked: i64, applied: i64) -> String {
         0 => format!("-{asked} waived: the team had no time to lose"),
         _ => format!("-{asked} capped to -{}: the team's whole score", format_duration(applied.abs())),
     }
-}
-
-/// Record a time reward or penalty, capping penalties at the team's live score.
-/// The ledger stores what was actually taken, and the reason notes the requested
-/// amount when it was capped. Every penalty should go through here.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn record_time_delta_tx(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
-    game_id: i64,
-    team_id: i64,
-    delta: i64,
-    reason: &str,
-    source_type: LedgerSourceType,
-    source_id: Option<i64>,
-    now: i64,
-) -> Result<LedgerAdjustment, ServerFnError> {
-    let score = team_score_secs_tx(tx, game_id, team_id, now).await?;
-    let (currency, source) = (LedgerCurrency::Score, source_type.as_str());
-    let entry = Entry { game: game_id, team: team_id, currency, delta, reason, source, source_id, now };
-    record_score(tx, entry, score, capped).await
 }
 
 /// The Hunted's tag immunity left at `now`, running or paused.
@@ -222,7 +172,17 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::server::teams::assign_player_tx;
+    use crate::{
+        models::{LedgerAdjustment, LedgerCurrency},
+        server::{gps_tag::GpsTag, teams::assign_player_tx},
+    };
+    use flow::server::ledger::{change_score, score, Entry};
+
+    async fn change(rules: &GpsTag, tx: &mut sqlx::SqliteConnection, team: i64, delta: i64, reason: &str) -> LedgerAdjustment {
+        let (currency, source) = (LedgerCurrency::Score, "admin");
+        let entry = Entry { game: 1, team, currency, delta, reason, source, source_id: None, now: 1020 };
+        change_score(rules, tx, entry).await.unwrap()
+    }
 
     #[tokio::test]
     async fn time_penalties_are_capped_at_the_live_score() {
@@ -243,29 +203,22 @@ mod tests {
         .await
         .unwrap();
 
+        let rules = GpsTag::offline(&pool).await;
         let mut tx = pool.begin().await.unwrap();
         // Live score at t=1020: 100 + 20 - 30 = 90.
-        assert_eq!(team_score_secs_tx(&mut tx, 1, 1, 1020).await.unwrap(), 90);
+        assert_eq!(score(&rules, &mut tx, 1, 1, 1020).await.unwrap(), 90);
 
-        let full = record_time_delta_tx(&mut tx, 1, 1, -60, "Small", LedgerSourceType::Admin, None, 1020)
-            .await
-            .unwrap();
+        let full = change(&rules, &mut tx, 1, -60, "Small").await;
         assert_eq!((full.requested, full.applied), (-60, -60));
 
-        let capped = record_time_delta_tx(&mut tx, 1, 1, -120, "Big", LedgerSourceType::Admin, None, 1020)
-            .await
-            .unwrap();
+        let capped = change(&rules, &mut tx, 1, -120, "Big").await;
         assert_eq!((capped.requested, capped.applied), (-120, -30));
 
         // Blue has no time at all, so the penalty is waived but still logged.
-        let waived = record_time_delta_tx(&mut tx, 1, 2, -60, "Broke", LedgerSourceType::Admin, None, 1020)
-            .await
-            .unwrap();
+        let waived = change(&rules, &mut tx, 2, -60, "Broke").await;
         assert_eq!((waived.requested, waived.applied), (-60, 0));
 
-        let reward = record_time_delta_tx(&mut tx, 1, 1, 45, "Reward", LedgerSourceType::Admin, None, 1020)
-            .await
-            .unwrap();
+        let reward = change(&rules, &mut tx, 1, 45, "Reward").await;
         assert_eq!(reward.applied, 45);
         tx.commit().await.unwrap();
 
@@ -286,7 +239,7 @@ mod tests {
         // Holding time after the cap counts in full: no debt to pay off first.
         // At t=1080: holds 100 + 80, ledger -30 - 60 - 30 + 45.
         let mut tx = pool.begin().await.unwrap();
-        assert_eq!(team_score_secs_tx(&mut tx, 1, 1, 1080).await.unwrap(), 180 - 75);
+        assert_eq!(score(&rules, &mut tx, 1, 1, 1080).await.unwrap(), 180 - 75);
     }
 
     #[tokio::test]

@@ -1,6 +1,6 @@
-//! Ending timed effects: the one path for a clock running out, The Box
-//! catching a broken curse, a team finishing or paying off a card, the
-//! Gamemaster ending it, and The Box changing hands. Each ending runs the
+//! Ending timed effects: the one path for a clock running out, the game
+//! catching a team breaking a card's rule, a team finishing or paying off a
+//! card, the Gamemaster ending it, and the game's thing changing hands. Each ending runs the
 //! card's hooks and starts its channel's cooldown as the rules say; the
 //! `settle_active_card` trigger takes the card out of play once its last
 //! effect ends.
@@ -21,7 +21,7 @@ use crate::models::TimedEffectKind;
 pub(crate) enum Ending {
     /// Its clock ran out.
     Expired,
-    /// The Box caught the team breaking it.
+    /// The game caught the team breaking it.
     Violated,
     /// The Gamemaster ended it.
     Cancelled,
@@ -31,7 +31,7 @@ pub(crate) enum Ending {
     Spent,
     /// The team paid it off.
     Cleared,
-    /// The Box changed hands. No cooldown follows.
+    /// The thing one team holds changed hands. No cooldown follows.
     Handoff,
 }
 
@@ -60,6 +60,7 @@ struct Ended {
 
 /// An ending in progress, outside any one team's turn.
 struct Ender<'a, 'db> {
+    rules: &'a dyn CardRules,
     tx: &'a mut Tx<'db>,
     rng: &'a mut StdRng,
     game: i64,
@@ -70,6 +71,7 @@ struct Ender<'a, 'db> {
 /// changed. Effects already over are skipped, so a late ending never
 /// overrides an earlier one.
 pub(crate) async fn end(
+    rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
     game: i64,
@@ -87,6 +89,7 @@ pub(crate) async fn end(
     .fetch_one(&mut **tx)
     .await?;
     let mut ender = Ender {
+        rules,
         tx,
         rng,
         game,
@@ -176,7 +179,13 @@ const _: () = assert!(UPLOAD_GRACE_SECS == 600);
 /// Each effect ends in its own savepoint. One whose ending fails is called off
 /// without its hooks, so it can't keep the game's other clocks from running
 /// out, or stop the game from being paused.
-pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now: i64) -> Result<Changes> {
+pub(crate) async fn expire_due(
+    rules: &dyn CardRules,
+    tx: &mut Tx<'_>,
+    rng: &mut StdRng,
+    game: i64,
+    now: i64,
+) -> Result<Changes> {
     let mut changes = Changes::default();
     for _ in 0..8 {
         let due: Vec<i64> = sqlx::query_scalar(concat!(
@@ -197,7 +206,7 @@ pub(crate) async fn expire_due(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, now
         }
         for id in due {
             let mut attempt = tx.begin().await?;
-            match end(&mut attempt, rng, game, now, &[id], Ending::Expired).await {
+            match end(rules, &mut attempt, rng, game, now, &[id], Ending::Expired).await {
                 Ok(ended) => {
                     attempt.commit().await?;
                     changes.absorb(None, ended);
@@ -255,7 +264,7 @@ pub(crate) async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
 impl Turn<'_, '_> {
     /// End effects as part of this turn.
     pub(crate) async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
-        let changes = end(self.tx, self.rng, self.game, self.now, ids, ending).await?;
+        let changes = end(self.rules, self.tx, self.rng, self.game, self.now, ids, ending).await?;
         self.changes.absorb(None, changes);
         Ok(())
     }
@@ -277,20 +286,20 @@ async fn after(turn: &mut Ender<'_, '_>, ended: &Ended, ending: Ending) -> Resul
         .execute(&mut **turn.tx)
         .await?;
     }
-    turn.changes.boxes.extend(gps_tag::box_curses::ended(ended.id, &ended.effect_type));
+    turn.changes.ran.push(Ran::Ended { id: ended.id, effect_type: ended.effect_type.clone() });
     let missed = ending == Ending::Expired
         && [effect::DEADLINE, effect::ASSIGNED].contains(&ended.effect_type.as_str());
     if missed {
         on_expire(turn, ended).await?;
     }
-    // Broken, by The Box's report or the Gamemaster's say: the card's
+    // Broken, by the game's report or the Gamemaster's say: the card's
     // penalty runs once, here.
     if ending == Ending::Violated {
         hook(turn, ended, ActionHook::OnViolation).await?;
     }
     if ended.kind == TimedEffectKind::Hostile && ending != Ending::Handoff {
         if let (Some(key), Some(team)) = (ended.channel_key.as_deref(), ended.target_team_id) {
-            channels::cool_down(turn.tx, turn.game, team, key, ended.ended_at).await?;
+            channels::cool_down(turn.rules, turn.tx, turn.game, team, key, ended.ended_at).await?;
         }
     }
     Ok(())
@@ -307,6 +316,7 @@ async fn hook(turn: &mut Ender<'_, '_>, ended: &Ended, hook: ActionHook) -> Resu
         return Ok(());
     };
     let changes = run_hook(
+        turn.rules,
         turn.tx,
         turn.rng,
         turn.game,
@@ -336,7 +346,13 @@ pub(crate) struct Hooked {
 /// Run `hooked`'s actions as the team that played the card, or as its
 /// target when nobody did (a backfire). Only a caster is `self`: a backfire
 /// rewards nobody.
-pub(crate) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooked: Hooked) -> Result<Changes> {
+pub(crate) async fn run_hook(
+    rules: &dyn CardRules,
+    tx: &mut Tx<'_>,
+    rng: &mut StdRng,
+    game: i64,
+    hooked: Hooked,
+) -> Result<Changes> {
     let (json, vars): (String, String) = sqlx::query_as(
         "SELECT d.definition_json, i.vars_json FROM game_card_instances i
          JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
@@ -360,13 +376,13 @@ pub(crate) async fn run_hook(tx: &mut Tx<'_>, rng: &mut StdRng, game: i64, hooke
         target_kind: card.target(),
         player: hooked.caster,
         target: hooked.target,
-        source: LedgerSourceType::Card(card.kind),
+        source: &card.kind.card_type().id,
         source_id: hooked.card,
         notice: None,
         title: &card.title,
         vars: &vars,
     };
-    let mut as_player = Turn::new(tx, rng, game, context, hooked.at);
+    let mut as_player = Turn::new(rules, tx, rng, game, context, hooked.at);
     as_player.run_actions(&hook, actions).await?;
     let mut changes = Changes::default();
     changes.absorb(Some(context), as_player.finish().await?);

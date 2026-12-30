@@ -52,7 +52,7 @@ impl Turn<'_, '_> {
             .ok_or_else(|| ServerFnError::new("Nothing to clear here"))?;
         let Blocker { remove_cost_cash } = effect::params(&state)?;
         self.require_cash(remove_cost_cash).await?;
-        let source = LedgerSourceType::Card(self.held(instance).await?.card.kind);
+        let source = &self.held(instance).await?.card.kind.card_type().id;
         self.charge(instance, remove_cost_cash, &format!("Cleared {label}"), source).await?;
         self.end(&[id], Ending::Cleared).await?;
         self.changes.played = Some(format!("{label} cleared."));

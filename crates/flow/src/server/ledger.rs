@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use sqlx::SqliteConnection;
 
-use super::{Flow, Result};
+use super::{Flow, Result, Rules};
 use crate::model::{Game, LedgerAdjustment, LedgerCurrency};
 
 /// A change to a team's cash or score.
@@ -54,8 +54,7 @@ fn cap(score: i64, delta: i64) -> i64 {
 
 /// Write down a reward or penalty for a team whose live score is `score`. The
 /// ledger keeps what was actually taken. If that's less than asked, the reason
-/// says so in `capped`'s words, given what was asked and what was taken. Every
-/// penalty should go through here.
+/// says so in `capped`'s words, given what was asked and what was taken.
 pub async fn record_score(
     conn: &mut SqliteConnection,
     entry: Entry<'_>,
@@ -70,6 +69,20 @@ pub async fn record_score(
     }
     record(conn, Entry { currency: LedgerCurrency::Score, delta: applied, reason: &reason, ..entry }).await?;
     Ok(LedgerAdjustment { currency: LedgerCurrency::Score, requested, applied })
+}
+
+/// [`record_score`] against the team's live score, in the game's words. Every
+/// penalty should go through here.
+pub async fn change_score(rules: &dyn Rules, conn: &mut SqliteConnection, entry: Entry<'_>) -> Result<LedgerAdjustment> {
+    let score = score(rules, conn, entry.game, entry.team, entry.now).await?;
+    record_score(conn, entry, score, |asked, applied| rules.capped(asked, applied)).await
+}
+
+/// `team`'s live score at `now`: what play earned it and what the ledger added
+/// or took. Never below zero.
+pub async fn score(rules: &dyn Rules, conn: &mut SqliteConnection, game: i64, team: i64, now: i64) -> Result<i64> {
+    let earned = rules.earned(&mut *conn, game, team, now).await?;
+    Ok((earned + balance(conn, game, team, LedgerCurrency::Score).await?).max(0))
 }
 
 /// What a team's ledger entries add up to.
@@ -113,8 +126,7 @@ impl Flow {
     /// `team`'s live score at `now`: what play earned it and what the ledger
     /// added or took. Never below zero.
     pub async fn score(&self, conn: &mut SqliteConnection, game: i64, team: i64, now: i64) -> Result<i64> {
-        let earned = self.rules.earned(&mut *conn, game, team, now).await?;
-        Ok((earned + balance(conn, game, team, LedgerCurrency::Score).await?).max(0))
+        score(&*self.rules, conn, game, team, now).await
     }
 }
 

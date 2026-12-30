@@ -1,5 +1,7 @@
 //! What GPS Tag does as a game goes along: who holds The Box, the claim code on
 //! it, the cards and what they do when a clock runs out.
+use std::sync::Arc;
+
 use async_trait::async_trait;
 use flow::server::{
     rules::{After, Tx},
@@ -11,12 +13,12 @@ use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Map, Value};
 use sqlx::{SqliteConnection, SqlitePool};
 
-use super::{latest_box_fix, BoxOp, BoxReport, Result};
+use super::{box_curses::BoxOp, BoxReport, Result};
 use crate::{
     api::submissions::CARD,
     models::{Game, HoldEndReason, HoldStartReason},
     server::{
-        cards::{self, asker::CardAsker, Changes},
+        cards::{self, asker::CardAsker, Cards, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
         effects::expire_due_game_effects_tx,
@@ -41,6 +43,18 @@ pub struct GpsTag {
 }
 
 impl GpsTag {
+    /// GPS Tag with no Box, no messages and nothing to judge proof.
+    #[cfg(test)]
+    pub(crate) async fn offline(pool: &SqlitePool) -> Self {
+        Self {
+            leptos_options: LeptosOptions::builder().output_name("test").build(),
+            server_config: ServerConfig::default(),
+            boxes: BoxManager::offline(pool).await,
+            comms: CommsQueue::new(pool.clone(), flow::server::EventBus::new()),
+            worker: Worker::default(),
+        }
+    }
+
     /// The whole app's state: these rules' part of it, Flow's and Proof's.
     pub fn state(&self, flow: &Flow) -> AppState {
         AppState {
@@ -50,23 +64,26 @@ impl GpsTag {
             boxes: self.boxes.clone(),
             comms: self.comms.clone(),
             proof: self.proof(flow),
+            cards: Cards::new(flow.clone(), self.clone()),
         }
     }
 
     /// Proof, asked for by the cards.
     fn proof(&self, flow: &Flow) -> Proof {
-        let (rules, boxes) = (self.clone(), self.boxes.clone());
-        let cards = CardAsker::new(
-            move |flow, game, team, changes| cards::publish(&rules.state(flow), game, team, &changes),
-            move || latest_box_fix(&boxes),
-        );
+        let cards = CardAsker::new(Arc::new(self.clone()));
         Proof::new(flow.clone(), self.server_config.proof(), self.worker.clone()).asked_by(CARD, cards)
     }
 
     /// Tell pages and The Box what `changes` touched, once they're saved.
     fn publish(&self, game: i64, changes: Changes) -> After {
         let rules = self.clone();
-        Box::new(move |flow| cards::publish_game(&rules.state(flow), game, &changes))
+        Box::new(move |flow| cards::publish_game(flow, &rules, game, &changes))
+    }
+
+    /// Tell The Box, once the change is saved.
+    fn tell_the_box(&self, op: BoxOp) -> After {
+        let boxes = self.boxes.clone();
+        Box::new(move |_| boxes.report(BoxReport::Curses(vec![op])))
     }
 
     /// Wake the message queue once the change is saved.
@@ -76,20 +93,20 @@ impl GpsTag {
     }
 }
 
-/// Nothing counts while a game is paused or over, so the hold closes and The
-/// Box stops enforcing its curses.
+/// Nothing counts while a game is paused or over, so the hold closes. Returns
+/// what The Box has to hear: it stops enforcing its curses.
 pub(crate) async fn stop_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
     game: i64,
     now: i64,
     reason: HoldEndReason,
-) -> Result<Changes> {
+) -> Result<BoxOp> {
     close_open_hold_tx(tx, game, now, reason).await?;
-    Ok(resync())
+    Ok(BoxOp::Resync)
 }
 
 /// The Hunted holds The Box again, with its curses and the time they have left.
-pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game: i64, now: i64) -> Result<Changes> {
+pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game: i64, now: i64) -> Result<BoxOp> {
     let hunted: Option<i64> = sqlx::query_scalar("SELECT hunted_team_id FROM game_sessions WHERE id = ?")
         .bind(game)
         .fetch_one(&mut **tx)
@@ -119,12 +136,7 @@ pub(crate) async fn resume_tx(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>, game
     if let Some(paused) = paused {
         proof::server::resumed(tx, game, paused, now).await?;
     }
-    Ok(resync())
-}
-
-/// Have The Box fetch its whole list of curses again.
-fn resync() -> Changes {
-    Changes { boxes: vec![BoxOp::Resync], ..Changes::default() }
+    Ok(BoxOp::Resync)
 }
 
 #[async_trait]
@@ -177,7 +189,7 @@ impl Rules for GpsTag {
         snapshot_game_packs_tx(tx, game.id, &self.server_config.packs_dir)
             .await
             .map_err(leptos::prelude::ServerFnError::new)?;
-        cards::deal_tx(tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
+        cards::deal_tx(self, tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
         // Pack loading and dealing must not count towards the first hold.
         let now = unix_now();
         open_hold_tx(tx, game.id, hunted, now, HoldStartReason::GameStart, HoldEndReason::AdminOverride).await?;
@@ -186,11 +198,11 @@ impl Rules for GpsTag {
     }
 
     async fn paused(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
-        Ok(self.publish(game, stop_tx(tx, game, now, HoldEndReason::Paused).await?))
+        Ok(self.tell_the_box(stop_tx(tx, game, now, HoldEndReason::Paused).await?))
     }
 
     async fn resumed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
-        let resumed = self.publish(game, resume_tx(tx, game, now).await?);
+        let resumed = self.tell_the_box(resume_tx(tx, game, now).await?);
         let worker = self.worker.clone();
         Ok(Box::new(move |flow| {
             resumed(flow);
@@ -200,7 +212,7 @@ impl Rules for GpsTag {
     }
 
     async fn completed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
-        let completed = self.publish(game, stop_tx(tx, game, now, HoldEndReason::Completed).await?);
+        let completed = self.tell_the_box(stop_tx(tx, game, now, HoldEndReason::Completed).await?);
         sqlx::query(
             "UPDATE comms_queue SET status = 'failed', last_error = 'Game completed'
              WHERE game_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
@@ -232,7 +244,7 @@ impl Rules for GpsTag {
 
     /// Each ending runs its card's hooks, so it goes through the card engine.
     async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
-        Ok(self.publish(game, expire_due_game_effects_tx(tx, game, now).await?))
+        Ok(self.publish(game, expire_due_game_effects_tx(self, tx, game, now).await?))
     }
 
     async fn games_due(&self, pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {

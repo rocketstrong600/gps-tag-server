@@ -455,7 +455,7 @@ async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
             };
             tx.commit().await?;
             if let Some((game, changes)) = started {
-                cards::publish_game(state, game, &changes);
+                state.cards.publish(game, &changes);
             }
         }
         Ok(ack) => {

@@ -7,8 +7,8 @@
 //! `timed_effects` rows (see `effect.rs`), and anything a power-up learns is
 //! kept as an intel report for the player's team.
 //!
-//! The effects that only move cards about run here ([`Does`]). The game's own
-//! are `gps_tag`'s.
+//! The effects that only move cards about run here ([`Does`]). The game's rules
+//! have its own ([`CardRules::start`]).
 use std::collections::BTreeMap;
 
 use super::*;
@@ -27,19 +27,16 @@ use super::{
     effect::{self, Clock, NewEffect},
     waits::Waits,
 };
-use crate::{
-    models::{GameSession, TimedEffectKind},
-    server::gps_tag::Field,
-};
+use crate::models::TimedEffectKind;
 
 /// Whether one of the card's effects stays on the table while it works. The
 /// rest answer at once.
-fn lasts(card: &CardDef) -> Result<bool> {
+fn lasts(rules: &dyn CardRules, card: &CardDef) -> Result<bool> {
     for effect in &card.effects {
         let lasts = match effect.kind.does {
             Some(Does::BlockCards(_) | Does::FillSlot) => true,
             Some(Does::SwapHands | Does::PassCard | Does::ByHand) => false,
-            None => gps_tag::lasts(effect, card)?,
+            None => rules.lasts(effect, card)?,
         };
         if lasts {
             return Ok(true);
@@ -120,7 +117,7 @@ pub(super) async fn other_teams(conn: &mut sqlx::SqliteConnection, game: i64, te
 }
 
 impl Turn<'_, '_> {
-    pub(super) async fn play(&mut self, req: &PlayRequest, field: &Field, role: Role) -> Result<()> {
+    pub(super) async fn play(&mut self, req: &PlayRequest, found: &Found, role: Role) -> Result<()> {
         let held = self.held(req.instance_id).await?;
         if held.closed.is_some() || held.location != "held" {
             return Err(ServerFnError::new("This card can't be played now"));
@@ -150,32 +147,27 @@ impl Turn<'_, '_> {
             caster: Some(held.team),
             rival: single(&targets).or(req.target_team_id),
             req,
-            field,
+            found,
             fix,
-            session: &session,
             body: interpolate_vars(&card.body, &held.vars),
             seats: Vec::new(),
             notices: BTreeMap::new(),
             messages: Vec::new(),
         };
 
-        // Validate any chosen map locations (must lie inside a drawn game
-        // sector) and store them in the delivered card's vars.
+        // Validate any chosen map locations (must lie inside a named part of the
+        // map) and store them in the delivered card's vars.
         let mut extra_vars = BTreeMap::new();
-        let mut location_sectors = BTreeMap::new();
+        let mut location_areas = BTreeMap::new();
         let location_inputs: Vec<_> = card
             .play_inputs
             .iter()
             .filter(|i| i.input_type == card_studio::schema::PlayInputType::Location)
             .collect();
         if !location_inputs.is_empty() {
-            let sectors = crate::server::sectors::list(self.tx, self.game).await?;
-            if sectors.is_empty() {
-                return Err(ServerFnError::new(format!(
-                    "{} needs the Gamemaster to draw at least one sector first",
-                    card.title
-                )));
-            }
+            let areas = self.rules.areas(self.tx, self.game).await?.ok_or_else(|| {
+                ServerFnError::new(format!("{} needs the Gamemaster to draw at least one sector first", card.title))
+            })?;
             for input in location_inputs {
                 let raw = req
                     .inputs
@@ -183,18 +175,18 @@ impl Turn<'_, '_> {
                     .ok_or_else(|| ServerFnError::new(format!("Choose {} on the map", input.label)))?;
                 let pos = Position::parse_lat_lon(raw)
                     .ok_or_else(|| ServerFnError::new(format!("Choose a valid spot for {}", input.label)))?;
-                let Some(sector) = crate::server::sectors::on_top(&sectors, pos) else {
+                let Some(area) = areas.name(pos) else {
                     return Err(ServerFnError::new(
                         "Choose a location inside the game's sectors",
                     ));
                 };
-                location_sectors.insert(input.key.clone(), sector.name.clone());
+                location_areas.insert(input.key.clone(), area);
                 extra_vars.insert(input.key.clone(), pos.format_lat_lon());
             }
         }
 
         // Put the card where it will work, or spend it.
-        let lasting = lasts(&card)? || asks_proof(&card);
+        let lasting = lasts(self.rules, &card)? || asks_proof(&card);
         if !lasting {
             self.leave_play(&held).await?;
         } else if targets.is_empty() {
@@ -206,7 +198,7 @@ impl Turn<'_, '_> {
                 play.seats.push((team, instance));
             }
         }
-        self.work(&mut play, &targets, &location_sectors).await?;
+        self.work(&mut play, &targets, &location_areas).await?;
         let message = match play.messages.is_empty() {
             true => format!("Played {}.", card.title),
             false => play.messages.join(" "),
@@ -225,8 +217,8 @@ impl Turn<'_, '_> {
         let session = self.session().await?;
         let waits = Waits::load(self.tx, &session, self.team, self.now).await?;
         let mut late = waits.blocked(&card).map(|block| block.outcome());
-        if let (None, Some(holder)) = (&late, gps_tag::holder(&session)) {
-            late = standing::too_late(self.tx, self.game, &card, holder, sent, self.now).await?;
+        if let (None, Some(holder)) = (&late, session.holder) {
+            late = standing::too_late(self.rules, self.tx, self.game, &card, holder, sent, self.now).await?;
         }
         if let Some(reason) = late {
             return Ok(format!("Approved, but it didn't land: {reason}."));
@@ -235,7 +227,7 @@ impl Turn<'_, '_> {
             instance_id: held.id,
             ..PlayRequest::default()
         };
-        let field = Field::default();
+        let found = Found::default();
         let targets = self.targets(&card, None, &session).await?;
         let mut play = Playing {
             card: &card,
@@ -243,23 +235,22 @@ impl Turn<'_, '_> {
             caster: Some(held.team),
             rival: single(&targets).or(req.target_team_id),
             req: &req,
-            field: &field,
+            found: &found,
             fix: None,
-            session: &session,
             body: interpolate_vars(&card.body, &held.vars),
             seats: Vec::new(),
             notices: BTreeMap::new(),
             messages: Vec::new(),
         };
-        if lasts(&card)? {
+        if lasts(self.rules, &card)? {
             let no_extra = BTreeMap::new();
             for &team in &targets {
                 let instance = self.deliver(held, team, false, &no_extra).await?;
                 play.seats.push((team, instance));
             }
         }
-        let no_sectors = BTreeMap::new();
-        self.work(&mut play, &targets, &no_sectors).await?;
+        let no_areas = BTreeMap::new();
+        self.work(&mut play, &targets, &no_areas).await?;
         self.changes.teams.extend(targets.iter().filter(|&&t| t != self.team));
         let names: Vec<String> = sqlx::query_scalar(
             "SELECT team_name FROM teams WHERE game_id = ? AND id IN (SELECT value FROM json_each(?)) ORDER BY id",
@@ -279,29 +270,27 @@ impl Turn<'_, '_> {
     pub(super) async fn backfire(&mut self, instance: i64) -> Result<()> {
         let held = self.held(instance).await?;
         let card = held.card.clone();
-        let session = self.session().await?;
         let req = self.random_choices(&card, instance).await?;
-        let field = Field::default();
+        let found = Found::default();
         let mut play = Playing {
             card: &card,
             held: &held,
             caster: None,
             rival: req.target_team_id,
             req: &req,
-            field: &field,
+            found: &found,
             fix: None,
-            session: &session,
             body: interpolate_vars(&card.body, &held.vars),
             seats: vec![(self.team, instance)],
             notices: BTreeMap::new(),
             messages: Vec::new(),
         };
-        let lasting = lasts(&card)? || asks_proof(&card);
+        let lasting = lasts(self.rules, &card)? || asks_proof(&card);
         if !lasting {
             self.leave_play(&held).await?;
         }
-        let no_sectors = BTreeMap::new();
-        self.work(&mut play, &[self.team], &no_sectors).await
+        let no_areas = BTreeMap::new();
+        self.work(&mut play, &[self.team], &no_areas).await
     }
 
     /// Take a played card that stays on nobody's table out of its hand. One
@@ -361,7 +350,7 @@ impl Turn<'_, '_> {
         &mut self,
         play: &mut Playing<'_>,
         targets: &[i64],
-        location_sectors: &BTreeMap<String, String>,
+        location_areas: &BTreeMap<String, String>,
     ) -> Result<()> {
         let card = play.card;
         for spec in &card.effects {
@@ -377,7 +366,7 @@ impl Turn<'_, '_> {
             let target_sector = if card.checkpoints.is_empty() && card.map_indicator_secs != Some(0) {
                 match card.verify.as_ref().and_then(|v| v.gps_rule.as_ref()) {
                     Some(card_studio::schema::GpsRuleSpec::ChosenPoint { input, .. }) => {
-                        location_sectors.get(input).map(String::as_str)
+                        location_areas.get(input).map(String::as_str)
                     }
                     _ => None,
                 }
@@ -440,7 +429,7 @@ impl Turn<'_, '_> {
                 target_kind: card.target(),
                 player: play.caster,
                 target,
-                source: LedgerSourceType::Card(card.kind),
+                source: &card.kind.card_type().id,
                 source_id: play.held.id,
                 notice,
                 title: &card.title,
@@ -462,7 +451,7 @@ impl Turn<'_, '_> {
                             format_duration(i64::from(secs.unwrap_or(180)))
                         ),
                     };
-                    self.queue(team, crate::server::comms::Outgoing::Sms(&text), Some(effect))
+                    self.queue(team, Message::Sms(&text), Some(effect))
                         .await?;
                 }
             }
@@ -472,7 +461,7 @@ impl Turn<'_, '_> {
 
     async fn apply(&mut self, play: &mut Playing<'_>, spec: &CardEffectSpec) -> Result<()> {
         let Some(does) = &spec.kind.does else {
-            return gps_tag::start(self, play, spec).await;
+            return self.rules.start(self, play, spec).await;
         };
         let card = play.card;
         let kind = TimedEffectKind::of(card.kind);
@@ -581,7 +570,7 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    async fn targets(&mut self, card: &CardDef, requested: Option<i64>, session: &GameSession) -> Result<Vec<i64>> {
+    async fn targets(&mut self, card: &CardDef, requested: Option<i64>, session: &Session<'_>) -> Result<Vec<i64>> {
         let chosen = |what: &str| requested.ok_or_else(|| ServerFnError::new(format!("Choose {what} to play it on")));
         let team = match card.target() {
             TargetKind::None => return Ok(Vec::new()),
@@ -593,11 +582,12 @@ impl Turn<'_, '_> {
                 }
                 return Ok(teams);
             }
-            TargetKind::Role(role) if role.is_holder() => gps_tag::holder(session)
+            TargetKind::Role(role) if role.is_holder() => session
+                .holder
                 .ok_or_else(|| ServerFnError::new(format!("Nobody holds {} right now", role.thing())))?,
             TargetKind::Role(role) => {
                 let team = chosen(&format!("a {} team", role.name))?;
-                let other = gps_tag::role_of(session, team);
+                let other = session.role_of(team);
                 if other != role {
                     return Err(ServerFnError::new(format!("Choose a {} team, not the {}", role.name, other.name)));
                 }
@@ -740,7 +730,10 @@ impl Turn<'_, '_> {
 
     pub(crate) async fn start(&mut self, effect: NewEffect<'_>) -> Result<i64> {
         self.changes.effects = true;
-        effect.insert(self.tx, self.game, self.now, true).await
+        let effect_type = effect.effect_type.to_owned();
+        let id = effect.insert(self.tx, self.game, self.now, true).await?;
+        self.changes.ran.push(Ran::Began { id, effect_type });
+        Ok(id)
     }
 
     /// Keep what the team learned, for its log.
@@ -780,7 +773,7 @@ struct ByHand {
 }
 
 /// One play in progress.
-pub(crate) struct Playing<'a> {
+pub struct Playing<'a> {
     pub card: &'a CardDef,
     pub held: &'a Held,
     /// The team that played it. A backfire has none.
@@ -791,10 +784,9 @@ pub(crate) struct Playing<'a> {
     rival: Option<i64>,
     req: &'a PlayRequest,
     /// What the game looked up before the play.
-    pub field: &'a Field,
+    pub found: &'a Found,
     /// Where the player is, if they shared it.
     pub fix: Option<Position>,
-    pub session: &'a GameSession,
     body: String,
     /// Each team the card sits with, and its instance there.
     pub seats: Vec<(i64, i64)>,

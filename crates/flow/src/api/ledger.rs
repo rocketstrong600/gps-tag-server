@@ -56,10 +56,7 @@ pub async fn admin_adjust_team_ledger(
         now,
     };
     let adjustment = match currency {
-        LedgerCurrency::Score => {
-            let score = flow.score(&mut tx, game_id, team_id, now).await?;
-            ledger::record_score(&mut tx, entry, score, |asked, applied| flow.rules.capped(asked, applied)).await?
-        }
+        LedgerCurrency::Score => ledger::change_score(&*flow.rules, &mut tx, entry).await?,
         LedgerCurrency::Cash => {
             ledger::record(&mut tx, entry).await?;
             LedgerAdjustment { currency, requested: delta, applied: delta }

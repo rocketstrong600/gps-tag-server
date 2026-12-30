@@ -20,9 +20,8 @@ use crate::{
     },
     models::GameStatus,
     server::{
-        cards::{self, Action},
+        cards::{self, Action, Session},
         cookies,
-        games::game_on,
     },
 };
 
@@ -80,36 +79,34 @@ async fn admin_token() -> Result<String, ServerFnError> {
 /// A team's table in one read transaction, or `None` before the game starts.
 #[cfg(feature = "ssr")]
 pub(crate) async fn read_table(game: i64, team: i64) -> Result<Option<TableState>, ServerFnError> {
+    let rules = app_state()?.cards.rules;
     let mut tx = db()?.begin().await?;
-    match game_on(&mut *tx, game).await? {
-        Some(session) if session.status != GameStatus::Setup => {
-            Ok(Some(cards::table(&mut tx, &session, team).await?))
-        }
-        _ => Ok(None),
+    let session = Session::load(&*rules, &mut tx, game).await?;
+    match session.status {
+        GameStatus::Setup => Ok(None),
+        _ => Ok(Some(cards::table(&mut tx, &session, team).await?)),
     }
 }
 
 #[cfg(feature = "ssr")]
 async fn read_gm_table(game: i64, team: i64) -> Result<Option<GmTable>, ServerFnError> {
+    let rules = app_state()?.cards.rules;
     let mut tx = db()?.begin().await?;
-    match game_on(&mut *tx, game).await? {
-        Some(session) if session.status != GameStatus::Setup => Ok(Some(GmTable {
-            table: {
-                // An answer that came back is the team's own to look at.
-                let mut table = cards::table(&mut tx, &session, team).await?;
-                table.cards.retain(|card| !card.returned());
-                table
-            },
-            definitions: cards::definitions(&mut tx, game, team).await?,
-        })),
-        _ => Ok(None),
+    let session = Session::load(&*rules, &mut tx, game).await?;
+    if session.status == GameStatus::Setup {
+        return Ok(None);
     }
+    let mut table = cards::table(&mut tx, &session, team).await?;
+    // An answer that came back is the team's own to look at.
+    table.cards.retain(|card| !card.returned());
+    let definitions = cards::definitions(&mut tx, game, team).await?;
+    Ok(Some(GmTable { table, definitions }))
 }
 
 #[cfg(feature = "ssr")]
 async fn act(action: Action) -> Result<TableState, ServerFnError> {
     let seat = seat().await?;
-    cards::execute(&app_state()?, &seat.token, seat.game, seat.team, action).await?;
+    app_state()?.cards.execute(&seat.token, seat.game, seat.team, action).await?;
     read_table(seat.game, seat.team)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))
@@ -122,7 +119,7 @@ async fn gm_act(
     action: Action,
 ) -> Result<GmCardOutcome, ServerFnError> {
     let token = admin_token().await?;
-    let changes = cards::execute(&app_state()?, &token, game_id, team_id, action).await?;
+    let changes = app_state()?.cards.execute(&token, game_id, team_id, action).await?;
     let table = read_gm_table(game_id, team_id)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
@@ -212,10 +209,9 @@ pub async fn pick_mandatory_challenge(
 #[server]
 pub async fn preview_odds(kind: CardKind, spend: i64) -> Result<OddsQuote, ServerFnError> {
     let seat = seat().await?;
+    let rules = app_state()?.cards.rules;
     let mut tx = db()?.begin().await?;
-    let session = game_on(&mut *tx, seat.game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    let session = Session::load(&*rules, &mut tx, seat.game).await?;
     cards::mystery_preview(&mut tx, &session, seat.team, kind, spend).await
 }
 

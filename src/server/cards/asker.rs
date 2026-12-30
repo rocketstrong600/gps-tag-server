@@ -23,24 +23,25 @@ use sqlx::SqliteConnection;
 use std::sync::Arc;
 
 type Publish = dyn Fn(&Flow, i64, i64, Changes) + Send + Sync;
-type Locate = dyn Fn() -> Option<(Position, i64)> + Send + Sync;
 
 /// Asks for proof of what cards want done. A [`Subject`](proof::model::Subject)
 /// is a card a team has and a step of it, as `api::submissions::card_step` says.
 #[derive(Clone)]
 pub(crate) struct CardAsker {
+    rules: Arc<dyn CardRules>,
     /// Told what a team's proof changed, once that's saved.
     publish: Arc<Publish>,
-    /// Where the thing one team holds is, and when it was there.
-    held_thing_at: Arc<Locate>,
 }
 
 impl CardAsker {
-    pub fn new(
-        publish: impl Fn(&Flow, i64, i64, Changes) + Send + Sync + 'static,
-        held_thing_at: impl Fn() -> Option<(Position, i64)> + Send + Sync + 'static,
-    ) -> Self {
-        Self { publish: Arc::new(publish), held_thing_at: Arc::new(held_thing_at) }
+    pub fn new(rules: Arc<dyn CardRules>) -> Self {
+        let told = rules.clone();
+        Self::telling(rules, move |flow, game, team, changes| publish(flow, &*told, game, team, &changes))
+    }
+
+    /// One that says what proof changed to `publish` instead of to pages.
+    fn telling(rules: Arc<dyn CardRules>, publish: impl Fn(&Flow, i64, i64, Changes) + Send + Sync + 'static) -> Self {
+        Self { rules, publish: Arc::new(publish) }
     }
 
     fn after(&self, ask: &Ask, changes: Changes) -> After {
@@ -57,7 +58,7 @@ impl Asker for CardAsker {
         match to {
             To::Send(now) => {
                 require_in_time(conn, instance, now).await?;
-                require_playable(conn, game, team, instance, now).await?;
+                require_playable(&*self.rules, conn, game, team, instance, now).await?;
             }
             To::Land => {}
             To::Appeal { submission, now } => require_appeal_in_time(conn, submission, now).await?,
@@ -79,12 +80,15 @@ impl Asker for CardAsker {
     }
 
     async fn decided(&self, tx: &mut SavedTx, ask: &Ask, decision: Decision) -> Result<Outcome> {
-        let (note, changes) = decided_tx(tx, &mut StdRng::from_os_rng(), ask, decision).await?;
+        let (note, changes) = decided_tx(&*self.rules, tx, &mut StdRng::from_os_rng(), ask, decision).await?;
         Ok(Outcome { note, after: self.after(ask, changes) })
     }
 
-    async fn locate(&self, _flow: &Flow, name: &str) -> Option<(Position, i64)> {
-        (name == held_thing()).then(|| (self.held_thing_at)()).flatten()
+    async fn locate(&self, flow: &Flow, name: &str) -> Option<(Position, i64)> {
+        if name != held_thing() {
+            return None;
+        }
+        self.rules.thing_at(flow).await
     }
 
     /// Proof a card shared with another team, or that's theirs to look back on.
@@ -103,6 +107,7 @@ impl Asker for CardAsker {
 /// Pay out approved proof, or let a deadline that waited for rejected proof
 /// run out. Returns what the team is told about an approval, if anything.
 async fn decided_tx(
+    rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
     ask: &Ask,
@@ -114,12 +119,10 @@ async fn decided_tx(
         bump(tx, game).await?;
         return Ok((None, Changes { changed: true, effects, ..Changes::default() }));
     };
-    let session = games::game_on(&mut **tx, game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    let session = Session::load(rules, tx, game).await?;
     let settings = settings::load(tx, game).await?;
-    let role = gps_tag::role_of(&session, team);
-    let mut turn = Turn::new(tx, rng, game, team, decision.now);
+    let role = session.role_of(team);
+    let mut turn = Turn::new(rules, tx, rng, game, team, decision.now);
     let held = turn.held(instance).await?;
     let mut note = None;
     if held.card.proof_to_play() {
@@ -176,7 +179,7 @@ pub(crate) struct TestProof {
 
 #[cfg(test)]
 impl TestProof {
-    pub fn new(pool: &SqlitePool, config: proof::server::Config) -> Self {
+    pub fn new(rules: impl CardRules, pool: &SqlitePool, config: proof::server::Config) -> Self {
         use flow::server::{EventBus, Rules};
 
         struct Plain;
@@ -184,7 +187,7 @@ impl TestProof {
 
         let changes = Arc::<std::sync::Mutex<Vec<Changes>>>::default();
         let keep = changes.clone();
-        let asker = CardAsker::new(move |_, _, _, changed| keep.lock().unwrap().push(changed), || None);
+        let asker = CardAsker::telling(Arc::new(rules), move |_, _, _, changed| keep.lock().unwrap().push(changed));
         let flow = Flow::new(pool.clone(), EventBus::new(), Default::default(), Plain);
         let proof = proof::server::Proof::new(flow, config, Default::default())
             .asked_by(crate::api::submissions::CARD, asker);

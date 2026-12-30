@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{
-    cards::{self, Changes, Ending},
+    cards::{self, CardRules, Changes, Ending},
     gps_tag::latest_box_fix,
     places::{answer, client, hundredth},
     state::AppState,
@@ -262,6 +262,7 @@ pub(crate) struct Round {
 
 /// Judge the newest fix against every running curse that asks.
 pub(crate) async fn judge(
+    rules: &dyn CardRules,
     pool: &SqlitePool,
     watches: &mut HashMap<i64, Watch>,
     newest: Option<(Position, i64)>,
@@ -304,7 +305,7 @@ pub(crate) async fn judge(
                     round.sound = Some("error");
                     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                     let mut rng = StdRng::from_os_rng();
-                    match cards::end(&mut tx, &mut rng, curse.game_id, now, &[curse.id], Ending::Violated).await {
+                    match cards::end(rules, &mut tx, &mut rng, curse.game_id, now, &[curse.id], Ending::Violated).await {
                         Ok(changes) => {
                             tx.commit().await?;
                             round.changed.push((curse.game_id, changes));
@@ -364,7 +365,7 @@ pub fn watch(state: AppState) {
         loop {
             every.tick().await;
             let ribbon_out = state.boxes.list_boxes().iter().any(|b| b.telemetry.as_ref().is_some_and(|t| t.ribbon_pulled));
-            let round = match judge(&state.flow.pool, &mut watches, latest_box_fix(&state.boxes), ribbon_out, unix_now()).await {
+            let round = match judge(&*state.cards.rules, &state.flow.pool, &mut watches, latest_box_fix(&state.boxes), ribbon_out, unix_now()).await {
                 Ok(round) => round,
                 Err(e) => {
                     eprintln!("Road check failed: {e}");
@@ -372,7 +373,7 @@ pub fn watch(state: AppState) {
                 }
             };
             for (game, changes) in &round.changed {
-                cards::publish_game(&state, *game, changes);
+                state.cards.publish(*game, changes);
             }
             if let Some(tune) = round.tune {
                 state.boxes.play_rtttl_all(&tune);

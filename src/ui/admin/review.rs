@@ -2,7 +2,7 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
-use card_studio::{card_table::CardFaceView, schema::CaptureMode};
+use card_studio::{card_table::CardFaceView, model::CardReview, schema::CaptureMode};
 use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
 use proof::{
@@ -13,7 +13,7 @@ use proof::{
 };
 
 use crate::{
-    api::review::{admin_review_queue, ReviewItem},
+    api::review::admin_review_queue,
     duration::ago,
     models::{FlowEvent, GameStatus, LiveEvent, Sector, ServerEvent},
     ui::{
@@ -115,7 +115,7 @@ enum Pick {
 #[component]
 fn ReviewEntry(
     game_id: i64,
-    item: ReviewItem,
+    item: CardReview,
     paused: Signal<bool>,
     now: RwSignal<i64>,
     open: Memo<bool>,
@@ -205,7 +205,7 @@ fn ReviewEntry(
                         <div class="review-proof">
                             <Evidence item=item.attempt.clone() open=open />
                             {matches!(item.attempt.capture, CaptureMode::Photo | CaptureMode::Video).then(|| view! {
-                                <super::teams::ReviewPhotos team_id=team_id hunted=item.hunted_team_id />
+                                <super::teams::ReviewPhotos team_id=team_id hunted=item.holder />
                             })}
                         </div>
                     </div>

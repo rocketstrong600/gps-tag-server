@@ -1,6 +1,7 @@
 //! The card service against a real SQLite file, so `BEGIN IMMEDIATE` and the
 //! schema's constraints and triggers behave as they do in a game.
 use super::{asker::TestProof, *};
+use crate::server::gps_tag::GpsTag;
 use proof::server::{Proof, Settle};
 use serde_json::{json, Value};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
@@ -9,6 +10,7 @@ use std::time::Duration;
 /// Red and Blue (the Hunted) each have two confirmed players; Green has one.
 /// Every team starts with $200.
 struct Game {
+    rules: GpsTag,
     pool: SqlitePool,
     path: std::path::PathBuf,
     /// Each action gets the next seed, so its rolls are reproducible but not
@@ -113,8 +115,9 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
         .unwrap();
     }
     sqlx::raw_sql(setup).execute(&pool).await.unwrap();
+    let rules = GpsTag::offline(&pool).await;
     let mut tx = pool.begin().await.unwrap();
-    deal_tx(&mut tx, 1, 0, &mut StdRng::seed_from_u64(1))
+    deal_tx(&rules, &mut tx, 1, 0, &mut StdRng::seed_from_u64(1))
         .await
         .unwrap();
     sqlx::query("UPDATE game_sessions SET status = 'running'")
@@ -123,6 +126,7 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
         .unwrap();
     tx.commit().await.unwrap();
     Game {
+        rules,
         pool,
         path,
         seed: 7.into(),
@@ -131,17 +135,17 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
 
 impl Game {
     fn proof(&self) -> Proof {
-        TestProof::new(&self.pool, Default::default()).proof
+        TestProof::new(self.rules.clone(), &self.pool, Default::default()).proof
     }
 
     /// Settle proof `submission`: what that changed.
     async fn settle(&self, submission: i64, by: &'static str, settle: Settle) -> Changes {
-        TestProof::new(&self.pool, Default::default()).settle(submission, by, settle, unix_now()).await
+        TestProof::new(self.rules.clone(), &self.pool, Default::default()).settle(submission, by, settle, unix_now()).await
     }
 
     async fn buy(&self, team: i64, spend: i64) -> Action {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = Session::load(&self.rules, &mut conn, 1).await.unwrap();
         Action::BuyUnseen(
             mystery_preview(&mut conn, &session, team, kind("curse"), spend)
                 .await
@@ -151,6 +155,7 @@ impl Game {
 
     async fn act(&self, token: &str, team: i64, action: Action) -> Result<Changes> {
         execute_with_rng(
+            &self.rules,
             &self.pool,
             token,
             1,
@@ -261,6 +266,7 @@ impl Game {
     async fn handoff(&self, holder: i64) {
         let mut tx = self.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         handoff_tx(
+            &self.rules,
             &mut tx,
             1,
             holder,
@@ -1028,13 +1034,13 @@ async fn teammates_tapping_together_cannot_overdraw_stock_cash_or_rewards() {
 impl Game {
     async fn table(&self, team: i64) -> card_studio::card_table::TableState {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = Session::load(&self.rules, &mut conn, 1).await.unwrap();
         table(&mut conn, &session, team).await.unwrap()
     }
 
     async fn preview(&self, team: i64) -> Option<card_studio::rules::OddsBands> {
         let mut conn = self.pool.acquire().await.unwrap();
-        let session = games::game_on(&mut *conn, 1).await.unwrap().unwrap();
+        let session = Session::load(&self.rules, &mut conn, 1).await.unwrap();
         let quote = mystery_preview(&mut conn, &session, team, kind("curse"), 60).await.unwrap();
         assert_eq!(quote.spend, 60, "a quote names the spend it priced");
         quote.odds

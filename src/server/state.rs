@@ -4,7 +4,7 @@ use leptos::config::LeptosOptions;
 use proof::server::Proof;
 
 use crate::server::{
-    comms::CommsQueue, config::ServerConfig, mqtt::BoxManager,
+    cards::Cards, comms::CommsQueue, config::ServerConfig, mqtt::BoxManager,
 };
 
 /// Derive FromRef to allow multiple items in state, using Axum's
@@ -17,4 +17,5 @@ pub struct AppState {
     pub boxes: BoxManager,
     pub comms: CommsQueue,
     pub proof: Proof,
+    pub cards: Cards,
 }

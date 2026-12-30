@@ -121,7 +121,7 @@ impl Turn<'_, '_> {
                         .bind(self.game)
                         .fetch_all(&mut **self.tx)
                         .await?;
-                    teams.into_iter().filter(|&team| gps_tag::role_of(&session, team) == role).collect()
+                    teams.into_iter().filter(|&team| session.role_of(team) == role).collect()
                 }
             };
             shown.remove(&self.team);
@@ -259,10 +259,10 @@ pub(crate) async fn notice_tx(tx: &mut Tx<'_>, game: i64, notice: Notice, now: i
 }
 
 /// [`notice_tx`] in its own transaction, told to every viewer.
-pub(crate) async fn notice(state: &AppState, game: i64, notice: Notice) -> Result<()> {
-    let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
+pub(crate) async fn notice(cards: &Cards, game: i64, notice: Notice) -> Result<()> {
+    let mut tx = cards.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let changes = notice_tx(&mut tx, game, notice, unix_now()).await?;
     tx.commit().await?;
-    publish_game(state, game, &changes);
+    cards.publish(game, &changes);
     Ok(())
 }

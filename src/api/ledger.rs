@@ -292,17 +292,18 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
         .ok_or_else(|| ServerFnError::new("Unauthorized"))?;
     let state = crate::api::app_state()?;
     let (game_id, team_name, new_code, changes) =
-        claim_for_session(&state.flow.pool, &token, &normalized).await?;
+        claim_for_session(&*state.cards.rules, &state.flow.pool, &token, &normalized).await?;
     state.boxes.sync_claim_nfc_all(&new_code);
     state.boxes.play_sound_all("success");
 
     state.flow.events.emit_game(game_id, ServerEvent::Handoff { game_id });
-    crate::server::cards::publish_game(&state, game_id, &changes);
+    state.cards.publish(game_id, &changes);
     Ok(team_name)
 }
 
 #[cfg(feature = "ssr")]
 async fn claim_for_session(
+    rules: &dyn crate::server::cards::CardRules,
     pool: &sqlx::SqlitePool,
     token: &str,
     normalized: &str,
@@ -408,7 +409,7 @@ async fn claim_for_session(
 
     let mut rng = StdRng::from_os_rng();
     let changes =
-        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "claim", &mut rng).await?;
+        crate::server::cards::handoff_tx(rules, &mut tx, game_id, team_id, now, "claim", &mut rng).await?;
     tx.commit().await?;
     Ok((game_id, team_name, new_code, changes))
 }
@@ -477,9 +478,10 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 
     ensure_holder_tx(&mut tx, game_id).await?;
     let mut rng = StdRng::from_os_rng();
+    let cards = crate::api::app_state()?.cards;
+    let reason = "admin_override";
     let changes =
-        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "admin_override", &mut rng)
-            .await?;
+        crate::server::cards::handoff_tx(&*cards.rules, &mut tx, game_id, team_id, now, reason, &mut rng).await?;
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
         .bind(game_id)
@@ -493,7 +495,7 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
     }
 
     events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
-    crate::server::cards::publish_game(&crate::api::app_state()?, game_id, &changes);
+    cards.publish(game_id, &changes);
     Ok(())
 }
 
@@ -532,10 +534,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(before.hunted_team_id, Some(1));
-        assert!(claim_for_session(&pool, "revoked", "CLAIM").await.is_err());
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        assert!(claim_for_session(&rules, &pool, "revoked", "CLAIM").await.is_err());
         let (blue, green) = tokio::join!(
-            claim_for_session(&pool, "blue", "CLAIM"),
-            claim_for_session(&pool, "green", "CLAIM"),
+            claim_for_session(&rules, &pool, "blue", "CLAIM"),
+            claim_for_session(&rules, &pool, "green", "CLAIM"),
         );
         let (winner, loser) = match (blue, green) {
             (Ok(_), Err(e)) => (2, e),
@@ -590,7 +593,8 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let refused = claim_for_session(&pool, "green", "CLAIM")
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        let refused = claim_for_session(&rules, &pool, "green", "CLAIM")
             .await
             .unwrap_err();
         assert!(
@@ -598,7 +602,7 @@ mod tests {
             "{refused}"
         );
 
-        claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap();
         let locks: Vec<(i64, Option<i64>)> = sqlx::query_as(
             "SELECT team_id, instance_id FROM team_challenge_locks WHERE cleared_at IS NULL ORDER BY team_id",
         )
@@ -634,7 +638,8 @@ mod tests {
         .await
         .unwrap();
 
-        let refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        let refused = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap_err();
         assert!(
             refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
             "{refused}"
@@ -648,7 +653,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let still_refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        let still_refused = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap_err();
         assert!(
             still_refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
             "{still_refused}"
@@ -659,7 +664,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (_, team, _, _) = claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        let (_, team, _, _) = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap();
         assert_eq!(team, "Blue");
     }
 }

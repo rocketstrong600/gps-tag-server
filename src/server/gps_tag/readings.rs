@@ -6,6 +6,7 @@ use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sqlx::SqliteConnection;
 
 use super::{
@@ -13,14 +14,14 @@ use super::{
     Field, Result,
 };
 use crate::{
-    models::{range_label, BearingReading, GameSession, GameStatus, TimedEffectKind},
+    models::{range_label, BearingReading, Finding, GameSession, GameStatus, GooglePlace, TimedEffectKind},
     server::{
         cards::{
             effect::{self, Clock, CHARGE_COOLDOWN},
-            live, require_unblocked, Ending, Live, Playing, Turn,
+            live, require_unblocked, Ending, Found, Live, Playing, Turn,
         },
         magnetic,
-        places::Found,
+        places,
         sectors,
     },
 };
@@ -184,7 +185,7 @@ impl HeatChange {
 /// *Take-Out*'s answer, looked up from an outside service.
 #[derive(Clone, Debug)]
 pub struct Place {
-    pub found: Found,
+    pub found: places::Found,
     /// The signature it was looked up for.
     pub near: Position,
 }
@@ -207,7 +208,7 @@ pub(super) async fn bearing(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, dur
     let (_, instance) = play.seat()?;
     let reading = match play.fix {
         Some(fix) => {
-            let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
+            let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
             let (deg, text) = bearing_text(fix, signature.position);
             Some((fix, signature, deg, text))
         }
@@ -239,7 +240,7 @@ pub(super) async fn bearing(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, dur
 /// *Farsighted* and *Nearsighted*: whether the signature is within a radius.
 pub(super) async fn within_radius(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, radius_m: f64) -> Result<()> {
     let fix = play.need_fix()?;
-    let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
+    let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
     let outcome = judge(fix, signature.position, radius_m).outcome;
     let away = match outcome {
         CheckOutcome::Pass => format!("within {radius_m:.0} m of you"),
@@ -267,7 +268,7 @@ pub(super) fn reads_again(card: &CardDef) -> bool {
 pub(super) async fn hotter_colder(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, scale: HeatScale) -> Result<()> {
     let card = play.card;
     let fix = play.need_fix()?;
-    let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
+    let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
     let usage = card.usage.clone().unwrap_or(CardUsageSpec {
         charges: 1,
         cooldown_secs: 0,
@@ -298,31 +299,29 @@ pub(super) async fn hotter_colder(turn: &mut Turn<'_, '_>, play: &mut Playing<'_
 
 /// The kind of place the card asks for, which has to be looked up before it's
 /// played (`Field::place`).
-pub(crate) fn place_type(card: &CardDef) -> Option<&str> {
+pub(super) fn place_type(card: &CardDef) -> Option<&str> {
     card.effects.iter().find(|e| e.kind.id == "nearest_place")?.text("place_type")
 }
 
 /// *Take-Out*: the nearest place of a type to the signature.
 pub(super) async fn nearest_place(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, place_type: &str) -> Result<()> {
-    let place = play
-        .field
+    let place = Field::of(play.found)
         .place
-        .as_ref()
         .ok_or_else(|| ServerFnError::new("Couldn't find a place near The Box. Try again shortly."))?;
     // The place must be near the signature now, not as it was.
-    let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
+    let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
     if gps::distance_m(signature.position, place.near) > PLACE_DRIFT_M {
         return Err(ServerFnError::new("The Box's signature moved while finding a place. Try again."));
     }
     let nearest = format!("The nearest {} to The Box", place_type.replace('_', " "));
     let mut payload = serde_json::json!({ "place_type": place_type, "box_fixed_at": signature.fixed_at });
     let (kind, summary) = match &place.found {
-        Found::Osm(name) => {
+        places::Found::Osm(name) => {
             payload["name"] = name.as_str().into();
             ("nearest_place", format!("{nearest} is {name}."))
         }
         // Google's name for it can't be kept, here or in the words.
-        Found::Google { id, .. } => {
+        places::Found::Google { id, .. } => {
             payload["google_id"] = id.as_str().into();
             ("google_place", format!("{nearest}."))
         }
@@ -343,7 +342,7 @@ pub(super) async fn sector(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>) -> R
             card.title
         )));
     }
-    let signature = signature(turn.tx, play.session, play.field.box_fix, turn.now).await?;
+    let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
     // Where sectors overlap, the one on top holds the signature.
     let top = sectors::on_top(&drawn, signature.position);
     let summary = signature.aged(&sectors::answer(top), turn.now);
@@ -359,8 +358,47 @@ pub(super) async fn sector(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>) -> R
     Ok(())
 }
 
+/// What a report of `kind` shows, to draw it. The report doesn't keep Google's
+/// name for a place, so one just played gets it from what was looked up.
+pub(super) fn finding(kind: &str, mut payload: Value, found: Option<&Found>) -> Value {
+    if let Some(payload) = payload.as_object_mut() {
+        payload.insert("kind".into(), kind.into());
+    }
+    let mut finding = serde_json::from_value(payload).unwrap_or(Finding::Words);
+    if let (Finding::GooglePlace { place }, Some(found)) = (&mut finding, found) {
+        *place = Field::of(found).place.and_then(|place| google_place(place.found));
+    }
+    serde_json::to_value(finding).unwrap_or_default()
+}
+
+fn google_place(found: places::Found) -> Option<GooglePlace> {
+    match found {
+        places::Found::Google { place, .. } => Some(place),
+        places::Found::Osm(_) => None,
+    }
+}
+
+/// Google's ID for the place one of the team's reports found, if it has one.
+pub async fn google_place_id(conn: &mut SqliteConnection, game: i64, team: i64, report: i64) -> Result<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT json_extract(payload_json, '$.google_id') FROM team_intel_reports
+         WHERE game_id = ? AND team_id = ? AND id = ? AND kind = 'google_place'",
+    )
+    .bind(game)
+    .bind(team)
+    .bind(report)
+    .fetch_optional(conn)
+    .await?
+    .flatten())
+}
+
 /// Another *Thermometer* reading.
-pub(crate) async fn press(turn: &mut Turn<'_, '_>, instance: i64, fix: Position, field: &Field) -> Result<()> {
+pub(super) async fn press(
+    turn: &mut Turn<'_, '_>,
+    instance: i64,
+    fix: Position,
+    box_fix: Option<BoxFix>,
+) -> Result<()> {
     if !fix.is_valid() {
         return Err(ServerFnError::new("Share your location to take a reading"));
     }
@@ -372,8 +410,7 @@ pub(crate) async fn press(turn: &mut Turn<'_, '_>, instance: i64, fix: Position,
         return Err(ServerFnError::new("Wait for the next reading"));
     }
     let mut charges: Charges = effect::params(&state)?;
-    let session = turn.session().await?;
-    let signature = signature(turn.tx, &session, field.box_fix, turn.now).await?;
+    let signature = signature(turn.tx, turn.game, box_fix, turn.now).await?;
     let summary = signature.aged(&charges.read(fix, signature.position), turn.now);
     charges.said = summary.clone();
     let payload = charges.payload(fix, signature.fixed_at);
@@ -417,7 +454,7 @@ pub async fn dowse(
         .await?
         .ok_or_else(|| ServerFnError::new("Dowsing has run out"))?;
     require_unblocked(conn, game.id, team, running.kind, now).await?;
-    let signature = signature(conn, game, box_fix, now).await?;
+    let signature = signature(conn, game.id, box_fix, now).await?;
     let (bearing_deg, text) = bearing_text(fix, signature.position);
     let state = BearingState {
         at: fix,
@@ -478,6 +515,30 @@ mod tests {
         .unwrap();
         assert_eq!(charges.read(south(200.0, 5.0), THE_BOX), "Hot: reading 2 of 4, warmer than the last one.");
         assert_eq!(charges.heats, [Heat::Hot]);
+    }
+
+    #[test]
+    fn a_payload_becomes_something_to_draw_or_just_words() {
+        use serde_json::json;
+        let finding = |kind: &str, payload| serde_json::from_value::<Finding>(super::finding(kind, payload, None)).unwrap();
+        assert_eq!(finding("bearing", json!({"bearing_deg": 90.5, "box_fixed_at": 4})), Finding::Bearing { bearing_deg: 90.5 });
+        assert_eq!(
+            finding("within_radius", json!({"radius_m": 50.0, "outcome": "fail"})),
+            Finding::WithinRadius { radius_m: 50.0, outcome: Some(CheckOutcome::Fail) }
+        );
+        // An answer from before outcomes were kept still draws its ring.
+        assert_eq!(
+            finding("within_radius", json!({"radius_m": 50.0})),
+            Finding::WithinRadius { radius_m: 50.0, outcome: None }
+        );
+        assert_eq!(
+            finding("temperature", json!({"heats": ["warm", "really_cold"], "total": 4})),
+            Finding::Temperature { heats: vec![Heat::Warm, Heat::ReallyCold], total: 4 }
+        );
+        // Readings from before they had levels are only words now.
+        for (kind, payload) in [("temperature", json!({"trail": ["start", "hotter"], "total": 4})), ("swap_hands", json!({})), ("nearest_place", json!([]))] {
+            assert_eq!(finding(kind, payload), Finding::Words, "{kind}");
+        }
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use crate::{
     api::hand::{BackfireAlert, GameCard},
     duration::short,
-    models::{GameSession, TimedEffectKind},
+    models::TimedEffectKind,
     server::pack_snapshot::game_channel_defs,
 };
 
@@ -99,12 +99,12 @@ struct AttemptRow {
 /// agree with the revision.
 pub async fn table(
     conn: &mut SqliteConnection,
-    game: &GameSession,
+    game: &Session<'_>,
     team: i64,
 ) -> Result<TableState> {
     let (revision, shop_revision) = revisions(conn, game.id).await?;
     let settings = settings::load(conn, game.id).await?;
-    let role = gps_tag::role_of(game, team);
+    let role = game.role_of(team);
     let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
         "SELECT i.id, i.acquired_via, i.vars_json, d.pack_id, d.definition_json, c.location
          FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id
@@ -163,7 +163,7 @@ pub async fn table(
 
     let now = unix_now();
     let waits = Waits::load(conn, game, team, now).await?;
-    let mut game_sectors: Option<Vec<crate::models::Sector>> = None;
+    let mut areas: Option<Option<Areas>> = None;
     let mut held = Vec::new();
     let mut cards = Vec::with_capacity(rows.len());
     for (id, via, vars, pack_id, json, location) in rows {
@@ -174,11 +174,11 @@ pub async fn table(
             held.push(card.kind);
         }
         let mine: Vec<&EffectRow> = effects.iter().filter(|e| e.instance == id).collect();
-        let seal = seal(&card, &mine)?;
+        let seal = seal(game.rules, &card, &mine)?;
         let mut status = CardStatus::for_card(&card, seal, |checkpoint| {
             approvals.iter().any(|(i, c)| *i == id && c == checkpoint)
         });
-        status.in_play = in_play(&mine)?;
+        status.in_play = in_play(game.rules, &mine)?;
         status.missed = missed.get(&id).filter(|_| status.seal.is_none()).cloned();
         let active_deadline = mine
             .iter()
@@ -192,17 +192,11 @@ pub async fn table(
             status.checkpoint(&target.checkpoint_id) != CheckpointState::Approved
         });
         if let Some((idx, target)) = open_spot {
-            let sectors_list = match game_sectors.as_deref() {
-                Some(list) => list,
-                None => {
-                    let loaded = crate::server::sectors::list(conn, game.id)
-                        .await
-                        .map_err(ServerFnError::new)?;
-                    game_sectors.insert(loaded).as_slice()
-                }
+            let areas = match &areas {
+                Some(areas) => areas,
+                None => areas.insert(game.rules.areas(conn, game.id).await?),
             };
-            let sector = crate::server::sectors::on_top(sectors_list, target.pos)
-                .map(|s| s.name.clone());
+            let sector = areas.as_ref().and_then(|areas| areas.name(target.pos));
             let (indicator_id, indicator_expires_at) = active_deadline
                 .and_then(|row| {
                     let exp = crate::server::map_indicators::target_spot_expires_at(
@@ -281,7 +275,7 @@ pub async fn table(
             status,
         });
     }
-    cards.extend(super::intel::returned(conn, game.id, team).await?);
+    cards.extend(super::intel::returned(conn, game, team).await?);
 
     let stock: Vec<(String, i64)> = sqlx::query_as(
         "SELECT kind, count(*) FROM game_card_copies
@@ -356,7 +350,7 @@ impl EffectRow {
 
 /// The seal on a card in play: its deadline if it has one, else its first
 /// effect. A charge's cooldown is the card's next press, not its seal.
-fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
+fn seal(rules: &dyn CardRules, card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
     let Some(primary) = effects
         .iter()
         .filter(|e| e.effect_type != effect::CHARGE_COOLDOWN)
@@ -368,7 +362,7 @@ fn seal(card: &CardDef, effects: &[&EffectRow]) -> Result<Option<Seal>> {
         return Ok(None);
     };
     if primary.started_at.is_some() {
-        if let Some(seal) = gps_tag::seal(&primary.effect_type, &primary.params_json)? {
+        if let Some(seal) = rules.seal(&primary.effect_type, &primary.params_json)? {
             return Ok(Some(seal));
         }
     }
@@ -434,14 +428,14 @@ async fn missed(conn: &mut SqliteConnection, game: i64, team: i64) -> Result<BTr
 }
 
 /// What the holder can still do with a card in play.
-fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
+fn in_play(rules: &dyn CardRules, effects: &[&EffectRow]) -> Result<Option<InPlay>> {
     let next = effects.iter().find(|e| e.effect_type == effect::CHARGE_COOLDOWN).map(|e| e.countdown());
     for e in effects {
         if e.effect_type == effect::BLOCKER {
             let blocker: effect::Blocker = effect::params(&e.params_json)?;
             return Ok(Some(InPlay::Blocker { cost: blocker.remove_cost_cash }));
         }
-        let in_play = gps_tag::in_play(&e.effect_type, &e.params_json, next);
+        let in_play = rules.in_play(&e.effect_type, &e.params_json, next);
         if in_play.is_some() {
             return Ok(in_play);
         }
@@ -453,7 +447,7 @@ fn in_play(effects: &[&EffectRow]) -> Result<Option<InPlay>> {
 /// draw could actually give right now.
 pub async fn mystery_preview(
     conn: &mut SqliteConnection,
-    game: &GameSession,
+    game: &Session<'_>,
     team: i64,
     kind: CardKind,
     spend: i64,

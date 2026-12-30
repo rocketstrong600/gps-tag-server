@@ -27,6 +27,7 @@ mod play;
 mod prompt;
 mod review;
 mod rewards;
+mod rules;
 mod standing;
 mod stock;
 mod table;
@@ -45,34 +46,35 @@ use card_studio::{
 };
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
 use sqlx::{Sqlite, SqlitePool, Transaction};
 
-use super::{
-    cookies::SESSION_MAX_AGE_SECS,
-    games, gps_tag,
-    ledger::{record_ledger_tx, record_time_delta_tx},
-    state::AppState,
-    unix_now,
-};
+use flow::server::{cookies::SESSION_MAX_AGE_SECS, ledger::{self, Entry}, unix_now, Flow};
 use proof::events::ProofEvent;
-use crate::models::{CardSettings, FlowEvent, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
+use crate::models::{CardSettings, FlowEvent, GameStatus, LedgerCurrency, ServerEvent};
 
 use locks::open_lock_row;
 pub(crate) use locks::{claim_block, handoff_tx, open_lock, Lock};
 pub(crate) use stock::{deal_standing_tx, deal_tx};
 pub(crate) use end::{end, expire_due, games_due, next_due, run_hook, Ending, Hooked};
 pub(crate) use in_play::{live, Live};
-pub use intel::{google_place_id, reports};
+pub use intel::reports;
 pub use card_studio::card_table::PlayRequest;
-pub(crate) use play::{require_unblocked, Playing};
+pub use play::Playing;
+pub(crate) use play::require_unblocked;
 pub use review::queued;
+pub use rules::{Areas, CardRules, Found, Message, Session};
 pub(crate) use prompt::{
     notice, notice_tx, Notice,
 };
 pub use table::{backfires, catalog, definitions, game_cards, mystery_preview, table};
 pub(crate) type Tx<'a> = Transaction<'a, Sqlite>;
 type Result<T> = std::result::Result<T, ServerFnError>;
+
+/// What the ledger says took cash for a card bought, and for one thrown away.
+/// What a card itself gives or takes says the card's type.
+pub const SHOP: &str = "shop";
+pub const DISCARD: &str = "discard";
 
 /// IDs name game snapshot rows for purchases and grants, draw instances for
 /// everything done to a held card. The server function chooses the action.
@@ -106,13 +108,13 @@ pub enum Action {
         checkpoint_option: Option<String>,
         completion_option: Option<String>,
     },
-    /// Play a card from the hand.
-    Play(PlayRequest, gps_tag::Field),
+    /// Play a card from the hand, with what the game looked up for it.
+    Play(PlayRequest, Found),
     /// Press a card with charges again.
     Press {
         instance_id: i64,
         fix: flow::gps::Position,
-        field: gps_tag::Field,
+        found: Found,
     },
     /// Pay to clear a blocker out of the hand.
     ClearBlocker {
@@ -122,6 +124,16 @@ pub enum Action {
     PutAway {
         instance_id: i64,
     },
+}
+
+impl Action {
+    /// What the game looked up for it.
+    pub fn found(&self) -> Option<&Found> {
+        match self {
+            Self::Play(_, found) | Self::Press { found, .. } => Some(found),
+            _ => None,
+        }
+    }
 }
 
 /// Who approved a checkpoint, and the submission that earned it.
@@ -155,8 +167,8 @@ pub struct Changes {
     pub deferred: Vec<CardActionSpec>,
     /// Messages were queued for phones.
     pub comms: bool,
-    /// What The Box has to hear.
-    pub boxes: Vec<gps_tag::BoxOp>,
+    /// Effects cards began and ended, in order.
+    pub ran: Vec<Ran>,
     /// Other teams whose hands changed.
     pub teams: BTreeSet<i64>,
     /// Teams with new intel reports.
@@ -167,8 +179,16 @@ pub struct Changes {
     pub learned: Option<i64>,
 }
 
+/// An effect that began or ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Ran {
+    Began { id: i64, effect_type: String },
+    Ended { id: i64, effect_type: String },
+}
+
 /// One team's change in progress.
-pub(crate) struct Turn<'a, 'db> {
+pub struct Turn<'a, 'db> {
+    pub rules: &'a dyn CardRules,
     pub tx: &'a mut Tx<'db>,
     pub rng: &'a mut StdRng,
     pub game: i64,
@@ -180,7 +200,7 @@ pub(crate) struct Turn<'a, 'db> {
 }
 
 /// A card a team has or had.
-pub(crate) struct Held {
+pub struct Held {
     pub id: i64,
     pub team: i64,
     copy: i64,
@@ -190,24 +210,43 @@ pub(crate) struct Held {
     closed: Option<String>,
 }
 
-pub async fn execute(
-    state: &AppState,
-    token: &str,
-    game: i64,
-    team: i64,
-    action: Action,
-) -> Result<Changes> {
-    let changes = execute_with_rng(
-        &state.flow.pool,
-        token,
-        game,
-        team,
-        action,
-        &mut StdRng::from_os_rng(),
-    )
-    .await?;
-    publish(state, game, team, &changes);
-    Ok(changes)
+/// What the server needs to run a game's cards. Cheap to clone.
+#[derive(Clone)]
+pub struct Cards {
+    pub flow: Flow,
+    pub rules: Arc<dyn CardRules>,
+}
+
+impl fmt::Debug for Cards {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Cards")
+    }
+}
+
+impl Cards {
+    pub fn new(flow: Flow, rules: impl CardRules) -> Self {
+        Self { flow, rules: Arc::new(rules) }
+    }
+
+    /// Tell every viewer what a saved change touched, when no one team made it.
+    pub fn publish(&self, game: i64, changes: &Changes) {
+        publish_game(&self.flow, &*self.rules, game, changes);
+    }
+
+    /// Make one of `team`'s changes, for whoever `token` belongs to, and tell
+    /// every viewer.
+    pub async fn execute(&self, token: &str, game: i64, team: i64, action: Action) -> Result<Changes> {
+        let rng = &mut StdRng::from_os_rng();
+        let changes = execute_with_rng(&*self.rules, &self.flow.pool, token, game, team, action, rng).await?;
+        publish(&self.flow, &*self.rules, game, team, &changes);
+        Ok(changes)
+    }
+
+    /// What the game needs from outside the database before `team` plays
+    /// `card`, or uses the one it's playing again when there's none.
+    pub async fn look_up(&self, game: i64, team: i64, card: Option<&CardDef>) -> Result<Found> {
+        self.rules.look_up(&self.flow, game, team, card).await
+    }
 }
 
 impl Changes {
@@ -233,30 +272,29 @@ impl Changes {
         self.backfires.extend(other.backfires);
         self.shortfalls.extend(other.shortfalls);
         self.deferred.extend(other.deferred);
-        self.boxes.extend(other.boxes);
+        self.ran.extend(other.ran);
         self.teams.extend(other.teams);
         self.intel.extend(other.intel);
     }
 }
 
 /// Tell every viewer what a committed card change by `team` touched.
-pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
+pub fn publish(flow: &Flow, rules: &dyn CardRules, game: i64, team: i64, changes: &Changes) {
     if changes.changed {
         let event = ServerEvent::HandChanged {
             game_id: game,
             team_id: team,
         };
-        state.flow.events.emit_team_and_admins(game, team, event);
+        flow.events.emit_team_and_admins(game, team, event);
     }
-    publish_game(state, game, changes);
+    publish_game(flow, rules, game, changes);
 }
 
 /// Tell every viewer what a committed change touched, when no one team made
-/// it (a clock running out, The Box changing hands).
-pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
+/// it, such as a clock running out.
+pub fn publish_game(flow: &Flow, rules: &dyn CardRules, game: i64, changes: &Changes) {
     if changes.scores {
-        state.flow
-            .events
+        flow.events
             .emit_game(game, FlowEvent::ScoresChanged { game_id: game });
     }
     for &other in &changes.teams {
@@ -264,42 +302,37 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
             game_id: game,
             team_id: other,
         };
-        state.flow.events.emit_team_and_admins(game, other, event);
+        flow.events.emit_team_and_admins(game, other, event);
     }
     for &with in &changes.intel {
         let event = ServerEvent::IntelChanged {
             game_id: game,
             team_id: with,
         };
-        state.flow.events.emit_team_and_admins(game, with, event);
+        flow.events.emit_team_and_admins(game, with, event);
     }
-    if changes.comms {
-        state.comms.notify_changed();
-    }
-    gps_tag::publish(state, changes);
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
-        state.flow
-            .events
+        flow.events
             .emit_admins(ServerEvent::CardNoticesChanged { game_id: game });
     }
     if changes.queue {
-        state.flow
-            .events
+        flow.events
             .emit_admins(ProofEvent::ReviewQueueChanged { game_id: game });
     }
     if changes.stock {
-        state.flow
-            .events
+        flow.events
             .emit_game(game, ServerEvent::DecksChanged { game_id: game });
     }
     if changes.effects {
         // The GM's live effects feed shows the full backfire and instructions.
         // The same feed redacts active curses for other teams.
-        state.flow.timers_changed(game);
+        flow.timers_changed(game);
     }
+    rules.changed(flow, game, changes);
 }
 
 async fn execute_with_rng(
+    rules: &dyn CardRules,
     pool: &SqlitePool,
     token: &str,
     game: i64,
@@ -329,17 +362,15 @@ async fn execute_with_rng(
     if !allowed {
         return Err(ServerFnError::new("Unauthorized card action"));
     }
-    let session = games::game_on(&mut *tx, game)
-        .await?
-        .ok_or_else(|| ServerFnError::new("Game not found"))?;
+    let session = Session::load(rules, &mut tx, game).await?;
     if !session.is_active || session.status != GameStatus::Running {
         return Err(ServerFnError::new(
             "Cards can only change while the active game is running",
         ));
     }
     let settings = settings::load(&mut tx, game).await?;
-    let role = gps_tag::role_of(&session, team);
-    let mut turn = Turn::new(&mut tx, rng, game, team, now);
+    let role = session.role_of(team);
+    let mut turn = Turn::new(rules, &mut tx, rng, game, team, now);
     use Action::*;
     match action {
         Draw(kind) => {
@@ -387,7 +418,7 @@ async fn execute_with_rng(
                 .ok_or_else(|| ServerFnError::new(format!("Missing {} price", kind.one())))?;
             turn.require_cash(price).await?;
             let id = turn.new_copy(game_card_id, &card, "shop").await?;
-            turn.charge(id, price, &kind.name, LedgerSourceType::Shop)
+            turn.charge(id, price, &kind.name, SHOP)
                 .await?;
         }
         PickMandatory { instance_id, lock_id } => turn.pick(instance_id, lock_id).await?,
@@ -396,12 +427,8 @@ async fn execute_with_rng(
         }
         Grant { game_card_id } => turn.grant_specific(game_card_id).await?,
         Remove { instance_id } => turn.remove(instance_id).await?,
-        Play(request, field) => turn.play(&request, &field, role).await?,
-        Press {
-            instance_id,
-            fix,
-            field,
-        } => gps_tag::press(&mut turn, instance_id, fix, &field).await?,
+        Play(request, found) => turn.play(&request, &found, role).await?,
+        Press { instance_id, fix, found } => rules.press(&mut turn, instance_id, fix, &found).await?,
         ClearBlocker { instance_id } => turn.clear_blocker(instance_id).await?,
         PutAway { instance_id } => turn.put_away(instance_id).await?,
         Approve {
@@ -454,8 +481,9 @@ pub(crate) async fn bump(conn: &mut sqlx::SqliteConnection, game: i64) -> Result
 }
 
 impl<'a, 'db> Turn<'a, 'db> {
-    fn new(tx: &'a mut Tx<'db>, rng: &'a mut StdRng, game: i64, team: i64, now: i64) -> Self {
+    fn new(rules: &'a dyn CardRules, tx: &'a mut Tx<'db>, rng: &'a mut StdRng, game: i64, team: i64, now: i64) -> Self {
         Self {
+            rules,
             tx,
             rng,
             game,
@@ -538,21 +566,19 @@ impl<'a, 'db> Turn<'a, 'db> {
         Ok(())
     }
 
-    pub(crate) async fn session(&mut self) -> Result<crate::models::GameSession> {
-        games::game_on(&mut **self.tx, self.game)
-            .await?
-            .ok_or_else(|| ServerFnError::new("Game not found"))
+    async fn session(&mut self) -> Result<Session<'a>> {
+        Session::load(self.rules, self.tx, self.game).await
     }
 
     async fn role(&mut self) -> Result<Role> {
-        Ok(gps_tag::role_of(&self.session().await?, self.team))
+        Ok(self.session().await?.role_of(self.team))
     }
 
     /// Every playing team in `role`.
     async fn teams_in(&mut self, role: Role) -> Result<Vec<i64>> {
         let session = self.session().await?;
         let mut teams = play::playing_teams(self.tx, self.game).await?;
-        teams.retain(|&team| gps_tag::role_of(&session, team) == role);
+        teams.retain(|&team| session.role_of(team) == role);
         Ok(teams)
     }
 
@@ -597,25 +623,52 @@ impl<'a, 'db> Turn<'a, 'db> {
         id: i64,
         price: i64,
         label: &str,
-        source: LedgerSourceType,
+        source: &str,
     ) -> Result<()> {
-        if price != 0 {
-            record_ledger_tx(
-                self.tx,
-                self.game,
-                self.team,
-                LedgerCurrency::Cash,
-                -price,
-                label,
-                source,
-                Some(id),
-                self.now,
-            )
-            .await?;
-            self.changes.scores = true;
+        match price {
+            0 => Ok(()),
+            _ => self.record(self.team, LedgerCurrency::Cash, -price, label, source, id).await,
         }
+    }
+
+    /// Give or take cash or score for card `id`.
+    async fn record(
+        &mut self,
+        team: i64,
+        currency: LedgerCurrency,
+        delta: i64,
+        reason: &str,
+        source: &str,
+        id: i64,
+    ) -> Result<()> {
+        let (game, source_id, now) = (self.game, Some(id), self.now);
+        let entry = Entry { game, team, currency, delta, reason, source, source_id, now };
+        match currency {
+            LedgerCurrency::Cash => {
+                ledger::record(self.tx, entry).await?;
+            }
+            LedgerCurrency::Score => {
+                ledger::change_score(self.rules, self.tx, entry).await?;
+            }
+        }
+        self.changes.scores = true;
         Ok(())
     }
+}
+
+/// Card `id`, if it's in `team`'s hand or in play.
+pub async fn in_hand(conn: &mut sqlx::SqliteConnection, game: i64, team: i64, id: i64) -> Result<Option<CardDef>> {
+    let json: Option<String> = sqlx::query_scalar(
+        "SELECT d.definition_json FROM game_card_instances i
+         JOIN game_card_copies c ON c.id = i.copy_id JOIN game_cards d ON d.id = c.game_card_id
+         WHERE i.game_id = ? AND i.team_id = ? AND i.id = ? AND i.closed_at IS NULL",
+    )
+    .bind(game)
+    .bind(team)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
 }
 
 impl Held {

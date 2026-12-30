@@ -473,14 +473,14 @@ pub async fn admin_end_timed_effect(
     let now = unix_now();
     // Settle any already-due effects in this game first so a late manual cancel/violate
     // cannot overwrite a logical expiry deadline.
-    let mut changes = crate::server::effects::expire_due_game_effects_tx(&mut tx, game_id, now).await?;
+    let mut changes = crate::server::effects::expire_due_game_effects_tx(&*state.cards.rules, &mut tx, game_id, now).await?;
     let ending = match status {
         TimedEffectStatus::Violated => crate::server::cards::Ending::Violated,
         TimedEffectStatus::Expired => crate::server::cards::Ending::Expired,
         _ => crate::server::cards::Ending::Cancelled,
     };
     let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::from_os_rng();
-    let ended = crate::server::cards::end(&mut tx, &mut rng, game_id, now, &[effect_id], ending).await?;
+    let ended = crate::server::cards::end(&*state.cards.rules, &mut tx, &mut rng, game_id, now, &[effect_id], ending).await?;
     let found = ended.effects;
     changes.absorb_ending(ended);
     if !found {
@@ -488,7 +488,7 @@ pub async fn admin_end_timed_effect(
     }
     tx.commit().await?;
 
-    crate::server::cards::publish_game(&state, game_id, &changes);
+    state.cards.publish(game_id, &changes);
     Ok(())
 }
 

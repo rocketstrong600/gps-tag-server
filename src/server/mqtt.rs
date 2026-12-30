@@ -220,8 +220,29 @@ impl BoxManager {
 
         eprintln!("MQTT broker listening on mqtt://{listen}");
 
+        let mgr = Self::over(link_tx, cfg, pool, events.clone(), keys);
+        tokio::spawn(run_link_consumer(mgr.clone(), link_rx, events));
+        Ok(mgr)
+    }
+
+    /// One that no Box can reach.
+    #[cfg(test)]
+    pub async fn offline(pool: &SqlitePool) -> Self {
+        let keys = BoxKeys::load(pool.clone()).await.unwrap();
+        let router = RouterConfig {
+            max_connections: 1,
+            max_outgoing_packet_count: 1,
+            max_segment_size: 1024,
+            max_segment_count: 2,
+            ..Default::default()
+        };
+        let (link_tx, _) = Broker::new(Config { router, ..Default::default() }).link("offline").unwrap();
+        Self::over(link_tx, &ServerConfig::default(), pool.clone(), EventBus::new(), keys)
+    }
+
+    fn over(link_tx: LinkTx, cfg: &ServerConfig, pool: SqlitePool, events: EventBus, keys: Arc<BoxKeys>) -> Self {
         let (reports, unserved) = mpsc::unbounded_channel();
-        let mgr = Self {
+        Self {
             inner: Arc::new(BoxManagerInner {
                 link_tx: Mutex::new(link_tx),
                 boxes: RwLock::new(HashMap::new()),
@@ -229,15 +250,12 @@ impl BoxManager {
                 pool,
                 public_base_url: cfg.public_base_url.clone(),
                 keys,
-                events: events.clone(),
+                events,
                 reports,
                 unserved: Mutex::new(Some(unserved)),
                 stopped: AtomicBool::new(false),
             }),
-        };
-
-        tokio::spawn(run_link_consumer(mgr.clone(), link_rx, events));
-        Ok(mgr)
+        }
     }
 
     /// Hand The Box's curse reports and reconnects to the card engine. Call

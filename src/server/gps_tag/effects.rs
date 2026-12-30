@@ -14,7 +14,7 @@ use super::{
     box_curses::{self, Watch},
     readings::{self, Charges, HeatScale, BEARING, HOTTER_COLDER},
     signature::{self, Spoof},
-    Result,
+    Field, Result,
 };
 use crate::{
     models::TimedEffectKind,
@@ -82,7 +82,7 @@ enum Effect {
 
 /// Whether the effect stays on the table while it works. The rest answer at
 /// once.
-pub(crate) fn lasts(spec: &CardEffectSpec, card: &CardDef) -> Result<bool> {
+pub(super) fn lasts(spec: &CardEffectSpec, card: &CardDef) -> Result<bool> {
     use Effect::*;
     Ok(match spec.read()? {
         BoxFragile { .. } | BoxDontMove { .. } | BoxSpeedLimit { .. } => true,
@@ -93,7 +93,7 @@ pub(crate) fn lasts(spec: &CardEffectSpec, card: &CardDef) -> Result<bool> {
 }
 
 /// Start an effect of the card in `play`.
-pub(crate) async fn start(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, spec: &CardEffectSpec) -> Result<()> {
+pub(super) async fn start(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, spec: &CardEffectSpec) -> Result<()> {
     use Effect::*;
     let id = &spec.kind.id;
     match spec.read()? {
@@ -117,8 +117,7 @@ pub(crate) async fn start(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, spec:
             signature::spoof(turn, play, id, spoof, duration_secs).await
         }
         BoxDecoy { duration_secs, bearing_deg, distance_m, speed_mps } => {
-            let origin = play
-                .field
+            let origin = Field::of(play.found)
                 .box_fix
                 .map(|f| f.position)
                 .filter(|p| p.is_valid())
@@ -153,7 +152,7 @@ pub(crate) async fn start(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, spec:
 
 /// The seal on a card one of these effects sits on, when there's more to say
 /// than its clock. Only while it runs: a pause forgets that they crossed.
-pub(crate) fn seal(effect_type: &str, params: &str) -> Result<Option<Seal>> {
+pub(super) fn seal(effect_type: &str, params: &str) -> Result<Option<Seal>> {
     if effect_type != STRANDED {
         return Ok(None);
     }
@@ -163,7 +162,7 @@ pub(crate) fn seal(effect_type: &str, params: &str) -> Result<Option<Seal>> {
 
 /// What the holder can still do with a card one of these effects sits on.
 /// `next` is how long until it can be pressed again.
-pub(crate) fn in_play(effect_type: &str, params: &str, next: Option<Countdown>) -> Option<InPlay> {
+pub(super) fn in_play(effect_type: &str, params: &str, next: Option<Countdown>) -> Option<InPlay> {
     match effect_type {
         BEARING => Some(InPlay::Bearing),
         HOTTER_COLDER => {

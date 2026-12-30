@@ -15,7 +15,7 @@ pub(crate) async fn open_lock(
     Ok(open_lock_row(conn, game, team).await?.map(|(_, lock)| lock))
 }
 
-/// An active curse blocking `team` from claiming The Box (e.g. a card with
+/// An active effect blocking `team` from claiming what the holder has (e.g. a card with
 /// `targeting.blocks_claim = true`), returning `(card_instance_id, label)`.
 /// Uses `status = 'active'` rather than comparing the nominal deadline so a
 /// timed claim block stays locked while an on-time submission awaits review
@@ -52,6 +52,7 @@ pub(super) async fn open_lock_row(
 /// Run after the claim or override, before committing the new holder.
 /// Publish what it returns once the transaction commits.
 pub(crate) async fn handoff_tx(
+    rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     game: i64,
     holder: i64,
@@ -60,23 +61,22 @@ pub(crate) async fn handoff_tx(
     rng: &mut StdRng,
 ) -> Result<Changes> {
     // Curses and cooldowns on channels that clear on handoff end without a
-    // new cooldown, and so does every signature spoof the old Hunted left.
+    // new cooldown, and so do the old holder's effects that only it can have.
     let ending: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM timed_effects WHERE game_id = ? AND status = 'active' AND (
             (kind IN ('curse', 'channel_cooldown') AND channel_key IN (
                 SELECT channel_key FROM game_curse_channels WHERE game_id = ? AND clears_on_handoff))
-            OR (effect_type IN (?, ?) AND source_team_id IS NOT ?))
+            OR (effect_type IN (SELECT value FROM json_each(?)) AND source_team_id IS NOT ?))
          ORDER BY id",
     )
     .bind(game)
     .bind(game)
-    .bind(gps_tag::SPOOFS[0])
-    .bind(gps_tag::SPOOFS[1])
+    .bind(serde_json::to_string(rules.end_with_the_hold())?)
     .bind(holder)
     .fetch_all(&mut **tx)
     .await?;
     // Settling a card's last active effect also returns its copy to discard.
-    let changes = end(tx, rng, game, now, &ending, Ending::Handoff).await?;
+    let changes = end(rules, tx, rng, game, now, &ending, Ending::Handoff).await?;
     let mut teams: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM teams t WHERE game_id = ? AND id <> ? AND EXISTS (
             SELECT 1 FROM players p WHERE p.game_id = t.game_id AND p.team_id = t.id AND p.number_confirmed = 1
@@ -85,7 +85,7 @@ pub(crate) async fn handoff_tx(
     ).bind(game).bind(holder).fetch_all(&mut **tx).await?;
     teams.shuffle(rng);
     for team in teams {
-        let mut turn = Turn::new(tx, rng, game, team, now);
+        let mut turn = Turn::new(rules, tx, rng, game, team, now);
         let Some(lock) = turn.next_lock(None).await? else {
             continue;
         };
@@ -151,7 +151,7 @@ impl Turn<'_, '_> {
         if open_lock(self.tx, self.game, team).await? != Some(Lock::Pending) {
             return Ok(());
         }
-        let mut turn = Turn::new(self.tx, self.rng, self.game, team, self.now);
+        let mut turn = Turn::new(self.rules, self.tx, self.rng, self.game, team, self.now);
         let next = turn.next_lock(None).await?;
         if next != Some(Lock::Pending) {
             turn.set_lock(next).await?;
@@ -168,7 +168,10 @@ impl Turn<'_, '_> {
         self.held(id).await?.require_to_do()?;
         match open_lock_row(self.tx, self.game, self.team).await? {
             Some((open, Lock::Pending)) if open == lock_id => self.set_lock(Some(Lock::Picked(id))).await,
-            Some((_, Lock::Pending)) => Err(ServerFnError::new("The Box has changed hands since. Choose again")),
+            Some((_, Lock::Pending)) => Err(ServerFnError::new(format!(
+                "{} has changed hands since. Choose again",
+                sentence_start(held_thing())
+            ))),
             Some((_, Lock::Picked(_))) => Err(ServerFnError::new("Your team has already locked one in")),
             None => Err(ServerFnError::new(format!("Your team doesn't owe a mandatory {}", one_of(CardType::is_proved)))),
         }
@@ -186,7 +189,7 @@ impl Turn<'_, '_> {
         }
         let fee = settings.of(kind).fee().ok_or_else(|| ServerFnError::new("Discarding is disabled"))?;
         self.require_cash(fee).await?;
-        self.charge(id, fee, &format!("Discard {}", kind.one()), LedgerSourceType::Discard).await?;
+        self.charge(id, fee, &format!("Discard {}", kind.one()), DISCARD).await?;
         self.close(&held, "discarded").await
     }
 
@@ -231,8 +234,8 @@ impl Turn<'_, '_> {
             }
         }
         self.close(&held, "removed").await?;
-        // Its effects end the way the Gamemaster ending them would: The Box
-        // drops a curse it's enforcing, and the channel cools down.
+        // Its effects end the way the Gamemaster ending them would, so the
+        // channel cools down.
         let effects: Vec<i64> = sqlx::query_scalar(
             "SELECT id FROM timed_effects WHERE card_instance_id = ? AND status = 'active' ORDER BY id",
         )

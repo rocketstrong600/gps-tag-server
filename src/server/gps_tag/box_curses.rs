@@ -20,7 +20,7 @@ use crate::{
         cards::{
             bump,
             effect::{self, Clock},
-            end, publish_game, run_hook, Changes, Ending, Hooked, Playing, Turn, Tx,
+            end, run_hook, CardRules, Changes, Ending, Hooked, Playing, Ran, Turn, Tx,
         },
         state::AppState,
         unix_now,
@@ -92,8 +92,7 @@ pub(super) async fn start(
     e.target = Some(team);
     e.instance = Some(instance);
     e.params = serde_json::to_value(&curse)?;
-    let id = turn.start(e).await?;
-    turn.changes.boxes.push(BoxOp::Start(id));
+    turn.start(e).await?;
     play.messages.push(format!(
         "{} is on The Box: {} to settle, then {}.",
         play.card.title,
@@ -103,10 +102,15 @@ pub(super) async fn start(
     Ok(())
 }
 
-/// What The Box hears when effect `id` ends. It ends a curse when its own
+/// What The Box has to hear about `changes`. It ends a curse when its own
 /// clock runs out, but the Gamemaster can end one early, so always tell it.
-pub(crate) fn ended(id: i64, effect_type: &str) -> Option<BoxOp> {
-    BOX_CURSES.contains(&effect_type).then_some(BoxOp::Cancel(id))
+pub(crate) fn box_ops(changes: &Changes) -> Vec<BoxOp> {
+    let on_the_box = |effect_type: &String| BOX_CURSES.contains(&effect_type.as_str());
+    let op = |ran: &Ran| match ran {
+        Ran::Began { id, effect_type } => on_the_box(effect_type).then_some(BoxOp::Start(*id)),
+        Ran::Ended { id, effect_type } => on_the_box(effect_type).then_some(BoxOp::Cancel(*id)),
+    };
+    changes.ran.iter().filter_map(op).collect()
 }
 
 /// Work for the Box curse worker.
@@ -193,16 +197,17 @@ async fn apply_events(state: &AppState) {
 
 async fn apply_event(state: &AppState, id: i64, json: &str, at: i64) -> Result<()> {
     let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
-    let caught = apply_event_tx(&mut tx, &mut StdRng::from_os_rng(), id, json, at, unix_now()).await?;
+    let caught = apply_event_tx(&*state.cards.rules, &mut tx, &mut StdRng::from_os_rng(), id, json, at, unix_now()).await?;
     tx.commit().await?;
     if let Some((game, changes)) = caught {
-        publish_game(state, game, &changes);
+        state.cards.publish(game, &changes);
     }
     Ok(())
 }
 
 /// Mark stored event `id` applied and act on it, unless it already was.
 pub(crate) async fn apply_event_tx(
+    rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
     id: i64,
@@ -221,7 +226,7 @@ pub(crate) async fn apply_event_tx(
     }
     // An event this server can't read has nothing for it to do.
     match serde_json::from_str::<BoxEvent>(json) {
-        Ok(BoxEvent::CurseViolation { curse_id, .. }) => violation_tx(tx, rng, curse_id, at, now).await,
+        Ok(BoxEvent::CurseViolation { curse_id, .. }) => violation_tx(rules, tx, rng, curse_id, at, now).await,
         _ => Ok(None),
     }
 }
@@ -299,6 +304,7 @@ impl Caught {
 /// a pause and reports it all later, and a curse that ends on a violation
 /// counts only the first, even when the report comes after it ran out.
 pub(crate) async fn violation_tx(
+    rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
     curse: i64,
@@ -342,7 +348,7 @@ pub(crate) async fn violation_tx(
         // report doesn't use the cooldown up.
         let at = at.min(now);
         let paused = paused_secs(tx, game, at, now).await?;
-        let ended = end(tx, rng, game, at + paused, &[curse], Ending::Violated).await?;
+        let ended = end(rules, tx, rng, game, at + paused, &[curse], Ending::Violated).await?;
         changes.absorb_ending(ended);
     } else if let Some(card) = caught.card_instance_id {
         let hooked = Hooked {
@@ -352,7 +358,7 @@ pub(crate) async fn violation_tx(
             hook: ActionHook::OnViolation,
             at: at.min(now),
         };
-        changes.absorb_ending(run_hook(tx, rng, game, hooked).await?);
+        changes.absorb_ending(run_hook(rules, tx, rng, game, hooked).await?);
     }
     bump(tx, game).await?;
     Ok(Some((game, changes)))

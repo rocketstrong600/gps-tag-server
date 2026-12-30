@@ -10,21 +10,20 @@ use card_studio::{
 use sqlx::SqliteConnection;
 
 use super::{channels::ChannelWaits, play::other_teams};
-use crate::models::GameSession;
 
-pub(super) struct Waits {
-    session: GameSession,
+pub(super) struct Waits<'a> {
+    session: Session<'a>,
     team: i64,
     rivals: Vec<i64>,
-    /// What protects the team that took The Box last, while it runs.
+    /// What protects the team that took the thing last, while it runs.
     immunity: Option<Wait>,
     channels: ChannelWaits,
     now: i64,
 }
 
-impl Waits {
-    pub(super) async fn load(conn: &mut SqliteConnection, session: &GameSession, team: i64, now: i64) -> Result<Self> {
-        let immune = gps_tag::immunity_secs(conn, session, now).await?;
+impl<'a> Waits<'a> {
+    pub(super) async fn load(conn: &mut SqliteConnection, session: &Session<'a>, team: i64, now: i64) -> Result<Self> {
+        let immune = session.rules.immunity(conn, session.id, now).await?;
         Ok(Self {
             session: session.clone(),
             team,
@@ -48,7 +47,7 @@ impl Waits {
     pub(super) fn landing(&self, card: &CardDef, on: i64) -> Option<PlayBlock> {
         let immunity = self
             .immunity
-            .filter(|_| card.waits_out_immunity() && gps_tag::holder(&self.session) == Some(on))
+            .filter(|_| card.waits_out_immunity() && self.session.holder == Some(on))
             .map(|wait| PlayBlock {
                 reason: immunity_name(),
                 wait: Some(wait),
@@ -67,7 +66,7 @@ impl Waits {
     fn choices(&self, card: &CardDef) -> Option<Vec<i64>> {
         match card.target() {
             TargetKind::Role(role) if !role.is_holder() => {
-                let on_side = |&team: &i64| gps_tag::role_of(&self.session, team) == role;
+                let on_side = |&team: &i64| self.session.role_of(team) == role;
                 Some(self.rivals.iter().copied().filter(on_side).collect())
             }
             TargetKind::AnyTeam => Some(self.rivals.clone()),
@@ -79,7 +78,7 @@ impl Waits {
     /// teams to choose from, the shortest wait among them.
     pub(super) fn blocked(&self, card: &CardDef) -> Option<PlayBlock> {
         if card.target().is_holder() {
-            return match gps_tag::holder(&self.session) {
+            return match self.session.holder {
                 None => Some(PlayBlock::new(format!("Nobody holds {}", held_thing()))),
                 Some(holder) if holder == self.team => {
                     Some(PlayBlock::new(format!("Your team holds {}", held_thing())))

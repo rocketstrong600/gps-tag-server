@@ -116,34 +116,11 @@ impl Turn<'_, '_> {
         settings: &CardSettings,
         role: Role,
     ) -> Result<()> {
-        if payout.cash != 0 {
-            record_ledger_tx(
-                self.tx,
-                self.game,
-                self.team,
-                LedgerCurrency::Cash,
-                payout.cash,
-                reason,
-                LedgerSourceType::Card(held.card.kind),
-                Some(held.id),
-                self.now,
-            )
-            .await?;
-            self.changes.scores = true;
-        }
-        if payout.time_secs != 0 {
-            record_time_delta_tx(
-                self.tx,
-                self.game,
-                self.team,
-                payout.time_secs,
-                reason,
-                LedgerSourceType::Card(held.card.kind),
-                Some(held.id),
-                self.now,
-            )
-            .await?;
-            self.changes.scores = true;
+        let source = &held.card.kind.card_type().id;
+        for (currency, paid) in [(LedgerCurrency::Cash, payout.cash), (LedgerCurrency::Score, payout.time_secs)] {
+            if paid != 0 {
+                self.record(self.team, currency, paid, reason, source, held.id).await?;
+            }
         }
         let messages: Vec<_> = payout
             .deferred
