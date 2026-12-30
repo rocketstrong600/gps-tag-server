@@ -1,13 +1,16 @@
 //! The Gamemasters' review queue, with the card each attempt is for.
 use super::{asker::vars_at, *};
-use crate::{card_table::CardFace, card_view::interpolate_vars, model::CardReview};
+use crate::{card_table::CardFace, card_view::interpolate_vars, model::CardReview, proving::CARD};
 use proof::server::{review::queue, Proof};
 
-/// `game`'s queue, oldest first.
+/// The attempts at cards in `game`'s queue, oldest first.
 pub async fn queued(rules: &dyn CardRules, proof: &Proof, game: i64) -> Result<Vec<CardReview>> {
     let mut tx = proof.flow.pool.begin().await?;
     let mut items = Vec::new();
     for attempt in queue(proof, &mut tx, game).await? {
+        if attempt.subject.asked_by != CARD {
+            continue;
+        }
         let held = Held::load(&mut tx, game, attempt.team_id, attempt.subject.id).await?;
         let holder = rules.holder_at(&mut tx, game, attempt.sent_at).await?;
         let pack: String = sqlx::query_scalar(

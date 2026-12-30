@@ -27,16 +27,17 @@ use flow::{
 };
 use leptos::prelude::ServerFnError;
 use proof::{
-    model::GmRuling,
+    model::{GmRuling, Subject},
     server::{
         review,
         submissions::{self, Answer},
-        Ask, Proof, Worker,
+        Ask, Asker, Decision, Outcome, Proof, To, Worker,
     },
+    spec::{CaptureMode, ReviewerMode, Spec},
 };
 use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Value};
-use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
+use sqlx::{sqlite::SqlitePoolOptions, SqliteConnection, SqlitePool};
 
 const GAME: &str = r##"
 name = "Assassin"
@@ -242,6 +243,24 @@ impl CardRules for Assassin {
 }
 
 /// Assassin under way with three teams, whose one player each is signed in as
+/// A catch is proved without a card.
+struct Catches;
+
+#[async_trait]
+impl Asker for Catches {
+    async fn open(&self, conn: &mut SqliteConnection, ask: &Ask, _to: To) -> Result<Spec> {
+        self.asked(conn, ask, unix_now()).await
+    }
+
+    async fn asked(&self, _conn: &mut SqliteConnection, _ask: &Ask, _sent_at: i64) -> Result<Spec> {
+        Ok(Spec { capture: CaptureMode::Text, reviewer: ReviewerMode::GmOnly, ..Spec::default() })
+    }
+
+    async fn decided(&self, _tx: &mut Tx, _ask: &Ask, _decision: Decision) -> Result<Outcome> {
+        Ok(Outcome { note: None, after: nothing() })
+    }
+}
+
 /// `red`, `blue` and `green`.
 async fn playing() -> (Cards, Proof) {
     install(CardGame::parse(GAME).unwrap());
@@ -285,7 +304,7 @@ async fn playing() -> (Cards, Proof) {
     // A game keeps its own copy of its packs.
     std::fs::remove_dir_all(folder).unwrap();
     let asker = CardAsker::new(Arc::new(rules.clone()));
-    let proof = Proof::new(flow.clone(), Default::default(), Worker::default()).asked_by(CARD, asker);
+    let proof = Proof::new(flow.clone(), Default::default(), Worker::default()).asked_by(CARD, asker).asked_by("catch", Catches);
     proof.start().await.unwrap();
     (Cards::new(flow, rules.clone(), rules.packs), proof)
 }
@@ -346,10 +365,13 @@ async fn another_game_deals_plays_and_pays_out() {
     }
     assert!(refused(buy_wiretap(&cards, "red", RED).await).contains("Not enough cash"));
 
-    // Its proof goes to the Gamemaster, who pays it out.
+    // Its proof goes to the Gamemaster, who pays it out. The other proof
+    // waiting isn't for a card.
+    let answer = Answer { text: Some("They get coffee at ten".into()), gps: None };
+    let ask = Ask { game: 1, team: BLUE, subject: Subject { asked_by: "catch".into(), id: 1, step: "told".into() } };
+    proof.announce(submissions::record_answer(&proof, "blue", &ask, answer.clone(), unix_now()).await.unwrap());
     let subject = card_step(held(&cards, RED, "mission").await, "default");
     let ask = Ask { game: 1, team: RED, subject };
-    let answer = Answer { text: Some("They get coffee at ten".into()), gps: None };
     let sent = submissions::record_answer(&proof, "red", &ask, answer, unix_now()).await.unwrap();
     let id = sent.id;
     proof.announce(sent);
