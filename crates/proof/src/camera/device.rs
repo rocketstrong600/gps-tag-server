@@ -1,12 +1,10 @@
 //! The browser calls behind the camera: the media stream, photos, clips, the
 //! location fix and the upload. Each JS resource is owned by a Rust value that
-//! releases it on drop, so closing the sheet turns the camera off and frees
-//! the recording.
+//! releases it on drop, so closing the page's viewfinder turns the camera off
+//! and frees the recording.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use proof::capture::{
-    photo_size, CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta,
-};
+use flow::model::TeamPhotoStatus;
 use js_sys::{Array, Function, Promise, Reflect};
 use leptos::{html, prelude::*};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
@@ -19,10 +17,10 @@ use web_sys::{
 };
 
 use super::{Blocked, Refused};
+use crate::capture::{photo_size, CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta};
 
-/// Recorder formats in the order they're tried, as `PLAN.md`'s capture
-/// settings decide: MP4 where the recorder makes it (Safari, recent Chrome),
-/// otherwise WebM (Firefox). Audio is Opus in WebM, or AAC in MP4 on Safari.
+/// Recorder formats in the order they're tried: MP4 where the recorder makes it
+/// (Safari, recent Chrome), otherwise WebM (Firefox). Audio is Opus in WebM, or AAC in MP4 on Safari.
 ///
 /// A silent clip's format must not name an audio codec: Firefox accepts
 /// `vp8,opus` without an audio track, then records nothing and never stops.
@@ -43,7 +41,7 @@ const AUDIO_FORMATS: &[&str] = &["audio/webm;codecs=opus", "audio/ogg;codecs=opu
 const UPLOAD_TIMEOUT_MS: u32 = 10 * 60 * 1000;
 
 /// How long [`Recording::finish`] waits for the recorder to stop, so a stuck one
-/// can't freeze the camera sheet. On a fifth of a CPU core, Firefox took 0.1 s.
+/// can't freeze the page. On a fifth of a CPU core, Firefox took 0.1 s.
 const STOP_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The interval between the recorder's chunks, so a long clip isn't held in
@@ -468,9 +466,9 @@ pub async fn upload(
         .map_err(|_| Refused::other("The server's reply didn't make sense. Send again.".into()))
 }
 
-/// A team photo goes straight to its team's private slot, without a card token.
+/// A team photo goes straight to its team's private slot, without a capture token.
 pub async fn upload_team_photo(
-    photo: crate::models::TeamPhotoStatus,
+    photo: TeamPhotoStatus,
     evidence: Evidence,
     progress: impl Fn(f64) + 'static,
 ) -> Result<(), Refused> {
@@ -488,7 +486,7 @@ async fn send(
     let failed = |e: JsValue| Refused::other(js_message("Couldn't send the recording", &e));
     let xhr = XmlHttpRequest::new().map_err(failed)?;
     xhr.open(method, url).map_err(failed)?;
-    // A stalled connection gives up instead of holding the sheet on Sending.
+    // A stalled connection gives up instead of holding the page on Sending.
     // Ten minutes covers a two-minute clip on a weak signal.
     xhr.set_timeout(UPLOAD_TIMEOUT_MS);
     let (sent, resolve, reject) = deferred();

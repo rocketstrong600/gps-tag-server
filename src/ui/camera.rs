@@ -5,15 +5,15 @@
 //! short form. Either way the evidence lands as a submission, and the card
 //! shows how its check is going.
 //!
-//! The browser calls live in `device`, which the server build replaces with
-//! a stub: the sheet opens only on a tap, so it never renders on the server.
+//! The browser calls are in [`proof::camera`], which does nothing in the server
+//! build: the sheet opens only on a tap, so it never renders on the server.
 use std::time::Duration;
 
 use card_studio::{
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
-use proof::{api::open_capture, model::CaptureTicket};
+use proof::{api::open_capture, camera, model::CaptureTicket};
 use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS};
 use leptos::{html, prelude::*, task::spawn_local};
 
@@ -23,14 +23,10 @@ use crate::{
     ui::{error_text, hand::LiveTable},
 };
 
-#[cfg_attr(feature = "hydrate", path = "camera/device.rs")]
-#[cfg_attr(not(feature = "hydrate"), path = "camera/stub.rs")]
-mod device;
-
 /// A fresh, accurate fix of the phone's location, for a card that measures
 /// from the player.
 pub async fn locate() -> Result<flow::gps::Position, String> {
-    let fix = device::locate().await?;
+    let fix = camera::locate().await?;
     Ok(flow::gps::Position {
         lat: fix.lat,
         lon: fix.lon,
@@ -56,55 +52,6 @@ enum Sent {
     Answer(TableState),
     /// A recording, by submission. The table has to be asked for.
     Recording(i64),
-}
-
-/// Why the camera or microphone didn't open.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Blocked {
-    /// The page isn't on HTTPS, so the browser hides the devices.
-    Insecure,
-    /// The player or the browser's settings refused.
-    Denied,
-    /// No such device, or none that fits.
-    Missing,
-    /// Another app holds it.
-    Busy,
-    Other(String),
-}
-
-impl Blocked {
-    /// The reason in words, for `what`: "camera", "microphone", "camera and
-    /// microphone" or "location".
-    pub fn explain(&self, what: &str) -> String {
-        match self {
-            Self::Insecure => format!(
-                "The {what} only works on a secure page. Open the game from its https:// address, then try again."
-            ),
-            Self::Denied => format!(
-                "Access to the {what} is blocked. Allow it for this site in the browser's settings (tap the icon beside the address), then try again."
-            ),
-            Self::Missing => format!("The game can't find the {what} on this phone."),
-            Self::Busy => format!("Another app is using the {what}. Close it, then try again."),
-            Self::Other(detail) => format!("Couldn't open the {what}: {detail}"),
-        }
-    }
-}
-
-/// Why an upload didn't land.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Refused {
-    /// The capture token ran out; a new one may succeed.
-    pub expired: bool,
-    pub message: String,
-}
-
-impl Refused {
-    pub fn other(message: String) -> Self {
-        Self {
-            expired: false,
-            message,
-        }
-    }
 }
 
 /// A modal sheet over the table, open while `request` is set. Sending closes
@@ -311,9 +258,9 @@ fn Camera(
     let phase = RwSignal::new(Phase::Starting);
     let ticket = RwSignal::new(None::<CaptureTicket>);
     let facing = RwSignal::new(if request.is_none() { Facing::User } else { Facing::Environment });
-    let stream = StoredValue::new_local(None::<device::Stream>);
-    let recording = StoredValue::new_local(None::<device::Recording>);
-    let take = StoredValue::new_local(None::<device::Take>);
+    let stream = StoredValue::new_local(None::<camera::Stream>);
+    let recording = StoredValue::new_local(None::<camera::Recording>);
+    let take = StoredValue::new_local(None::<camera::Take>);
     let timer = StoredValue::new_local(None::<IntervalHandle>);
     let preview = RwSignal::new(None::<String>);
     let elapsed = RwSignal::new(0u32);
@@ -366,7 +313,7 @@ fn Camera(
                     (current, side)
                 }
             };
-            let opened = device::Stream::open(&current, side).await;
+            let opened = camera::Stream::open(&current, side).await;
             if phase.is_disposed() {
                 return;
             }
@@ -382,7 +329,7 @@ fn Camera(
     };
     Effect::new(move |_| open());
 
-    let review = move |next: device::Take| {
+    let review = move |next: camera::Take| {
         preview.set(Some(next.url()));
         take.set_value(Some(next));
         phase.set(Phase::Review);
@@ -398,7 +345,7 @@ fn Camera(
         };
         error.set(String::new());
         spawn_local(async move {
-            let shot = device::snap(video, max_edge, jpeg_quality).await;
+            let shot = camera::snap(video, max_edge, jpeg_quality).await;
             if phase.is_disposed() {
                 return;
             }
@@ -443,7 +390,7 @@ fn Camera(
                 let limit = u32::from(length.max_secs) * 1000;
                 let tick = move || {
                     let ms = recording
-                        .try_with_value(|r| r.as_ref().map(device::Recording::elapsed_ms))
+                        .try_with_value(|r| r.as_ref().map(camera::Recording::elapsed_ms))
                         .flatten()
                         .unwrap_or(0);
                     elapsed.set(ms);
@@ -473,7 +420,7 @@ fn Camera(
         open();
     };
     let send = move || {
-        let Some(evidence) = take.with_value(|t| t.as_ref().map(device::Take::evidence)) else {
+        let Some(evidence) = take.with_value(|t| t.as_ref().map(camera::Take::evidence)) else {
             return;
         };
         let typed = label_prompt
@@ -490,7 +437,7 @@ fn Camera(
             let (proof, on_sent) = match job {
                 CameraJob::Team(photo, sent) => {
                     progress.set(Some(0.0));
-                    let result = device::upload_team_photo(photo, evidence, move |part| {
+                    let result = camera::upload_team_photo(photo, evidence, move |part| {
                         progress.try_set(Some(part));
                     }).await;
                     if !phase.is_disposed() {
@@ -508,7 +455,7 @@ fn Camera(
                 // Located on each try, so the fix's age is counted from the
                 // upload it goes with.
                 let gps = if require_gps {
-                    match device::locate().await {
+                    match camera::locate().await {
                         Ok(fix) => Some(fix),
                         Err(message) => return fail(message),
                     }
@@ -527,7 +474,7 @@ fn Camera(
                     return fail("The camera has no capture to send. Close it and try again.".into());
                 };
                 progress.set(Some(0.0));
-                let sent = device::upload(&current.token, &meta, evidence.clone(), move |part| {
+                let sent = camera::upload(&current.token, &meta, evidence.clone(), move |part| {
                     progress.set(Some(part))
                 })
                 .await;
@@ -738,7 +685,7 @@ fn AnswerForm(
         working.set(Some(require_gps));
         spawn_local(async move {
             let gps = if require_gps {
-                match device::locate().await {
+                match camera::locate().await {
                     Ok(fix) => Some(fix),
                     Err(message) => return fail(message),
                 }

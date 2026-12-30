@@ -1,10 +1,11 @@
-//! The server build's stand-in for [`device`](super::device). The sheet only
-//! opens on a tap, so none of this runs during server rendering; it keeps the
-//! camera's view code shared between both builds.
-use proof::capture::{CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta};
+//! The server build's stand-in for `device.rs`. The camera only opens on a tap,
+//! so none of this runs during server rendering; it keeps the camera's view
+//! code shared between both builds.
+use flow::model::TeamPhotoStatus;
 use leptos::{html, prelude::*};
 
 use super::{Blocked, Refused};
+use crate::capture::{CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta};
 
 const BROWSER_ONLY: &str = "The camera runs in the browser.";
 
@@ -71,7 +72,7 @@ pub async fn upload(
 }
 
 pub async fn upload_team_photo(
-    _: crate::models::TeamPhotoStatus,
+    _: TeamPhotoStatus,
     _: Evidence,
     _: impl Fn(f64) + 'static,
 ) -> Result<(), Refused> {
