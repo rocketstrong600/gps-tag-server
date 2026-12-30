@@ -10,11 +10,14 @@ pub mod card_type;
 pub mod card_view;
 pub mod effect;
 pub mod errors;
+pub mod model;
 mod proving;
 pub mod registry;
 pub mod role;
 pub mod rules;
 pub mod schema;
+#[cfg(feature = "ssr")]
+pub mod server;
 #[cfg(feature = "ssr")]
 pub mod storage;
 pub mod studio;

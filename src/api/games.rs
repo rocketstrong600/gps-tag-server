@@ -13,10 +13,12 @@ use crate::{
     card_packs::CardKind,
     models::{CardTypeSettings, FlowEvent, ServerEvent},
     server::{
-        games::{game_on, generate_claim_code, settings},
+        games::{game_on, generate_claim_code, settings as game_settings},
         pack_snapshot::seed_default_enabled_packs_tx,
     },
 };
+#[cfg(feature = "ssr")]
+use card_studio::server::settings;
 #[cfg(feature = "ssr")]
 use flow::server::games::{create, NewGame, Own};
 
@@ -64,7 +66,7 @@ pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
     let Some(game) = game_on(&mut *tx, id).await? else {
         return Ok(AdminGameState::NotFound);
     };
-    let (settings, spectator_code, claim_code) = settings::load(&mut tx, &game).await?;
+    let (settings, spectator_code, claim_code) = game_settings::load(&mut tx, &game).await?;
     tx.commit().await?;
 
     Ok(AdminGameState::Authorized {
@@ -104,9 +106,6 @@ pub async fn admin_rotate_claim_code(game_id: i64) -> Result<String, ServerFnErr
     Ok(new_code)
 }
 
-/// Largest hand limit the Gamemaster can set.
-pub const MAX_HAND_LIMIT: i64 = 50;
-
 /// Update the GM's card and clock controls together, while the game is in setup.
 #[server(input = leptos::server_fn::codec::Json)]
 pub async fn admin_update_game_settings(
@@ -114,7 +113,7 @@ pub async fn admin_update_game_settings(
     settings: GameSettings,
 ) -> Result<(), ServerFnError> {
     require_admin().await?;
-    let active = settings::save(&db()?, game_id, settings, &srv_cfg()?.time_zone).await?;
+    let active = game_settings::save(&db()?, game_id, settings, &srv_cfg()?.time_zone).await?;
     crate::api::app_state()?.flow.game_changed(game_id, active);
     Ok(())
 }

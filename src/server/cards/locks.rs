@@ -176,7 +176,7 @@ impl Turn<'_, '_> {
 
     /// Throw away a card the team doesn't have to do, or hasn't played, for
     /// what its type costs.
-    pub(super) async fn discard(&mut self, id: i64, settings: &GameSettings) -> Result<()> {
+    pub(super) async fn discard(&mut self, id: i64, settings: &CardSettings) -> Result<()> {
         let held = self.held(id).await?;
         let kind = held.card.kind;
         if kind.is_proved() {

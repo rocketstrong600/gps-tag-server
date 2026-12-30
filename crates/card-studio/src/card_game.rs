@@ -137,8 +137,9 @@ pub(crate) mod tests {
         CardGame::parse(&file.replacen(from, to, 1))
     }
 
-    /// The pack format's own word for it, which packs already use.
-    const PACK_FORMAT: &str = "not_during_tag_immunity";
+    /// Words that packs and databases already hold, which mean the same in any
+    /// game. Nobody playing sees them.
+    const ALREADY_STORED: [&str; 3] = ["not_during_tag_immunity", "\"curse\"", "\"powerup\""];
     /// Effects whose ids are everyday words of map code.
     const MAP_WORDS: [&str; 2] = ["bearing", "sector"];
 
@@ -173,7 +174,8 @@ pub(crate) mod tests {
                         continue;
                     }
                     test_code = line == "#[cfg(test)]";
-                    let code = plain(&line.split("//").next().unwrap().replace(PACK_FORMAT, ""));
+                    let code = line.split("//").next().unwrap().to_owned();
+                    let code = plain(&ALREADY_STORED.iter().fold(code, |code, word| code.replace(word, "")));
                     if words.iter().any(|word| code.contains(word)) {
                         named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
                     }

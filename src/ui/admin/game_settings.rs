@@ -1,11 +1,12 @@
 use card_studio::{
     card_type::CardKind,
+    model::MAX_HAND_LIMIT,
     rules::{MysteryOdds, MysteryStep, MAX_MYSTERY_STEPS},
 };
 use leptos::{html, prelude::*};
 
 use crate::{
-    api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
+    api::games::AdminUpdateGameSettings,
     models::{CardTypeSettings, FlowEvent, GameSettings},
     ui::{
         admin::unsaved::{Edit, SaveButton, Unsaved},
@@ -27,7 +28,7 @@ impl Field {
     fn new(label: String, settings: Memo<GameSettings>, kind: CardKind, text: fn(&CardTypeSettings) -> String) -> Self {
         Self {
             label,
-            text: Edit::new(move || settings.with(|s| text(&s.of(kind)))),
+            text: Edit::new(move || settings.with(|s| text(&s.cards.of(kind)))),
         }
     }
 
@@ -72,7 +73,7 @@ impl TypeFields {
             }),
             shop: kind.is_mystery().then(|| ShopFields {
                 steps: Edit::new(move || {
-                    settings.with(|s| s.of(kind).odds.iter().flat_map(|odds| &odds.steps).map(step_text).collect())
+                    settings.with(|s| s.cards.of(kind).odds.iter().flat_map(|odds| &odds.steps).map(step_text).collect())
                 }),
                 spread: field("Rarity spread".into(), |s| {
                     s.odds.as_ref().map(|odds| odds.rarity_sigma.to_string()).unwrap_or_default()

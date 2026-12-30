@@ -106,8 +106,7 @@ impl Turn<'_, '_> {
                         continue;
                     }
                     let payout = card_studio::rules::Payout::from_actions(std::slice::from_ref(action));
-                    let session = self.session().await?;
-                    let (settings, _, _) = games::settings::load(self.tx, &session).await?;
+                    let settings = settings::load(self.tx, self.game).await?;
                     let role = self.role().await?;
                     self.grant(payout.grants, &settings, role, hook.title).await?;
                 }

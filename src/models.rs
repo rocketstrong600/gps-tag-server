@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, ops::Deref};
 
-use card_studio::{card_table::{CardFace, Heat, SharedProof}, rules::MysteryOdds};
+use card_studio::card_table::{CardFace, Heat, SharedProof};
+pub use card_studio::model::{CardSettings, CardTypeSettings, TimedEffectKind};
 use proof::decision::CheckOutcome;
 pub use flow::{
     events::{FlowEvent, LiveEvent},
@@ -34,48 +35,7 @@ impl Deref for GameSession {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GameSettings {
     pub time_zone: Option<String>,
-    /// One for each of the game's card types, in its order.
-    pub cards: Vec<CardTypeSettings>,
-}
-
-impl GameSettings {
-    /// The game's numbers for one type.
-    pub fn of(&self, kind: CardKind) -> CardTypeSettings {
-        let set = self.cards.iter().find(|s| s.kind == kind);
-        set.cloned().unwrap_or_else(|| CardTypeSettings::new(kind))
-    }
-}
-
-/// One game's numbers for one card type. They start as the type's own.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardTypeSettings {
-    pub kind: CardKind,
-    /// `None` = no limit.
-    pub hand_limit: Option<i64>,
-    /// How many each team is dealt as the game starts.
-    pub starting: i64,
-    /// What throwing one away costs. -1 turns that off for the game, `None`
-    /// means the type never can be.
-    pub discard_fee: Option<i64>,
-    /// What each spend is worth, for a type bought unseen.
-    pub odds: Option<MysteryOdds>,
-}
-
-impl CardTypeSettings {
-    pub fn new(kind: CardKind) -> Self {
-        Self {
-            kind,
-            hand_limit: kind.hand_limit,
-            starting: kind.starting,
-            discard_fee: kind.discard_fee,
-            odds: kind.odds.clone(),
-        }
-    }
-
-    /// What throwing one away costs, if it can go at all.
-    pub fn fee(&self) -> Option<i64> {
-        self.discard_fee.filter(|&fee| fee >= 0)
-    }
+    pub cards: CardSettings,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -277,55 +237,6 @@ pub struct TeamLedgerEntry {
     pub source_type: LedgerSourceType,
     pub source_id: Option<i64>,
     pub created_at: i64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
-#[serde(rename_all = "snake_case")]
-pub enum TimedEffectKind {
-    /// From a card played against the team it's on. Who played it stays
-    /// secret until it ends.
-    #[cfg_attr(feature = "ssr", sqlx(rename = "curse"))]
-    #[serde(rename = "curse")]
-    Hostile,
-    /// From a card its own team is using.
-    #[cfg_attr(feature = "ssr", sqlx(rename = "powerup"))]
-    #[serde(rename = "powerup")]
-    Helpful,
-    ChannelCooldown,
-    Immunity,
-    Other,
-}
-
-impl TimedEffectKind {
-    /// What `card`'s own effects are.
-    pub fn of(card: CardKind) -> Self {
-        if card.hostile { Self::Hostile } else { Self::Helpful }
-    }
-
-    /// As stored and sent.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Hostile => "curse",
-            Self::Helpful => "powerup",
-            Self::ChannelCooldown => "channel_cooldown",
-            Self::Immunity => "immunity",
-            Self::Other => "other",
-        }
-    }
-
-    /// Its badge: the name of the game's type for such cards, if it has one.
-    pub fn label(self) -> &'static str {
-        let named = |kind: Option<CardKind>| kind.map_or("Effect", |kind| &kind.card_type().name);
-        match self {
-            Self::Hostile => named(CardKind::first(|t| t.hostile)),
-            Self::Helpful => named(CardKind::first(|t| t.is_helpful())),
-            Self::ChannelCooldown => "Cooldown",
-            Self::Immunity => "Reminder",
-            Self::Other => "Effect",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

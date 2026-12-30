@@ -15,7 +15,7 @@ impl Turn<'_, '_> {
         checkpoint_option: Option<&str>,
         completion_option: Option<&str>,
         approver: Approver,
-        settings: &GameSettings,
+        settings: &CardSettings,
         role: Role,
     ) -> Result<()> {
         let held = self.held(id).await?;
@@ -113,7 +113,7 @@ impl Turn<'_, '_> {
         held: &Held,
         reason: &str,
         payout: Payout,
-        settings: &GameSettings,
+        settings: &CardSettings,
         role: Role,
     ) -> Result<()> {
         if payout.cash != 0 {
@@ -160,7 +160,7 @@ impl Turn<'_, '_> {
     pub(super) async fn grant(
         &mut self,
         grants: Vec<CardGrant>,
-        settings: &GameSettings,
+        settings: &CardSettings,
         role: Role,
         reason: &str,
     ) -> Result<()> {

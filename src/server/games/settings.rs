@@ -1,12 +1,9 @@
-use card_studio::{card_type::sentence_start, schema::CardKind};
+use card_studio::{schema::CardKind, server::settings};
 use flow::server::games::{check_time_zone, set_time_zone};
 use leptos::prelude::ServerFnError;
-use sqlx::{types::Json, SqliteConnection, SqlitePool};
+use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::{
-    api::games::MAX_HAND_LIMIT,
-    models::{CardTypeSettings, GameSession, GameSettings},
-};
+use crate::models::{GameSession, GameSettings};
 
 /// Read the GM-only fields in the same transaction as the public game data.
 pub(crate) async fn load(
@@ -20,107 +17,20 @@ pub(crate) async fn load(
             .await?;
     let settings = GameSettings {
         time_zone: game.time_zone.clone(),
-        cards: cards(conn, game.id).await?,
+        cards: settings::load(conn, game.id).await?,
     };
     Ok((settings, spectator_code, claim_code))
-}
-
-/// A game's numbers for each of its card types, in their order.
-pub(crate) async fn cards(conn: &mut SqliteConnection, game: i64) -> Result<Vec<CardTypeSettings>, sqlx::Error> {
-    #[derive(sqlx::FromRow)]
-    struct Row {
-        kind: String,
-        hand_limit: Option<i64>,
-        starting: i64,
-        discard_fee: Option<i64>,
-        odds_json: Option<Json<card_studio::rules::MysteryOdds>>,
-    }
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT kind, hand_limit, starting, discard_fee, odds_json FROM game_card_types WHERE game_id = ?",
-    )
-    .bind(game)
-    .fetch_all(conn)
-    .await?;
-    Ok(CardKind::all()
-        .map(|kind| {
-            let Some(row) = rows.iter().find(|row| row.kind == kind.id) else {
-                // Added to the file since the game was made.
-                return CardTypeSettings::new(kind);
-            };
-            CardTypeSettings {
-                kind,
-                hand_limit: row.hand_limit,
-                starting: row.starting,
-                discard_fee: row.discard_fee,
-                odds: row.odds_json.as_ref().filter(|_| kind.is_mystery()).map(|odds| odds.0.clone()),
-            }
-        })
-        .collect())
-}
-
-/// Store a game's numbers for its card types: the types' own for a new game,
-/// then what the Gamemaster sets.
-pub(crate) async fn store(
-    conn: &mut SqliteConnection,
-    game: i64,
-    cards: impl IntoIterator<Item = CardTypeSettings>,
-) -> Result<(), sqlx::Error> {
-    for set in cards {
-        sqlx::query(
-            "INSERT OR REPLACE INTO game_card_types (game_id, kind, hand_limit, starting, discard_fee, odds_json)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(game)
-        .bind(&set.kind.id)
-        .bind(set.hand_limit)
-        .bind(set.starting)
-        .bind(set.discard_fee)
-        .bind(set.odds.map(Json))
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
-}
-
-/// Problems with one type's numbers, for the Gamemaster.
-fn check(set: &CardTypeSettings) -> Result<(), String> {
-    let kind = set.kind;
-    match set.hand_limit {
-        Some(limit) if !(1..=MAX_HAND_LIMIT).contains(&limit) => {
-            let empty = match kind.runs_out() {
-                true => String::new(),
-                false => format!(". Leave the {} limit empty for no limit", kind.one()),
-            };
-            return Err(format!("Hand limits must be between 1 and {MAX_HAND_LIMIT}{empty}"));
-        }
-        None if kind.runs_out() => return Err(format!("{} need a hand limit", sentence_start(&kind.many()))),
-        _ => {}
-    }
-    if set.starting != 0 && !kind.is_drawn() || !(0..=set.hand_limit.unwrap_or(MAX_HAND_LIMIT)).contains(&set.starting) {
-        return Err(format!("Starting {} must be between zero and the {} hand limit", kind.many(), kind.one()));
-    }
-    if set.discard_fee.is_some_and(|fee| fee < -1) {
-        return Err("Enter a non-negative discard fee or -1 to disable discarding".into());
-    }
-    if kind.discard_fee.is_none() && set.discard_fee.is_some() {
-        return Err(format!("{} can't be discarded", kind.plural));
-    }
-    match (&set.odds, kind.is_mystery()) {
-        (Some(odds), true) => odds.validate(&kind),
-        (None, false) => Ok(()),
-        _ => Err(format!("{} odds are missing or not needed", kind.name)),
-    }
 }
 
 pub(crate) async fn save(
     pool: &SqlitePool,
     game_id: i64,
-    settings: GameSettings,
+    new: GameSettings,
     default_zone: &str,
 ) -> Result<bool, ServerFnError> {
-    let cards: Vec<_> = CardKind::all().map(|kind| settings.of(kind)).collect();
-    cards.iter().try_for_each(check).map_err(ServerFnError::new)?;
-    let time_zone = settings
+    let cards: Vec<_> = CardKind::all().map(|kind| new.cards.of(kind)).collect();
+    cards.iter().try_for_each(settings::check).map_err(ServerFnError::new)?;
+    let time_zone = new
         .time_zone
         .as_deref()
         .map(str::trim)
@@ -132,7 +42,7 @@ pub(crate) async fn save(
     // This refuses a game that has started, so the hand dealt and its settings
     // stay in step.
     let active = set_time_zone(&mut tx, game_id, time_zone).await?;
-    store(&mut tx, game_id, cards).await?;
+    settings::store(&mut tx, game_id, cards).await?;
     tx.commit().await?;
     Ok(active)
 }
@@ -140,7 +50,7 @@ pub(crate) async fn save(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use card_studio::rules::{MysteryOdds, MysteryStep};
+    use card_studio::{model::CardTypeSettings, rules::{MysteryOdds, MysteryStep}};
 
     fn set<'a>(settings: &'a mut GameSettings, kind: &str) -> &'a mut CardTypeSettings {
         settings.cards.iter_mut().find(|s| s.kind.id == kind).unwrap()

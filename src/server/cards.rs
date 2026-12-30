@@ -41,6 +41,7 @@ use card_studio::{
     role::held_thing,
     rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, Role},
+    server::settings,
 };
 use leptos::prelude::ServerFnError;
 use rand::{rngs::StdRng, SeedableRng};
@@ -55,7 +56,7 @@ use super::{
     unix_now,
 };
 use proof::events::ProofEvent;
-use crate::models::{FlowEvent, GameSettings, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
+use crate::models::{CardSettings, FlowEvent, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
 
 use locks::open_lock_row;
 pub(crate) use locks::{claim_block, handoff_tx, open_lock, Lock};
@@ -336,7 +337,7 @@ async fn execute_with_rng(
             "Cards can only change while the active game is running",
         ));
     }
-    let (settings, _, _) = games::settings::load(&mut tx, &session).await?;
+    let settings = settings::load(&mut tx, game).await?;
     let role = gps_tag::role_of(&session, team);
     let mut turn = Turn::new(&mut tx, rng, game, team, now);
     use Action::*;
@@ -555,7 +556,7 @@ impl<'a, 'db> Turn<'a, 'db> {
         Ok(teams)
     }
 
-    async fn capacity(&mut self, kind: CardKind, settings: &GameSettings) -> Result<()> {
+    async fn capacity(&mut self, kind: CardKind, settings: &CardSettings) -> Result<()> {
         let Some(limit) = settings.of(kind).hand_limit else { return Ok(()) };
         let count: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM game_card_instances i JOIN game_card_copies c ON c.id = i.copy_id

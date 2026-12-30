@@ -102,7 +102,8 @@ pub async fn table(
     game: &GameSession,
     team: i64,
 ) -> Result<TableState> {
-    let (revision, shop_revision, settings) = settings(conn, game).await?;
+    let (revision, shop_revision) = revisions(conn, game.id).await?;
+    let settings = settings::load(conn, game.id).await?;
     let role = gps_tag::role_of(game, team);
     let rows: Vec<(i64, String, String, String, String, String)> = sqlx::query_as(
         "SELECT i.id, i.acquired_via, i.vars_json, d.pack_id, d.definition_json, c.location
@@ -292,7 +293,7 @@ pub async fn table(
     // The discard pile is reshuffled as soon as the deck runs out, so it counts.
     let left = |kind: CardKind| stock.iter().find(|s| s.0 == kind.id).map_or(0, |s| s.1 as u32);
     let mut supplies = Vec::new();
-    for set in settings.cards {
+    for set in settings {
         let kind = set.kind;
         let blockers = if blocked_kind() == Some(kind) { blockers } else { 0 };
         supplies.push(Supply {
@@ -457,7 +458,8 @@ pub async fn mystery_preview(
     kind: CardKind,
     spend: i64,
 ) -> Result<OddsQuote> {
-    let (_, shop_revision, settings) = settings(conn, game).await?;
+    let (_, shop_revision) = revisions(conn, game.id).await?;
+    let settings = settings::load(conn, game.id).await?;
     // A draw reshuffles the discard pile only once the deck is empty.
     let rows: Vec<(String, u32)> = sqlx::query_as(concat!(
         "SELECT d.definition_json, count(*) FROM game_card_copies c
@@ -493,18 +495,14 @@ pub async fn mystery_preview(
     })
 }
 
-/// The table's settings and the game-wide card revision, read together.
-async fn settings(
-    conn: &mut SqliteConnection,
-    game: &GameSession,
-) -> Result<(u64, u64, crate::models::GameSettings)> {
+/// How often the game's cards have changed, and its shop.
+async fn revisions(conn: &mut SqliteConnection, game: i64) -> Result<(u64, u64)> {
     let (revision, shop_revision): (i64, i64) =
         sqlx::query_as("SELECT card_revision, shop_revision FROM game_sessions WHERE id = ?")
-            .bind(game.id)
-            .fetch_one(&mut *conn)
+            .bind(game)
+            .fetch_one(conn)
             .await?;
-    let (settings, ..) = games::settings::load(conn, game).await?;
-    Ok((revision as u64, shop_revision as u64, settings))
+    Ok((revision as u64, shop_revision as u64))
 }
 
 /// Cards of `kind` the team's current role can buy, by snapshot row ID.

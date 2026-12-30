@@ -96,7 +96,7 @@ pub(crate) async fn deal_tx(tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdR
             .fetch_all(&mut **tx)
             .await?;
     teams.shuffle(rng);
-    for set in games::settings::cards(tx, game).await? {
+    for set in settings::load(tx, game).await? {
         // One round at a time, including when the pack is smaller than the deal.
         'deal: for _ in 0..set.starting {
             for &team in &teams {

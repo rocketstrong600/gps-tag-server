@@ -117,7 +117,7 @@ async fn decided_tx(
     let session = games::game_on(&mut **tx, game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?;
-    let (settings, _, _) = games::settings::load(tx, &session).await?;
+    let settings = settings::load(tx, game).await?;
     let role = gps_tag::role_of(&session, team);
     let mut turn = Turn::new(tx, rng, game, team, decision.now);
     let held = turn.held(instance).await?;

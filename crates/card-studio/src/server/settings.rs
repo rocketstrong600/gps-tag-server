@@ -1,0 +1,96 @@
+//! What the Gamemaster sets for each of a game's card types.
+use sqlx::{types::Json, SqliteConnection};
+
+use crate::{
+    card_type::sentence_start,
+    model::{CardSettings, CardTypeSettings, MAX_HAND_LIMIT},
+    rules::MysteryOdds,
+    schema::CardKind,
+};
+
+/// A game's numbers for each of its card types, in their order.
+pub async fn load(conn: &mut SqliteConnection, game: i64) -> Result<CardSettings, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        kind: String,
+        hand_limit: Option<i64>,
+        starting: i64,
+        discard_fee: Option<i64>,
+        odds_json: Option<Json<MysteryOdds>>,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT kind, hand_limit, starting, discard_fee, odds_json FROM game_card_types WHERE game_id = ?",
+    )
+    .bind(game)
+    .fetch_all(conn)
+    .await?;
+    Ok(CardKind::all()
+        .map(|kind| {
+            let Some(row) = rows.iter().find(|row| row.kind == kind.id) else {
+                // Added to the file since the game was made.
+                return CardTypeSettings::new(kind);
+            };
+            CardTypeSettings {
+                kind,
+                hand_limit: row.hand_limit,
+                starting: row.starting,
+                discard_fee: row.discard_fee,
+                odds: row.odds_json.as_ref().filter(|_| kind.is_mystery()).map(|odds| odds.0.clone()),
+            }
+        })
+        .collect())
+}
+
+/// Store a game's numbers for its card types: the types' own for a new game,
+/// then what the Gamemaster sets.
+pub async fn store(
+    conn: &mut SqliteConnection,
+    game: i64,
+    cards: impl IntoIterator<Item = CardTypeSettings>,
+) -> Result<(), sqlx::Error> {
+    for set in cards {
+        sqlx::query(
+            "INSERT OR REPLACE INTO game_card_types (game_id, kind, hand_limit, starting, discard_fee, odds_json)
+             VALUES (?, ?, ?, ?, ?, ?)",
+        )
+        .bind(game)
+        .bind(&set.kind.id)
+        .bind(set.hand_limit)
+        .bind(set.starting)
+        .bind(set.discard_fee)
+        .bind(set.odds.map(Json))
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+/// Problems with one type's numbers, for the Gamemaster.
+pub fn check(set: &CardTypeSettings) -> Result<(), String> {
+    let kind = set.kind;
+    match set.hand_limit {
+        Some(limit) if !(1..=MAX_HAND_LIMIT).contains(&limit) => {
+            let empty = match kind.runs_out() {
+                true => String::new(),
+                false => format!(". Leave the {} limit empty for no limit", kind.one()),
+            };
+            return Err(format!("Hand limits must be between 1 and {MAX_HAND_LIMIT}{empty}"));
+        }
+        None if kind.runs_out() => return Err(format!("{} need a hand limit", sentence_start(&kind.many()))),
+        _ => {}
+    }
+    if set.starting != 0 && !kind.is_drawn() || !(0..=set.hand_limit.unwrap_or(MAX_HAND_LIMIT)).contains(&set.starting) {
+        return Err(format!("Starting {} must be between zero and the {} hand limit", kind.many(), kind.one()));
+    }
+    if set.discard_fee.is_some_and(|fee| fee < -1) {
+        return Err("Enter a non-negative discard fee or -1 to disable discarding".into());
+    }
+    if kind.discard_fee.is_none() && set.discard_fee.is_some() {
+        return Err(format!("{} can't be discarded", kind.plural));
+    }
+    match (&set.odds, kind.is_mystery()) {
+        (Some(odds), true) => odds.validate(&kind),
+        (None, false) => Ok(()),
+        _ => Err(format!("{} odds are missing or not needed", kind.name)),
+    }
+}

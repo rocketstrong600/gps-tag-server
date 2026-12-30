@@ -91,7 +91,7 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
     .unwrap();
     let mut conn = pool.acquire().await.unwrap();
     let numbers = CardKind::all().map(crate::models::CardTypeSettings::new);
-    games::settings::store(&mut conn, 1, numbers).await.unwrap();
+    settings::store(&mut conn, 1, numbers).await.unwrap();
     drop(conn);
     for card in cards {
         let kind = CardKind::find(card["kind"].as_str().unwrap()).unwrap();
