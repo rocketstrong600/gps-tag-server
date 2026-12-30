@@ -26,6 +26,7 @@ parts it uses into one file, which Tailwind builds:
 @import "../crates/proof/style/proof.css";
 @import "../crates/flow/style/flow.css";
 @import "./assassin.css";
+@import "../crates/map/style/map.css";
 @import "../crates/ui-kit/style/kit.css";
 ```
 

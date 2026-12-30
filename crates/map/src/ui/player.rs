@@ -22,6 +22,7 @@ pub fn PlayerMap(
     #[prop(default = vec![])]
     watch: Vec<FeedKey>,
     /// When set to an indicator ID, opens the map and frames that indicator.
+    #[prop(default = RwSignal::new(None))]
     focus_indicator: RwSignal<Option<String>>,
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();

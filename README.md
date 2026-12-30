@@ -32,6 +32,9 @@ Will generate your server binary in target/release and your site package in targ
 ```bash
 cargo test --features ssr                             # the server
 (cd crates/flow && cargo test --features ssr)         # games, teams, sign-in, timers and score
+(cd crates/proof && cargo test --features ssr)        # photos, videos and who judges them
+(cd crates/map && cargo test --features ssr)          # the map, sectors and places
+(cd crates/messages && cargo test --features ssr)     # texts and calls
 (cd crates/card-studio && cargo test --features ssr)  # card rules and packs
 (cd crates/box-logic && cargo test)                   # the Box's game logic
 cargo leptos build                                    # the site the next two use
