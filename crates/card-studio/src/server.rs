@@ -46,7 +46,7 @@ use crate::{
     card_game::card_game,
     card_type::{one_of, sentence_start, CardType},
     events::CardEvent,
-    model::CardSettings,
+    model::{CardSettings, CardTypeSettings},
     role::held_thing,
     rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, Role},
@@ -231,6 +231,13 @@ pub struct Cards {
     pub rules: Arc<dyn CardRules>,
     /// Where the packs are kept.
     pub packs_dir: String,
+}
+
+/// Give a new game its card types' own numbers, and every pack that's on by
+/// default.
+pub async fn new_game_tx(tx: &mut Transaction<'_, Sqlite>, game: i64, packs_dir: &str) -> Result<()> {
+    settings::store(tx, game, CardKind::all().map(CardTypeSettings::new)).await?;
+    Ok(snapshot::seed_default_enabled_packs_tx(tx, game, packs_dir).await?)
 }
 
 /// The request's [`Cards`].

@@ -10,15 +10,11 @@ use crate::{
         auth::require_admin,
         boxes, db, events, srv_cfg,
     },
-    card_packs::CardKind,
-    models::{CardTypeSettings, FlowEvent, ServerEvent},
-    server::{
-        games::{game_on, generate_claim_code},
-        cards::snapshot::seed_default_enabled_packs_tx,
-    },
+    models::{FlowEvent, ServerEvent},
+    server::games::{game_on, generate_claim_code},
 };
 #[cfg(feature = "ssr")]
-use card_studio::server::settings;
+use card_studio::server::new_game_tx;
 #[cfg(feature = "ssr")]
 use flow::server::games::{create, NewGame, Own};
 
@@ -48,8 +44,7 @@ pub async fn create_game(
 
     let mut tx = db()?.begin().await?;
     let id = create(&mut tx, new, &own).await?;
-    settings::store(&mut tx, id, CardKind::all().map(CardTypeSettings::new)).await?;
-    seed_default_enabled_packs_tx(&mut tx, id, &cfg.packs_dir).await?;
+    new_game_tx(&mut tx, id, &cfg.packs_dir).await?;
     let game = game_on(&mut *tx, id).await?.ok_or_else(|| ServerFnError::new("Game not found"))?;
     tx.commit().await?;
 
