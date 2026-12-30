@@ -1,4 +1,4 @@
-use flow::ui::{GameLogUI, LiveGames, ScoreboardUI, Viewer};
+use flow::ui::{allocation_label, team_limit_label, GameLogUI, GameStatusBadge, LiveGames, ScoreboardUI, Viewer};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -27,8 +27,6 @@ use crate::{
         },
         events::{use_live_events, FlowFeed},
         map::{GmLiveMap, SectorEditor},
-        teams::{allocation_label, team_limit_label},
-        GameStatusBadge,
     },
 };
 use ui_kit::{alert, error_note, failure, hydrated, ClientOnly, Confirm, Unsaved};

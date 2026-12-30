@@ -1,3 +1,4 @@
+//! Before the start: who's on which team, and its photo.
 use leptos::prelude::*;
 
 use crate::{
@@ -5,12 +6,10 @@ use crate::{
         auth::PlayerLogout,
         teams::{get_lobby_roster, CreateTeam, SelectTeam},
     },
-    models::{Game, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
-    ui::{
-        events::{use_live_events, FlowFeed},
-        teams::{team_count_label, TeamMembers, TeamNameField},
-        PlayerHeader,
-    },
+    events::FlowEvent,
+    live::{use_live_events, FlowFeed},
+    model::{Game, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
+    ui::{screens::screens, team_count_label, PlayerHeader, TeamMembers, TeamNameField},
 };
 use ui_kit::{error_note, failure};
 
@@ -24,14 +23,15 @@ pub fn GameSetupUI(
     let max_teams = game.max_teams_rule;
     let current_player_id = player.id;
     let initial_team_id = player.team_id;
-    let camera = RwSignal::new(None);
+    let photo = RwSignal::new(None);
+    let camera = screens().team_camera(photo);
+    let has_camera = camera.is_some();
     let ready = ui_kit::hydrated();
 
     let create_team = ServerAction::<CreateTeam>::new();
     let select_team = ServerAction::<SelectTeam>::new();
     let live = use_live_events();
 
-    use crate::models::FlowEvent;
     let game_id = game.id;
     live.after_write(create_team.value(), FlowEvent::RosterChanged { game_id });
     live.after_write(select_team.value(), FlowEvent::RosterChanged { game_id });
@@ -52,7 +52,7 @@ pub fn GameSetupUI(
     view! {
         <div class="space-y-6">
             <PlayerHeader game=game player=player logout=logout />
-            <proof::sheet::TeamCamera request=camera />
+            {camera}
 
             <section class="card space-y-5">
                 <h2 class="section-title">"Waiting for the game to start"</h2>
@@ -74,23 +74,23 @@ pub fn GameSetupUI(
 
                                 view! {
                                     <p class="section-subtitle">{next}</p>
-                                    {roster.photo.filter(|p| Some(p.team_id) == my_team_id).map(|photo| view! {
+                                    {roster.photo.filter(|p| has_camera && Some(p.team_id) == my_team_id).map(|asked| view! {
                                         <div class="card-subtle space-y-2">
                                             <div class="flex items-center justify-between gap-2">
                                                 <h3 class="font-semibold">"Team photo"</h3>
-                                                {photo.ready.then(|| view! { <span class="badge-cyan" role="status">"Sent"</span> })}
+                                                {asked.ready.then(|| view! { <span class="badge-cyan" role="status">"Sent"</span> })}
                                             </div>
                                             <p class="text-sm text-slate-300">
-                                                {if photo.ready {
+                                                {if asked.ready {
                                                     "The Gamemaster has your photo. You can replace it until the game starts."
                                                 } else {
                                                     "Get everyone in one photo. Players see a small copy during the game. Only the Gamemaster sees it full size."
                                                 }}
                                             </p>
-                                            <button type="button" class=if photo.ready { "btn-secondary" } else { "btn-primary" }
+                                            <button type="button" class=if asked.ready { "btn-secondary" } else { "btn-primary" }
                                                 disabled=move || !ready.get()
-                                                on:click=move |_| camera.set(Some(photo))>
-                                                {if photo.ready { "Retake team photo" } else { "Take team photo" }}
+                                                on:click=move |_| photo.set(Some(asked))>
+                                                {if asked.ready { "Retake team photo" } else { "Take team photo" }}
                                             </button>
                                         </div>
                                     })}

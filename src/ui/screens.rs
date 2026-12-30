@@ -1,19 +1,42 @@
 //! What GPS Tag puts on Flow's pages.
-use flow::ui::{ScoreRow, Screens};
+use flow::ui::{Playing, ScoreRow, Screens, Words};
 use leptos::prelude::*;
+use proof::sheet::TeamCamera;
 use ui_kit::plural;
 
 use crate::{
     duration::format_duration,
-    models::{BoxScore, GameStatus, Scoreboard, TeamScore},
+    models::{BoxScore, GameStatus, Scoreboard, TeamPhotoStatus, TeamScore},
+    ui::{player::CardTable, spectator::SpectatorBoxesCard},
 };
 
 pub struct GpsTagScreens;
 
 impl Screens for GpsTagScreens {
     /// A team scores a second for each one it holds The Box.
-    fn score_name(&self) -> &'static str {
-        "Total time"
+    fn words(&self) -> Words {
+        Words { game: "GPS Tag", scores: "Total time", score: "time" }
+    }
+
+    fn score_icon(&self) -> Option<AnyView> {
+        let clock = view! {
+            <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" />
+            </svg>
+        };
+        Some(clock.into_any())
+    }
+
+    fn playing(&self, play: Playing) -> AnyView {
+        view! { <CardTable play=play /> }.into_any()
+    }
+
+    fn team_camera(&self, photo: RwSignal<Option<TeamPhotoStatus>>) -> Option<AnyView> {
+        Some(view! { <TeamCamera request=photo /> }.into_any())
+    }
+
+    fn watching(&self, game: i64, code: &str) -> Option<AnyView> {
+        Some(view! { <SpectatorBoxesCard game_id=game code=code.to_string() /> }.into_any())
     }
 
     fn score(&self, points: i64) -> String {

@@ -11,6 +11,7 @@ pub mod review;
 pub mod team_sheet;
 pub mod teams;
 
+use flow::ui::{allocation_label, team_limit_label, GameStatusBadge};
 use leptos::prelude::*;
 use leptos_router::{components::A, hooks::{use_navigate, use_query_map}, NavigateOptions};
 
@@ -25,8 +26,6 @@ use crate::{
     ui::{
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
         events::{use_live_events, FlowFeed},
-        teams::{allocation_label, team_limit_label},
-        GameStatusBadge,
     },
 };
 use ui_kit::{alert, error_note, failure, hydrated, ClientOnly};

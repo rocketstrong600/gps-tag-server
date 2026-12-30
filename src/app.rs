@@ -1,5 +1,5 @@
 use card_studio::card_game::CardGameData;
-use flow::ui::provide_screens;
+use flow::ui::{provide_screens, ConnectionWarning, HomePage, SpectatorPage};
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
 use leptos_router::{
@@ -12,9 +12,7 @@ use crate::ui::{
     claim::ClaimPage,
     dev_bar::DevDiagnosticsBar,
     events::{provide_live_events, stale},
-    player::HomePage,
-    spectator::SpectatorPage,
-    ConnectionWarning, GpsTagScreens,
+    GpsTagScreens,
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {

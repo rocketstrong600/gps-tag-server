@@ -131,7 +131,7 @@ pub fn ScoreboardUI(
         <section class="card space-y-5">
             <div class="flex items-center justify-between gap-2">
                 <h2 class="section-title">"Scoreboard"</h2>
-                <span class="meta-text">{screens.with_value(|s| s.score_name())}</span>
+                <span class="meta-text">{screens.with_value(|s| s.words().scores)}</span>
             </div>
 
             <Transition fallback=|| view! { <p class="loading-text">"Loading scoreboard…"</p> }>

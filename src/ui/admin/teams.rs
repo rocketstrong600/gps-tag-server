@@ -1,3 +1,4 @@
+use flow::ui::{allocation_label, team_count_label, TeamMembers, TeamNameField};
 use leptos::prelude::*;
 
 use crate::{
@@ -11,7 +12,6 @@ use crate::{
     models::TeamAllocRule,
     ui::{
         events::use_live_events,
-        teams::{allocation_label, team_count_label, TeamMembers, TeamNameField},
     },
 };
 use ui_kit::{error_note, failure, Confirm};

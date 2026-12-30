@@ -1,3 +1,4 @@
+//! Signing up, signing in and confirming a phone number.
 use leptos::prelude::*;
 
 use crate::{
@@ -5,8 +6,8 @@ use crate::{
         ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout,
         ResendConfirmationCode,
     },
-    models::{Game, GameStatus, Player},
-    ui::{GameStatusBadge, PlayerHeader},
+    model::{Game, GameStatus, Player},
+    ui::{screens::words, GameStatusBadge, PlayerHeader},
 };
 use ui_kit::{alert, error_note, failure};
 
@@ -23,7 +24,7 @@ pub fn LoggedOutUI(
         <div class="pt-6 space-y-6">
             <header class="page-header">
                 <div class="min-w-0">
-                    <p class="eyebrow">"GPS Tag"</p>
+                    <p class="eyebrow">{words().game}</p>
                     <h1 class="truncate page-title">{game.game_name}</h1>
                 </div>
                 <GameStatusBadge status=game.status />
