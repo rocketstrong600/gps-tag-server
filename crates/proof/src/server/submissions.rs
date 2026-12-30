@@ -389,7 +389,8 @@ pub async fn media_for(
     id: i64,
     now: i64,
 ) -> Result<Option<(String, String)>> {
-    let mut conn = proof.flow.pool.acquire().await?;
+    // One read, so who's on a team and what it was shown are from the same moment.
+    let mut conn = proof.flow.pool.begin().await?;
     let row: Option<(i64, i64, String, i64, String, String, String)> = sqlx::query_as(
         "SELECT game_id, team_id, asked_by, subject_id, step_id, media_path, mime_type FROM submissions
          WHERE id = ? AND media_path IS NOT NULL",
