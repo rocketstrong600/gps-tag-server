@@ -1,0 +1,278 @@
+//! Flow with a game that isn't GPS Tag. In Assassin each team is given another
+//! to catch and scores a point for every catch. There's nothing to hold and no
+//! cards, and points only ever come from the ledger.
+#![cfg(feature = "ssr")]
+use std::time::Duration;
+
+use async_trait::async_trait;
+use flow::{
+    model::{Game, GameStatus, LedgerAdjustment, LedgerCurrency, TeamAllocRule},
+    server::{
+        events::BusMessage,
+        games::{self, NewGame, Own},
+        ledger::{self, Entry, Standing},
+        rules::{nothing, After, Tx},
+        teams,
+        timers::{self, NewTimer},
+        unix_now, Config, EventBus, Flow, Result, Rules, SCHEMA,
+    },
+};
+use serde_json::{json, Map, Value};
+use sqlx::{sqlite::SqlitePoolOptions, SqliteConnection};
+use tokio::sync::broadcast::Receiver;
+
+const HIDING: &str = "hiding";
+
+struct Assassin;
+
+#[async_trait]
+impl Rules for Assassin {
+    /// Everyone sees what a catch is worth.
+    async fn extra(&self, conn: &mut SqliteConnection, game: &Game) -> Result<Map<String, Value>> {
+        let points: i64 = sqlx::query_scalar("SELECT catch_points FROM game_sessions WHERE id = ?")
+            .bind(game.id)
+            .fetch_one(conn)
+            .await?;
+        Ok(Map::from_iter([("catch_points".into(), json!(points))]))
+    }
+
+    /// Give each team the next one to catch, in a ring.
+    async fn started(&self, tx: &mut Tx, game: &Game) -> Result<After> {
+        teams::pick_random_team_tx(tx, game.id).await?;
+        sqlx::query(
+            "INSERT INTO targets (team_id, target_id)
+             SELECT id, coalesce((SELECT min(n.id) FROM teams n WHERE n.game_id = t.game_id AND n.id > t.id),
+                                 (SELECT min(f.id) FROM teams f WHERE f.game_id = t.game_id))
+             FROM teams t WHERE game_id = ?",
+        )
+        .bind(game.id)
+        .execute(&mut **tx)
+        .await?;
+        Ok(nothing())
+    }
+
+    /// A team that hides until its time is up gets a point for it.
+    async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        let ended = timers::expire_due(tx, game, now).await?;
+        if ended.is_empty() {
+            return Ok(nothing());
+        }
+        for timer in ended {
+            if let (HIDING, Some(team)) = (timer.effect_type.as_str(), timer.target_team_id) {
+                ledger::record(tx, points(game, team, 1, "Stayed hidden")).await?;
+            }
+        }
+        Ok(Box::new(move |flow| flow.timers_changed(game)))
+    }
+}
+
+fn points(game: i64, team: i64, delta: i64, reason: &str) -> Entry<'_> {
+    Entry { game, team, currency: LedgerCurrency::Score, delta, reason, source: "catch", source_id: None, now: unix_now() }
+}
+
+fn hide(team: i64, secs: i64) -> NewTimer<'static> {
+    NewTimer {
+        kind: HIDING,
+        effect_type: HIDING,
+        label: "Hiding",
+        instructions: Some("Stay out of sight"),
+        consequence: None,
+        target: Some(team),
+        source: None,
+        secs,
+    }
+}
+
+/// A server for Assassin, with its own table and column beside Flow's.
+async fn server() -> Flow {
+    // One connection: each to `:memory:` would get a database of its own.
+    let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    sqlx::raw_sql(SCHEMA).execute(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "ALTER TABLE game_sessions ADD COLUMN catch_points INTEGER NOT NULL DEFAULT 1;
+         CREATE TABLE targets (
+             team_id INTEGER PRIMARY KEY REFERENCES teams(id) ON DELETE CASCADE,
+             target_id INTEGER NOT NULL REFERENCES teams(id) ON DELETE CASCADE);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    Flow::new(pool, EventBus::new(), Config::default(), Assassin)
+}
+
+async fn new_game(flow: &Flow, name: &str) -> i64 {
+    let game = NewGame {
+        name,
+        team_alloc_rule: TeamAllocRule::Auto,
+        max_teams: Some(2),
+        starting_cash: 40,
+        time_zone: "Australia/Brisbane",
+    };
+    let mut conn = flow.pool.acquire().await.unwrap();
+    games::create(&mut conn, game, &[("catch_points", Own::Int(3))]).await.unwrap()
+}
+
+async fn sign_up(flow: &Flow, game: i64, names: &[&str]) {
+    for name in names {
+        sqlx::query(
+            "INSERT INTO players (game_id, player_name, phone_number, pin, confirmation_code, number_confirmed)
+             VALUES (?, ?, ?, 'x', '', 1)",
+        )
+        .bind(game)
+        .bind(name)
+        .bind(name)
+        .execute(&flow.pool)
+        .await
+        .unwrap();
+    }
+}
+
+async fn add_timer(flow: &Flow, game: i64, timer: NewTimer<'_>) -> Result<i64> {
+    let id = timers::add(&mut *flow.pool.acquire().await?, game, timer, unix_now()).await?;
+    flow.timers_changed(game);
+    Ok(id)
+}
+
+/// A timer's status, and the time it had left when it last started or stopped.
+async fn timer(flow: &Flow, id: i64) -> (String, i64) {
+    sqlx::query_as("SELECT status, remaining_secs FROM timed_effects WHERE id = ?")
+        .bind(id)
+        .fetch_one(&flow.pool)
+        .await
+        .unwrap()
+}
+
+/// The names of the messages sent since last asked.
+fn sent(bus: &mut Receiver<BusMessage>) -> Vec<String> {
+    std::iter::from_fn(|| bus.try_recv().ok()).map(|message| message.event.name().to_string()).collect()
+}
+
+fn refused<T>(result: Result<T>) -> String {
+    match result {
+        Ok(_) => panic!("it should have been refused"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn another_game_runs_from_start_to_end() {
+    let flow = server().await;
+    let mut bus = flow.events.subscribe();
+    let game = new_game(&flow, "Office").await;
+
+    // Nothing starts before it's the active game with somebody in it.
+    assert!(refused(flow.start_game(game).await).contains("Activate this game"));
+    flow.activate(Some(game)).await.unwrap();
+    assert!(refused(flow.start_game(game).await).contains("at least one team"));
+    assert_eq!(sent(&mut bus), ["active_game_changed"]);
+
+    // The teams are drawn at the start. The rules hand out targets in the same change.
+    sign_up(&flow, game, &["Alex", "Kim", "Robin", "Sam"]).await;
+    let started = flow.start_game(game).await.unwrap();
+    assert_eq!((started.status, &started.extra["catch_points"]), (GameStatus::Running, &json!(3)));
+    assert_eq!(sent(&mut bus), ["game_changed"]);
+    let targets: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT team_id, target_id FROM targets ORDER BY team_id").fetch_all(&flow.pool).await.unwrap();
+    let [(red, _), (blue, _)] = targets[..] else { panic!("two teams were drawn: {targets:?}") };
+    assert_eq!(targets, [(red, blue), (blue, red)]);
+
+    // A catch is points in the ledger. A penalty takes no more than there is.
+    let mut conn = flow.pool.acquire().await.unwrap();
+    ledger::record(&mut conn, points(game, red, 3, "Caught Blue")).await.unwrap();
+    let score = flow.score(&mut conn, game, red, unix_now()).await.unwrap();
+    let fine = points(game, red, -5, "Out of bounds");
+    let fined = ledger::record_score(&mut conn, fine, score, |asked, took| flow.rules.capped(asked, took)).await.unwrap();
+    assert_eq!(fined, LedgerAdjustment { currency: LedgerCurrency::Score, requested: -5, applied: -3 });
+    let reason: String =
+        sqlx::query_scalar("SELECT reason FROM team_ledger ORDER BY id DESC").fetch_one(&mut *conn).await.unwrap();
+    assert_eq!(reason, "Out of bounds (-5 capped to -3: the team's whole score)");
+    drop(conn);
+
+    // A timer waits out a pause, with every other clock in the game.
+    let long = add_timer(&flow, game, hide(blue, 600)).await.unwrap();
+    sent(&mut bus);
+    flow.pause_game(game).await.unwrap();
+    assert!(refused(flow.pause_game(game).await).contains("Only a running game"));
+    let (status, left) = timer(&flow, long).await;
+    assert!(status == "active" && (598..=600).contains(&left));
+    assert_eq!(timers::next_due(&flow.pool).await.unwrap(), None);
+    flow.resume_game(game).await.unwrap();
+    assert!(timers::next_due(&flow.pool).await.unwrap().is_some());
+
+    // The scheduler runs a short one out by itself, and the rules pay for it.
+    flow.start();
+    let short = add_timer(&flow, game, hide(blue, 1)).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while timer(&flow, short).await.0 == "active" {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the scheduler ends it");
+
+    // The end calls off what's left, and the scores stay.
+    sent(&mut bus);
+    assert_eq!(flow.complete_game(game).await.unwrap().status, GameStatus::Completed);
+    assert_eq!(sent(&mut bus).last().unwrap(), "game_changed");
+    assert_eq!(timer(&flow, long).await.0, "cancelled");
+    let standings = ledger::standings(&mut flow.pool.acquire().await.unwrap(), game).await.unwrap();
+    let standing = |score| Standing { cash: 40, score };
+    assert_eq!(standings.into_iter().collect::<Vec<_>>(), [(red, standing(0)), (blue, standing(1))]);
+    assert!(refused(add_timer(&flow, game, hide(red, 5)).await).contains("running or paused"));
+
+    // Nothing of a deleted game stays, in the game's own tables either.
+    flow.delete_game(game).await.unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM teams) + (SELECT count(*) FROM team_ledger)
+              + (SELECT count(*) FROM timed_effects) + (SELECT count(*) FROM targets)",
+    )
+    .fetch_one(&flow.pool)
+    .await
+    .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[tokio::test]
+async fn switching_games_pauses_the_one_being_played() {
+    let flow = server().await;
+    let (first, second) = (new_game(&flow, "First").await, new_game(&flow, "Second").await);
+    flow.activate(Some(first)).await.unwrap();
+    sign_up(&flow, first, &["Alex", "Kim"]).await;
+    flow.start_game(first).await.unwrap();
+    let mut bus = flow.events.subscribe();
+
+    assert!(refused(flow.activate(Some(99)).await).contains("not found"));
+    // Picking the same game again leaves it running.
+    flow.activate(Some(first)).await.unwrap();
+    assert!(sent(&mut bus).is_empty());
+    flow.activate(Some(second)).await.unwrap();
+    assert_eq!(sent(&mut bus), ["active_game_changed"]);
+    let mut conn = flow.pool.acquire().await.unwrap();
+    let old = games::game_on(&mut *conn, first).await.unwrap().unwrap();
+    assert_eq!((old.status, old.is_active), (GameStatus::Paused, false));
+    assert_eq!(games::active_game_on(&mut *conn).await.unwrap().unwrap().id, second);
+    drop(conn);
+    assert!(refused(flow.resume_game(first).await).contains("Activate this game"));
+}
+
+/// Flow asks the game for its rules, so its code never names what's in one.
+#[test]
+fn flow_names_nothing_of_a_game() {
+    const WORDS: [&str; 8] = ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag"];
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let (mut named, mut paths) = (Vec::new(), vec![root.join("src"), root.join("schema.sql")]);
+    while let Some(path) = paths.pop() {
+        if path.is_dir() {
+            paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        let comment = if path.extension().is_some_and(|e| e == "sql") { "--" } else { "//" };
+        for (at, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+            let code = line.split(comment).next().unwrap().to_lowercase().replace([' ', '_', '-'], "");
+            if WORDS.iter().any(|word| code.contains(word)) {
+                named.push(format!("{}:{}: {}", path.display(), at + 1, line.trim()));
+            }
+        }
+    }
+    assert!(named.is_empty(), "ask the rules instead:\n{}", named.join("\n"));
+}

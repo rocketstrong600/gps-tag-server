@@ -43,6 +43,8 @@ mod ai_tests;
 #[cfg(test)]
 mod card_schema_tests;
 #[cfg(test)]
+mod flow_schema_tests;
+#[cfg(test)]
 mod submission_schema_tests;
 #[cfg(test)]
 mod submission_tests;
