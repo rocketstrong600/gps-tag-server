@@ -14,7 +14,6 @@ console_error_panic_hook = { version = "0.1", optional = true }
 leptos_axum = { version = "0.8.0", optional = true }
 leptos_meta = { version = "0.8.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "fs", "io-util"], optional = true }
-tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
 # Map openings that stop when their component goes (Abortable).
@@ -65,9 +64,6 @@ tower-http = { version = "0.6", features = ["fs"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 base64 = { version = "0.22", optional = true }
 sha2 = { version = "0.10", optional = true }
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
-# IANA time zones for game clocks, with the tz database built in so hosts need no zoneinfo.
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 # Magnetic north against true north, for the compass on Dowsing.
 world_magnetic_model = { version = "1.2025.0", optional = true }
 
@@ -94,18 +90,15 @@ ssr = [
     "dep:axum",
     "dep:axum-extra",
     "dep:tokio",
-    "dep:tokio-stream",
     "dep:leptos_axum",
     "dep:sqlx",
     "dep:rumqttd",
     "dep:toml",
-    "dep:jiff",
     "dep:uuid",
     "dep:tower-http",
     "dep:reqwest",
     "dep:base64",
     "dep:sha2",
-    "dep:zip",
     "dep:world_magnetic_model",
     "leptos/ssr",
     "leptos_meta/ssr",
