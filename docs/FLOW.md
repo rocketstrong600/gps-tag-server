@@ -65,9 +65,9 @@ such as telling a machine, goes in the `After` it returns.
 | `AdminHome` | The Gamemaster's games | `new_game`, the form that makes one; `gm_home`, more sections; `gm_links`, links to its other pages |
 | `AdminGamePage` | One game: Live, Log and Setup tabs, and a sheet for each team | `gamemaster`, below |
 
-The rest of `Screens` is about how things read: `words` and `gm_words` for names and examples, `score`
-and `read_score` for points, `score_icon`, `score_row` for a team's line on the scoreboard, and
-`log_filters`.
+The rest of `Screens` is about how things read: `words` and `gm_words` for names and examples,
+`phone_hint` for why a new player is asked for a number, `score` and `read_score` for points,
+`score_icon`, `score_row` for a team's line on the scoreboard, and `log_filters`.
 
 `gamemaster` returns a `GmScreens`, which fills the slots of that last page:
 
@@ -131,7 +131,8 @@ A game makes its own server function to create a game, because it has settings o
 `games::create`, and its form can use `CreateGameFields` for what every game asks.
 
 [`another_game.rs`](../crates/flow/tests/another_game.rs) runs a whole game of Assassin this way, and
-opens each of its pages.
+opens each of its pages. The [sample game](../games/assassin/README.md) is that game with cards and a
+web server of its own, to copy.
 
 ### The tables
 

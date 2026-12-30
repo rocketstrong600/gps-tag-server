@@ -31,8 +31,14 @@ parts it uses into one file, which Tailwind builds:
 ```
 
 Keep that order. Some rules in one file refine a class from another, and between two that are equally
-specific the later one wins. Tailwind finds the utility classes in the parts' code by itself while
-they're in the same repo.
+specific the later one wins.
+
+Tailwind only looks for utility classes in the folder it runs in. For GPS Tag that's the whole repo. A
+game in a folder of its own has to name the parts' folder too, or their pages lose half their layout:
+
+```css
+@source "../../../crates";
+```
 
 ## Features
 

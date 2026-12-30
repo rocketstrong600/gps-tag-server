@@ -119,7 +119,7 @@ game calls `claim_block` before the thing changes hands and `handoff_tx` as it d
 Then, in the web server:
 
 - Merge `storage::routes()` for Card Studio and `snapshot::routes()` for the artwork of games being
-  played. Card Studio also needs a `CardStudioState` as an Axum extension, which says who may edit.
+  played. Card Studio also needs `Cards::studio()` as an Axum extension, which says who may edit.
 - Give Leptos the `Cards` as context, beside the `Flow` and the `Proof`.
 - Put `CardGameData` in every page, and call `card_game::install_from_page` in the browser before
   anything draws a card.
@@ -132,10 +132,17 @@ And on the page:
 - Put what's in `gm` in the slots of [Flow's page](FLOW.md#on-the-pages) for one game: `hands_tab` in
   `play_tabs`, `AdminReviewPanel` in `above_scores`, `AdminGameSettingsPanel` and
   `AdminGamePacksPanel` in `before_teams`. `hand_address` is a link to one team's hand.
+- Give Card Studio its page, `AdminPacksPage`, at `/admin/packs`. The packs panel links to it.
+- Put the player's page in a `<div class="game-screen">`: `GameHud`, `PlayerHand` and any side drawers.
+  It fills a phone's screen, upright or on its side.
 - Include [`style/cards.css`](../crates/card-studio/style/cards.css), as [UI kit](UI_KIT.md#styles) says.
+
+`ensure_starter_pack` gives a new installation its first pack. The pack can leave out its templates, and
+gets a plain one for each card type, such as `trap_default`.
 
 [`another_game.rs`](../crates/card-studio/tests/another_game.rs) plays Assassin this way: it deals,
 proves a mission, buys a gadget with what that paid, plays two cards, and opens the Gamemaster's page.
+The [sample game](../games/assassin/README.md) is a whole game with cards, to copy.
 
 ### The tables
 
@@ -150,10 +157,6 @@ it. Packs have some too: `reward_time_secs` is a reward in points, whatever a po
 
 `card_game.rs` has a test that fails if this code names one of GPS Tag's types, roles or effects, or
 The Box.
-
-## Still in GPS Tag
-
-- Links from timers and submissions to cards (step 8).
 
 One piece of GPS Tag is still in here: the seal that sends a team back across a road
 (`SealKind::GetBack`), for *Stranded*.

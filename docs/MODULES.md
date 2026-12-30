@@ -1,8 +1,9 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Steps 1 to 7 are built. [`UI_KIT.md`](UI_KIT.md),
+**Status: approved 29 December 2026. All eight steps are built. [`UI_KIT.md`](UI_KIT.md),
 [`FLOW.md`](FLOW.md), [`PROOF.md`](PROOF.md), [`CARDS.md`](CARDS.md), [`MAP.md`](MAP.md) and
-[`MESSAGES.md`](MESSAGES.md) describe the parts. Step 8 is next.**
+[`MESSAGES.md`](MESSAGES.md) describe the parts, and [`games/assassin`](../games/assassin/README.md) is a
+small game made of them, to copy.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -189,13 +190,16 @@ gets a game's marks already drawn, so it doesn't have to know what they are.
 *Done when* a game that isn't GPS Tag texts its players on Messages and Flow alone, and shows what it
 likes on Map and Flow alone.
 
-**8. Own tables, sample game.** Three links point the wrong way and get turned round: timers to
-cards, submissions to cards, and `game_sessions` to GPS Tag's own settings. Then each part has
-its own migrations. The sample is a very small game with its own card types and no Box, kept in
-the repo and tested with everything else.
+**8. Own tables, sample game.** Each part has its own migrations, which a game runs as it opens its
+database. Three links pointed the wrong way: timers to cards, submissions to cards, and `game_sessions`
+to GPS Tag's own settings. Steps 3 to 5 had turned them round already. A submission says who asked for
+it and by what number, and whatever is above a table adds its own columns to it, so Flow and Proof don't
+name any of them and no rows had to move. The sample is [Assassin](../games/assassin/README.md), a very
+small game with its own card types and no Box, kept in the repo and tested with everything else.
+*Done when* the sample is played from sign-up to the second target in a browser, with none of GPS Tag's
+code.
 
-A new game needs little more than its rules, its card file and the words on its pages now. Step 8 proves
-that with one.
+A new game needs little more than its rules, its card file and the words on its pages.
 
 ---
 

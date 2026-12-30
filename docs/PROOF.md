@@ -87,7 +87,8 @@ Then, in the web server:
 - Show the Gamemaster a `ReviewQueue`. The game reads the queue with `review::queue` in a server function
   of its own, so each entry can carry what it was for. A type that implements `Reviewed` says what to
   show for one: a title, what was asked, and which other data a ruling changes. The cards' is in
-  [`gm/review.rs`](../crates/card-studio/src/gm/review.rs).
+  [`gm/review.rs`](../crates/card-studio/src/gm/review.rs). A game that asks for proof itself and has
+  cards too puts both in one queue, as [`ToReview`](../games/assassin/src/api.rs) does.
 - On the page, open `ProofSheet` with what to send. It hands back a typed answer or a location for the
   game to send, and says when a recording has landed.
 - Wrap `submissions::record_answer` and `record_appeal` in server functions of the game's own, so the
@@ -99,7 +100,8 @@ And in the game's `Rules`:
   nothing from the time to appeal, then wakes the worker.
 - `deleted` calls `media::remove_game_uploads`.
 
-[`another_game.rs`](../crates/proof/tests/another_game.rs) proves catches in Assassin this way.
+[`another_game.rs`](../crates/proof/tests/another_game.rs) proves catches in Assassin this way, and so
+does the [sample game](../games/assassin/README.md).
 
 ### The tables
 
@@ -119,7 +121,3 @@ appealed, and `capture_tokens.sending_at` for a clip that's on its way, for up t
 
 `another_game.rs` also fails if Proof's code or styles name a card, The Box, a role or anything else of GPS
 Tag's.
-
-## Still in GPS Tag
-
-- The link from a submission to a card (step 8).
