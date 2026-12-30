@@ -70,8 +70,6 @@ async fn main() {
     let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone(), box_keys)
         .expect("failed to start embedded MQTT broker");
 
-    let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
-
     let rules = GpsTag {
         leptos_options,
         server_config,
@@ -104,6 +102,7 @@ async fn main() {
     let cards = app_state.cards.clone();
     let messages = app_state.messages.clone();
     let map = app_state.map.clone();
+    let studio = cards.studio();
     let provide_parts = move || {
         provide_context(flow.clone());
         provide_context(proof.clone());
@@ -122,7 +121,7 @@ async fn main() {
         .nest(&pkg_path, pkg_files)
         .nest("/vendor", vendor)
         .fallback(leptos_axum::file_and_error_handler_with_context::<AppState, _>(provide_parts, shell))
-        .layer(axum::Extension(studio_state))
+        .layer(axum::Extension(studio))
         .with_state(app_state); // run our app with hyper
 
     // `axum::Server` is a re-export of `hyper::Server`

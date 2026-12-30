@@ -39,6 +39,7 @@ pub mod snapshot;
 pub mod spots;
 pub mod standing;
 pub mod stock;
+mod studio;
 mod table;
 mod waits;
 

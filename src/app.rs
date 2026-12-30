@@ -1,4 +1,4 @@
-use card_studio::card_game::CardGameData;
+use card_studio::{card_game::CardGameData, gm::AdminPacksPage};
 use flow::ui::{provide_screens, AdminGamePage, AdminHome, ConnectionWarning, HomePage, SpectatorPage};
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
@@ -8,7 +8,6 @@ use leptos_router::{
 };
 
 use crate::ui::{
-    admin::packs::AdminPacksPage,
     claim::ClaimPage,
     dev_bar::DevDiagnosticsBar,
     events::{provide_live_events, stale},

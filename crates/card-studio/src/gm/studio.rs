@@ -1,17 +1,19 @@
-use card_studio::studio::CardStudioWorkspace;
-use flow::ui::{AdminHeader, AdminLoginCard};
-use leptos::prelude::*;
-
-use crate::{
+//! Card Studio on a page of its own, once the Gamemaster has signed in.
+use flow::{
     api::{
         auth::{AdminLogin, AdminLogout},
         games::get_admin_home,
     },
-    models::AdminHomeState,
-    ui::events::use_live_events,
+    live::use_live_events,
+    model::AdminHomeState,
+    ui::{AdminHeader, AdminLoginCard},
 };
+use leptos::prelude::*;
 use ui_kit::error_note;
 
+use crate::studio::CardStudioWorkspace;
+
+/// Card Studio (`/admin/packs`), which the panel for a game's packs links to.
 #[component]
 pub fn AdminPacksPage() -> impl IntoView {
     let login = ServerAction::<AdminLogin>::new();

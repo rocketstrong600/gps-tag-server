@@ -1,4 +1,4 @@
-use axum::http::{header::SET_COOKIE, HeaderValue};
+use axum::http::{header::SET_COOKIE, HeaderMap, HeaderValue};
 use axum_extra::extract::{
     cookie::{Cookie, SameSite},
     CookieJar,
@@ -25,6 +25,15 @@ pub async fn is_admin_session<'e>(
     .bind(SESSION_MAX_AGE_SECS)
     .fetch_one(conn)
     .await
+}
+
+/// Whether a request with these `headers` comes from a Gamemaster.
+pub async fn is_from_admin(pool: &sqlx::SqlitePool, headers: &HeaderMap) -> sqlx::Result<bool> {
+    let jar = CookieJar::from_headers(headers);
+    match jar.get(ADMIN_COOKIE) {
+        Some(session) => is_admin_session(pool, session.value()).await,
+        None => Ok(false),
+    }
 }
 
 pub async fn get_cookie(name: &str) -> Result<Option<String>, ServerFnError> {

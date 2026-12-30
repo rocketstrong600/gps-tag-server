@@ -31,7 +31,6 @@ ui-kit = { path = "crates/ui-kit" }
 rand = { version = "0.9", optional = true }
 async-trait = { version = "0.1", optional = true }
 cfg-if = "1.0.5"
-axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
 toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
@@ -66,7 +65,6 @@ ssr = [
     "dep:async-trait",
     "dep:rand",
     "dep:axum",
-    "dep:axum-extra",
     "dep:tokio",
     "dep:leptos_axum",
     "dep:sqlx",

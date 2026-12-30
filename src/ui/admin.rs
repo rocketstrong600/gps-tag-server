@@ -1,7 +1,6 @@
 //! What GPS Tag puts on the Gamemaster's pages.
 pub mod boxes;
 pub mod dev;
-pub mod packs;
 
 use card_studio::gm::{hand_address, hands_tab, AdminGamePacksPanel, AdminGameSettingsPanel, AdminReviewPanel};
 use flow::{
