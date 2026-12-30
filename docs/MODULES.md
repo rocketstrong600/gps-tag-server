@@ -1,8 +1,7 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Steps 1 to 4 are built. [`CARD_GAME.md`](CARD_GAME.md)
-describes the cards, [`FLOW.md`](FLOW.md) describes Flow and [`PROOF.md`](PROOF.md) describes Proof.
-Step 5 is next.**
+**Status: approved 29 December 2026. Steps 1 to 5 are built. [`FLOW.md`](FLOW.md) describes Flow,
+[`PROOF.md`](PROOF.md) describes Proof and [`CARDS.md`](CARDS.md) describes Cards. Step 6 is next.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -20,7 +19,7 @@ curses or power-ups. Only GPS Tag does.
 | **UI kit** | Buttons, drawers, page layouts, base styles | `src/ui/buttons.rs`, `src/ui/drawer.rs`, `style/input.css` |
 | **Flow** | Games, teams, players, sign-in, lobby, start/pause/end, pause-aware timers, cash and score ledger, live updates, game log, spectators, the Gamemaster and player page frames | `crates/flow`. The pages and the game log are still in `src/ui/{admin,player}` and `src/api` |
 | **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `crates/proof`. The review page is still in `src/ui/admin/review.rs` |
-| **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio`, `src/server/cards`, `src/ui/{hand,play}` |
+| **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio`. The Gamemaster's card pages are still in `src/ui/admin` |
 | **Map** | Map view, drawn sectors, place search, compass | `src/ui/map`, `src/ui/compass.rs`, `src/server/{sectors,places}` |
 | **Messages** | Message queue, delivery tracking, retries. How a message is sent (Box modem, webhook) plugs in | `src/server/comms.rs` |
 
@@ -138,7 +137,7 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 | 2 | The game supplies roles, targets and effects (done) | Medium | Cards stops knowing about Hunters and The Box |
 | 3 | Flow's core moves out (done) | Large | Games, teams, sign-in, timers and score for any game |
 | 4 | Proof moves out (done) | Medium | Photo, video, GPS and AI checks for any game |
-| 5 | The rest of Cards moves out | Medium | The full card game as one part |
+| 5 | The rest of Cards moves out (done) | Medium | The full card game as one part |
 | 6 | Screens and styles move out | Large | Lobby, hand, scoreboard and Gamemaster pages to reuse |
 | 7 | Map and Messages move out | Medium | Both become optional |
 | 8 | Each part owns its tables; build a sample game | Medium | Proof that a new game needs no GPS Tag code |
@@ -172,8 +171,11 @@ neither may use the other.
 *Done when* a game with no cards takes and judges proof, and a test fails if Proof names a card or
 something of GPS Tag's.
 
-**5. The rest of Cards moves out.** `src/server/cards` and the hand and play screens join
-`card-studio`.
+**5. The rest of Cards moves out.** The card engine, its server functions and the hand and play
+screens join `card-studio`. What the hand draws with GPS Tag's map and compass stays behind, as the
+game's answer to what the hand asks. The small pieces every page shares go to Flow, and the sheet a team
+sends proof from goes to Proof.
+*Done when* a game that isn't GPS Tag deals, plays and pays out cards on Cards, Proof and Flow alone.
 
 **6. Screens and styles move out.** The page frames get slots that the game fills: top bar, tabs,
 score rows. Each part takes its own styles, and `style/game-table.css`, now a catch-all, gets
@@ -186,7 +188,7 @@ cards, submissions to cards, and `game_sessions` to GPS Tag's own settings. Then
 its own migrations. The sample is a very small game with its own card types and no Box, kept in
 the repo and tested with everything else.
 
-A new game with cards is possible after step 5, with its own screens. Step 6 is what makes it quick.
+A new game with cards is possible now, with its own screens around the hand. Step 6 is what makes it quick.
 
 ---
 

@@ -2,6 +2,7 @@
 
 The card code never asks which game it's in. It reads what it needs from one file, and GPS Tag's is
 [`card-game.toml`](../card-game.toml). [Card packs](CARD_PACKS.md) then name what the file defines.
+[Cards](CARDS.md) covers the rules a game writes in code, and how to put the card game in a new one.
 
 ## Card types
 

@@ -1,3 +1,7 @@
+//! The card game: packs, Card Studio, the player's hand, and the server's side
+//! of getting, playing and proving cards. `docs/CARDS.md` says how a game uses
+//! it.
+
 // Release builds monomorphise the large Leptos view types deeply enough to pass the default limit of 128.
 #![recursion_limit = "256"]
 

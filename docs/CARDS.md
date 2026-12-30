@@ -1,0 +1,148 @@
+# Cards
+
+[`crates/card-studio`](../crates/card-studio) is the card game: packs, Card Studio, the player's hand,
+decks, shops, playing a card, what cards do and what they pay. It never asks which game it's in. It's
+built on [Proof](PROOF.md) and [Flow](FLOW.md).
+
+A game tells it three things. The first has to be written, and the other two have plain answers already:
+
+1. **What its cards are like**, in one file. [The Card Game File](CARD_GAME.md) covers that, and
+   [Card Packs](CARD_PACKS.md) covers the cards themselves.
+2. **Its rules**, in the `CardRules` trait. GPS Tag's are in
+   [`src/server/gps_tag/cards.rs`](../src/server/gps_tag/cards.rs).
+3. **What only it can draw**, in the `HandScreen` trait. GPS Tag's are in
+   [`src/ui/hand.rs`](../src/ui/hand.rs).
+
+The Gamemaster's card pages and most of the styles aren't in it yet. They move in step 6 of
+[the plan](MODULES.md), so until then a new game writes its own.
+
+## What it does
+
+| Module | What's in it |
+|---|---|
+| `card_game`, `card_type`, `role`, `effect` | What the game's file says |
+| `schema`, `registry`, `rules`, `storage` | The pack format, what a card can do, payouts and odds, and the packs folder |
+| `studio`, `card_view` | Card Studio, and drawing a card |
+| `card_table`, `card_motion`, `card_drawing` | The piles, fan and shops, how cards move, and what's drawn on them |
+| `hand` | `PlayerHand`, the whole Hand pane: getting, playing, proving and throwing away cards, and what the team has learned |
+| `proving` | What a card asks a team to prove, as Proof reads it |
+| `api` | The server functions pages call. Each checks who's asking |
+| `model`, `events` | What those functions send, the messages to open pages, and what each makes stale |
+| `server` | `Cards`, which holds everything the server needs, and `Action`, everything that can be done with a card |
+| `server::snapshot` | A game's own copy of its packs, made as it starts |
+| `server::settings` | The numbers the Gamemaster can change for each card type |
+| `server::asker` | `CardAsker`, which asks for proof and pays it out |
+
+## What the game decides
+
+Every question has a plain answer already, so a game only writes the ones it has a rule for.
+
+| `CardRules` method | The question | GPS Tag's answer |
+|---|---|---|
+| `holder`, `holder_at`, `last_taken` | Who has the thing one team holds, who had it, and who took it last? | Whoever has The Box |
+| `thing_at` | Where is it? | The Box's latest fix |
+| `immunity` | How long is its holder safe from cards that wait for that? | Tag immunity |
+| `secs_played` | How long has play gone on since then? | The time The Box was held, which leaves out pauses |
+| `areas` | Which named parts of the map can a player pick a spot in? | The Echo sectors |
+| `send` | How does a message get to a team's phones? | A text or a call from The Box |
+| `lasts`, `start`, `press` | What does one of the game's own effects do? | The Box curses, *Projection*, *Dowsing*… |
+| `look_up` | What does a card need from outside the database first? | The Box's fix, and the nearest place for *Take-Out* |
+| `end_with_the_hold` | Which effects end when their team hands the thing over? | *Projection* and *Decoy* |
+| `seal`, `in_play` | What does a card say, and what can its team do with it, while it works? | "Go back across the road", or the *Dowsing* compass |
+| `finding` | What may a page see of what a card found out? | A bearing, a distance, a sector… |
+| `changed` | A change was saved. Who else needs to know? | The Box, and the message queue |
+
+`holder` to `immunity` are for a game with a role that `holds` something. `CardRules` adds to Flow's
+`Rules`, so one type answers both.
+
+An effect the file gives a `does` needs none of this.
+
+### On the screen
+
+| `HandScreen` method | What it draws | Without it |
+|---|---|---|
+| `before_play` | Something to ask as a card is swiped, such as the phone's leave to use its compass | Nothing is asked |
+| `bearing` | Which way something is, while a card points at it | Nothing |
+| `finding` | What a card found out | Its words |
+| `places` | Where teams were when they sent proof | Their coordinates |
+| `pick_place` | How a player picks a place for a card | A box to type coordinates in |
+
+## Making a game
+
+```rust
+#[derive(Clone)]
+struct Assassin { packs: String }
+
+#[async_trait]
+impl Rules for Assassin {
+    async fn started(&self, tx: &mut Tx, game: &Game) -> Result<After> {
+        snapshot::snapshot_game_packs_tx(tx, game.id, &self.packs).await.map_err(ServerFnError::new)?;
+        deal_tx(self, tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
+        Ok(nothing())
+    }
+
+    async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        let changes = expire_due(self, tx, &mut StdRng::from_os_rng(), game, now).await?;
+        let rules = self.clone();
+        Ok(Box::new(move |flow| publish_game(flow, &rules, game, &changes)))
+    }
+
+    // `games_due` and `next_due` pass on what `card_studio::server` says: a
+    // card's deadline waits while its proof is being decided.
+}
+
+impl CardRules for Assassin {} // plus the game's own effects, if it has any
+
+card_game::install(CardGame::parse(include_str!("card-game.toml"))?); // before anything reads a card
+let flow = Flow::new(pool, EventBus::new(), config, rules.clone());
+let proof = Proof::new(flow.clone(), proof_config, worker)
+    .asked_by(CARD, CardAsker::new(Arc::new(rules.clone())));
+let cards = Cards::new(flow.clone(), rules, packs_dir);
+```
+
+As it makes a game, it also stores each type's numbers with `settings::store` and turns on packs with
+`snapshot::seed_default_enabled_packs_tx`. When a team joins late, `team_added` can call
+`deal_standing_tx`. If one team holds something, the game calls `claim_block` before the thing
+changes hands and `handoff_tx` as it does.
+
+Then, in the web server:
+
+- Merge `storage::routes()` for Card Studio and `snapshot::routes()` for the artwork of games being
+  played. Card Studio also needs a `CardStudioState` as an Axum extension, which says who may edit.
+- Give Leptos the `Cards` as context, beside the `Flow` and the `Proof`.
+- Put `CardGameData` in every page, and call `card_game::install_from_page` in the browser before
+  anything draws a card.
+
+And on the page:
+
+- Add `card_studio::events::stale` to what `provide_live_events` is given.
+- Show `PlayerHand` with the team's `player_table`, its cash, the other teams and the game's
+  `HandScreen`.
+
+[`another_game.rs`](../crates/card-studio/tests/another_game.rs) plays Assassin this way: it deals,
+proves a mission, buys a gadget with what that paid, and plays two cards.
+
+### The tables
+
+[`schema.sql`](../crates/card-studio/schema.sql) is every table the cards use. A new game copies it
+into its first migration, after Flow's and Proof's. GPS Tag made these tables before this part
+existed, so it keeps its own migrations, and a test checks they still match.
+
+Some names in there are GPS Tag's history, such as `game_curse_channels` and `team_challenge_locks`.
+So is `curse` or `powerup` in `timed_effects.kind`, which means a card played against its team or for
+it. Packs have some too: `reward_time_secs` is a reward in points, whatever a point is in the game.
+
+## Keeping it that way
+
+`card_game.rs` has a test that fails if this code names one of GPS Tag's types, roles or effects, or
+The Box.
+
+## Still in GPS Tag
+
+- The Gamemaster's pages for packs, hands, running effects and the review queue, the game log, and
+  the styles (step 6).
+- Creating a game's settings along with the game itself (step 6).
+- Links from timers and submissions to cards (step 8).
+
+One piece of GPS Tag is still in here: the seal that sends a team back across a road
+(`SealKind::GetBack`), for *Stranded*.
