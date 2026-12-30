@@ -37,7 +37,7 @@ struct QueueRow {
     team_name: String,
     hunted_team_id: Option<i64>,
     player_name: Option<String>,
-    checkpoint_id: String,
+    step_id: String,
     status: String,
     created_at: i64,
     mime_type: Option<String>,
@@ -71,7 +71,7 @@ struct AnswerRow {
 pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
     let mut tx = pool.begin().await?;
     let rows: Vec<QueueRow> = sqlx::query_as(
-        "SELECT s.id, s.team_id, t.team_name, p.player_name, s.checkpoint_id,
+        "SELECT s.id, s.team_id, t.team_name, p.player_name, s.step_id,
             s.status, s.created_at, s.mime_type, s.text_answer, s.label, s.lat, s.lon,
             s.accuracy_m, s.last_error, s.reason, i.vars_json, d.pack_id, d.definition_json,
             g.time_zone,
@@ -83,7 +83,7 @@ pub async fn queue(pool: &SqlitePool, game: i64) -> Result<Vec<ReviewItem>> {
          JOIN game_sessions g ON g.id = s.game_id
          JOIN teams t ON t.id = s.team_id
          LEFT JOIN players p ON p.id = s.player_id
-         JOIN game_card_instances i ON i.id = s.instance_id
+         JOIN game_card_instances i ON i.id = s.subject_id
          JOIN game_card_copies c ON c.id = i.copy_id
          JOIN game_cards d ON d.id = c.game_card_id
          WHERE s.game_id = ? AND s.status IN ('needs_review', 'appealed')
@@ -127,12 +127,12 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
     );
     let fill = |s: &str| interpolate_vars(s, &asked);
     let spec = card
-        .asks(&row.checkpoint_id, &asked)
+        .asks(&row.step_id, &asked)
         .ok_or_else(|| ServerFnError::new("The card has no such checkpoint"))?;
     let step = card
         .checkpoints
         .iter()
-        .find(|c| c.id == row.checkpoint_id)
+        .find(|c| c.id == row.step_id)
         .map(|c| fill(&c.label));
     let appealed = (row.status == "appealed").then(|| row.reason.clone().unwrap_or_default());
     let why = if appealed.is_some() {

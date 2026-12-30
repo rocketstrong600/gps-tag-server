@@ -42,7 +42,7 @@ pub(crate) async fn settle_tx(
     now: i64,
 ) -> Result<Option<Settled>> {
     let row: Option<(i64, i64, i64, String, String)> = sqlx::query_as(
-        "SELECT game_id, team_id, instance_id, checkpoint_id, status FROM submissions WHERE id = ?",
+        "SELECT game_id, team_id, subject_id, step_id, status FROM submissions WHERE id = ?",
     )
     .bind(id)
     .fetch_optional(&mut **tx)

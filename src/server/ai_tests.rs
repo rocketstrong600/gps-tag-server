@@ -277,7 +277,7 @@ impl Game {
         let path = format!("1/{}.jpg", uuid::Uuid::new_v4().simple());
         std::fs::write(self.dir.join("uploads").join(&path), bytes).unwrap();
         sqlx::query_scalar(
-            "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, player_id, capture,
+            "INSERT INTO submissions (game_id, team_id, subject_id, step_id, player_id, capture,
                 created_at, media_path, mime_type, bytes, width, height, next_attempt_at)
              VALUES (1, 1, ?, 'default', 1, 'photo', ?, ?, 'image/jpeg', ?, 1600, 1200, ?) RETURNING id",
         )
@@ -304,7 +304,7 @@ impl Game {
             _ => "none",
         };
         sqlx::query_scalar(
-            "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, player_id, capture,
+            "INSERT INTO submissions (game_id, team_id, subject_id, step_id, player_id, capture,
                 created_at, text_answer, lat, lon, accuracy_m, located_at, next_attempt_at)
              VALUES (1, 1, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )

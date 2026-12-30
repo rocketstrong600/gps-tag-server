@@ -249,7 +249,7 @@ pub(crate) struct Job {
 
 #[derive(sqlx::FromRow)]
 struct JobRow {
-    checkpoint_id: String,
+    step_id: String,
     attempts: i64,
     created_at: i64,
     media_path: Option<String>,
@@ -269,11 +269,11 @@ struct JobRow {
 impl Job {
     pub(crate) async fn load(pool: &SqlitePool, id: i64) -> Result<Option<Self>, ServerFnError> {
         let row: Option<JobRow> = sqlx::query_as(
-            "SELECT s.checkpoint_id, s.attempts, s.created_at, s.media_path, s.mime_type,
+            "SELECT s.step_id, s.attempts, s.created_at, s.media_path, s.mime_type,
                 s.duration_ms, s.text_answer, s.label, s.lat, s.lon, s.accuracy_m, s.located_at,
                 i.vars_json, d.definition_json, g.time_zone
              FROM submissions s
-             JOIN game_card_instances i ON i.id = s.instance_id
+             JOIN game_card_instances i ON i.id = s.subject_id
              JOIN game_card_copies c ON c.id = i.copy_id
              JOIN game_cards d ON d.id = c.game_card_id
              JOIN game_sessions g ON g.id = s.game_id
@@ -302,7 +302,7 @@ impl Job {
             )),
             _ => None,
         };
-        let spec = card.asks(&row.checkpoint_id, &vars);
+        let spec = card.asks(&row.step_id, &vars);
         let notes = spec.as_ref().map_or_else(Vec::new, |spec| notes(spec, row.label.as_deref()));
         Ok(Some(Self {
             id,

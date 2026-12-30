@@ -44,7 +44,7 @@ pub(crate) async fn open_checkpoint(
         }
     }
     let in_flight: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM submissions WHERE instance_id = ? AND checkpoint_id = ?
+        "SELECT EXISTS(SELECT 1 FROM submissions WHERE asked_by = 'card' AND subject_id = ? AND step_id = ?
          AND status IN ('pending', 'needs_review', 'appealed'))",
     )
     .bind(instance)

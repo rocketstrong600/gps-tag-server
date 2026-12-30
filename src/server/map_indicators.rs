@@ -937,7 +937,7 @@ mod tests {
 
         // Approved Hunter (team 2) Radar submission shared with Red (team 1).
         sqlx::query(
-            "INSERT INTO submissions (id, game_id, team_id, player_id, instance_id, checkpoint_id, capture, lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)
+            "INSERT INTO submissions (id, game_id, team_id, player_id, subject_id, step_id, capture, lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)
              VALUES (1, 1, 2, 2, 10, 'default', 'gps', ?, ?, 10.0, 1050, 'approved', 'gps', 1050, 1050)",
         )
         .bind(HUNTER_POS.lat)
@@ -955,7 +955,7 @@ mod tests {
 
         // Approved Hunted (team 1) submission shared with Blue (team 2) — must NOT expose GPS to Blue.
         sqlx::query(
-            "INSERT INTO submissions (id, game_id, team_id, player_id, instance_id, checkpoint_id, capture, media_path, mime_type, bytes, lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)
+            "INSERT INTO submissions (id, game_id, team_id, player_id, subject_id, step_id, capture, media_path, mime_type, bytes, lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)
              VALUES (2, 1, 1, 1, 11, 'default', 'photo', '1/x.jpg', 'image/jpeg', 123, ?, ?, 8.0, 1060, 'approved', 'ai', 1060, 1060)",
         )
         .bind(BOX_POS.lat)

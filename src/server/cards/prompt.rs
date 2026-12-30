@@ -198,8 +198,8 @@ pub(crate) async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance:
 /// `at`, its appeal window included, even if the sweep hasn't ended it yet.
 pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, submission: i64, at: i64) -> Result<()> {
     let late: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM submissions s JOIN timed_effects e ON e.card_instance_id = s.instance_id
-         WHERE s.id = ? AND e.status = 'active' AND e.effect_type IN (?, ?) AND e.started_at IS NOT NULL
+        "SELECT EXISTS(SELECT 1 FROM submissions s JOIN timed_effects e ON e.card_instance_id = s.subject_id
+         WHERE s.id = ? AND s.asked_by = 'card' AND e.status = 'active' AND e.effect_type IN (?, ?) AND e.started_at IS NOT NULL
          AND ? >= max(e.started_at + e.remaining_secs, coalesce(s.appeal_until, 0)))",
     )
     .bind(submission)

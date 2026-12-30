@@ -77,7 +77,7 @@ pub(crate) async fn end(
     ending: Ending,
 ) -> Result<Changes> {
     let reviewing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM timed_effects e JOIN submissions s ON s.instance_id = e.card_instance_id
+        "SELECT EXISTS(SELECT 1 FROM timed_effects e JOIN submissions s ON s.asked_by = 'card' AND s.subject_id = e.card_instance_id
          WHERE e.game_id = ? AND e.status = 'active' AND e.id IN (SELECT value FROM json_each(?))
          AND s.status IN ('needs_review', 'appealed'))",
     )
@@ -145,7 +145,7 @@ macro_rules! may_run_out {
     () => {
         "status = 'active' AND started_at IS NOT NULL
          AND NOT (effect_type IN ('deadline', 'assign_challenge') AND EXISTS (
-             SELECT 1 FROM submissions s WHERE s.instance_id = timed_effects.card_instance_id
+             SELECT 1 FROM submissions s WHERE s.asked_by = 'card' AND s.subject_id = timed_effects.card_instance_id
              AND s.status IN ('pending', 'needs_review', 'appealed')
              AND s.created_at <= timed_effects.started_at + timed_effects.remaining_secs))"
     };
@@ -158,9 +158,10 @@ macro_rules! due_at {
     () => {
         "max(started_at + remaining_secs, CASE WHEN effect_type IN ('deadline', 'assign_challenge') THEN max(
              coalesce((SELECT max(t.sending_at) + 600 FROM capture_tokens t
-                 WHERE t.instance_id = timed_effects.card_instance_id AND t.sending > 0 AND t.used_at IS NULL), 0),
+                 WHERE t.asked_by = 'card' AND t.subject_id = timed_effects.card_instance_id
+                 AND t.sending > 0 AND t.used_at IS NULL), 0),
              coalesce((SELECT max(s.appeal_until) FROM submissions s
-                 WHERE s.instance_id = timed_effects.card_instance_id AND s.status = 'rejected'
+                 WHERE s.asked_by = 'card' AND s.subject_id = timed_effects.card_instance_id AND s.status = 'rejected'
                  AND s.created_at <= timed_effects.started_at + timed_effects.remaining_secs), 0)) ELSE 0 END)"
     };
 }

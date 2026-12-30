@@ -147,7 +147,7 @@ with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") 
         gm.call("admin_grant_card", game_id=game, team_id=blue, game_card_id=cards[pack, key])
         with sqlite3.connect(db) as conn:
             instance = conn.execute("SELECT max(id) FROM game_card_instances").fetchone()[0]
-            row = dict(game_id=game, team_id=blue, instance_id=instance, checkpoint_id="default", capture=capture,
+            row = dict(game_id=game, team_id=blue, subject_id=instance, step_id="default", capture=capture,
                        status="approved", decided_by="gm", decided_at=now + 60, **evidence)
             sent = conn.execute(f"INSERT INTO submissions({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                                 tuple(row.values())).lastrowid

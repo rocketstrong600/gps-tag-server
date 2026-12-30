@@ -510,7 +510,7 @@ impl<'a, 'db> Turn<'a, 'db> {
         // so the queue loses any it holds.
         let queued: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM submissions
-             WHERE instance_id = ? AND status IN ('needs_review', 'appealed'))",
+             WHERE asked_by = 'card' AND subject_id = ? AND status IN ('needs_review', 'appealed'))",
         )
         .bind(held.id)
         .fetch_one(&mut **self.tx)

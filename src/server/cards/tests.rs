@@ -494,7 +494,7 @@ async fn mark_complete_settles_attempts_still_waiting() {
     let id = game.grant(RED, "steps").await;
     for (step, status) in [("clock", "needs_review"), ("bridge", "pending")] {
         sqlx::query(
-            "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, player_id,
+            "INSERT INTO submissions (game_id, team_id, subject_id, step_id, player_id,
              capture, text_answer, status, next_attempt_at) VALUES (1, 1, ?, ?, 1, 'text', 'x', ?, 0)",
         )
         .bind(id)
@@ -507,7 +507,7 @@ async fn mark_complete_settles_attempts_still_waiting() {
     // The Gamemaster's queue loses the clock attempt.
     assert!(game.approve(RED, id, Some("clock")).await.unwrap().queue);
     let statuses: Vec<(String, String)> =
-        sqlx::query_as("SELECT checkpoint_id, status FROM submissions ORDER BY id")
+        sqlx::query_as("SELECT step_id, status FROM submissions ORDER BY id")
             .fetch_all(&game.pool)
             .await
             .unwrap();
@@ -526,7 +526,7 @@ async fn mark_complete_settles_attempts_still_waiting() {
     .unwrap();
     assert_eq!(by, ("gm".into(), None));
     // Removing the card cancels the bridge attempt, and the queue loses it too.
-    game.sql("UPDATE submissions SET status = 'needs_review' WHERE checkpoint_id = 'bridge'")
+    game.sql("UPDATE submissions SET status = 'needs_review' WHERE step_id = 'bridge'")
         .await;
     let removed = game.act("gm", RED, Action::Remove { instance_id: id }).await.unwrap();
     assert!(removed.queue);

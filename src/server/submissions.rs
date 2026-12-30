@@ -125,7 +125,7 @@ pub async fn issue_token(
     let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
-        "DELETE FROM capture_tokens WHERE player_id = ? AND instance_id = ? AND checkpoint_id = ?
+        "DELETE FROM capture_tokens WHERE player_id = ? AND subject_id = ? AND step_id = ?
          AND used_at IS NULL AND sending = 0",
     )
     .bind(player)
@@ -136,7 +136,7 @@ pub async fn issue_token(
     let token = uuid::Uuid::new_v4().simple().to_string();
     let expires_at = now + TOKEN_TTL_SECS;
     sqlx::query(
-        "INSERT INTO capture_tokens(token, game_id, team_id, instance_id, checkpoint_id, player_id,
+        "INSERT INTO capture_tokens(token, game_id, team_id, subject_id, step_id, player_id,
          created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&token)
@@ -340,7 +340,7 @@ pub async fn record_appeal(
     seated(&mut tx, session, game, team, now).await?;
     running(&mut tx, game).await?;
     let row: Option<(i64, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT instance_id, checkpoint_id, status, decided_by FROM submissions
+        "SELECT subject_id, step_id, status, decided_by FROM submissions
          WHERE id = ? AND game_id = ? AND team_id = ?",
     )
     .bind(submission)
@@ -361,7 +361,7 @@ pub async fn record_appeal(
     }
     // Only the step's latest attempt: an older rejection was already retried.
     let later: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM submissions WHERE instance_id = ? AND checkpoint_id = ?
+        "SELECT EXISTS(SELECT 1 FROM submissions WHERE subject_id = ? AND step_id = ?
          AND id > ? AND status <> 'cancelled')",
     )
     .bind(instance)
@@ -445,7 +445,7 @@ struct Evidence<'a> {
 
 async fn live_token(conn: &mut SqliteConnection, token: &str, now: i64) -> Result<TokenRow> {
     let row: Option<(i64, i64, i64, String, i64)> = sqlx::query_as(
-        "SELECT game_id, team_id, instance_id, checkpoint_id, player_id FROM capture_tokens
+        "SELECT game_id, team_id, subject_id, step_id, player_id FROM capture_tokens
          WHERE token = ? AND used_at IS NULL AND expires_at > ?",
     )
     .bind(token)
@@ -590,7 +590,7 @@ async fn insert(
     let gps = evidence.gps;
     let located_at = gps.map(|fix| evidence.sent_at - i64::from(fix.age_ms / 1000));
     let id = sqlx::query_scalar(
-        "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, player_id, capture,
+        "INSERT INTO submissions(game_id, team_id, subject_id, step_id, player_id, capture,
             status, created_at, media_path, mime_type, bytes, width, height, duration_ms,
             frame_rate, text_answer, label, lat, lon, accuracy_m, located_at, next_attempt_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -622,7 +622,7 @@ async fn insert(
     .await?;
     // Only a step's latest attempt can be appealed.
     sqlx::query(
-        "UPDATE submissions SET appeal_until = NULL WHERE instance_id = ? AND checkpoint_id = ? AND id < ?",
+        "UPDATE submissions SET appeal_until = NULL WHERE subject_id = ? AND step_id = ? AND id < ?",
     )
     .bind(row.instance)
     .bind(&row.checkpoint)

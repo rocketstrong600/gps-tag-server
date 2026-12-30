@@ -78,7 +78,7 @@ impl Game {
     /// waiting for the Gamemaster.
     async fn prove(&self, team: i64, key: &str, ago: i64) -> i64 {
         sqlx::query_scalar(
-            "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status,
+            "INSERT INTO submissions(game_id, team_id, subject_id, step_id, capture, status,
                 created_at, media_path, mime_type, bytes)
              VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
         )

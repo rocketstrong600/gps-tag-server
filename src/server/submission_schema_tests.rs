@@ -41,7 +41,7 @@ async fn ok(db: &mut SqliteConnection, sql: &str) -> i64 {
 }
 
 const PHOTO: &str = "INSERT INTO submissions
-    (game_id, team_id, instance_id, checkpoint_id, player_id, capture, media_path, mime_type, bytes, width, height)
+    (game_id, team_id, subject_id, step_id, player_id, capture, media_path, mime_type, bytes, width, height)
     VALUES (1, 1, 1, 'default', 1, 'photo', 'a.jpg', 'image/jpeg', 500000, 1600, 1200)";
 
 async fn status(db: &mut SqliteConnection, id: i64) -> String {
@@ -58,7 +58,7 @@ async fn evidence_belongs_to_a_card_the_team_holds() {
     // Red can't upload against Blue's card, for tokens or submissions.
     rejected(
         &mut db,
-        "INSERT INTO capture_tokens (token, game_id, team_id, instance_id, checkpoint_id, player_id, expires_at)
+        "INSERT INTO capture_tokens (token, game_id, team_id, subject_id, step_id, player_id, expires_at)
          VALUES ('t', 1, 1, 3, 'default', 1, unixepoch() + 900)",
     )
     .await;
@@ -66,13 +66,13 @@ async fn evidence_belongs_to_a_card_the_team_holds() {
     // A token that is already expired when issued is refused.
     rejected(
         &mut db,
-        "INSERT INTO capture_tokens (token, game_id, team_id, instance_id, checkpoint_id, player_id, created_at, expires_at)
+        "INSERT INTO capture_tokens (token, game_id, team_id, subject_id, step_id, player_id, created_at, expires_at)
          VALUES ('t', 1, 1, 1, 'default', 1, 100, 100)",
     )
     .await;
     ok(
         &mut db,
-        "INSERT INTO capture_tokens (token, game_id, team_id, instance_id, checkpoint_id, player_id, expires_at)
+        "INSERT INTO capture_tokens (token, game_id, team_id, subject_id, step_id, player_id, expires_at)
          VALUES ('t', 1, 1, 1, 'default', 1, unixepoch() + 900)",
     )
     .await;
@@ -83,18 +83,18 @@ async fn evidence_belongs_to_a_card_the_team_holds() {
 async fn each_capture_carries_its_own_evidence() {
     let mut db = database().await;
     // A photo needs its file, and the file's type and size travel together.
-    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture)
+    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture)
                        VALUES (1,1,1,'default','photo')").await;
-    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture, media_path, bytes)
+    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture, media_path, bytes)
                        VALUES (1,1,1,'default','video','a.webm',10)").await;
     // A text answer needs its text; a GPS check needs a whole fix.
-    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture)
+    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture)
                        VALUES (1,1,1,'default','text')").await;
-    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture, lat, lon)
+    rejected(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture, lat, lon)
                        VALUES (1,1,1,'default','gps',-16.9,145.7)").await;
-    ok(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture, lat, lon, located_at)
+    ok(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture, lat, lon, located_at)
                  VALUES (1,1,1,'default','gps',-16.9,145.7,unixepoch())").await;
-    ok(&mut db, "INSERT INTO submissions (game_id, team_id, instance_id, checkpoint_id, capture, text_answer)
+    ok(&mut db, "INSERT INTO submissions (game_id, team_id, subject_id, step_id, capture, text_answer)
                  VALUES (1,1,2,'default','text','Esplanade')").await;
 }
 
@@ -105,6 +105,8 @@ async fn a_checkpoint_has_one_attempt_in_flight_and_one_approval() {
     rejected(&mut db, &PHOTO.replace("a.jpg", "b.jpg")).await;
     // Another checkpoint of the same card is free.
     ok(&mut db, &PHOTO.replace("'default'", "'second'").replace("a.jpg", "c.jpg")).await;
+    // So is the same number when it isn't a card that asks.
+    ok(&mut db, &PHOTO.replace("(game_id,", "(asked_by, game_id,").replace("VALUES (", "VALUES ('catch', ").replace("a.jpg", "e.jpg")).await;
 
     // A rejection frees the checkpoint for a retry.
     ok(&mut db, &format!("UPDATE submissions SET status = 'rejected', decided_by = 'ai', decided_at = unixepoch() WHERE id = {first}")).await;
@@ -169,7 +171,7 @@ async fn closing_a_card_cancels_what_is_still_open() {
     let other = ok(&mut db, &PHOTO.replace("(1, 1, 1,", "(1, 1, 2,").replace("a.jpg", "c.jpg")).await;
     ok(
         &mut db,
-        "INSERT INTO capture_tokens (token, game_id, team_id, instance_id, checkpoint_id, player_id, expires_at)
+        "INSERT INTO capture_tokens (token, game_id, team_id, subject_id, step_id, player_id, expires_at)
          VALUES ('unused', 1, 1, 1, 'default', 1, unixepoch() + 900),
                 ('spent', 1, 1, 1, 'default', 1, unixepoch() + 900),
                 ('kept', 1, 1, 2, 'default', 1, unixepoch() + 900)",

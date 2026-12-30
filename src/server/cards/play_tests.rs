@@ -1113,7 +1113,7 @@ mod prompts {
         /// the Gamemaster.
         async fn sent(&self, team: i64, instance: i64, ago: i64) -> i64 {
             sqlx::query_scalar(
-                "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status,
+                "INSERT INTO submissions(game_id, team_id, subject_id, step_id, capture, status,
                     created_at, media_path, mime_type, bytes)
                  VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
             )
@@ -1445,7 +1445,7 @@ mod prompts {
             let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
             assert!(matches!(seal.countdown, Countdown::Running { .. }), "{seal:?} before the {step}");
             let id: i64 = sqlx::query_scalar(
-                "INSERT INTO submissions(game_id, team_id, instance_id, checkpoint_id, capture, status, media_path,
+                "INSERT INTO submissions(game_id, team_id, subject_id, step_id, capture, status, media_path,
                     mime_type, bytes) VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, 'image/jpeg', 10) RETURNING id",
             )
             .bind(BLUE)
@@ -1581,7 +1581,7 @@ mod prompts {
         let token = submissions::issue_token(&game.pool, "blue", step, now - 5).await.unwrap().token;
         submissions::claim(&game.pool, "blue", &token, &photo_meta(), now - 5).await.unwrap();
         let first = game.sent(BLUE, passed, 5).await;
-        game.run_sql("UPDATE submissions SET checkpoint_id = 'red'").await;
+        game.run_sql("UPDATE submissions SET step_id = 'red'").await;
         assert_eq!(next_due(&game.pool).await.unwrap(), None, "it waits for the verdict");
         // The other step never came, so nothing is left to wait for, and the
         // scheduler has to hear so.
@@ -2396,7 +2396,7 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
 
     // Fulfilling the curse clears the claim block and removes the TargetSpot indicator.
     let sub: i64 = sqlx::query_scalar(
-        "INSERT INTO submissions (game_id, team_id, player_id, instance_id, checkpoint_id, capture, lat, lon, accuracy_m, located_at, status, created_at)
+        "INSERT INTO submissions (game_id, team_id, player_id, subject_id, step_id, capture, lat, lon, accuracy_m, located_at, status, created_at)
          VALUES (1, ?, 1, ?, 'default', 'gps', ?, ?, 5.0, ?, 'pending', ?) RETURNING id",
     )
     .bind(RED)

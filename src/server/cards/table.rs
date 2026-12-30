@@ -87,8 +87,8 @@ async fn pile_back(
 #[derive(sqlx::FromRow)]
 struct AttemptRow {
     id: i64,
-    instance_id: i64,
-    checkpoint_id: String,
+    subject_id: i64,
+    step_id: String,
     status: String,
     reason: Option<String>,
     decided_by: Option<String>,
@@ -126,11 +126,11 @@ pub async fn table(
     // The latest attempt at each step of a card in the hand, ignoring
     // attempts cancelled by a Mark complete.
     let attempts: Vec<AttemptRow> = sqlx::query_as(
-        "SELECT s.id, s.instance_id, s.checkpoint_id, s.status, s.reason, s.decided_by, s.appeal_until
-         FROM submissions s JOIN game_card_instances i ON i.id = s.instance_id
-         WHERE i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
-         AND s.id = (SELECT MAX(l.id) FROM submissions l WHERE l.instance_id = s.instance_id
-                     AND l.checkpoint_id = s.checkpoint_id AND l.status <> 'cancelled')",
+        "SELECT s.id, s.subject_id, s.step_id, s.status, s.reason, s.decided_by, s.appeal_until
+         FROM submissions s JOIN game_card_instances i ON i.id = s.subject_id
+         WHERE s.asked_by = 'card' AND i.game_id = ? AND i.team_id = ? AND i.closed_at IS NULL
+         AND s.id = (SELECT MAX(l.id) FROM submissions l WHERE l.asked_by = s.asked_by AND l.subject_id = s.subject_id
+                     AND l.step_id = s.step_id AND l.status <> 'cancelled')",
     )
     .bind(game.id)
     .bind(team)
@@ -226,7 +226,7 @@ pub async fn table(
             status.blocked = waits.blocked(&card);
             status.team_waits = waits.by_team(&card);
         }
-        for attempt in attempts.iter().filter(|a| a.instance_id == id) {
+        for attempt in attempts.iter().filter(|a| a.subject_id == id) {
             let stage = match attempt.status.as_str() {
                 "pending" => AttemptStage::Checking,
                 "needs_review" => AttemptStage::WithGamemaster,
@@ -236,7 +236,7 @@ pub async fn table(
                     // Only an automatic rejection can go to the Gamemaster.
                     appeal: matches!(attempt.decided_by.as_deref(), Some("ai" | "gps"))
                         && card
-                            .verify_step(&attempt.checkpoint_id)
+                            .verify_step(&attempt.step_id)
                             .is_some_and(|v| v.allow_appeal),
                 },
                 // A standing card stays in the hand, and its last play's
@@ -247,7 +247,7 @@ pub async fn table(
                 _ => continue,
             };
             status.attempts.insert(
-                attempt.checkpoint_id.clone(),
+                attempt.step_id.clone(),
                 Attempt {
                     submission_id: attempt.id,
                     stage,
@@ -271,7 +271,7 @@ pub async fn table(
             if all_sent && matches!(seal.countdown, Countdown::Running { .. } | Countdown::Paused { .. }) {
                 seal.countdown = Countdown::AwaitingVerdict;
             }
-            seal.appeal_until = attempts.iter().filter(|a| a.instance_id == id).filter_map(|a| a.appeal_until).max();
+            seal.appeal_until = attempts.iter().filter(|a| a.subject_id == id).filter_map(|a| a.appeal_until).max();
         }
         cards.push(TableCard {
             instance_id: id,
