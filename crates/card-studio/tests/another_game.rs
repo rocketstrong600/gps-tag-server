@@ -1,14 +1,42 @@
-//! The card code with a game that isn't GPS Tag. It has one side, holds
-//! nothing, and shares no card type or effect with it.
+//! The card game with a game that isn't GPS Tag. In Assassin each team has
+//! another to catch. It has one side, holds nothing, and shares no card type or
+//! effect with GPS Tag.
 #![cfg(feature = "ssr")]
+use std::{future::Future, sync::Arc, time::Duration};
+
+use async_trait::async_trait;
 use card_studio::{
     card_game::{install, CardGame},
+    card_table::{PlayRequest, TableState},
     card_type::CardKind,
     effect::EffectKind,
+    model::CardTypeSettings,
+    proving::{card_step, CARD},
     registry::{self, EntryDef},
-    schema::{validate_pack, CardDef, PackManifest, ValidationReport},
+    schema::{validate_pack, CardDef, CardEffectSpec, PackManifest, ValidationReport},
+    server::{self as engine, asker::CardAsker, settings, snapshot, Action, CardRules, Cards, Found, Playing, Turn},
+    storage,
 };
+use flow::{
+    model::{Game, LedgerCurrency},
+    server::{
+        ledger::balance,
+        rules::{nothing, After, Tx},
+        unix_now, EventBus, Flow, Result, Rules,
+    },
+};
+use leptos::prelude::ServerFnError;
+use proof::{
+    model::GmRuling,
+    server::{
+        review,
+        submissions::{self, Answer},
+        Ask, Proof, Worker,
+    },
+};
+use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Value};
+use sqlx::{sqlite::SqlitePoolOptions, SqlitePool};
 
 const GAME: &str = r##"
 name = "Assassin"
@@ -79,6 +107,24 @@ fn card(id: &str, kind: &str, more: Value) -> Value {
     card
 }
 
+/// A card of each type.
+fn pack() -> [Value; 3] {
+    [
+        card("tail", "mission", json!({
+            "copies": 3, "verify": { "capture": "text", "reviewer": "gm_only" },
+            "economy": { "reward_cash": 20, "reward_time_secs": 1 },
+        })),
+        card("jammed", "poison", json!({
+            "rarity": 40, "can_backfire": false, "targeting": { "target": "any_team" },
+            "effects": [{ "type": "jam", "duration_secs": 60 }],
+        })),
+        card("wiretap", "gadget", json!({
+            "economy": { "cost_cash": 15 }, "effects": [{ "type": "tip_off", "mins_ago": 10 }],
+            "on_play": [{ "type": "grant_poison_card", "count": 1 }],
+        })),
+    ]
+}
+
 fn check(cards: &[Value]) -> ValidationReport {
     let manifest: PackManifest = toml::from_str(
         "[pack]\nid = \"spies\"\nname = \"Spies\"\n[templates.plain]\nfront_image = \"f.svg\"\nback_image = \"b.svg\"\n",
@@ -96,16 +142,7 @@ fn names_gps_tag(words: &str) -> bool {
 #[test]
 fn another_game_has_cards_of_its_own() {
     install(CardGame::parse(GAME).unwrap());
-    let good = check(&[
-        card("tail", "mission", json!({ "verify": { "reviewer": "gm_only" }, "economy": { "reward_cash": 20 } })),
-        card("jammed", "poison", json!({
-            "rarity": 40, "targeting": { "target": "any_team" }, "effects": [{ "type": "jam", "duration_secs": 60 }],
-        })),
-        card("wiretap", "gadget", json!({
-            "economy": { "cost_cash": 15 }, "effects": [{ "type": "tip_off", "mins_ago": 10 }],
-            "on_play": [{ "type": "grant_poison_card", "count": 1 }],
-        })),
-    ]);
+    let good = check(&pack());
     assert_eq!((good.errors, good.warnings), (vec![], vec![]));
 
     let gadget = CardKind::find("gadget").unwrap();
@@ -137,4 +174,228 @@ fn another_game_has_cards_of_its_own() {
     assert!(bad.errors.len() > 3, "{:?}", bad.errors);
     let leaks: Vec<_> = forms.chain(bad.errors).chain(bad.warnings).filter(|words| names_gps_tag(words)).collect();
     assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+const RED: i64 = 1;
+const BLUE: i64 = 2;
+const GREEN: i64 = 3;
+
+/// Missions pay for gadgets, and a gadget can say where the team you're after
+/// was.
+#[derive(Clone)]
+struct Assassin {
+    packs: String,
+}
+
+#[async_trait]
+impl Rules for Assassin {
+    async fn started(&self, tx: &mut Tx, game: &Game) -> Result<After> {
+        snapshot::snapshot_game_packs_tx(tx, game.id, &self.packs).await.map_err(ServerFnError::new)?;
+        engine::deal_tx(self, tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
+        Ok(nothing())
+    }
+
+    async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
+        let changes = engine::expire_due(self, tx, &mut StdRng::from_os_rng(), game, now).await?;
+        let rules = self.clone();
+        Ok(Box::new(move |flow| engine::publish_game(flow, &rules, game, &changes)))
+    }
+
+    async fn games_due(&self, pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
+        engine::games_due(pool, now).await
+    }
+
+    async fn next_due(&self, pool: &SqlitePool) -> Result<Option<i64>> {
+        engine::next_due(pool).await
+    }
+}
+
+/// The card engine runs the jammer by itself, so all that's left is the
+/// tip-off.
+#[async_trait]
+impl CardRules for Assassin {
+    fn lasts(&self, _effect: &CardEffectSpec, _card: &CardDef) -> Result<bool> {
+        Ok(false)
+    }
+
+    async fn start(&self, turn: &mut Turn<'_, '_>, play: &mut Playing<'_>, effect: &CardEffectSpec) -> Result<()> {
+        let before = turn.now - 60 * effect.whole("mins_ago").unwrap_or_default();
+        let seen: Option<(String, String)> = sqlx::query_as(
+            "SELECT t.team_name, s.place FROM sightings s JOIN teams t ON t.id = s.team_id
+             WHERE s.team_id = (SELECT target_id FROM hunts WHERE team_id = ?) AND s.seen_at <= ?
+             ORDER BY s.seen_at DESC LIMIT 1",
+        )
+        .bind(turn.team)
+        .bind(before)
+        .fetch_optional(&mut **turn.tx)
+        .await?;
+        let (team, place) = seen.ok_or_else(|| ServerFnError::new("Nobody has seen them"))?;
+        let told = format!("{team} was at the {place}");
+        turn.intel(Some(play.held.id), "tip_off", &play.card.title, &told, json!({ "place": place })).await?;
+        play.messages.push(told);
+        Ok(())
+    }
+
+    fn finding(&self, _kind: &str, payload: Value, _found: Option<&Found>) -> Value {
+        payload
+    }
+}
+
+/// Assassin under way with three teams, whose one player each is signed in as
+/// `red`, `blue` and `green`.
+async fn playing() -> (Cards, Proof) {
+    install(CardGame::parse(GAME).unwrap());
+    let folder = std::env::temp_dir().join(format!("assassin-{}", uuid::Uuid::new_v4()));
+    let packs = folder.to_str().unwrap().to_string();
+    storage::create_pack(&packs, "spies", "Spies", "", "").unwrap();
+    let cards = pack().map(|mut card| {
+        card["template"] = format!("{}_default", card["kind"].as_str().unwrap()).into();
+        serde_json::from_value::<CardDef>(card).unwrap()
+    });
+    storage::save_pack_cards(&packs, "spies", &cards).unwrap();
+
+    // One connection: each to `:memory:` would get a database of its own.
+    let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    for schema in [flow::server::SCHEMA, proof::server::SCHEMA, engine::SCHEMA] {
+        sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
+        "CREATE TABLE hunts (team_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL);
+         CREATE TABLE sightings (team_id INTEGER NOT NULL, place TEXT NOT NULL, seen_at INTEGER NOT NULL);
+         INSERT INTO game_sessions (id, game_name, spectator_code) VALUES (1, 'Office', 's');
+         INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red'), (2, 1, 'Blue'), (3, 1, 'Green');
+         INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code)
+            VALUES (1, 1, 1, 'Alex', '1', 'x', 1, ''), (2, 1, 2, 'Kim', '2', 'x', 1, ''), (3, 1, 3, 'Sam', '3', 'x', 1, '');
+         INSERT INTO auth_sessions (token, player_id) VALUES ('red', 1), ('blue', 2), ('green', 3);
+         INSERT INTO hunts VALUES (1, 2), (2, 3), (3, 1);
+         INSERT INTO sightings VALUES (2, 'library', unixepoch() - 900), (2, 'pool', unixepoch() - 60);
+         INSERT INTO game_enabled_packs (game_id, pack_id) VALUES (1, 'spies');",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut conn = pool.acquire().await.unwrap();
+    settings::store(&mut conn, 1, CardKind::all().map(CardTypeSettings::new)).await.unwrap();
+    drop(conn);
+
+    let rules = Assassin { packs };
+    let flow = Flow::new(pool, EventBus::new(), Default::default(), rules.clone());
+    flow.activate(Some(1)).await.unwrap();
+    flow.start_game(1).await.unwrap();
+    // A game keeps its own copy of its packs.
+    std::fs::remove_dir_all(folder).unwrap();
+    let asker = CardAsker::new(Arc::new(rules.clone()));
+    let proof = Proof::new(flow.clone(), Default::default(), Worker::default()).asked_by(CARD, asker);
+    proof.start().await.unwrap();
+    (Cards::new(flow, rules.clone(), rules.packs), proof)
+}
+
+async fn table(cards: &Cards, team: i64) -> TableState {
+    cards.table(1, team).await.unwrap().expect("the game has started")
+}
+
+/// The number of the team's one card of a type.
+async fn held(cards: &Cards, team: i64, kind: &str) -> i64 {
+    let table = table(cards, team).await;
+    let of_kind: Vec<_> = table.cards.iter().filter(|c| c.face.card().kind.id == kind).collect();
+    let [card] = of_kind[..] else { panic!("one {kind}: {of_kind:?}") };
+    card.instance_id
+}
+
+async fn buy_wiretap(cards: &Cards, session: &str, team: i64) -> Result<engine::Changes> {
+    let gadget = CardKind::find("gadget").unwrap();
+    let offer = table(cards, team).await.supply(gadget).offers.remove(0);
+    let game_card_id = offer.card_id.parse().unwrap();
+    cards.execute(session, 1, team, Action::Buy { game_card_id }).await
+}
+
+async fn play(cards: &Cards, session: &str, team: i64, instance_id: i64, on: Option<i64>) -> Result<engine::Changes> {
+    let request = PlayRequest { instance_id, target_team_id: on, ..Default::default() };
+    cards.execute(session, 1, team, Action::Play(request, Found::default())).await
+}
+
+/// The team's cash and points.
+async fn purse(cards: &Cards, team: i64) -> (i64, i64) {
+    let mut conn = cards.flow.pool.acquire().await.unwrap();
+    let cash = balance(&mut conn, 1, team, LedgerCurrency::Cash).await.unwrap();
+    (cash, cards.flow.score(&mut conn, 1, team, unix_now()).await.unwrap())
+}
+
+async fn until<F: Future<Output = bool>>(what: &str, done: impl Fn() -> F) {
+    let wait = async {
+        while !done().await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(10), wait).await.expect(what);
+}
+
+fn refused<T>(result: Result<T>) -> String {
+    match result {
+        Ok(_) => panic!("it should have been refused"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[tokio::test]
+async fn another_game_deals_plays_and_pays_out() {
+    let (cards, proof) = playing().await;
+    // Each team was dealt a mission, and has nothing to buy a gadget with.
+    for team in [RED, BLUE, GREEN] {
+        held(&cards, team, "mission").await;
+    }
+    assert!(refused(buy_wiretap(&cards, "red", RED).await).contains("Not enough cash"));
+
+    // Its proof goes to the Gamemaster, who pays it out.
+    let subject = card_step(held(&cards, RED, "mission").await, "default");
+    let ask = Ask { game: 1, team: RED, subject };
+    let answer = Answer { text: Some("They get coffee at ten".into()), gps: None };
+    let sent = submissions::record_answer(&proof, "red", &ask, answer, unix_now()).await.unwrap();
+    let id = sent.id;
+    proof.announce(sent);
+    let queue = || async { engine::queued(&*cards.rules, &proof, 1).await.unwrap() };
+    until("the proof reaches the Gamemaster", || async { !queue().await.is_empty() }).await;
+    assert_eq!(queue().await[0].card_title, "tail");
+    let approved = review::settle(&proof, 1, id, GmRuling::Approve { option: None }, unix_now()).await.unwrap();
+    proof.publish(approved);
+    assert_eq!(purse(&cards, RED).await, (20, 1));
+    assert!(table(&cards, RED).await.cards.is_empty());
+
+    // The game's own effect tells the team something, and only that team.
+    buy_wiretap(&cards, "red", RED).await.unwrap();
+    assert_eq!(purse(&cards, RED).await, (5, 1));
+    let wiretap = held(&cards, RED, "gadget").await;
+    let played = play(&cards, "red", RED, wiretap, None).await.unwrap();
+    assert_eq!(played.played.as_deref(), Some("Blue was at the library"));
+    let learned = |team| {
+        let cards = cards.clone();
+        async move {
+            let mut conn = cards.flow.pool.acquire().await.unwrap();
+            engine::reports(&*cards.rules, &mut conn, 1, team, None, None).await.unwrap()
+        }
+    };
+    let [report] = &learned(RED).await[..] else { panic!("one report") };
+    assert_eq!((report.title.as_str(), &report.finding), ("wiretap", &json!({ "place": "library" })));
+    assert!(learned(BLUE).await.is_empty());
+
+    // It came with a poison, which stops Blue's gadgets until its clock runs out.
+    let gift = "INSERT INTO team_ledger (game_id, team_id, currency, delta, reason, source_type)
+                VALUES (1, 2, 'cash', 15, 'Gift', 'gm')";
+    sqlx::query(gift).execute(&cards.flow.pool).await.unwrap();
+    buy_wiretap(&cards, "blue", BLUE).await.unwrap();
+    let theirs = held(&cards, BLUE, "gadget").await;
+    let poison = held(&cards, RED, "poison").await;
+    play(&cards, "red", RED, poison, Some(BLUE)).await.unwrap();
+    assert!(refused(play(&cards, "blue", BLUE, theirs, None).await).contains("Jammer: your team can't use gadgets yet"));
+    held(&cards, BLUE, "poison").await;
+    sqlx::query("UPDATE timed_effects SET started_at = started_at - 60").execute(&cards.flow.pool).await.unwrap();
+    cards.flow.start();
+    until("the poison wears off", || async { table(&cards, BLUE).await.cards.len() == 2 }).await;
+    // A play the game refuses costs nothing: nobody has seen Green yet.
+    assert!(refused(play(&cards, "blue", BLUE, theirs, None).await).contains("Nobody has seen them"));
+    sqlx::query("INSERT INTO sightings VALUES (3, 'cafe', unixepoch() - 900)").execute(&cards.flow.pool).await.unwrap();
+    let played = play(&cards, "blue", BLUE, theirs, None).await.unwrap();
+    assert_eq!(played.played.as_deref(), Some("Green was at the cafe"));
+    // The one poison went back in its pile, so there was one to give.
+    held(&cards, BLUE, "poison").await;
 }
