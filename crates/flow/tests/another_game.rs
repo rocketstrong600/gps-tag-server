@@ -128,7 +128,9 @@ async fn sign_up(flow: &Flow, game: i64, names: &[&str]) {
 }
 
 async fn add_timer(flow: &Flow, game: i64, timer: NewTimer<'_>) -> Result<i64> {
-    let id = timers::add(&mut *flow.pool.acquire().await?, game, timer, unix_now()).await?;
+    let mut tx = flow.pool.begin().await?;
+    let id = timers::add(&mut tx, game, timer, unix_now()).await?;
+    tx.commit().await?;
     flow.timers_changed(game);
     Ok(id)
 }

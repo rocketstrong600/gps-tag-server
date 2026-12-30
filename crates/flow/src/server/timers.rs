@@ -53,8 +53,8 @@ pub struct Timer {
 
 /// Start `timer` in `game` at `now`, or once the game resumes, and say which
 /// it is. After saving, tell everyone with [`Flow::timers_changed`].
-pub async fn add(conn: &mut SqliteConnection, game: i64, timer: NewTimer<'_>, now: i64) -> Result<i64> {
-    let status = game_on(&mut *conn, game)
+pub async fn add(tx: &mut Tx, game: i64, timer: NewTimer<'_>, now: i64) -> Result<i64> {
+    let status = game_on(&mut **tx, game)
         .await?
         .ok_or_else(|| ServerFnError::new("Game not found"))?
         .status;
@@ -65,7 +65,7 @@ pub async fn add(conn: &mut SqliteConnection, game: i64, timer: NewTimer<'_>, no
         let valid: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
             .bind(team)
             .bind(game)
-            .fetch_one(&mut *conn)
+            .fetch_one(&mut **tx)
             .await?;
         if !valid {
             return Err(ServerFnError::new("Selected team does not belong to this game"));
@@ -90,7 +90,7 @@ pub async fn add(conn: &mut SqliteConnection, game: i64, timer: NewTimer<'_>, no
     .bind(timer.secs)
     .bind((status == GameStatus::Running).then_some(now))
     .bind(now)
-    .fetch_one(conn)
+    .fetch_one(&mut **tx)
     .await?)
 }
 
@@ -252,7 +252,9 @@ mod tests {
             source: None,
             secs,
         };
-        add(&mut flow.pool.acquire().await.unwrap(), 1, timer, now).await.unwrap();
+        let mut tx = flow.pool.begin().await.unwrap();
+        add(&mut tx, 1, timer, now).await.unwrap();
+        tx.commit().await.unwrap();
         flow
     }
 

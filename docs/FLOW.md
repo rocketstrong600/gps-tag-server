@@ -93,8 +93,8 @@ grows by itself, as GPS Tag's does while a team holds The Box, answers `earned` 
 
 ### Timers
 
-`timers::add` starts one, on a team or on everyone. After saving, call `Flow::timers_changed` so the
-scheduler and pages know. When it runs out, Flow calls `expire`. A game that does something then
+`timers::add` starts one inside a transaction, on a team or on everyone. After saving, call
+`Flow::timers_changed` so the scheduler and pages know. When it runs out, Flow calls `expire`. A game that does something then
 calls `timers::expire_due` there and goes through what it returns.
 
 ### Live updates
