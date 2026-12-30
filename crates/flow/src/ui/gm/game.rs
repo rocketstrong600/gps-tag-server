@@ -127,17 +127,18 @@ pub fn AdminGamePage() -> impl IntoView {
     // the page lasts as long as the page.
     let own = screens().gamemaster(Signal::derive(game_id));
     let tabs = {
-        let once_started = |key, label| TabButton { key, label, shown: started, late: false };
         let always = Signal::stored(true);
-        let mut tabs = vec![once_started(LIVE, "Live")];
-        tabs.extend(own.play_tabs().iter().map(|tab| once_started(tab.key, tab.label)));
-        tabs.extend([once_started(LOG, "Log"), TabButton { key: SETUP, label: "Setup", shown: always, late: false }]);
-        tabs.extend(own.more_tabs().iter().map(|tab| TabButton {
+        let ours = |key, label, shown| TabButton { key, label, shown, late: false };
+        let theirs = |tab: &Tab<GmPage>, when: Signal<bool>| TabButton {
             key: tab.key,
             label: tab.label,
-            shown: tab.shown.unwrap_or(always),
+            shown: tab.shown.map_or(when, |shown| Signal::derive(move || when.get() && shown.get())),
             late: tab.shown.is_some(),
-        }));
+        };
+        let mut tabs = vec![ours(LIVE, "Live", started)];
+        tabs.extend(own.play_tabs().iter().map(|tab| theirs(tab, started)));
+        tabs.extend([ours(LOG, "Log", started), ours(SETUP, "Setup", always)]);
+        tabs.extend(own.more_tabs().iter().map(|tab| theirs(tab, always)));
         StoredValue::new(tabs)
     };
     let own = StoredValue::new(own);
