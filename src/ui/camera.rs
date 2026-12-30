@@ -12,6 +12,7 @@ use std::time::Duration;
 use card_studio::{
     events::CardEvent,
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
+    proving::card_step,
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
 use proof::{api::open_capture, camera, model::CaptureTicket};
@@ -19,7 +20,7 @@ use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMe
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
-    api::submissions::{card_step, submit_answer},
+    api::submissions::submit_answer,
     models::{FlowEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };

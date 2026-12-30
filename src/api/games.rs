@@ -14,7 +14,7 @@ use crate::{
     models::{CardTypeSettings, FlowEvent, ServerEvent},
     server::{
         games::{game_on, generate_claim_code, settings as game_settings},
-        pack_snapshot::seed_default_enabled_packs_tx,
+        cards::snapshot::seed_default_enabled_packs_tx,
     },
 };
 #[cfg(feature = "ssr")]

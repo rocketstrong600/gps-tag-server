@@ -1,17 +1,17 @@
-//! Curse channel limits: how many curses a channel allows on a team at once,
+//! Channel limits: how many cards a channel allows on a team at once,
 //! and the pause-aware cooldown after its last one ends. Scope (`applies_to`)
 //! says which teams the limit protects.
 use super::*;
-use card_studio::{
+use crate::{
     card_table::{Countdown, PlayBlock, Wait, WaitKind},
+    model::TimedEffectKind,
     schema::ChannelScope,
 };
 use sqlx::SqliteConnection;
 
-use super::effect::{Clock, NewEffect, CHANNEL_COOLDOWN};
-use crate::{
-    models::TimedEffectKind,
-    server::pack_snapshot::scope_from_db,
+use super::{
+    effect::{Clock, NewEffect, CHANNEL_COOLDOWN},
+    snapshot::scope_from_db,
 };
 
 struct Channel {
@@ -36,7 +36,7 @@ async fn channel(conn: &mut SqliteConnection, game: i64, key: &str) -> Result<Op
     }))
 }
 
-/// Curses in effect on `team` in channel `key`, one per card.
+/// Cards working against `team` in channel `key`, one per card.
 async fn active(conn: &mut SqliteConnection, game: i64, team: i64, key: &str) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT count(DISTINCT coalesce(card_instance_id, -id)) FROM timed_effects
@@ -50,9 +50,9 @@ async fn active(conn: &mut SqliteConnection, game: i64, team: i64, key: &str) ->
     .await?)
 }
 
-/// Start channel `key`'s cooldown on `team` once its last curse there has
+/// Start channel `key`'s cooldown on `team` once its last card there has
 /// ended, if the channel protects the team. The clock waits while paused.
-pub(crate) async fn cool_down(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, team: i64, key: &str, now: i64) -> Result<bool> {
+pub async fn cool_down(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, team: i64, key: &str, now: i64) -> Result<bool> {
     let Some(ch) = channel(tx, game, key).await? else {
         return Ok(false);
     };
@@ -93,7 +93,7 @@ pub(crate) async fn cool_down(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64,
     Ok(true)
 }
 
-/// Where a game's curse channels can't take another curse: they're full or
+/// Where a game's channels can't take another card: they're full or
 /// cooling down on a team they protect.
 pub(super) struct ChannelWaits(BTreeMap<String, OneChannel>);
 
@@ -141,7 +141,7 @@ impl ChannelWaits {
         ))
     }
 
-    /// Why channel `key` can't take another curse on `team`, if it can't.
+    /// Why channel `key` can't take another card on `team`, if it can't.
     pub(super) fn on(&self, key: Option<&str>, team: i64) -> Option<PlayBlock> {
         let channel = self.0.get(key?)?;
         Some(PlayBlock {
@@ -166,14 +166,14 @@ struct ChannelEffect {
 
 impl ChannelEffect {
     /// Its clock, or `None` while it has none that counts down. A rival isn't
-    /// told which: a curse its team hasn't seen yet would give it away.
+    /// told which: a card its team hasn't seen yet would give it away.
     fn clock(&self) -> Option<Countdown> {
         Some(Countdown::of_effect(self.duration_secs, self.remaining_secs, self.started_at, self.awaiting_notice))
             .filter(|c| matches!(c, Countdown::Running { .. } | Countdown::Paused { .. }))
     }
 }
 
-/// How long a channel with these effects on a team keeps another curse out,
+/// How long a channel with these effects on a team keeps another card out,
 /// or `None` while it has room.
 fn wait(effects: &[&ChannelEffect], max_active: i64, cooldown_secs: i64, now: i64) -> Option<Wait> {
     let (cooldowns, effects): (Vec<&ChannelEffect>, Vec<_>) =
@@ -204,7 +204,7 @@ fn wait(effects: &[&ChannelEffect], max_active: i64, cooldown_secs: i64, now: i6
     Some(Wait {
         kind: WaitKind::Busy,
         ends: ends.get(opens).copied().flatten(),
-        // The cooldown follows only the last curse there.
+        // The cooldown follows only the last card there.
         then_secs: if opens + 1 == ends.len() { cooldown_secs } else { 0 },
     })
 }
@@ -226,14 +226,14 @@ mod tests {
         }
     }
 
-    /// The seconds a channel with a 60 s cooldown keeps another curse out.
+    /// The seconds a channel with a 60 s cooldown keeps another card out.
     fn secs(effects: &[ChannelEffect], max_active: i64) -> Option<Option<i64>> {
         let effects: Vec<_> = effects.iter().collect();
         wait(&effects, max_active, 60, 1_000).map(|w| w.secs(1_000))
     }
 
     #[test]
-    fn a_full_channel_waits_for_the_curse_that_makes_room() {
+    fn a_full_channel_waits_for_the_card_that_makes_room() {
         // One at a time: the whole card, then the cooldown.
         assert_eq!(secs(&[effect(1, 30)], 1), Some(Some(90)));
         assert_eq!(secs(&[effect(1, 30), effect(1, 100)], 1), Some(Some(160)));
@@ -244,7 +244,7 @@ mod tests {
         // Over the limit, as after a backfire, one more has to go.
         assert_eq!(secs(&three, 2), Some(Some(100)));
 
-        // A curse with no clock, or none that has started, can't be timed.
+        // A card with no clock, or none that has started, can't be timed.
         let cleared = ChannelEffect { duration_secs: 0, ..effect(1, 0) };
         let unseen = ChannelEffect { awaiting_notice: true, started_at: None, ..effect(1, 30) };
         for endless in [cleared, unseen] {

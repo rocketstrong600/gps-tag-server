@@ -246,7 +246,7 @@ async fn claim_block_destination(
     let card: card_studio::schema::CardDef = serde_json::from_str(&def_json)?;
     let vars: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&vars_json).unwrap_or_default();
-    let spots = crate::server::map_indicators::card_gps_targets(&card, &vars);
+    let spots = crate::server::cards::spots::card_gps_targets(&card, &vars);
     if spots.is_empty() {
         return Ok(None);
     }

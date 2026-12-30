@@ -6,24 +6,24 @@
 use super::*;
 use serde::{Deserialize, Serialize};
 
-use crate::models::TimedEffectKind;
+use crate::model::TimedEffectKind;
 
 /// Proof a played card asks its target for, against the clock.
-pub(crate) const DEADLINE: &str = "deadline";
+pub const DEADLINE: &str = "deadline";
 /// A card passed to the target to do, against the clock.
-pub(crate) const ASSIGNED: &str = "assign_challenge";
-/// The wait between two presses of a power-up with charges.
-pub(crate) const CHARGE_COOLDOWN: &str = "charge_cooldown";
-/// The wait after a channel's last curse on a team ends.
-pub(crate) const CHANNEL_COOLDOWN: &str = "channel_cooldown";
+pub const ASSIGNED: &str = "assign_challenge";
+/// The wait between two presses of a card with charges.
+pub const CHARGE_COOLDOWN: &str = "charge_cooldown";
+/// The wait after a channel's last card on a team ends.
+pub const CHANNEL_COOLDOWN: &str = "channel_cooldown";
 /// A card that fills a slot in the target's hand.
-pub(crate) const BLOCKER: &str = "replace_hand_card_blocker";
+pub const BLOCKER: &str = "replace_hand_card_blocker";
 /// A timer the Gamemaster started by hand. It only counts down.
-pub(crate) const MANUAL_TIMER: &str = "manual_timer";
+pub const MANUAL_TIMER: &str = "manual_timer";
 
 /// Proof asked of another team.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Deadline {
+pub struct Deadline {
     /// The card as it was in the hand it was played from, where it goes back
     /// with the proof.
     #[serde(default)]
@@ -34,9 +34,9 @@ pub(crate) struct Deadline {
     pub blocks_claim: bool,
 }
 
-/// A curse that fills a hand slot until it's paid off.
+/// A card that fills a hand slot until it's paid off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct Blocker {
+pub struct Blocker {
     pub remove_cost_cash: i64,
 }
 
@@ -124,12 +124,12 @@ impl<'a> NewEffect<'a> {
 }
 
 /// Read an effect's typed state.
-pub(crate) fn params<T: serde::de::DeserializeOwned>(json: &str) -> Result<T> {
+pub fn params<T: serde::de::DeserializeOwned>(json: &str) -> Result<T> {
     serde_json::from_str(json).map_err(|e| ServerFnError::new(format!("Bad effect state: {e}")))
 }
 
 /// Seconds an effect has actually run: its duration less what's left now.
-pub(crate) fn running_secs(duration: i64, remaining: i64, started: Option<i64>, now: i64) -> i64 {
+pub fn running_secs(duration: i64, remaining: i64, started: Option<i64>, now: i64) -> i64 {
     let left = match started {
         Some(started) => remaining - (now - started).max(0),
         None => remaining,

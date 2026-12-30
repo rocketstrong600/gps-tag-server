@@ -1,10 +1,19 @@
 //! The card service against a real SQLite file, so `BEGIN IMMEDIATE` and the
 //! schema's constraints and triggers behave as they do in a game.
-use super::{asker::TestProof, *};
-use crate::server::gps_tag::GpsTag;
+use super::{gps_tag::GpsTag, test_proof::TestProof, unix_now};
+use card_studio::{
+    card_type::CardKind,
+    rules::CardGrant,
+    schema::CardDef,
+    server::*,
+};
 use proof::server::{Proof, Settle};
+use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Value};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    SqlitePool,
+};
 use std::time::Duration;
 
 /// Red and Blue (the Hunted) each have two confirmed players; Green has one.
@@ -1337,8 +1346,6 @@ async fn neither_draws_nor_offers_serialize_verification_or_script_data() {
     assert!(wire.contains("Location"));
 }
 
-#[path = "play_tests.rs"]
 mod play_tests;
 
-#[path = "standing_tests.rs"]
 mod standing_tests;

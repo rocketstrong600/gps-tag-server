@@ -6,7 +6,7 @@ Gamemaster judges it, and whoever asked for it is told what was decided. It neve
 is *for*, so it works in a game with no cards. It's built on [Flow](FLOW.md).
 
 In GPS Tag only the cards ask for proof, and their side of it is in
-[`src/server/cards/asker.rs`](../src/server/cards/asker.rs).
+[`crates/card-studio/src/server/asker.rs`](../crates/card-studio/src/server/asker.rs).
 
 The evidence sheet and the review queue's page aren't in it yet. They move in step 6 of
 [the plan](MODULES.md), so until then a new game writes its own on top of the functions here.

@@ -4,7 +4,7 @@
 //! [`submit_answer`].
 use card_studio::card_table::{InstanceId, TableState};
 use leptos::prelude::*;
-use proof::{capture::GpsFix, model::Subject};
+use proof::capture::GpsFix;
 
 #[cfg(feature = "ssr")]
 use crate::{
@@ -12,20 +12,13 @@ use crate::{
     server::unix_now,
 };
 #[cfg(feature = "ssr")]
+use card_studio::proving::card_step;
+#[cfg(feature = "ssr")]
 use proof::server::{
     proof,
     submissions::{record_answer, record_appeal, Answer},
     Ask,
 };
-
-/// The name cards ask for proof by.
-pub const CARD: &str = "card";
-
-/// What proof of a card's step is for. `checkpoint` is `"default"` for a card
-/// with a single verify step.
-pub fn card_step(instance: InstanceId, checkpoint: &str) -> Subject {
-    Subject { asked_by: CARD.into(), id: instance, step: checkpoint.into() }
-}
 
 /// Send an automatic rejection to the Gamemaster, when the card allows it.
 #[server]

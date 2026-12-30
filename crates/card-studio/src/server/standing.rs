@@ -10,7 +10,7 @@ use super::waits::Waits;
 
 /// Refuse a new attempt at a standing card's proof while the card couldn't
 /// be played: a proof that couldn't land isn't worth judging.
-pub(crate) async fn require_playable(
+pub async fn require_playable(
     rules: &dyn CardRules,
     conn: &mut SqliteConnection,
     game: i64,

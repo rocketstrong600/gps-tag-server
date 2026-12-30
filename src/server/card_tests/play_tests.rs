@@ -1057,14 +1057,11 @@ mod prompts {
     //! Proof for cards played on a team, through the same submissions as a
     //! challenge's.
     use super::*;
-    use crate::{
-        api::submissions::card_step,
-        server::cards::{
-            evidence::open_checkpoint,
-            prompt::{notice_tx, require_in_time, Notice},
-        },
+    use card_studio::{
+        proving::card_step,
+        schema::SINGLE_STEP_CHECKPOINT,
+        server::{evidence::open_checkpoint, prompt::require_in_time},
     };
-    use card_studio::schema::SINGLE_STEP_CHECKPOINT;
     use proof::{
         capture::CaptureMeta,
         server::{

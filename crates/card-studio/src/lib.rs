@@ -12,7 +12,7 @@ pub mod effect;
 pub mod errors;
 pub mod events;
 pub mod model;
-mod proving;
+pub mod proving;
 pub mod registry;
 pub mod role;
 pub mod rules;

@@ -9,7 +9,7 @@ use super::{
 };
 
 /// An effect running on a card a team holds.
-pub(crate) struct Live {
+pub struct Live {
     pub id: i64,
     pub label: String,
     /// Its `params_json`.
@@ -19,7 +19,7 @@ pub(crate) struct Live {
 }
 
 /// The card's live effect of `effect_type`, if the team holds it.
-pub(crate) async fn live(
+pub async fn live(
     conn: &mut SqliteConnection,
     game: i64,
     team: i64,

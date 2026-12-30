@@ -1,10 +1,10 @@
-//! Playing a curse or power-up from the hand.
+//! Playing a card from the hand.
 //!
 //! A card with a lasting effect stays on the table while it works: on the
-//! player's own table for a power-up that only helps them, otherwise in the
+//! player's own table for one that only helps them, otherwise in the
 //! target team's hand as an incoming card (one for each when it's played on a
 //! whole side). A card that answers at once is spent. Its effects become
-//! `timed_effects` rows (see `effect.rs`), and anything a power-up learns is
+//! `timed_effects` rows (see `effect.rs`), and anything a card learns is
 //! kept as an intel report for the player's team.
 //!
 //! The effects that only move cards about run here ([`Does`]). The game's rules
@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use card_studio::{
+use crate::{
     card_table::PlayRequest,
     card_type::those,
     card_view::interpolate_vars,
@@ -27,7 +27,7 @@ use super::{
     effect::{self, Clock, NewEffect},
     waits::Waits,
 };
-use crate::models::TimedEffectKind;
+use crate::model::TimedEffectKind;
 
 /// Whether one of the card's effects stays on the table while it works. The
 /// rest answer at once.
@@ -52,7 +52,7 @@ fn asks_proof(card: &CardDef) -> bool {
 
 /// Refuse while an effect stops `team` using cards of `kind` at `now`, by its
 /// own clock rather than by whether the sweep has ended it yet.
-pub(crate) async fn require_unblocked(
+pub async fn require_unblocked(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,
@@ -162,7 +162,7 @@ impl Turn<'_, '_> {
         let location_inputs: Vec<_> = card
             .play_inputs
             .iter()
-            .filter(|i| i.input_type == card_studio::schema::PlayInputType::Location)
+            .filter(|i| i.input_type == crate::schema::PlayInputType::Location)
             .collect();
         if !location_inputs.is_empty() {
             let areas = self.rules.areas(self.tx, self.game).await?.ok_or_else(|| {
@@ -262,11 +262,11 @@ impl Turn<'_, '_> {
         Ok(format!("{} landed on {}.", card.title, names.join(", ")))
     }
 
-    /// A Curse Shop backfire: the curse just bought, already in play on the
+    /// A backfire in the shop: the card just bought, already in play on the
     /// buyer's table, works on the buyer as if another team had cast it.
     ///
-    /// With no caster to choose, the backfire makes the curse's choices at
-    /// random. The shop only backfires a curse whose choices it can make.
+    /// With no caster to choose, the backfire makes the card's choices at
+    /// random. The shop only backfires a card whose choices it can make.
     pub(super) async fn backfire(&mut self, instance: i64) -> Result<()> {
         let held = self.held(instance).await?;
         let card = held.card.clone();
@@ -324,7 +324,7 @@ impl Turn<'_, '_> {
             ..PlayRequest::default()
         };
         for input in &card.play_inputs {
-            use card_studio::schema::PlayInputType::*;
+            use crate::schema::PlayInputType::*;
             let value = match input.input_type {
                 Direction => {
                     let (min, max) = (input.min.unwrap_or(0.0).max(0.0), input.max.unwrap_or(360.0).min(360.0));
@@ -365,7 +365,7 @@ impl Turn<'_, '_> {
             };
             let target_sector = if card.checkpoints.is_empty() && card.map_indicator_secs != Some(0) {
                 match card.verify.as_ref().and_then(|v| v.gps_rule.as_ref()) {
-                    Some(card_studio::schema::GpsRuleSpec::ChosenPoint { input, .. }) => {
+                    Some(crate::schema::GpsRuleSpec::ChosenPoint { input, .. }) => {
                         location_areas.get(input).map(String::as_str)
                     }
                     _ => None,
@@ -612,8 +612,8 @@ impl Turn<'_, '_> {
     }
 
     /// Hand the played card to `team` as an incoming card. The first target
-    /// takes the player's own copy; further ones (only power-ups can have
-    /// several) get a fresh copy each.
+    /// takes the player's own copy; further ones (only a card played on a whole side
+    /// has several) get a fresh copy each.
     async fn deliver(&mut self, held: &Held, team: i64, first: bool, extra_vars: &BTreeMap<String, String>) -> Result<i64> {
         let copy = if first {
             self.close_instance(held, "completed").await?;
@@ -675,7 +675,7 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    /// Whether an active effect sits on the card (a deadline, a curse).
+    /// Whether an active effect sits on the card (a deadline, a card played on it).
     async fn sealed(&mut self, instance: i64) -> Result<bool> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active')",
@@ -716,7 +716,7 @@ impl Turn<'_, '_> {
     }
 
     /// Start the wait before a card's next press.
-    pub(crate) async fn charge_cooldown(&mut self, card: &CardDef, instance: i64, secs: u32) -> Result<()> {
+    pub async fn charge_cooldown(&mut self, card: &CardDef, instance: i64, secs: u32) -> Result<()> {
         if secs == 0 {
             return Ok(());
         }
@@ -728,7 +728,7 @@ impl Turn<'_, '_> {
         Ok(())
     }
 
-    pub(crate) async fn start(&mut self, effect: NewEffect<'_>) -> Result<i64> {
+    pub async fn start(&mut self, effect: NewEffect<'_>) -> Result<i64> {
         self.changes.effects = true;
         let effect_type = effect.effect_type.to_owned();
         let id = effect.insert(self.tx, self.game, self.now, true).await?;
@@ -737,7 +737,7 @@ impl Turn<'_, '_> {
     }
 
     /// Keep what the team learned, for its log.
-    pub(crate) async fn intel(
+    pub async fn intel(
         &mut self,
         instance: Option<i64>,
         kind: &str,

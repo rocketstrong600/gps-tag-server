@@ -2,12 +2,12 @@ use super::*;
 use rand::seq::SliceRandom;
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Lock {
+pub enum Lock {
     Pending,
     Picked(i64),
 }
 
-pub(crate) async fn open_lock(
+pub async fn open_lock(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,
@@ -20,7 +20,7 @@ pub(crate) async fn open_lock(
 /// Uses `status = 'active'` rather than comparing the nominal deadline so a
 /// timed claim block stays locked while an on-time submission awaits review
 /// or appeal until the effect settles.
-pub(crate) async fn claim_block(
+pub async fn claim_block(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,
@@ -51,7 +51,7 @@ pub(super) async fn open_lock_row(
 
 /// Run after the claim or override, before committing the new holder.
 /// Publish what it returns once the transaction commits.
-pub(crate) async fn handoff_tx(
+pub async fn handoff_tx(
     rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     game: i64,
@@ -60,7 +60,7 @@ pub(crate) async fn handoff_tx(
     reason: &str,
     rng: &mut StdRng,
 ) -> Result<Changes> {
-    // Curses and cooldowns on channels that clear on handoff end without a
+    // Cards and cooldowns on channels that clear on handoff end without a
     // new cooldown, and so do the old holder's effects that only it can have.
     let ending: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM timed_effects WHERE game_id = ? AND status = 'active' AND (
@@ -245,9 +245,9 @@ impl Turn<'_, '_> {
         self.end(&effects, Ending::Cancelled).await
     }
 
-    /// Before a finished challenge leaves the hand. The mandatory one clears the
+    /// Before a finished card leaves the hand. The mandatory one clears the
     /// lock, and any other leaves it. A team that still owes a pick and has
-    /// just finished its last challenge gets a new one to do, or is let off
+    /// just finished its last such card gets a new one to do, or is let off
     /// when there's nothing to draw: the finished card isn't back in the deck
     /// yet, so it can't be the one drawn.
     pub(super) async fn finish_lock(&mut self, id: i64) -> Result<()> {

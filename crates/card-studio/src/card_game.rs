@@ -139,7 +139,16 @@ pub(crate) mod tests {
 
     /// Words that packs and databases already hold, which mean the same in any
     /// game. Nobody playing sees them.
-    const ALREADY_STORED: [&str; 3] = ["not_during_tag_immunity", "\"curse\"", "\"powerup\""];
+    const ALREADY_STORED: [&str; 8] = [
+        "not_during_tag_immunity",
+        "\"curse\"",
+        "'curse'",
+        "\"powerup\"",
+        "game_curse_channels",
+        "team_challenge_locks",
+        "\"assign_challenge\"",
+        "'assign_challenge'",
+    ];
     /// Effects whose ids are everyday words of map code.
     const MAP_WORDS: [&str; 2] = ["bearing", "sector"];
 

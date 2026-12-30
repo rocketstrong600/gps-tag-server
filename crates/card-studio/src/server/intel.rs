@@ -3,7 +3,7 @@
 //! sent back to the team that asked for it is also on that card in its hand.
 use std::collections::BTreeMap;
 
-use card_studio::{
+use crate::{
     card_table::{AcquiredVia, CardFace, CardStatus, InPlay, ReturnedProof, SharedProof, TableCard},
     model::{Report, SHARED_PROOF},
     schema::{CardDef, CaptureMode},

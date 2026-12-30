@@ -2,14 +2,27 @@
 use std::collections::BTreeMap;
 
 use flow::gps::Position;
-use proof::spec::{Choice, ChoiceOption, Near, Place, Spec};
+use proof::{
+    model::Subject,
+    spec::{Choice, ChoiceOption, Near, Place, Spec},
+};
 
 use crate::{
+    card_table::InstanceId,
     card_type::{CardKind, CardType},
     card_view::interpolate_vars,
     role::held_thing,
     schema::{CardDef, GpsRuleSpec, VerifySpec},
 };
+
+/// The name cards ask for proof by.
+pub const CARD: &str = "card";
+
+/// What proof of a card's step is for. `checkpoint` is `"default"` for a card
+/// with a single verify step.
+pub fn card_step(instance: InstanceId, checkpoint: &str) -> Subject {
+    Subject { asked_by: CARD.into(), id: instance, step: checkpoint.into() }
+}
 
 impl CardDef {
     /// What step `id` asks for, with `vars` filled in, if the card has such a

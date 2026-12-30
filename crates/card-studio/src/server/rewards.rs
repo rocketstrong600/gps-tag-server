@@ -1,10 +1,10 @@
 use super::*;
-use card_studio::card_table::{CardStatus, CheckpointState};
+use crate::card_table::{CardStatus, CheckpointState};
 use proof::server::{submissions::withdraw, Ask};
 use std::collections::BTreeSet;
 
-use super::prompt::Proof;
-use crate::api::submissions::card_step;
+use super::prompt::ProofFor;
+use crate::proving::card_step;
 
 impl Turn<'_, '_> {
     #[allow(clippy::too_many_arguments)]
@@ -24,10 +24,10 @@ impl Turn<'_, '_> {
         }
         // A card played on the team pays nothing: doing it in time only
         // spares the team its penalty.
-        let challenge = match held.provable(&mut *self.tx).await? {
-            Proof::Challenge => true,
-            Proof::Prompt => false,
-            Proof::Play => {
+        let pays = match held.provable(&mut *self.tx).await? {
+            ProofFor::Reward => true,
+            ProofFor::Deadline => false,
+            ProofFor::Play => {
                 return Err(ServerFnError::new(
                     "This card is played by sending its proof, so there's nothing to mark complete",
                 ))
@@ -77,13 +77,13 @@ impl Turn<'_, '_> {
             .iter()
             .all(|step| approved.contains(&step.id));
         // The final checkpoint and the card reward commit together. The
-        // completing copy is out of the hand by then, so a curse that backfires
+        // completing copy is out of the hand by then, so a card that backfires
         // among the rewards can't take it, but not in the discard pile, or the
         // rewards could draw it again.
-        if challenge && done {
+        if pays && done {
             self.set_location(held.copy, "active").await?;
         }
-        if let Some((reason, payout)) = earned.filter(|_| challenge) {
+        if let Some((reason, payout)) = earned.filter(|_| pays) {
             self.pay(&held, &reason, payout, settings, role).await?;
         }
         if !done {
@@ -95,7 +95,7 @@ impl Turn<'_, '_> {
             return Ok(());
         }
         let payout = card.completion_payout(completion_option)?;
-        if challenge {
+        if pays {
             self.pay(&held, &card.title, payout, settings, role).await?;
             self.finish_lock(id).await?;
         }

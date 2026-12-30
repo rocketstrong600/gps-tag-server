@@ -1,7 +1,6 @@
 pub mod audio;
 pub mod box_keys;
 pub mod box_ota;
-pub mod cards;
 pub mod comms;
 pub mod config;
 pub mod effects;
@@ -11,13 +10,13 @@ pub mod ledger;
 pub mod magnetic;
 pub mod map_indicators;
 pub mod mqtt;
-pub mod pack_snapshot;
 pub mod packs;
 pub mod places;
 pub mod roads;
 pub mod sectors;
 pub mod state;
 
+pub use card_studio::server as cards;
 pub use flow::server::{cookies, events, team_photos, teams, unix_now};
 
 /// An empty in-memory database with the schema in place. One connection:
@@ -39,8 +38,14 @@ mod decision_tests;
 #[cfg(test)]
 mod card_schema_tests;
 #[cfg(test)]
+mod card_tests;
+#[cfg(test)]
+mod pack_snapshot_tests;
+#[cfg(test)]
 mod part_schema_tests;
 #[cfg(test)]
 mod submission_schema_tests;
 #[cfg(test)]
 mod submission_tests;
+#[cfg(test)]
+mod test_proof;

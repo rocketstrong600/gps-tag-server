@@ -1,18 +1,20 @@
-use std::{collections::BTreeMap, ops::Deref};
+use std::ops::Deref;
 
-use card_studio::card_table::{CardFace, Heat, SharedProof};
-use card_studio::model::Report;
-pub use card_studio::model::{CardSettings, CardTypeSettings, TimedEffectKind};
+use card_studio::{
+    card_table::{CardFace, Heat, SharedProof},
+    card_type::CardKind,
+    model::Report,
+};
+pub use card_studio::model::{
+    CardSettings, CardTypeSettings, GameChannelConfig, GamePackSetupState, GamePackSnapshot, PackRefresh,
+    StandingCardSetup, TimedEffectKind,
+};
 use proof::decision::CheckOutcome;
 pub use flow::{
     events::{FlowEvent, LiveEvent},
     model::*,
 };
 use serde::{Deserialize, Serialize};
-
-use crate::card_packs::{
-    CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, PackFontDef, PackSummary,
-};
 
 /// A game of GPS Tag: what Flow knows of any game, and what this one adds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -424,72 +426,6 @@ pub struct AudioClipInfo {
     pub name: String,
     pub sha256: String,
     pub size_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameChannelConfig {
-    pub channel_key: String,
-    pub name: String,
-    pub description: String,
-    pub icon: Option<String>,
-    pub color: String,
-    pub applies_to: ChannelScope,
-    pub max_active: u8,
-    pub cooldown_secs: u32,
-    /// End this channel's curses and reset its cooldown when The Box changes hands.
-    pub clears_on_handoff: bool,
-    pub merge_into: Option<String>,
-    pub source_packs: Vec<String>,
-    pub is_overridden: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GamePackSetupState {
-    pub game_id: i64,
-    pub status: GameStatus,
-    pub available_packs: Vec<PackSummary>,
-    pub enabled_pack_ids: Vec<String>,
-    pub channels: Vec<GameChannelConfig>,
-    /// The enabled packs' standing cards, which the game can leave out.
-    pub standing_cards: Vec<StandingCardSetup>,
-}
-
-/// A standing card in an enabled pack: every team holds it all game, unless
-/// the Gamemaster leaves it out of this game.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct StandingCardSetup {
-    pub pack_id: String,
-    pub card_id: String,
-    pub title: String,
-    pub body: String,
-    pub included: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct SnapshottedCardItem {
-    pub id: i64,
-    pub pack_id: String,
-    pub card: CardDef,
-    pub template: CardTemplateDef,
-    pub fonts: BTreeMap<String, PackFontDef>,
-    pub channel: Option<ChannelDef>,
-}
-
-/// What refreshing a running game's packs changed.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackRefresh {
-    pub updated: usize,
-    pub added: Vec<String>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct GamePackSnapshot {
-    pub game_id: i64,
-    pub pack_ids: Vec<String>,
-    /// How many cards it has of each type.
-    pub kinds: BTreeMap<CardKind, usize>,
-    pub channels: Vec<GameChannelConfig>,
-    pub cards: Vec<SnapshottedCardItem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

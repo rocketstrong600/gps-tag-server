@@ -1,35 +1,34 @@
-//! Cards that ask a team for proof against the clock: a curse or power-up
-//! played on the team (*Scrying*), and a challenge *Not It* forced on it.
-//! The proof goes through the same submissions as a challenge's. Its clock
-//! waits until the team has been told, and doing it in time ends the
+//! Cards that ask a team for proof against the clock: one played on the team
+//! that says so, and one another team passed to it to do. The proof goes
+//! through the same submissions as any card's. Its clock waits until the team has been told, and doing it in time ends the
 //! deadline instead of letting it run out. A card that shares its proof with
 //! whoever played it then goes back to their hand with the proof on it.
 use super::*;
-use card_studio::schema::{EvidenceShareMode, VerifySpec};
+use crate::schema::{EvidenceShareMode, VerifySpec};
 
 use super::{effect, end::Ending};
 
 /// What a card takes proof for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Proof {
-    /// A challenge in the hand, done for its reward.
-    Challenge,
+pub(super) enum ProofFor {
+    /// A card in the hand, done for its reward.
+    Reward,
     /// A card played on the team, done before its deadline.
-    Prompt,
+    Deadline,
     /// A standing card in the hand, played by sending its proof.
     Play,
 }
 
 impl Held {
-    /// Whether the card can take proof now: a held challenge, a held
-    /// standing card, or a card in play on this team that's waiting for its
+    /// Whether the card can take proof now: a held card that pays for
+    /// proof, a held standing card, or a card in play on this team that's waiting for its
     /// proof.
-    pub(super) async fn provable(&self, conn: &mut sqlx::SqliteConnection) -> Result<Proof> {
+    pub(super) async fn provable(&self, conn: &mut sqlx::SqliteConnection) -> Result<ProofFor> {
         if self.closed.is_none() && self.location == "held" && self.card.kind.is_proved() {
-            return Ok(Proof::Challenge);
+            return Ok(ProofFor::Reward);
         }
         if self.closed.is_none() && self.location == "held" && self.card.proof_to_play() {
-            return Ok(Proof::Play);
+            return Ok(ProofFor::Play);
         }
         if self.closed.is_none() && self.location == "active" && self.card.asks_target_for_proof() {
             let waiting: bool = sqlx::query_scalar(
@@ -42,7 +41,7 @@ impl Held {
             .fetch_one(conn)
             .await?;
             if waiting {
-                return Ok(Proof::Prompt);
+                return Ok(ProofFor::Deadline);
             }
         }
         Err(ServerFnError::new("This card isn't waiting for proof"))
@@ -171,7 +170,7 @@ pub(super) async fn on_the_clock(conn: &mut sqlx::SqliteConnection, instance: i6
 
 /// Refuse a new attempt at `instance`'s proof once its deadline has passed.
 /// An attempt already sent in time can still be finished or appealed.
-pub(crate) async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance: i64, at: i64) -> Result<()> {
+pub async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance: i64, at: i64) -> Result<()> {
     let late: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM timed_effects WHERE card_instance_id = ? AND status = 'active'
          AND effect_type IN (?, ?) AND started_at IS NOT NULL AND ? > started_at + remaining_secs)",
@@ -190,7 +189,7 @@ pub(crate) async fn require_in_time(conn: &mut sqlx::SqliteConnection, instance:
 
 /// Refuse an appeal of `submission` once its card's deadline has run out at
 /// `at`, its appeal window included, even if the sweep hasn't ended it yet.
-pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, submission: i64, at: i64) -> Result<()> {
+pub async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, submission: i64, at: i64) -> Result<()> {
     let late: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM submissions s JOIN timed_effects e ON e.card_instance_id = s.subject_id
          WHERE s.id = ? AND s.asked_by = 'card' AND e.status = 'active' AND e.effect_type IN (?, ?) AND e.started_at IS NOT NULL
@@ -210,7 +209,7 @@ pub(crate) async fn require_appeal_in_time(conn: &mut sqlx::SqliteConnection, su
 
 /// How a team was told about a deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Notice {
+pub enum Notice {
     /// A text or call about deadline `effect` got through.
     Delivered { effect: i64 },
     /// A player on `team` has card `instance` on screen.
@@ -219,7 +218,7 @@ pub(crate) enum Notice {
 
 /// Start the clock of every deadline the notice covers that was waiting for
 /// one. A paused game's clock starts when it resumes.
-pub(crate) async fn notice_tx(tx: &mut Tx<'_>, game: i64, notice: Notice, now: i64) -> Result<Changes> {
+pub async fn notice_tx(tx: &mut Tx<'_>, game: i64, notice: Notice, now: i64) -> Result<Changes> {
     macro_rules! start_clock {
         ($which:literal) => {
             concat!(
@@ -259,7 +258,7 @@ pub(crate) async fn notice_tx(tx: &mut Tx<'_>, game: i64, notice: Notice, now: i
 }
 
 /// [`notice_tx`] in its own transaction, told to every viewer.
-pub(crate) async fn notice(cards: &Cards, game: i64, notice: Notice) -> Result<()> {
+pub async fn notice(cards: &Cards, game: i64, notice: Notice) -> Result<()> {
     let mut tx = cards.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let changes = notice_tx(&mut tx, game, notice, unix_now()).await?;
     tx.commit().await?;

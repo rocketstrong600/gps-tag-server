@@ -1,10 +1,20 @@
 //! What the server and its pages say to each other about a game's cards.
-use std::ops::{Deref, DerefMut};
+use std::{
+    collections::BTreeMap,
+    ops::{Deref, DerefMut},
+};
 
+use flow::model::GameStatus;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{card_table::CardFace, rules::MysteryOdds, schema::CardKind};
+use crate::{
+    card_table::{CardFace, InstanceId},
+    rules::MysteryOdds,
+    schema::{
+        CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, PackFontDef, PackSummary,
+    },
+};
 
 /// Largest hand limit the Gamemaster can set.
 pub const MAX_HAND_LIMIT: i64 = 50;
@@ -163,4 +173,92 @@ pub struct CardReview {
     pub card_title: String,
     /// The checkpoint's label, on a card with several.
     pub step: Option<String>,
+}
+
+/// A channel in one game: its pack's, with what the Gamemaster changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameChannelConfig {
+    pub channel_key: String,
+    pub name: String,
+    pub description: String,
+    pub icon: Option<String>,
+    pub color: String,
+    pub applies_to: ChannelScope,
+    pub max_active: u8,
+    pub cooldown_secs: u32,
+    /// End this channel's cards and reset its cooldown when what one team
+    /// holds changes hands.
+    pub clears_on_handoff: bool,
+    pub merge_into: Option<String>,
+    pub source_packs: Vec<String>,
+    pub is_overridden: bool,
+}
+
+/// What the Gamemaster picks a game's packs from, before it starts.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GamePackSetupState {
+    pub game_id: i64,
+    pub status: GameStatus,
+    pub available_packs: Vec<PackSummary>,
+    pub enabled_pack_ids: Vec<String>,
+    pub channels: Vec<GameChannelConfig>,
+    /// The enabled packs' standing cards, which the game can leave out.
+    pub standing_cards: Vec<StandingCardSetup>,
+}
+
+/// A standing card in an enabled pack: every team holds it all game, unless
+/// the Gamemaster leaves it out of this game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StandingCardSetup {
+    pub pack_id: String,
+    pub card_id: String,
+    pub title: String,
+    pub body: String,
+    pub included: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SnapshottedCardItem {
+    pub id: i64,
+    pub pack_id: String,
+    pub card: CardDef,
+    pub template: CardTemplateDef,
+    pub fonts: BTreeMap<String, PackFontDef>,
+    pub channel: Option<ChannelDef>,
+}
+
+/// What refreshing a running game's packs changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRefresh {
+    pub updated: usize,
+    pub added: Vec<String>,
+}
+
+/// The cards a started game plays with.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GamePackSnapshot {
+    pub game_id: i64,
+    pub pack_ids: Vec<String>,
+    /// How many cards it has of each type.
+    pub kinds: BTreeMap<CardKind, usize>,
+    pub channels: Vec<GameChannelConfig>,
+    pub cards: Vec<SnapshottedCardItem>,
+}
+
+/// A card in a game's snapshot that the Gamemaster can grant.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameCard {
+    pub game_card_id: i64,
+    pub pack_id: String,
+    pub card: CardDef,
+    /// Copies in the deck or discard pile, for a type that runs out.
+    pub available: u32,
+}
+
+/// A backfire still in play on the team that bought it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackfireAlert {
+    pub team_id: i64,
+    pub instance_id: InstanceId,
+    pub title: String,
 }

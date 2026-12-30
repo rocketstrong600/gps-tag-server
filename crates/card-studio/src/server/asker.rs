@@ -27,7 +27,7 @@ type Publish = dyn Fn(&Flow, i64, i64, Changes) + Send + Sync;
 /// Asks for proof of what cards want done. A [`Subject`](proof::model::Subject)
 /// is a card a team has and a step of it, as `api::submissions::card_step` says.
 #[derive(Clone)]
-pub(crate) struct CardAsker {
+pub struct CardAsker {
     rules: Arc<dyn CardRules>,
     /// Told what a team's proof changed, once that's saved.
     publish: Arc<Publish>,
@@ -40,7 +40,7 @@ impl CardAsker {
     }
 
     /// One that says what proof changed to `publish` instead of to pages.
-    fn telling(rules: Arc<dyn CardRules>, publish: impl Fn(&Flow, i64, i64, Changes) + Send + Sync + 'static) -> Self {
+    pub fn telling(rules: Arc<dyn CardRules>, publish: impl Fn(&Flow, i64, i64, Changes) + Send + Sync + 'static) -> Self {
         Self { rules, publish: Arc::new(publish) }
     }
 
@@ -167,55 +167,4 @@ fn clock_time(at: i64, time_zone: &str) -> String {
     jiff::Timestamp::from_second(at)
         .map(|t| t.to_zoned(zone).strftime("%H:%M").to_string())
         .unwrap_or_default()
-}
-
-/// Proof for cards in a test, which keeps what each piece changed instead of
-/// telling pages.
-#[cfg(test)]
-pub(crate) struct TestProof {
-    pub proof: proof::server::Proof,
-    changes: Arc<std::sync::Mutex<Vec<Changes>>>,
-}
-
-#[cfg(test)]
-impl TestProof {
-    pub fn new(rules: impl CardRules, pool: &SqlitePool, config: proof::server::Config) -> Self {
-        use flow::server::{EventBus, Rules};
-
-        struct Plain;
-        impl Rules for Plain {}
-
-        let changes = Arc::<std::sync::Mutex<Vec<Changes>>>::default();
-        let keep = changes.clone();
-        let asker = CardAsker::telling(Arc::new(rules), move |_, _, _, changed| keep.lock().unwrap().push(changed));
-        let flow = Flow::new(pool.clone(), EventBus::new(), Default::default(), Plain);
-        let proof = proof::server::Proof::new(flow, config, Default::default())
-            .asked_by(crate::api::submissions::CARD, asker);
-        Self { proof, changes }
-    }
-
-    /// Settle `submission` and save it: what that changed.
-    pub async fn settle(
-        &self,
-        submission: i64,
-        by: &'static str,
-        settle: proof::server::Settle,
-        now: i64,
-    ) -> Changes {
-        let mut tx = self.proof.flow.pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let settled = proof::server::settle::settle_tx(&self.proof, &mut tx, submission, by, settle, now)
-            .await
-            .unwrap()
-            .unwrap();
-        tx.commit().await.unwrap();
-        self.changed(settled)
-    }
-
-    /// What `settled` changed, the review queue included.
-    pub fn changed(&self, settled: proof::server::Settled) -> Changes {
-        (settled.after)(&self.proof.flow);
-        let mut changes = self.changes.lock().unwrap().pop().unwrap();
-        changes.queue |= settled.queue;
-        changes
-    }
 }

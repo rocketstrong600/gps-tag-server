@@ -8,8 +8,8 @@ use sqlx::{
 };
 use std::time::Duration;
 
-use super::{cards::asker::TestProof, gps_tag::GpsTag};
-use crate::api::submissions::card_step;
+use super::{gps_tag::GpsTag, test_proof::TestProof};
+use card_studio::proving::card_step;
 use proof::server::{
     submissions::{self, Answer, Media, UploadMeta},
     Ask, Proof,

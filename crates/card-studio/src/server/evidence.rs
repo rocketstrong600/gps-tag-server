@@ -1,13 +1,13 @@
 //! Whether a checkpoint can take evidence right now. Proof asks when it opens
 //! the camera and again when it records what was sent.
 use super::*;
-use card_studio::card_table::{CardStatus, CheckpointState};
+use crate::card_table::{CardStatus, CheckpointState};
 use proof::Spec;
 
-/// What an open checkpoint asks for, of a challenge the team holds or a card
+/// What an open checkpoint asks for, of a card the team holds or one
 /// played on the team that's waiting for proof, or why it can't take evidence:
 /// the card is gone, or the step is approved or waiting on an earlier one.
-pub(crate) async fn open_checkpoint(
+pub async fn open_checkpoint(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,

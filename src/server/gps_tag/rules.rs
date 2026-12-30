@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use card_studio::proving::CARD;
 use flow::server::{
     rules::{After, Tx},
     unix_now, Flow, Rules,
@@ -15,17 +16,15 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{box_curses::BoxOp, BoxReport, Result};
 use crate::{
-    api::submissions::CARD,
     models::{Game, HoldEndReason, HoldStartReason},
     server::{
-        cards::{self, asker::CardAsker, Cards, Changes},
+        cards::{self, asker::CardAsker, snapshot::snapshot_game_packs_tx, Cards, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
         effects::expire_due_game_effects_tx,
         games::generate_claim_code,
         ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
         mqtt::BoxManager,
-        pack_snapshot::snapshot_game_packs_tx,
         state::AppState,
         teams::pick_random_team_tx,
     },

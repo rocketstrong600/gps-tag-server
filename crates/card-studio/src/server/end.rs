@@ -5,7 +5,7 @@
 //! `settle_active_card` trigger takes the card out of play once its last
 //! effect ends.
 use super::*;
-use card_studio::schema::ActionHook;
+use crate::schema::ActionHook;
 use proof::server::submissions::UPLOAD_GRACE_SECS;
 use sqlx::Connection;
 
@@ -14,11 +14,11 @@ use super::{
     channels,
     effect::{self, CHANNEL_COOLDOWN, CHARGE_COOLDOWN},
 };
-use crate::models::TimedEffectKind;
+use crate::model::TimedEffectKind;
 
 /// Why an effect ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Ending {
+pub enum Ending {
     /// Its clock ran out.
     Expired,
     /// The game caught the team breaking it.
@@ -70,7 +70,7 @@ struct Ender<'a, 'db> {
 /// End the active effects `ids` in `game` with `ending`, and say what that
 /// changed. Effects already over are skipped, so a late ending never
 /// overrides an earlier one.
-pub(crate) async fn end(
+pub async fn end(
     rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
@@ -173,13 +173,13 @@ macro_rules! due_at {
 const _: () = assert!(UPLOAD_GRACE_SECS == 600);
 
 /// End every running effect in `game` whose clock ran out by `now`, with its
-/// hooks. A channel cooldown dates from the curse's own deadline, so it may
+/// hooks. A channel cooldown dates from the card's own deadline, so it may
 /// be due already: keep going until nothing is.
 ///
 /// Each effect ends in its own savepoint. One whose ending fails is called off
 /// without its hooks, so it can't keep the game's other clocks from running
 /// out, or stop the game from being paused.
-pub(crate) async fn expire_due(
+pub async fn expire_due(
     rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,
@@ -237,7 +237,7 @@ async fn call_off(tx: &mut Tx<'_>, id: i64, now: i64) -> Result<()> {
 }
 
 /// Games with a running effect whose clock ran out by `now`.
-pub(crate) async fn games_due(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
+pub async fn games_due(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT DISTINCT game_id FROM timed_effects WHERE ",
         due_at!(),
@@ -250,7 +250,7 @@ pub(crate) async fn games_due(pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
 }
 
 /// When the next running effect runs out, if any does.
-pub(crate) async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
+pub async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT MIN(",
         due_at!(),
@@ -263,7 +263,7 @@ pub(crate) async fn next_due(pool: &SqlitePool) -> Result<Option<i64>> {
 
 impl Turn<'_, '_> {
     /// End effects as part of this turn.
-    pub(crate) async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
+    pub async fn end(&mut self, ids: &[i64], ending: Ending) -> Result<()> {
         let changes = end(self.rules, self.tx, self.rng, self.game, self.now, ids, ending).await?;
         self.changes.absorb(None, changes);
         Ok(())
@@ -334,7 +334,7 @@ async fn hook(turn: &mut Ender<'_, '_>, ended: &Ended, hook: ActionHook) -> Resu
 }
 
 /// A hook a card's effect runs outside the turn that played it.
-pub(crate) struct Hooked {
+pub struct Hooked {
     /// The played card whose actions run.
     pub card: i64,
     pub caster: Option<i64>,
@@ -346,7 +346,7 @@ pub(crate) struct Hooked {
 /// Run `hooked`'s actions as the team that played the card, or as its
 /// target when nobody did (a backfire). Only a caster is `self`: a backfire
 /// rewards nobody.
-pub(crate) async fn run_hook(
+pub async fn run_hook(
     rules: &dyn CardRules,
     tx: &mut Tx<'_>,
     rng: &mut StdRng,

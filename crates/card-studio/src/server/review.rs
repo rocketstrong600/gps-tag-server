@@ -1,6 +1,6 @@
 //! The Gamemasters' review queue, with the card each attempt is for.
 use super::{asker::vars_at, *};
-use card_studio::{card_table::CardFace, card_view::interpolate_vars, model::CardReview};
+use crate::{card_table::CardFace, card_view::interpolate_vars, model::CardReview};
 use proof::server::{review::queue, Proof};
 
 /// `game`'s queue, oldest first.

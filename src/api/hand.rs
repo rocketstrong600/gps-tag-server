@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use card_studio::{
     card_table::{CardCatalog, InstanceId, OddsQuote, TableState},
+    model::{BackfireAlert, GameCard},
     rules::CardGrant,
     schema::{CardActionSpec, CardDef, CardKind},
 };
@@ -49,24 +50,6 @@ pub struct GmCardOutcome {
 pub struct GrantShortfall {
     pub grant: CardGrant,
     pub missing: u16,
-}
-
-/// A card in a game's snapshot that the Gamemaster can grant.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GameCard {
-    pub game_card_id: i64,
-    pub pack_id: String,
-    pub card: CardDef,
-    /// Copies in the deck or discard pile, for a type that runs out.
-    pub available: u32,
-}
-
-/// A backfire still in play on the team that bought it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BackfireAlert {
-    pub team_id: i64,
-    pub instance_id: InstanceId,
-    pub title: String,
 }
 
 #[cfg(feature = "ssr")]

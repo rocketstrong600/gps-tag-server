@@ -15,7 +15,7 @@ use crate::{
     api::{auth::require_admin, db, events, games::get_game, srv_cfg},
     card_packs::{is_valid_pack_id, Choice},
     models::GameStatus,
-    server::{games::game_on, pack_snapshot, packs},
+    server::{cards::snapshot, games::game_on, packs},
 };
 
 /// Fetch available disk packs, enabled toggles, and merged Curse Channel configs for a game in Setup.
@@ -37,7 +37,7 @@ pub async fn admin_get_game_packs_setup(game_id: i64) -> Result<GamePackSetupSta
     .await?;
 
     let channels =
-        pack_snapshot::build_setup_channels(&pool, game_id, &cfg.packs_dir, &enabled_pack_ids)
+        snapshot::build_setup_channels(&pool, game_id, &cfg.packs_dir, &enabled_pack_ids)
             .await?;
 
     let excluded: Vec<(String, String)> =
@@ -206,7 +206,7 @@ pub async fn admin_save_game_channel_override(
         let mut merge_map: std::collections::BTreeMap<String, String> =
             existing.into_iter().collect();
         merge_map.insert(channel_key.clone(), target.clone());
-        pack_snapshot::resolve_merge_target(&channel_key, &merge_map)
+        snapshot::resolve_merge_target(&channel_key, &merge_map)
             .map_err(ServerFnError::new)?;
     }
 
@@ -258,7 +258,7 @@ pub async fn admin_reset_game_channel_override(
 pub async fn admin_get_game_pack_snapshot(game_id: i64) -> Result<GamePackSnapshot, ServerFnError> {
     require_admin().await?;
     let pool = db()?;
-    pack_snapshot::load_game_pack_snapshot(&pool, game_id)
+    snapshot::load_game_pack_snapshot(&pool, game_id)
         .await
         .map_err(ServerFnError::new)
 }
@@ -279,7 +279,7 @@ pub async fn admin_refresh_game_packs(game_id: i64) -> Result<PackRefresh, Serve
         }
         GameStatus::Completed => return Err(ServerFnError::new("The game has finished")),
     }
-    let refresh = pack_snapshot::refresh_game_packs_tx(&mut tx, game_id, &srv_cfg()?.packs_dir)
+    let refresh = snapshot::refresh_game_packs_tx(&mut tx, game_id, &srv_cfg()?.packs_dir)
         .await
         .map_err(ServerFnError::new)?;
     sqlx::query("UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = ?")

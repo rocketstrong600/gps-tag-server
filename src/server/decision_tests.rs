@@ -23,7 +23,8 @@ use sqlx::{
 };
 
 use super::{
-    cards::{asker::TestProof, queued, Changes},
+    cards::{queued, Changes},
+    test_proof::TestProof,
     gps_tag::GpsTag,
 };
 use card_studio::model::CardReview;

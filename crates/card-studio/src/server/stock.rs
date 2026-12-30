@@ -1,12 +1,12 @@
 use super::*;
-use card_studio::rules::{roll_vars, DeckEntry, MysteryDraw, MysteryOdds, ShopError};
+use crate::rules::{roll_vars, DeckEntry, MysteryDraw, MysteryOdds, ShopError};
 use rand::seq::{IndexedRandom, SliceRandom};
 use std::collections::BTreeSet;
 
 use super::{play, waits::Waits};
 
 /// What a backfire could do to the buyer as things stand.
-pub(super) struct Buyer<'a> {
+pub struct Buyer<'a> {
     /// Cards already in play on the buyer, by snapshot card.
     under: BTreeSet<i64>,
     /// What would hold a cast on the buyer back.
@@ -16,14 +16,14 @@ pub(super) struct Buyer<'a> {
 }
 
 impl<'a> Buyer<'a> {
-    pub(super) async fn load(
+    pub async fn load(
         rules: &'a dyn CardRules,
         conn: &mut sqlx::SqliteConnection,
         game: i64,
         team: i64,
     ) -> Result<Self> {
         // A card in play is one of the buyer's, or put another on the buyer's
-        // clock (*Not It*) and is held by nobody.
+        // clock and is held by nobody.
         let under: Vec<i64> = sqlx::query_scalar(
             "SELECT c.game_card_id FROM game_card_instances i
              JOIN game_card_copies c ON c.id = i.copy_id
@@ -54,7 +54,7 @@ impl<'a> Buyer<'a> {
     /// card twice, never into a channel that's full or cooling down on the
     /// buyer, never one that waits out the buyer's tag immunity, and only if
     /// what it picks at random exists.
-    pub(super) fn can_take(&self, game_card: i64, card: &CardDef) -> bool {
+    pub fn can_take(&self, game_card: i64, card: &CardDef) -> bool {
         let Some(picks) = card.backfire_picks() else {
             return false;
         };
@@ -76,7 +76,7 @@ pub(super) enum Order {
 }
 
 /// Called in the same transaction as the immutable pack snapshot.
-pub(crate) async fn deal_tx(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdRng) -> Result<()> {
+pub async fn deal_tx(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, now: i64, rng: &mut StdRng) -> Result<()> {
     sqlx::query(
         "WITH RECURSIVE stock(id,kind,n) AS (
            SELECT id,kind,copies FROM game_cards
@@ -120,7 +120,7 @@ pub(crate) async fn deal_tx(rules: &dyn CardRules, tx: &mut Tx<'_>, game: i64, n
 /// doesn't hold it yet: at the start, for a team added later and for a card
 /// a pack refresh adds. A standing card has no copies in the deck; each team
 /// holds one of its own.
-pub(crate) async fn deal_standing_tx(tx: &mut Tx<'_>, game: i64, now: i64) -> Result<()> {
+pub async fn deal_standing_tx(tx: &mut Tx<'_>, game: i64, now: i64) -> Result<()> {
     let missing: Vec<(i64, String, i64)> = sqlx::query_as(
         "SELECT g.id, g.kind, t.id FROM game_cards g JOIN teams t ON t.game_id = g.game_id
          WHERE g.game_id = ? AND g.standing

@@ -2,27 +2,27 @@
 //! database. Only the team's own instances, pile counts and player-safe faces
 //! leave here; deck contents and GM notes never do.
 use super::*;
-use card_studio::{
+use crate::{
     card_table::{
         AcquiredVia, Attempt, AttemptStage, CardCatalog, CardDestination, CardFace, CardStatus,
         CheckpointState, ClaimLock, Countdown, InPlay, InstanceId, Missed, OddsQuote, PackStyle,
         Seal, SealKind, ShopOffer, Supply, TableCard, TableState,
     },
     effect::EffectKind,
+    model::{BackfireAlert, GameCard, TimedEffectKind},
     rules::DeckEntry,
     schema::{CardTemplateDef, PackFontDef, SINGLE_STEP_CHECKPOINT},
 };
+use flow::duration::short;
 use sqlx::SqliteConnection;
 use std::collections::BTreeMap;
 
-use crate::{
-    api::hand::{BackfireAlert, GameCard},
-    duration::short,
-    models::TimedEffectKind,
-    server::pack_snapshot::game_channel_defs,
+use super::{
+    effect,
+    snapshot::game_channel_defs,
+    spots::{card_gps_targets, target_spot_expires_at},
+    waits::Waits,
 };
-
-use super::{effect, waits::Waits};
 
 /// Templates, fonts and channels for every pack in a started game's snapshot,
 /// with artwork served from the snapshot rather than the packs on disk.
@@ -184,7 +184,7 @@ pub async fn table(
             .iter()
             .rev()
             .find(|e| e.effect_type == effect::DEADLINE);
-        let spots = crate::server::map_indicators::card_gps_targets(&card, &vars_map);
+        let spots = card_gps_targets(&card, &vars_map);
         let open_spot = spots.into_iter().enumerate().find(|(_, target)| {
             if !card.checkpoints.is_empty() && target.checkpoint_id == SINGLE_STEP_CHECKPOINT {
                 return false;
@@ -199,7 +199,7 @@ pub async fn table(
             let sector = areas.as_ref().and_then(|areas| areas.name(target.pos));
             let (indicator_id, indicator_expires_at) = active_deadline
                 .and_then(|row| {
-                    let exp = crate::server::map_indicators::target_spot_expires_at(
+                    let exp = target_spot_expires_at(
                         row.duration_secs,
                         row.remaining_secs,
                         row.started_at,

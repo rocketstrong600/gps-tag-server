@@ -10,7 +10,7 @@ use gps_tag_server::server::{
     gps_tag::GpsTag,
     team_photos,
     mqtt::BoxManager,
-    pack_snapshot, packs, places, roads,
+    packs, places, roads,
     state::AppState,
 };
 use std::time::Duration;
@@ -110,10 +110,7 @@ async fn main() {
         .merge(packs::routes())
         .merge(proof::server::media::routes())
         .merge(team_photos::routes())
-        .route(
-            "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
-            get(pack_snapshot::snapshot_asset_handler),
-        )
+        .merge(card_studio::server::snapshot::routes())
         .leptos_routes_with_context(&app_state, routes, provide_parts.clone(), move || shell(shell_options.clone()))
         .nest(&pkg_path, pkg_files)
         .nest("/vendor", vendor)

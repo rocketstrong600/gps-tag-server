@@ -293,7 +293,7 @@ async fn a_standing_card_holds_back_only_for_what_it_says() {
     game.run_sql_str("UPDATE game_sessions SET tag_immunity_secs = 900").await;
     // Nor can it backfire on the immune Hunted.
     let mut conn = game.pool.acquire().await.unwrap();
-    let blue = super::stock::Buyer::load(&game.rules, &mut conn, 1, BLUE).await.unwrap();
+    let blue = stock::Buyer::load(&game.rules, &mut conn, 1, BLUE).await.unwrap();
     assert!(!blue.can_take(game.id_of("frozen").await, &frozen_card));
     drop(conn);
 

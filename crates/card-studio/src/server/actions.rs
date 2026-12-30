@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use card_studio::{
+use crate::{
     card_view::interpolate_vars,
     schema::{ActionHook, Recipient, TargetKind},
 };
@@ -93,7 +93,7 @@ impl Turn<'_, '_> {
                     if hook.player.is_none() {
                         continue;
                     }
-                    let payout = card_studio::rules::Payout::from_actions(std::slice::from_ref(action));
+                    let payout = crate::rules::Payout::from_actions(std::slice::from_ref(action));
                     let settings = settings::load(self.tx, self.game).await?;
                     let role = self.role().await?;
                     self.grant(payout.grants, &settings, role, hook.title).await?;
@@ -138,8 +138,8 @@ impl Turn<'_, '_> {
         self.record(team, LedgerCurrency::Cash, applied, &reason, hook.source, hook.source_id).await
     }
 
-    /// Fill a message's `{vars}`, plus `{team_name}` and the holder's name:
-    /// `{hunted_team_name}`, after its role.
+    /// Fill a message's `{vars}`, plus `{team_name}` and the holder's name,
+    /// `{<role>_team_name}`.
     async fn fill(&mut self, text: &str, team: i64, hook: &Hook<'_>) -> Result<String> {
         let names: Vec<(i64, String)> = sqlx::query_as("SELECT id, team_name FROM teams WHERE game_id = ?")
             .bind(self.game)

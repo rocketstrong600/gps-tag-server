@@ -2,7 +2,7 @@
 use std::{any::Any, ops::Deref, sync::Arc};
 
 use async_trait::async_trait;
-use card_studio::{
+use crate::{
     card_table::{Countdown, InPlay, Seal},
     schema::{CardDef, CardEffectSpec, Role},
 };

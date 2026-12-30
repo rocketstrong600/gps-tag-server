@@ -1,8 +1,8 @@
 //! What holds a team's cards back from being played: which side each team is
-//! on, tag immunity (`targeting.not_during_tag_immunity`) and the curse
-//! channels. The hand shows it before a swipe, and every play asks again.
+//! on, immunity (`targeting.not_during_tag_immunity`) and the channels.
+//! The hand shows it before a swipe, and every play asks again.
 use super::*;
-use card_studio::{
+use crate::{
     card_table::{Countdown, PlayBlock, Wait, WaitKind},
     card_type::sentence_start,
     schema::TargetKind,
