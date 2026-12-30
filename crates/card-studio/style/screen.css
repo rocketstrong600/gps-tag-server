@@ -1,0 +1,40 @@
+/* The page of a running game with cards: `.game-screen` around Flow's HUD, the
+   hand and the side drawers. */
+@layer components {
+    /* It fills the screen, with the HUD on top and the hand below.
+       No `env(safe-area-inset-*)` here or in the drawers: the viewport doesn't
+       opt into `viewport-fit=cover`, so the browser already keeps the page
+       clear of the system bars, and some in-app browsers report the insets
+       anyway, which would leave a status bar's height of empty space. */
+    .page-narrow:has(> .game-screen) {
+        padding-block: .5rem 0;
+    }
+    .game-screen {
+        display: flex;
+        flex-direction: column;
+        gap: .6rem;
+        height: calc(100dvh - .5rem);
+    }
+
+    @media (max-height: 720px) {
+        .game-screen { gap: .35rem; }
+    }
+    /* A phone on its side: the HUD and decks on the left, the hand beside them. */
+    @media (orientation: landscape) and (min-width: 540px) and (max-height: 510px) {
+        .page-narrow:has(> .game-screen) { max-width: 66rem; padding-inline: .65rem; }
+        .game-screen {
+            display: grid;
+            grid-template-columns: minmax(17rem, 43%) minmax(0, 1fr);
+            grid-template-rows: auto auto minmax(0, 1fr) auto;
+            column-gap: .7rem;
+        }
+        .hand-pane { display: contents; }
+        .game-hud, .hand-pane > * { grid-column: 1; min-width: 0; }
+        .hand-pane > .card-fan { grid-column: 2; grid-row: 1 / -1; min-height: 0; }
+        .hand-pane > .table-piles { grid-row: 3; align-self: center; padding-left: 2.1rem; margin: 0; }
+        .hand-pane .pile { width: min(18dvh, 9vw); }
+        .hand-pane .pile-action { font-size: .72rem; gap: .18rem; }
+        .claim-lock-notice { grid-row: 2; margin-bottom: 0; font-size: .82rem; }
+        .game-screen .drawer-handle { bottom: .25rem; }
+    }
+}

@@ -123,6 +123,12 @@
     }
     .hud-menu-panel:popover-open { display: grid; }
     .hud-menu-panel form { margin-top: .4rem; }
+    /* A phone on its side has no height to spare. */
+    @media (orientation: landscape) and (min-width: 540px) and (max-height: 510px) {
+        .game-hud, .hud-row { gap: .25rem; }
+        .hud-stat { font-size: .75rem; }
+        .hud-menu-panel { left: .75rem; }
+    }
     .team-bubble {
         flex: none;
         width: 2.35rem;
