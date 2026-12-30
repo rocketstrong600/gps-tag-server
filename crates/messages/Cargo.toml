@@ -1,0 +1,37 @@
+[package]
+name = "messages"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flow = { path = "../flow" }
+ui-kit = { path = "../ui-kit" }
+leptos = { version = "0.8.0", features = ["nightly"] }
+serde = { version = "1.0.229", features = ["derive"] }
+
+# Server only
+async-trait = { version = "0.1", optional = true }
+leptos_axum = { version = "0.8.0", optional = true }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time"], optional = true }
+
+[features]
+hydrate = [
+    "flow/hydrate",
+    "ui-kit/hydrate",
+    "leptos/hydrate",
+]
+ssr = [
+    "flow/ssr",
+    "ui-kit/ssr",
+    "leptos/ssr",
+    "dep:async-trait",
+    "dep:leptos_axum",
+    "dep:sqlx",
+    "dep:tokio",
+]
+
+[dev-dependencies]
+any_spawner = { version = "0.3", features = ["tokio"] }
+axum = "0.8.0"
+tower = { version = "0.5", features = ["util"] }

@@ -5,6 +5,7 @@ pub(crate) mod box_curses;
 mod cards;
 mod effects;
 mod log;
+mod messages;
 mod readings;
 mod rules;
 mod scores;

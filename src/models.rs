@@ -182,7 +182,6 @@ pub enum ServerEvent {
     ClaimCodeChanged {
         game_id: i64,
     },
-    CommsChanged,
     /// The Gamemaster drew, renamed, restacked or removed an *Echo* sector.
     SectorsChanged {
         game_id: i64,
@@ -197,82 +196,6 @@ impl From<ServerEvent> for LiveEvent {
     fn from(event: ServerEvent) -> Self {
         Self::new(&event)
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
-#[serde(rename_all = "lowercase")]
-pub enum CommsChannel {
-    Sms,
-    Call,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
-#[serde(rename_all = "lowercase")]
-pub enum CommsStatus {
-    Pending,
-    Sending,
-    Sent,
-    Failed,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct CommsItem {
-    pub is_verification: bool,
-    pub id: i64,
-    pub game_id: Option<i64>,
-    pub channel: CommsChannel,
-    pub to_number: String,
-    pub body: String,
-    pub fallback_sms: Option<String>,
-    pub status: CommsStatus,
-    pub attempts: i64,
-    pub max_attempts: i64,
-    pub created_at: i64,
-    pub sent_at: Option<i64>,
-    pub last_error: Option<String>,
-}
-
-/// Why a sign-up code still waiting to be sent was dropped: the number has
-/// been confirmed, or the player asked for another.
-pub const CODE_NOT_NEEDED: &str = "Verification no longer needed";
-
-/// The newest texts and calls, with the server's time to work out their age.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct CommsList {
-    pub now: i64,
-    pub entries: Vec<CommsEntry>,
-}
-
-/// A text or call and who it's to, while they're still in the game.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct CommsEntry {
-    #[cfg_attr(feature = "ssr", sqlx(flatten))]
-    #[serde(flatten)]
-    pub item: CommsItem,
-    pub player_name: Option<String>,
-    pub team_name: Option<String>,
-}
-
-/// One text the Gamemaster sent to a team, with each player's delivery.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamMessage {
-    pub body: String,
-    pub created_at: i64,
-    pub recipients: Vec<TeamMessageRecipient>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeamMessageRecipient {
-    pub comms_id: i64,
-    pub player_name: String,
-    pub status: CommsStatus,
-    pub last_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

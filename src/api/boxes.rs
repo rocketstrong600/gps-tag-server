@@ -154,3 +154,31 @@ pub async fn admin_update_box_wasm(box_id: String) -> Result<CommandAck, ServerF
         .await
         .map_err(ServerFnError::new)
 }
+
+/// Push `PrefetchAudio` commands for every `.wav` clip in `audio_dir` to a specific box.
+#[server]
+pub async fn admin_prefetch_box_audio(box_id: String) -> Result<usize, ServerFnError> {
+    require_admin().await?;
+    let cfg = srv_cfg()?;
+    let clips = crate::server::audio::list_clips(&cfg.audio_dir).await;
+    let box_mgr = boxes()?;
+    let mut queued = 0usize;
+    for clip in clips {
+        let clip_url = format!(
+            "{}/api/box/audio/{}",
+            cfg.effective_box_base_url().trim_end_matches('/'),
+            clip.name
+        );
+        box_mgr
+            .send_command_no_wait(
+                &box_id,
+                BoxCommand::PrefetchAudio {
+                    clip_url,
+                    clip_sha256: clip.sha256,
+                },
+            )
+            .map_err(ServerFnError::new)?;
+        queued += 1;
+    }
+    Ok(queued)
+}

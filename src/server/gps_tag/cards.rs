@@ -7,6 +7,7 @@ use card_studio::{
 };
 use flow::{gps::Position, server::{unix_now, Flow}};
 use leptos::prelude::ServerFnError;
+use messages::server::{queue_team_tx, Outgoing};
 use serde_json::Value;
 use sqlx::SqliteConnection;
 
@@ -15,7 +16,6 @@ use crate::{
     models::GameStatus,
     server::{
         cards::{Areas, CardRules, Changes, Found, Message, Playing, Turn},
-        comms::{queue_team_tx, Outgoing},
         games::game_on,
         ledger::immunity_secs,
         places, sectors,
@@ -165,9 +165,9 @@ impl CardRules for GpsTag {
         readings::finding(kind, payload, found)
     }
 
-    fn changed(&self, _flow: &Flow, _game: i64, changes: &Changes) {
+    fn changed(&self, flow: &Flow, _game: i64, changes: &Changes) {
         if changes.comms {
-            self.comms.notify_changed();
+            self.messages.changed(flow);
         }
         let ops = box_ops(changes);
         if !ops.is_empty() {

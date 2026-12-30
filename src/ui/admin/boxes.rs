@@ -5,10 +5,9 @@ use crate::{
     api::{
         boxes::{
             admin_box_wasm_info, admin_list_box_keys, admin_list_boxes, AdminBeepBox,
-            AdminPingBox, AdminPowerOffBox, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
+            AdminPingBox, AdminPowerOffBox, AdminPrefetchBoxAudio, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
             AdminUpdateBoxWasm,
         },
-        comms::AdminPrefetchBoxAudio,
     },
     ui::events::{use_live_events, Feed},
 };

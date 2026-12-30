@@ -5,7 +5,7 @@ use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
 use flow::server::{games::check_time_zone, Flow};
 use gps_tag_server::server::{
-    audio, box_keys, box_ota, comms::CommsQueue, config,
+    audio, box_keys, box_ota, config,
     events::{self, EventBus},
     gps_tag::GpsTag,
     team_photos,
@@ -67,7 +67,6 @@ async fn main() {
         .expect("failed to load registered box keys");
     let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone(), box_keys)
         .expect("failed to start embedded MQTT broker");
-    let comms_queue = CommsQueue::new(pool.clone(), event_bus.clone());
 
     let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
 
@@ -75,12 +74,12 @@ async fn main() {
         leptos_options,
         server_config,
         boxes: box_mgr,
-        comms: comms_queue,
+        messages: Default::default(),
         worker: Default::default(),
     };
     let flow = Flow::new(pool, event_bus, rules.server_config.flow(), rules.clone());
     let app_state = rules.state(&flow);
-    app_state.comms.start(app_state.clone());
+    app_state.messages.start();
     app_state.boxes.serve_curses(app_state.clone());
     app_state.proof.start().await.expect("failed to clear cut-off uploads");
     flow.start();
@@ -101,10 +100,12 @@ async fn main() {
     // Leptos provides the whole state by itself. The parts' own functions look for their part of it.
     let proof = app_state.proof.clone();
     let cards = app_state.cards.clone();
+    let messages = app_state.messages.clone();
     let provide_parts = move || {
         provide_context(flow.clone());
         provide_context(proof.clone());
         provide_context(cards.clone());
+        provide_context(messages.clone());
     };
     let app = Router::<AppState>::new()
         .merge(events::routes())

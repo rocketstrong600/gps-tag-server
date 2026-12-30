@@ -1,25 +1,31 @@
 //! The form in a team's sheet that texts the team. It keeps its inputs mounted
 //! while the live rows refresh.
+use flow::{live::use_live_events, ui::AdminRoster};
 use leptos::prelude::*;
+use ui_kit::{error_note, plural};
 
 use crate::{
-    api::comms::{admin_team_messages, AdminMessageTeam, AdminRetryComms, TEAM_MESSAGE_MAX, TEAM_MESSAGE_PREFIX},
-    models::{CommsStatus, ServerEvent},
-    ui::events::{use_live_events, Feed},
+    api::{admin_team_messages, AdminMessageTeam, AdminRetryComms},
+    events::{MessageEvent, MessageFeed},
+    model::{Status, TEAM_MESSAGE_MAX, TEAM_MESSAGE_PREFIX},
 };
-use ui_kit::{error_note, plural};
 
 /// Texts the team's confirmed phones and lists what was sent to them.
 #[component]
-pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
+pub fn TeamForm(
+    game_id: i64,
+    team_id: i64,
+    /// Whose number they come from, such as "the office phone".
+    from: &'static str,
+) -> impl IntoView {
     let live = use_live_events();
     let send = ServerAction::<AdminMessageTeam>::new();
     let retry = ServerAction::<AdminRetryComms>::new();
-    live.after_write(send.value(), ServerEvent::CommsChanged);
-    live.after_write(retry.value(), ServerEvent::CommsChanged);
-    let roster = expect_context::<flow::ui::AdminRoster>();
+    live.after_write(send.value(), MessageEvent::CommsChanged);
+    live.after_write(retry.value(), MessageEvent::CommsChanged);
+    let roster = expect_context::<AdminRoster>();
     let history = Resource::new(
-        move || live.version(Feed::Comms),
+        move || live.version(MessageFeed::Comms),
         move |_| admin_team_messages(game_id, team_id),
     );
     // Who gets it, and who doesn't because their number isn't confirmed.
@@ -73,7 +79,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
                         text.set(event_target_value(&ev));
                     } />
                 <span class="field-hint">{move || format!(
-                    "Sent from The Box's SIM, starting “{}”. {}/{TEAM_MESSAGE_MAX}",
+                    "Sent from {from}, starting “{}”. {}/{TEAM_MESSAGE_MAX}",
                     TEAM_MESSAGE_PREFIX.trim_end(), length()
                 )}</span>
             </label>
@@ -107,12 +113,12 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
                                     <div class="flex flex-wrap items-center gap-1.5">
                                         {message.recipients.into_iter().map(|r| {
                                             let (class, label) = match r.status {
-                                                CommsStatus::Pending => ("badge-muted", "waiting"),
-                                                CommsStatus::Sending => ("badge-amber", "sending"),
-                                                CommsStatus::Sent => ("badge-emerald", "sent"),
-                                                CommsStatus::Failed => ("badge-rose", "failed"),
+                                                Status::Pending => ("badge-muted", "waiting"),
+                                                Status::Sending => ("badge-amber", "sending"),
+                                                Status::Sent => ("badge-emerald", "sent"),
+                                                Status::Failed => ("badge-rose", "failed"),
                                             };
-                                            let failed = r.status == CommsStatus::Failed;
+                                            let failed = r.status == Status::Failed;
                                             let id = r.comms_id;
                                             view! {
                                                 <span class=class title=r.last_error.unwrap_or_default()>

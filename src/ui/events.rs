@@ -1,6 +1,7 @@
 //! What each live message makes stale on a page of this app.
 pub use flow::live::{provide_live_events, use_live_events, ConnectionState, FlowFeed, LiveEvents};
 pub use card_studio::events::CardFeed;
+pub use messages::events::MessageFeed;
 pub use proof::events::ProofFeed;
 use card_studio::events::CardEvent;
 use flow::live::FeedKey;
@@ -17,7 +18,6 @@ pub enum Feed {
     /// The game's *Echo* sectors.
     Sectors(i64),
     Boxes,
-    Comms,
 }
 
 impl From<Feed> for FeedKey {
@@ -27,7 +27,6 @@ impl From<Feed> for FeedKey {
             Feed::Holder(game) => Self("holder", game, 0),
             Feed::Sectors(game) => Self("sectors", game, 0),
             Feed::Boxes => Self("boxes", 0, 0),
-            Feed::Comms => Self("comms", 0, 0),
         }
     }
 }
@@ -37,7 +36,8 @@ pub fn stale(event: &LiveEvent) -> Vec<FeedKey> {
     let ours = event.read().map(ours).unwrap_or_default();
     let of_flows = event.read().map(of_flows).unwrap_or_default();
     let of_cards = event.read().map(of_cards).unwrap_or_default();
-    [ours, of_flows, of_cards, card_studio::events::stale(event), proof::events::stale(event)].concat()
+    let parts = [card_studio::events::stale, proof::events::stale, messages::events::stale].map(|stale| stale(event));
+    [ours, of_flows, of_cards].into_iter().chain(parts).flatten().collect()
 }
 
 fn ours(event: ServerEvent) -> Vec<FeedKey> {
@@ -49,7 +49,6 @@ fn ours(event: ServerEvent) -> Vec<FeedKey> {
         ServerEvent::ClaimCodeChanged { game_id } => vec![AdminGame(game_id).into(), Claim.into()],
         ServerEvent::SectorsChanged { game_id } => vec![Sectors(game_id).into()],
         ServerEvent::BoxUpdated { .. } => vec![Boxes.into()],
-        ServerEvent::CommsChanged => vec![Comms.into()],
     }
 }
 
@@ -82,6 +81,7 @@ mod tests {
     use super::{stale, CardEvent::*, CardFeed::*, Feed::*, FeedKey};
     use crate::models::{FlowEvent::*, LiveEvent, ServerEvent::*};
     use flow::live::{Changes, FlowFeed::*};
+    use messages::events::{MessageEvent::CommsChanged, MessageFeed::Comms};
 
     #[test]
     fn scoped_updates_leave_unrelated_resources_alone() {

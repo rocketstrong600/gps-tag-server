@@ -1,5 +1,4 @@
 pub mod boxes;
-pub mod comms;
 pub mod dev;
 pub mod games;
 pub mod ledger;
@@ -56,14 +55,4 @@ pub fn boxes() -> Result<crate::server::mqtt::BoxManager, leptos::prelude::Serve
     use_context::<AppState>()
         .map(|state| state.boxes)
         .ok_or_else(|| ServerFnError::new("BoxManager missing from context"))
-}
-
-#[cfg(feature = "ssr")]
-pub fn comms() -> Result<crate::server::comms::CommsQueue, leptos::prelude::ServerFnError> {
-    use crate::server::state::AppState;
-    use leptos::prelude::{use_context, ServerFnError};
-
-    use_context::<AppState>()
-        .map(|state| state.comms)
-        .ok_or_else(|| ServerFnError::new("CommsQueue missing from context"))
 }

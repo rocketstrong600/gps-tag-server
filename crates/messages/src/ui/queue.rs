@@ -1,29 +1,29 @@
-use flow::ui::server_clock;
+use flow::{duration::ago, live::use_live_events, ui::server_clock};
 use leptos::prelude::*;
-
-use crate::{
-    api::comms::{
-        admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms,
-    },
-    duration::ago,
-    models::{CommsChannel, CommsEntry, CommsStatus, CODE_NOT_NEEDED},
-    ui::events::{use_live_events, Feed},
-};
 use ui_kit::{error_note, failure};
 
+use crate::{
+    api::{admin_list_audio_clips, admin_list_comms, AdminPlaceCall, AdminRetryComms, AdminSendSms},
+    events::{MessageEvent, MessageFeed},
+    model::{Channel, Entry, Status, CODE_NOT_NEEDED},
+};
+
+/// Send a text or a call to any number, and see how the newest ones went.
 #[component]
-pub fn AdminCommsPanel() -> impl IntoView {
+pub fn QueuePanel(
+    /// Whose number they come from, such as "the office phone".
+    from: &'static str,
+) -> impl IntoView {
     let live = use_live_events();
     let send_sms = ServerAction::<AdminSendSms>::new();
     let place_call = ServerAction::<AdminPlaceCall>::new();
     let retry = ServerAction::<AdminRetryComms>::new();
     let show_call = RwSignal::new(false);
 
-    use crate::models::ServerEvent;
-    live.after_write(send_sms.value(), ServerEvent::CommsChanged);
-    live.after_write(place_call.value(), ServerEvent::CommsChanged);
-    live.after_write(retry.value(), ServerEvent::CommsChanged);
-    let recent = Resource::new(move || live.version(Feed::Comms), |_| admin_list_comms());
+    live.after_write(send_sms.value(), MessageEvent::CommsChanged);
+    live.after_write(place_call.value(), MessageEvent::CommsChanged);
+    live.after_write(retry.value(), MessageEvent::CommsChanged);
+    let recent = Resource::new(move || live.version(MessageFeed::Comms), |_| admin_list_comms());
     let clock = server_clock();
     Effect::new(move |_| {
         if let Some(now) = recent.with(|r| r.as_ref()?.as_ref().ok().map(|list| list.now)) {
@@ -37,9 +37,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div>
                     <h2 class="section-title">"Texts and calls"</h2>
-                    <p class="section-subtitle">
-                        "Sent from The Box's SIM."
-                    </p>
+                    <p class="section-subtitle">{format!("Sent from {from}.")}</p>
                 </div>
                 <div class="tab-bar w-auto">
                     <button
@@ -132,9 +130,9 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                                     })}
                                                     {available
                                                         .into_iter()
-                                                        .map(|c| {
-                                                            let label = c.name.trim_end_matches(".wav").to_string();
-                                                            view! { <option value=c.name>{label}</option> }
+                                                        .map(|clip| {
+                                                            let label = clip.trim_end_matches(".wav").to_string();
+                                                            view! { <option value=clip>{label}</option> }
                                                         })
                                                         .collect_view()}
                                                 </select>
@@ -184,7 +182,7 @@ pub fn AdminCommsPanel() -> impl IntoView {
                                 <ul class="space-y-2">
                                     {list.entries
                                         .into_iter()
-                                        .map(|entry| view! { <Entry entry=entry now=clock.seconds loaded=list.now retry=retry /> })
+                                        .map(|entry| view! { <Row entry=entry now=clock.seconds loaded=list.now retry=retry /> })
                                         .collect_view()}
                                 </ul>
                             }
@@ -200,33 +198,33 @@ pub fn AdminCommsPanel() -> impl IntoView {
 
 /// A text or call: who it's to and how it went, then what it said in full.
 #[component]
-fn Entry(
-    entry: CommsEntry,
+fn Row(
+    entry: Entry,
     now: RwSignal<i64>,
     /// The server's time when the list was read, until the clock catches up.
     loaded: i64,
     retry: ServerAction<AdminRetryComms>,
 ) -> impl IntoView {
-    let CommsEntry { item, player_name, team_name } = entry;
+    let Entry { item, player_name, team_name } = entry;
     let (id, created_at) = (item.id, item.created_at);
     let dropped = item.last_error.as_deref() == Some(CODE_NOT_NEEDED);
     let (tone, status) = match item.status {
-        CommsStatus::Failed if dropped => ("badge-muted", "Not needed"),
-        CommsStatus::Pending => ("badge-muted", "Waiting"),
-        CommsStatus::Sending => ("badge-amber", "Sending"),
-        CommsStatus::Sent => ("badge-emerald", "Sent"),
-        CommsStatus::Failed => ("badge-rose", "Failed"),
+        Status::Failed if dropped => ("badge-muted", "Not needed"),
+        Status::Pending => ("badge-muted", "Waiting"),
+        Status::Sending => ("badge-amber", "Sending"),
+        Status::Sent => ("badge-emerald", "Sent"),
+        Status::Failed => ("badge-rose", "Failed"),
     };
     let body = match item.channel {
-        CommsChannel::Sms => item.body,
-        CommsChannel::Call => format!("Voice clip: {}", item.body),
+        Channel::Sms => item.body,
+        Channel::Call => format!("Voice clip: {}", item.body),
     };
     let to = match (&player_name, team_name) {
         (Some(_), Some(team)) => Some(format!("{team} · {}", item.to_number)),
         (Some(_), None) => Some(item.to_number.clone()),
         (None, _) => None,
     };
-    let can_retry = item.status == CommsStatus::Failed && !item.is_verification;
+    let can_retry = item.status == Status::Failed && !item.is_verification;
     view! {
         <li class="panel-row flex-wrap items-start gap-2 py-2.5">
             <div class="min-w-0 flex-1 basis-56 space-y-1">

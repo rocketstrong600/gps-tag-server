@@ -13,6 +13,7 @@ use flow::server::{
     Flow, Rules,
 };
 use leptos::{config::LeptosOptions, prelude::ServerFnError};
+use messages::server::{cancel_code_tx, cancel_codes_tx, queue_code_tx, Messages};
 use proof::server::{media::remove_game_uploads, Proof, Worker};
 use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{Map, Value};
@@ -24,7 +25,6 @@ use crate::{
     models::{to_extra, BoxGame, Game, HoldEndReason, HoldStartReason, Scoreboard, TimedEffectKind, TimerStatus},
     server::{
         cards::{self, asker::CardAsker, snapshot::snapshot_game_packs_tx, Cards, Changes},
-        comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
         games::{generate_claim_code, settings::gm_only},
         ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
@@ -40,7 +40,8 @@ pub struct GpsTag {
     pub leptos_options: LeptosOptions,
     pub server_config: ServerConfig,
     pub boxes: BoxManager,
-    pub comms: CommsQueue,
+    /// Sends what the rules queue.
+    pub messages: messages::server::Worker,
     /// Judges the proof teams send.
     pub worker: Worker,
 }
@@ -53,19 +54,19 @@ impl GpsTag {
             leptos_options: LeptosOptions::builder().output_name("test").build(),
             server_config: ServerConfig::default(),
             boxes: BoxManager::offline(pool).await,
-            comms: CommsQueue::new(pool.clone(), flow::server::EventBus::new()),
+            messages: Default::default(),
             worker: Worker::default(),
         }
     }
 
-    /// The whole app's state: these rules' part of it, Flow's and Proof's.
+    /// The whole app's state: these rules' part of it, and each part's.
     pub fn state(&self, flow: &Flow) -> AppState {
         AppState {
             leptos_options: self.leptos_options.clone(),
             flow: flow.clone(),
             server_config: self.server_config.clone(),
             boxes: self.boxes.clone(),
-            comms: self.comms.clone(),
+            messages: Messages::new(flow.clone(), self.messages.clone(), self.clone()),
             proof: self.proof(flow),
             cards: Cards::new(flow.clone(), self.clone(), &self.server_config.packs_dir),
         }
@@ -78,7 +79,7 @@ impl GpsTag {
     }
 
     /// Tell pages and The Box what `changes` touched, once they're saved.
-    fn publish(&self, game: i64, changes: Changes) -> After {
+    pub(super) fn publish(&self, game: i64, changes: Changes) -> After {
         let rules = self.clone();
         Box::new(move |flow| cards::publish_game(flow, &rules, game, &changes))
     }
@@ -90,9 +91,9 @@ impl GpsTag {
     }
 
     /// Wake the message queue once the change is saved.
-    fn comms_changed(&self) -> After {
-        let comms = self.comms.clone();
-        Box::new(move |_| comms.notify_changed())
+    fn messages_changed(&self) -> After {
+        let messages = self.messages.clone();
+        Box::new(move |flow| messages.changed(flow))
     }
 }
 
@@ -167,12 +168,12 @@ impl Rules for GpsTag {
             .bind(game)
             .fetch_optional(&mut **tx)
             .await?;
-        let (boxes, comms) = (self.boxes.clone(), self.comms.clone());
-        Ok(Box::new(move |_| {
+        let (boxes, messages) = (self.boxes.clone(), self.messages.clone());
+        Ok(Box::new(move |flow| {
             if switched {
                 // Spectators of the new game must never see what happened in the old one.
                 boxes.clear_recent_events();
-                comms.notify_changed();
+                messages.changed(flow);
             }
             if let Some(code) = code {
                 boxes.sync_claim_nfc_all(&code);
@@ -217,16 +218,10 @@ impl Rules for GpsTag {
 
     async fn completed(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
         let completed = self.tell_the_box(stop_tx(tx, game, now, HoldEndReason::Completed).await?);
-        sqlx::query(
-            "UPDATE comms_queue SET status = 'failed', last_error = 'Game completed'
-             WHERE game_id = ? AND purpose = 'verify' AND status IN ('pending', 'sending')",
-        )
-        .bind(game)
-        .execute(&mut **tx)
-        .await?;
-        let comms = self.comms_changed();
+        cancel_codes_tx(tx, game).await?;
+        let messages = self.messages_changed();
         Ok(Box::new(move |flow| {
-            comms(flow);
+            messages(flow);
             completed(flow);
         }))
     }
@@ -298,13 +293,13 @@ impl Rules for GpsTag {
     }
 
     async fn send_code(&self, tx: &mut Tx, player: i64) -> Result<After> {
-        queue_verification_tx(tx, player).await?;
-        Ok(self.comms_changed())
+        queue_code_tx(tx, player).await?;
+        Ok(self.messages_changed())
     }
 
     async fn drop_code(&self, tx: &mut Tx, player: i64) -> Result<After> {
-        cancel_verification_tx(tx, player).await?;
-        Ok(self.comms_changed())
+        cancel_code_tx(tx, player).await?;
+        Ok(self.messages_changed())
     }
 }
 

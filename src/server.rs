@@ -1,7 +1,6 @@
 pub mod audio;
 pub mod box_keys;
 pub mod box_ota;
-pub mod comms;
 pub mod config;
 pub mod games;
 pub mod gps_tag;

@@ -1,7 +1,5 @@
 //! What GPS Tag puts on the Gamemaster's pages.
 pub mod boxes;
-pub mod comms;
-pub mod controls;
 pub mod dev;
 pub mod packs;
 
@@ -16,6 +14,7 @@ use leptos_router::{
     hooks::{use_location, use_navigate},
     NavigateOptions,
 };
+use messages::ui::{QueuePanel, TeamForm};
 use proof::model::ReviewFix;
 use serde_json::{Map, Value};
 use ui_kit::{error_note, failure, plural, ClientOnly, Confirm};
@@ -30,12 +29,15 @@ use crate::{
     models::{from_extra, BoxGame, BoxScore, FlowEvent, Game, GameStatus, GmOnly, Sector, ServerEvent},
     ui::{
         admin::{
-            boxes::AdminBoxPanel, comms::AdminCommsPanel, controls::MessageForm, dev::AdminDevDiagnosticsPanel,
+            boxes::AdminBoxPanel, dev::AdminDevDiagnosticsPanel,
         },
         events::use_live_events,
         map::{GmLiveMap, SectorEditor, SectorMap},
     },
 };
+
+/// What texts and calls come from.
+const SIM: &str = "The Box's SIM";
 
 /// Whether the server is in `dev_mode`. False until it answers.
 fn dev_mode() -> Signal<bool> {
@@ -47,7 +49,7 @@ fn dev_mode() -> Signal<bool> {
 pub fn home_tabs() -> Vec<Tab<()>> {
     vec![
         Tab::new("boxes", "Boxes", |()| view! { <AdminBoxPanel /> }.into_any()),
-        Tab::new("messages", "Messages", |()| view! { <AdminCommsPanel /> }.into_any()),
+        Tab::new("messages", "Messages", |()| view! { <QueuePanel from=SIM /> }.into_any()),
         Tab::new("dev", "Dev", |()| view! { <AdminDevDiagnosticsPanel /> }.into_any()).only_if(dev_mode()),
     ]
 }
@@ -230,7 +232,7 @@ impl GmScreens for GpsTagGm {
             note: Some(note),
             actions: Some(view! { <SheetActions team=team can_give=can_give give_box=give_box /> }.into_any()),
             failure: Some(failure(give_box.value()).into_any()),
-            forms: vec![("Message", (move || view! { <MessageForm game_id=game_id team_id=team_id /> }).into())],
+            forms: vec![("Message", (move || view! { <TeamForm game_id=game_id team_id=team_id from=SIM /> }).into())],
         }
     }
 }

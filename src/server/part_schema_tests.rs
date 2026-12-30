@@ -1,4 +1,4 @@
-//! Flow's, Proof's and the cards' tables were GPS Tag's before the split, so GPS Tag's
+//! Each part's tables were GPS Tag's before the split, so GPS Tag's
 //! migrations make them. They have to stay what each part says it reads and
 //! writes.
 use std::collections::BTreeMap;
@@ -37,6 +37,7 @@ async fn the_migrations_make_every_table_the_parts_use() {
     sqlx::raw_sql(flow::server::SCHEMA).execute(&mut parts).await.unwrap();
     sqlx::raw_sql(proof::server::SCHEMA).execute(&mut parts).await.unwrap();
     sqlx::raw_sql(card_studio::server::SCHEMA).execute(&mut parts).await.unwrap();
+    sqlx::raw_sql(messages::server::SCHEMA).execute(&mut parts).await.unwrap();
     let mut ours = SqliteConnection::connect("sqlite::memory:").await.unwrap();
     sqlx::migrate!().run(&mut ours).await.unwrap();
 
