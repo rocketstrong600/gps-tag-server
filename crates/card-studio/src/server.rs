@@ -77,6 +77,10 @@ pub use prompt::{
     notice, notice_tx, Notice,
 };
 pub use table::{backfires, catalog, definitions, game_cards, mystery_preview, table};
+/// The tables this crate reads and writes, for a new game's first migration.
+/// They go after Flow's and Proof's.
+pub const SCHEMA: &str = include_str!("../schema.sql");
+
 pub type Tx<'a> = Transaction<'a, Sqlite>;
 pub type Result<T> = std::result::Result<T, ServerFnError>;
 

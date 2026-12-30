@@ -96,6 +96,11 @@ pub async fn handoff_tx(
         sqlx::query("INSERT INTO team_challenge_locks(game_id,team_id,instance_id,reason,created_at) VALUES (?,?,?,?,?)")
             .bind(game).bind(team).bind(picked).bind(reason).bind(now).execute(&mut **tx).await?;
     }
+    // Which cards can work on a buyer depends on who holds it, and so do the shop's odds.
+    sqlx::query("UPDATE game_sessions SET shop_revision = shop_revision + 1 WHERE id = ?")
+        .bind(game)
+        .execute(&mut **tx)
+        .await?;
     bump(tx, game).await?;
     Ok(changes)
 }
