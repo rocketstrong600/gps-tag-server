@@ -12,8 +12,10 @@ use card_studio::card_table::PlayRequest;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
-        app_state, db, events,
-        hand::{read_table, seat, Seat},
+        app_state,
+        auth::{seat, Seat},
+        db, events,
+        hand::read_table,
     },
     models::{Finding, GameStatus, ServerEvent},
     server::{

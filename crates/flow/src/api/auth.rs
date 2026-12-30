@@ -476,6 +476,26 @@ pub async fn require_confirmed_player() -> Result<Player, ServerFnError> {
     }
 }
 
+/// Where the player asking sits: the session that acts, and its team.
+#[cfg(feature = "ssr")]
+pub struct Seat {
+    pub token: String,
+    pub game: i64,
+    pub team: i64,
+}
+
+/// The seat of a confirmed player on a team, who may act for it.
+#[cfg(feature = "ssr")]
+pub async fn seat() -> Result<Seat, ServerFnError> {
+    let unauthorized = || ServerFnError::new("Unauthorized");
+    let token = cookies::get_cookie(cookies::PLAYER_COOKIE).await?.ok_or_else(unauthorized)?;
+    let player = require_confirmed_player().await?;
+    let team = player
+        .team_id
+        .ok_or_else(|| ServerFnError::new("You're not on a team yet"))?;
+    Ok(Seat { token, game: player.game_id, team })
+}
+
 #[server]
 pub async fn is_admin() -> Result<bool, ServerFnError> {
     is_admin_on(&flow()?.pool).await

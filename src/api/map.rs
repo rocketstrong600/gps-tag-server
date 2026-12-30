@@ -8,7 +8,7 @@ use crate::models::{MapView, Sector};
 
 #[cfg(feature = "ssr")]
 use crate::{
-    api::{app_state, auth::require_admin, db, events, hand::seat},
+    api::{app_state, auth::{require_admin, seat}, db, events},
     models::{GameStatus, ServerEvent},
     server::{ai::latest_box_fix, games::game_on, gps_tag::BoxFix, map_indicators, sectors, unix_now},
 };

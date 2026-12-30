@@ -10,7 +10,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{
         app_state,
-        hand::{read_table, seat},
+        auth::seat,
+        hand::read_table,
     },
     server::{
         submissions::{self, Answer, Step},

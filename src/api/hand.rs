@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     api::{
         app_state,
-        auth::{active_player_on, is_admin_on, require_admin},
+        auth::{active_player_on, is_admin_on, require_admin, seat},
         db,
     },
     models::GameStatus,
@@ -68,34 +68,6 @@ pub struct BackfireAlert {
     pub team_id: i64,
     pub instance_id: InstanceId,
     pub title: String,
-}
-
-/// The caller's seat at the table: the session that acts and where it sits.
-#[cfg(feature = "ssr")]
-pub(crate) struct Seat {
-    pub token: String,
-    pub game: i64,
-    pub team: i64,
-}
-
-#[cfg(feature = "ssr")]
-pub(crate) async fn seat() -> Result<Seat, ServerFnError> {
-    let unauthorized = || ServerFnError::new("Unauthorized");
-    let token = cookies::get_cookie(cookies::PLAYER_COOKIE)
-        .await?
-        .ok_or_else(unauthorized)?;
-    let player = active_player_on(&db()?).await?.ok_or_else(unauthorized)?;
-    if !player.number_confirmed {
-        return Err(ServerFnError::new("Phone number not confirmed"));
-    }
-    let team = player
-        .team_id
-        .ok_or_else(|| ServerFnError::new("You're not on a team yet"))?;
-    Ok(Seat {
-        token,
-        game: player.game_id,
-        team,
-    })
 }
 
 #[cfg(feature = "ssr")]
