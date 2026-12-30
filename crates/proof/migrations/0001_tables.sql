@@ -1,5 +1,4 @@
--- The tables Proof reads and writes, after Flow's. A game copies this into its
--- first migration and adds its own beside it.
+-- The tables Proof reads and writes, after Flow's.
 
 -- Permission to send one recording, given as the camera opens.
 CREATE TABLE capture_tokens (

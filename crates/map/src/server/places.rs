@@ -451,8 +451,8 @@ mod tests {
 
     async fn pool() -> SqlitePool {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        for schema in [flow::server::SCHEMA, crate::server::SCHEMA] {
-            sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+        for part in [flow::server::tables(), crate::server::tables()] {
+            part.run(&pool).await.unwrap();
         }
         pool
     }

@@ -66,6 +66,7 @@ messages.start();
 
 Then, in the web server:
 
+- Run `messages::server::tables()` after Flow's ([how](FLOW.md#the-tables)).
 - Give Leptos the `Messages` as context, for this part's server functions.
 - Add `messages::events::stale` to what `provide_live_events` is given.
 - Put `QueuePanel` in a tab on the Gamemaster's home page, and `TeamForm` in the forms of a team's
@@ -80,12 +81,6 @@ And in the game's `Rules`:
 - After any of these, the `After` calls `Worker::changed`.
 
 [`another_game.rs`](../crates/messages/tests/another_game.rs) texts targets in Assassin this way.
-
-### The table
-
-[`schema.sql`](../crates/messages/schema.sql) is the table Messages uses. A new game copies it into its
-first migration, after Flow's. GPS Tag made it before Messages existed, so it keeps its own migrations,
-and a test checks they still match.
 
 ## Keeping it that way
 

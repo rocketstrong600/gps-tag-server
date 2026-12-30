@@ -156,7 +156,7 @@ async fn game() -> Game {
         )
         .await
         .unwrap();
-    sqlx::migrate!().run(&pool).await.unwrap();
+    crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code, time_zone)
             VALUES (1, 'Test', 1, 'running', 's', 'c', 'Australia/Brisbane');

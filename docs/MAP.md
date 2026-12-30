@@ -60,6 +60,7 @@ let map = Map::new(flow.clone(), Assassin);
 
 Then, in the web server:
 
+- Run `map::server::tables()` after Flow's ([how](FLOW.md#the-tables)).
 - Give Leptos the `Map` as context, for this part's server functions.
 - Add `map::events::stale` to what `provide_live_events` is given.
 - To look up places, fill in a `places::Services` from the game's settings and call
@@ -79,12 +80,6 @@ And on the pages:
   only when a map opens.
 
 [`another_game.rs`](../crates/map/tests/another_game.rs) shows targets on the map in Assassin this way.
-
-### The tables
-
-[`schema.sql`](../crates/map/schema.sql) is the tables Map uses. A new game copies it into its first
-migration, after Flow's. GPS Tag made them before Map existed, so it keeps its own migrations, and a test
-checks they still match.
 
 ## Keeping it that way
 

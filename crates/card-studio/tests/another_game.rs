@@ -311,8 +311,8 @@ async fn playing() -> (Cards, Proof) {
 
     // One connection: each to `:memory:` would get a database of its own.
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-    for schema in [flow::server::SCHEMA, proof::server::SCHEMA, engine::SCHEMA] {
-        sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+    for part in [flow::server::tables(), proof::server::tables(), engine::tables()] {
+        part.run(&pool).await.unwrap();
     }
     sqlx::raw_sql(
         "CREATE TABLE hunts (team_id INTEGER PRIMARY KEY, target_id INTEGER NOT NULL);

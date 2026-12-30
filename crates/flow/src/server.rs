@@ -3,7 +3,7 @@
 use std::{fmt, sync::Arc};
 
 use leptos::prelude::{use_context, ServerFnError};
-use sqlx::SqlitePool;
+use sqlx::{migrate::Migrator, SqlitePool};
 
 pub mod cookies;
 pub mod events;
@@ -15,6 +15,7 @@ pub mod login;
 pub mod rules;
 pub mod scores;
 mod start_check;
+pub mod tables;
 pub mod team_photos;
 pub mod teams;
 pub mod timers;
@@ -27,9 +28,11 @@ pub use timers::Timers;
 
 pub type Result<T> = std::result::Result<T, ServerFnError>;
 
-/// The tables this crate reads and writes, for a new game's first migration.
-/// A game can add columns of its own to them.
-pub const SCHEMA: &str = include_str!("../schema.sql");
+/// The tables this crate reads and writes. A game can add columns of its own to
+/// them.
+pub fn tables() -> Migrator {
+    tables::of("flow", sqlx::migrate!())
+}
 
 /// The time now, in Unix seconds, as every ledger and clock stores it.
 pub fn unix_now() -> i64 {
@@ -105,7 +108,7 @@ pub(crate) mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        sqlx::raw_sql(SCHEMA).execute(&pool).await.unwrap();
+        tables().run(&pool).await.unwrap();
         Flow::new(pool, EventBus::new(), Config::default(), rules)
     }
 

@@ -5,7 +5,7 @@ use std::{fmt, sync::Arc};
 
 use flow::server::{Flow, Result};
 use leptos::prelude::{use_context, ServerFnError};
-use sqlx::SqliteConnection;
+use sqlx::{migrate::Migrator, SqliteConnection};
 
 mod asker;
 mod gemini;
@@ -19,9 +19,10 @@ pub use asker::{Ask, Asker, Decision, Outcome, To, Verdict};
 pub use settle::{Settle, Settled};
 pub use worker::Worker;
 
-/// The tables this crate reads and writes, for a new game's first migration.
-/// They go after Flow's.
-pub const SCHEMA: &str = include_str!("../schema.sql");
+/// The tables this crate reads and writes. They go after Flow's.
+pub fn tables() -> Migrator {
+    flow::server::tables::of("proof", sqlx::migrate!())
+}
 
 /// What the app's own settings say.
 #[derive(Clone, Default)]

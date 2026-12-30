@@ -1,5 +1,4 @@
--- The tables Map reads and writes, after Flow's. A game copies these into its
--- first migration and adds its own beside it.
+-- The tables Map reads and writes, after Flow's.
 
 -- The parts of a game's map, drawn and named by the Gamemaster. They may
 -- overlap: where they do, the one on top counts.

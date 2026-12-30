@@ -6,7 +6,7 @@ use sqlx::{AssertSqlSafe, Connection, SqliteConnection};
 /// Red holds two cards (instances 1 and 2); Blue holds one (3).
 async fn database() -> SqliteConnection {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!().run(&mut db).await.unwrap();
+    crate::server::tables::migrate(&mut db).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, spectator_code, claim_code) VALUES (1,'One','s','c');
          INSERT INTO teams (id, game_id, team_name) VALUES (1,1,'Red'), (2,1,'Blue');

@@ -1,5 +1,4 @@
--- The tables a game with cards reads and writes, after Flow's and Proof's. A
--- game copies this into its first migration and adds its own beside it.
+-- The tables a game with cards reads and writes, after Flow's and Proof's.
 
 -- Goes up when a team's hand changes, and when what the shop could give does,
 -- so a page can tell an old answer from a new one.

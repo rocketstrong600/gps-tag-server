@@ -1,5 +1,4 @@
--- The tables Flow reads and writes. A game copies this into its first
--- migration and adds its own beside it.
+-- The tables Flow reads and writes.
 
 CREATE TABLE game_sessions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

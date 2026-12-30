@@ -82,7 +82,7 @@ async fn start(cards: &[Value], setup: &'static str) -> Game {
         )
         .await
         .unwrap();
-    sqlx::migrate!().run(&pool).await.unwrap();
+    crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
     crate::card_packs::install_card_game();
     sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, is_active, spectator_code, claim_code)

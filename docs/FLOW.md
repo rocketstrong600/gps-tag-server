@@ -135,17 +135,35 @@ opens each of its pages.
 
 ### The tables
 
-[`schema.sql`](../crates/flow/schema.sql) is every table Flow uses. A new game copies it into its
-first migration, and can add tables that link to these and columns of its own.
+Each part looks after its own tables, in the `migrations` folder of its crate. A game runs them as it
+opens its database, Flow's first, and then its own:
+
+```rust
+for part in [flow::server::tables(), proof::server::tables(), card_studio::server::tables()] {
+    part.run(&pool).await?;
+}
+sqlx::migrate!().run(&pool).await?;
+```
+
+So a part can change its tables later, and every game that uses it gets the change. Each part keeps its
+own count of which have run. Two rules keep that safe:
+
+- **Never edit a migration that a game has run.** Even a changed comment stops the server from starting.
+  Add another instead.
+- **A part's later migrations only add.** A game or a part above may have added columns to the same
+  table, and making the table again would lose them.
+
+A game's own migrations can add tables that link to these, and columns:
 
 - To fill in its own columns on `game_sessions`, it passes them to `games::create`.
 - To show them to everyone, it returns them from `extra`. They're sent beside the game's other fields.
 - To read them on the server, it wraps `Game` in a struct with its own fields, as GPS Tag's
   `GameSession` does.
 
-GPS Tag made these tables before Flow existed, so it keeps its own migrations, and a test checks they
-still match `schema.sql`. Two names in there are GPS Tag's history: points are stored as `time_secs`,
-and timers are in `timed_effects`.
+GPS Tag is older than the parts, so its own migrations make each part's first tables. It counts those as
+run, and only runs the later ones ([`src/server/tables.rs`](../src/server/tables.rs)). A test checks that
+both ways make the same tables. Two names in there are GPS Tag's history: points are stored as
+`time_secs`, and timers are in `timed_effects`.
 
 ### Points
 
@@ -168,7 +186,3 @@ send. Every message goes to a chosen audience: everyone, the Gamemasters, one ga
 
 `another_game.rs` also fails if Flow's code or styles, or the UI kit's, name The Box, a role, a card
 type or anything else of GPS Tag's.
-
-## Still in GPS Tag
-
-- Links from timers to cards, and GPS Tag's columns on `game_sessions` (step 8).

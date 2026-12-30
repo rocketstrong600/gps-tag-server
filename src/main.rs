@@ -12,6 +12,7 @@ use gps_tag_server::server::{
     mqtt::BoxManager,
     packs, roads,
     state::AppState,
+    tables,
 };
 use map::server::places;
 use std::time::Duration;
@@ -194,7 +195,7 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .max_connections(16)
         .connect_with(options)
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    tables::migrate(&mut *pool.acquire().await?).await?;
 
     Ok(pool)
 }

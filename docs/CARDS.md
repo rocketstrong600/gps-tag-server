@@ -139,9 +139,8 @@ proves a mission, buys a gadget with what that paid, plays two cards, and opens 
 
 ### The tables
 
-[`schema.sql`](../crates/card-studio/schema.sql) is every table the cards use. A new game copies it
-into its first migration, after Flow's and Proof's. GPS Tag made these tables before this part
-existed, so it keeps its own migrations, and a test checks they still match.
+A game runs `card_studio::server::tables()` after Flow's and Proof's ([how](FLOW.md#the-tables)). They
+include columns on Flow's timers, for the card each came from.
 
 Some names in there are GPS Tag's history, such as `game_curse_channels` and `team_challenge_locks`.
 So is `curse` or `powerup` in `timed_effects.kind`, which means a card played against its team or for

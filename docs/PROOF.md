@@ -103,9 +103,7 @@ And in the game's `Rules`:
 
 ### The tables
 
-[`schema.sql`](../crates/proof/schema.sql) is every table Proof uses. A new game copies it into its
-first migration, after Flow's. GPS Tag made these tables before Proof existed, so it keeps its own
-migrations, and a test checks they still match.
+A game runs `proof::server::tables()` after Flow's ([how](FLOW.md#the-tables)).
 
 When a game stops wanting something, it calls `submissions::withdraw`, which also takes it out of the
 Gamemaster's queue. GPS Tag's cards do the same with a trigger when a card leaves a hand.

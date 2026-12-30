@@ -25,7 +25,7 @@ use flow::{
         timers::{self, NewTimer},
         unix_now,
         view::Viewer,
-        Config, EventBus, Flow, Result, Rules, SCHEMA,
+        Config, EventBus, Flow, Result, Rules,
     },
     ui::{provide_screens, AdminGamePage, AdminHome, HomePage, Screens, SpectatorPage, Words},
 };
@@ -114,7 +114,7 @@ fn hide(team: i64, secs: i64) -> NewTimer<'static> {
 async fn server() -> Flow {
     // One connection: each to `:memory:` would get a database of its own.
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-    sqlx::raw_sql(SCHEMA).execute(&pool).await.unwrap();
+    flow::server::tables().run(&pool).await.unwrap();
     sqlx::raw_sql(
         "ALTER TABLE game_sessions ADD COLUMN catch_points INTEGER NOT NULL DEFAULT 1;
          CREATE TABLE targets (
@@ -398,7 +398,7 @@ async fn another_game_has_every_page() {
 #[test]
 fn flow_names_nothing_of_a_game() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let paths = ["src", "style", "schema.sql", "../ui-kit/src", "../ui-kit/style"];
+    let paths = ["src", "style", "migrations", "../ui-kit/src", "../ui-kit/style"];
     let (mut named, mut paths) = (Vec::new(), paths.map(|path| root.join(path)).to_vec());
     while let Some(path) = paths.pop() {
         if path.is_dir() {

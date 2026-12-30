@@ -13,7 +13,7 @@ use flow::server::{
     unix_now, Flow, Result,
 };
 use leptos::prelude::{use_context, ServerFnError};
-use sqlx::SqlitePool;
+use sqlx::{migrate::Migrator, SqlitePool};
 use tokio::sync::Notify;
 
 use crate::{
@@ -21,9 +21,10 @@ use crate::{
     model::{Channel, Entry, Item, Recipient, Status, TeamMessage, CODE_NOT_NEEDED},
 };
 
-/// The table this crate reads and writes, for a new game's first migration. It
-/// goes after Flow's.
-pub const SCHEMA: &str = include_str!("../schema.sql");
+/// The table this crate reads and writes. It goes after Flow's.
+pub fn tables() -> Migrator {
+    flow::server::tables::of("messages", sqlx::migrate!())
+}
 
 const POLL_INTERVAL: Duration = Duration::from_secs(3);
 /// The [`purpose`](queue_team_tx) of the Gamemaster's own texts to a team.
@@ -582,8 +583,8 @@ mod tests {
     async fn verification_fixture() -> Messages {
         let options = sqlx::sqlite::SqliteConnectOptions::new().in_memory(true).foreign_keys(true);
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        for schema in [flow::server::SCHEMA, SCHEMA] {
-            sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+        for part in [flow::server::tables(), tables()] {
+            part.run(&pool).await.unwrap();
         }
         sqlx::query("INSERT INTO game_sessions (id, game_name, is_active, spectator_code) VALUES (1, 'Game', 1, 'A')")
             .execute(&pool)

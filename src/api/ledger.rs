@@ -407,7 +407,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');

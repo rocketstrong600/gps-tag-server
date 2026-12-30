@@ -54,7 +54,7 @@ use crate::{
 use leptos::prelude::{use_context, ServerFnError};
 use rand::{rngs::StdRng, SeedableRng};
 use std::{collections::{BTreeMap, BTreeSet}, fmt, sync::Arc};
-use sqlx::{Sqlite, SqlitePool, Transaction};
+use sqlx::{migrate::Migrator, Sqlite, SqlitePool, Transaction};
 
 use flow::{
     events::FlowEvent,
@@ -78,9 +78,11 @@ pub use prompt::{
     notice, notice_tx, Notice,
 };
 pub use table::{backfires, catalog, definitions, game_cards, mystery_preview, table};
-/// The tables this crate reads and writes, for a new game's first migration.
-/// They go after Flow's and Proof's.
-pub const SCHEMA: &str = include_str!("../schema.sql");
+
+/// The tables this crate reads and writes. They go after Flow's and Proof's.
+pub fn tables() -> Migrator {
+    flow::server::tables::of("cards", sqlx::migrate!())
+}
 
 pub type Tx<'a> = Transaction<'a, Sqlite>;
 pub type Result<T> = std::result::Result<T, ServerFnError>;

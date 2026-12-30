@@ -1,9 +1,10 @@
-//! Each part's tables were GPS Tag's before the split, so GPS Tag's
-//! migrations make them. They have to stay what each part says it reads and
-//! writes.
+//! GPS Tag's migrations make each part's first tables, from before the split.
+//! They have to be what the part's own first migration makes.
 use std::collections::BTreeMap;
 
 use sqlx::{Connection, SqliteConnection};
+
+use super::tables;
 
 /// Each column's type, whether it can be empty and its default, by table and name.
 type Columns = BTreeMap<(String, String), (String, bool, Option<String>)>;
@@ -34,13 +35,13 @@ async fn guards(db: &mut SqliteConnection) -> BTreeMap<String, String> {
 #[tokio::test]
 async fn the_migrations_make_every_table_the_parts_use() {
     let mut parts = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    sqlx::raw_sql(flow::server::SCHEMA).execute(&mut parts).await.unwrap();
-    sqlx::raw_sql(proof::server::SCHEMA).execute(&mut parts).await.unwrap();
-    sqlx::raw_sql(card_studio::server::SCHEMA).execute(&mut parts).await.unwrap();
-    sqlx::raw_sql(map::server::SCHEMA).execute(&mut parts).await.unwrap();
-    sqlx::raw_sql(messages::server::SCHEMA).execute(&mut parts).await.unwrap();
+    for part in tables::parts() {
+        part.run(&mut parts).await.unwrap();
+    }
     let mut ours = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!().run(&mut ours).await.unwrap();
+    // Twice, as every start after the first finds it done.
+    tables::migrate(&mut ours).await.unwrap();
+    tables::migrate(&mut ours).await.unwrap();
 
     let have = columns(&mut ours).await;
     for (column, (kind, required, default)) in columns(&mut parts).await {

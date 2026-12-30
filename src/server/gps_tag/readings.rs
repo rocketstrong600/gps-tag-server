@@ -629,7 +629,7 @@ mod tests {
     #[tokio::test]
     async fn places_are_saved_once_a_game_is_on_with_a_card_that_asks() {
         let pool = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
         let mut conn = pool.acquire().await.unwrap();
         assert!(places_to_save(&mut conn).await.unwrap().is_empty());
         for sql in [

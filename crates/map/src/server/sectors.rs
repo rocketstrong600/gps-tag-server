@@ -192,8 +192,8 @@ mod tests {
         // One connection: each to `:memory:` would get a database of its own.
         let options = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1);
         let pool = options.connect("sqlite::memory:").await.unwrap();
-        for schema in [flow::server::SCHEMA, crate::server::SCHEMA] {
-            sqlx::raw_sql(schema).execute(&pool).await.unwrap();
+        for part in [flow::server::tables(), crate::server::tables()] {
+            part.run(&pool).await.unwrap();
         }
         pool
     }

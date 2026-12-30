@@ -1,5 +1,4 @@
--- The table Messages reads and writes, after Flow's. A game copies this into
--- its first migration and adds its own beside it.
+-- The table Messages reads and writes, after Flow's.
 
 CREATE TABLE comms_queue (
     id INTEGER PRIMARY KEY,

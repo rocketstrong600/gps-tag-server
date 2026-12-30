@@ -9,7 +9,7 @@ use flow::{
     server::{view::Viewer, Flow, Result},
 };
 use leptos::prelude::{use_context, ServerFnError};
-use sqlx::SqliteConnection;
+use sqlx::{migrate::Migrator, SqliteConnection};
 
 use crate::model::{Indicator, MapView};
 
@@ -17,9 +17,10 @@ pub mod magnetic;
 pub mod places;
 pub mod sectors;
 
-/// The tables this crate reads and writes, for a new game's first migration. They
-/// go after Flow's.
-pub const SCHEMA: &str = include_str!("../schema.sql");
+/// The tables this crate reads and writes. They go after Flow's.
+pub fn tables() -> Migrator {
+    flow::server::tables::of("map", sqlx::migrate!())
+}
 
 /// What a game puts on its live map for one viewer, beside the sectors.
 #[derive(Clone, Debug, Default)]

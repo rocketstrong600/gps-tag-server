@@ -91,9 +91,10 @@ impl Carrier for OfficePhone {
 async fn server() -> (Flow, Worker, Messages, OfficePhone) {
     // One connection: each to `:memory:` would get a database of its own.
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-    for schema in [
-        flow::server::SCHEMA,
-        messages::server::SCHEMA,
+    for part in [flow::server::tables(), messages::server::tables()] {
+        part.run(&pool).await.unwrap();
+    }
+    sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code) VALUES (1, 'Office', 1, 'running', 'A');
          INSERT INTO teams (id, game_id, team_name) VALUES (1, 1, 'Red');
          INSERT INTO players (id, game_id, team_id, player_name, phone_number, pin, number_confirmed, confirmation_code, code_expires_at)
@@ -101,9 +102,10 @@ async fn server() -> (Flow, Worker, Messages, OfficePhone) {
          INSERT INTO timed_effects (id, game_id, kind, effect_type, label, target_team_id, duration_secs, remaining_secs, awaiting_notice)
          VALUES (7, 1, 'hunt', 'hunt', 'Catch Blue', 1, 600, 600, 1);
          INSERT INTO auth_sessions (token, player_id, is_admin) VALUES ('gm', NULL, 1);",
-    ] {
-        sqlx::raw_sql(schema).execute(&pool).await.unwrap();
-    }
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     let rules = Assassin::default();
     let (worker, phone) = (rules.messages.clone(), OfficePhone::default());
     let flow = Flow::new(pool, EventBus::new(), Default::default(), rules);
@@ -204,7 +206,7 @@ fn messages_names_nothing_of_a_game() {
     const WORDS: [&str; 9] =
         ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag", "card"];
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (mut named, mut paths) = (Vec::new(), ["src", "schema.sql"].map(|path| root.join(path)).to_vec());
+    let (mut named, mut paths) = (Vec::new(), ["src", "migrations"].map(|path| root.join(path)).to_vec());
     while let Some(path) = paths.pop() {
         if path.is_dir() {
             paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));

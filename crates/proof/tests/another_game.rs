@@ -176,8 +176,8 @@ impl Asker for Catches {
 async fn playing() -> Proof {
     // One connection: each to `:memory:` would get a database of its own.
     let pool = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
-    sqlx::raw_sql(flow::server::SCHEMA).execute(&pool).await.unwrap();
-    sqlx::raw_sql(proof::server::SCHEMA).execute(&pool).await.unwrap();
+    flow::server::tables().run(&pool).await.unwrap();
+    proof::server::tables().run(&pool).await.unwrap();
     sqlx::raw_sql(
         "ALTER TABLE game_sessions ADD COLUMN paused_at INTEGER;
          CREATE TABLE hunts (
@@ -378,7 +378,7 @@ fn proof_names_nothing_of_a_game() {
     const WORDS: [&str; 9] =
         ["thebox", "hunter", "hunted", "immunity", "challenge", "curse", "powerup", "gpstag", "card"];
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let (mut named, mut paths) = (Vec::new(), ["src", "style", "schema.sql"].map(|path| root.join(path)).to_vec());
+    let (mut named, mut paths) = (Vec::new(), ["src", "style", "migrations"].map(|path| root.join(path)).to_vec());
     while let Some(path) = paths.pop() {
         if path.is_dir() {
             paths.extend(std::fs::read_dir(path).unwrap().map(|entry| entry.unwrap().path()));

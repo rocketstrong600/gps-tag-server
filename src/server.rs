@@ -9,6 +9,7 @@ pub mod mqtt;
 pub mod packs;
 pub mod roads;
 pub mod state;
+pub mod tables;
 
 pub use card_studio::server as cards;
 pub use flow::server::{cookies, events, team_photos, teams, unix_now};
@@ -23,7 +24,7 @@ pub(crate) async fn test_pool() -> sqlx::SqlitePool {
         .connect("sqlite::memory:")
         .await
         .unwrap();
-    sqlx::migrate!().run(&pool).await.unwrap();
+    tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
     pool
 }
 
