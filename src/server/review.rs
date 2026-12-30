@@ -2,14 +2,13 @@
 //! through `cards::settle_tx`, like the Decision worker's.
 use std::collections::BTreeMap;
 
-use card_studio::{
-    card_table::CardFace,
-    card_view::interpolate_vars,
+use card_studio::{card_table::CardFace, card_view::interpolate_vars, schema::CardDef};
+use proof::{
     decision::{
         decision_checks, fail_confidence, pass_confidence, CheckOutcome, CHOICE_QUESTION_KEY,
         DEFAULT_CHOICE_MIN_CONFIDENCE,
     },
-    schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
+    spec::{Place, ReviewerMode, Spec},
 };
 use flow::gps::Position;
 use leptos::prelude::ServerFnError;
@@ -128,7 +127,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
     );
     let fill = |s: &str| interpolate_vars(s, &asked);
     let spec = card
-        .verify_step(&row.checkpoint_id)
+        .asks(&row.checkpoint_id, &asked)
         .ok_or_else(|| ServerFnError::new("The card has no such checkpoint"))?;
     let step = card
         .checkpoints
@@ -149,7 +148,7 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         .label_prompt
         .as_deref()
         .zip(row.label.clone())
-        .map(|(prompt, label)| (fill(prompt), label));
+        .map(|(prompt, label)| (prompt.to_string(), label));
     Ok(ReviewItem {
         id: row.id,
         team_id: row.team_id,
@@ -166,82 +165,67 @@ fn item(row: QueueRow, answers: &BTreeMap<String, AnswerRow>) -> Result<ReviewIt
         mime_type: row.mime_type,
         label,
         text: row.text_answer,
-        gps: fix(spec, &vars, row.lat, row.lon, row.accuracy_m),
-        checks: checks(spec, answers, &fill),
-        choice: choice(spec, answers.get(CHOICE_QUESTION_KEY), &fill),
-        gm_notes: spec.gm_notes.as_deref().map(fill),
+        gps: fix(&spec, row.lat, row.lon, row.accuracy_m),
+        checks: checks(&spec, answers),
+        choice: choice(&spec, answers.get(CHOICE_QUESTION_KEY)),
+        gm_notes: spec.gm_notes,
     })
 }
 
 fn fix(
-    spec: &VerifySpec,
-    vars: &BTreeMap<String, String>,
+    spec: &Spec,
     lat: Option<f64>,
     lon: Option<f64>,
     accuracy: Option<f64>,
 ) -> Option<ReviewFix> {
     let (lat, lon) = lat.zip(lon)?;
     let accuracy_m = accuracy.unwrap_or(0.0);
-    let (target, radius_m) = match &spec.gps_rule {
-        Some(GpsRuleSpec::Point { lat, lon, radius_m }) => (
-            Some(Position {
-                lat: *lat,
-                lon: *lon,
-                accuracy_m: 0.0,
-            }),
-            Some(*radius_m),
-        ),
-        Some(GpsRuleSpec::ChosenPoint { input, radius_m }) => (
-            vars.get(input).and_then(|s| Position::parse_lat_lon(s)),
-            Some(*radius_m),
-        ),
-        Some(GpsRuleSpec::Relative { radius_m, .. }) => (None, Some(*radius_m)),
-        None => (None, None),
+    let target = match spec.near.as_ref().map(|near| &near.place) {
+        Some(Place::At(target)) => Some(*target),
+        Some(Place::Unrecorded | Place::Moving(_)) | None => None,
     };
     Some(ReviewFix {
         at: Position { lat, lon, accuracy_m },
         target,
-        radius_m,
+        radius_m: spec.near.as_ref().map(|near| near.radius_m),
     })
 }
 
 /// Every question asked, in the order the card lists them, with its answer.
 fn checks(
-    spec: &VerifySpec,
+    spec: &Spec,
     answers: &BTreeMap<String, AnswerRow>,
-    fill: &impl Fn(&str) -> String,
 ) -> Vec<ReviewCheck> {
     if spec.reviewer != ReviewerMode::AiWithGmFallback {
         return Vec::new();
     }
     decision_checks(spec)
-        .iter()
+        .into_iter()
         .map(|check| {
             let answer = answers.get(&check.id);
             ReviewCheck {
-                question: fill(&check.question),
                 required: check.required,
                 p_yes: answer.and_then(|a| a.p_yes),
                 pass_confidence: answer
                     .and_then(|a| a.pass_confidence)
-                    .unwrap_or_else(|| pass_confidence(spec, check)),
+                    .unwrap_or_else(|| pass_confidence(spec, &check)),
                 fail_confidence: answer
                     .and_then(|a| a.fail_confidence)
-                    .unwrap_or_else(|| fail_confidence(spec, check)),
+                    .unwrap_or_else(|| fail_confidence(spec, &check)),
                 outcome: answer.map(|a| match a.outcome.as_str() {
                     "pass" => CheckOutcome::Pass,
                     "fail" => CheckOutcome::Fail,
                     _ => CheckOutcome::Unsure,
                 }),
+                question: check.question,
             }
         })
         .collect()
 }
 
 fn choice(
-    spec: &VerifySpec,
+    spec: &Spec,
     answer: Option<&AnswerRow>,
-    fill: &impl Fn(&str) -> String,
 ) -> Option<ReviewChoice> {
     let choice = spec.choice.as_ref()?;
     let probabilities: BTreeMap<String, f32> = answer
@@ -249,13 +233,13 @@ fn choice(
         .and_then(|json| serde_json::from_str(json).ok())
         .unwrap_or_default();
     Some(ReviewChoice {
-        prompt: fill(&choice.prompt),
+        prompt: choice.prompt.clone(),
         options: choice
             .options
             .iter()
             .map(|o| ReviewOption {
                 id: o.id.clone(),
-                label: fill(&o.label),
+                label: o.label.clone(),
                 reject: o.reject,
                 probability: probabilities.get(&o.id).copied(),
             })

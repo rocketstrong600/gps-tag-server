@@ -10,9 +10,9 @@ use crate::{
 };
 use card_studio::{
     card_table::{AcquiredVia, Countdown, Heat, InPlay, Missed, PlayBlock, ReturnedProof, SealKind, TableCard, TableState, Wait, WaitKind},
-    decision::CheckOutcome,
     schema::CaptureMode,
 };
+use proof::decision::CheckOutcome;
 use flow::gps::{self, Position};
 use flow::server::timers;
 
@@ -1062,7 +1062,8 @@ mod prompts {
         cards::prompt::{notice_tx, require_in_time, Notice, APPEAL_SECS, UPLOAD_GRACE_SECS},
         submissions::{self, media_for, Media, Step, UploadMeta},
     };
-    use card_studio::{capture::CaptureMeta, schema::SINGLE_STEP_CHECKPOINT};
+    use card_studio::schema::SINGLE_STEP_CHECKPOINT;
+    use proof::capture::CaptureMeta;
 
     const SCRYING: &str = r#"{"targeting": {"target": "hunted", "deadline_secs": 180},
         "verify": {"capture": "photo", "reviewer": "gm_only", "share_evidence_with": "caster"},

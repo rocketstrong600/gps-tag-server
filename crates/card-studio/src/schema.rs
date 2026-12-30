@@ -13,10 +13,15 @@ pub use crate::{
     effect::{CardEffectSpec, EffectKind, NumberOrInput},
     role::{Choice, ChannelScope, EvidenceShareMode, Near, Recipient, Role, TargetKind, UsedBy},
 };
+pub use proof::spec::{CameraFacing, CaptureMode, Check as VerifyCheckSpec, ReviewerMode};
+use proof::{
+    capture::{DEFAULT_MAX_SECS, MAX_CLIP_SECS},
+    decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
+};
+
 use crate::{
     card_game::card_game,
     card_type::{one_of, those, CardType, Source, TargetRule},
-    decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
     effect::Does,
     registry::{self, FieldDef, FieldKind},
     role::{any_of, held_thing},
@@ -702,51 +707,6 @@ pub struct CardVarSpec {
     pub pattern: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureMode {
-    #[default]
-    Photo,
-    Video,
-    Audio,
-    Gps,
-    Text,
-    None,
-}
-
-impl CaptureMode {
-    /// What a team sends, in a word.
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Photo => "Photo",
-            Self::Video => "Clip",
-            Self::Audio => "Voice",
-            Self::Text => "Answer",
-            Self::Gps => "Location",
-            Self::None => "Confirm",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CameraFacing {
-    #[default]
-    Any,
-    Environment,
-    User,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewerMode {
-    #[default]
-    AiWithGmFallback,
-    GmOnly,
-    AutoGps,
-    Honor,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GpsRuleSpec {
@@ -765,32 +725,6 @@ pub enum GpsRuleSpec {
         input: String,
         radius_m: f64,
     },
-}
-
-/// One yes/no question the Decision Model answers about the evidence (a Decisions
-/// API `noul` question). Questions are answered independently and never see the
-/// card or each other, so each must be complete on its own. See `crate::decision`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct VerifyCheckSpec {
-    /// Short stable key (`[a-z0-9_-]`, e.g. `"public-statue"`); also the API question key.
-    pub id: String,
-    /// The full yes/no question (supports `{{var}}` and `{{current_time}}`).
-    pub question: String,
-    /// What counts as yes (API `true_description`); set together with `no_means`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yes_means: Option<String>,
-    /// What counts as no (API `false_description`); set together with `yes_means`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub no_means: Option<String>,
-    /// When `true` (default), this check must pass regardless of `min_checks_pass`.
-    #[serde(default = "default_true")]
-    pub required: bool,
-    /// How sure of yes the model must be to pass (`0.5 < x <= 1.0`); inherits the card's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pass_confidence: Option<f32>,
-    /// How sure of no the model must be to fail (`0.5 < x <= 1.0`); inherits the card's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fail_confidence: Option<f32>,
 }
 
 /// A single selectable branch for a Decision Model choice prompt (`[cards.verify.choice]`).
@@ -898,7 +832,7 @@ impl VerifySpec {
             (Some(a), Some(b)) if a < b => format!(" · {a}–{b} s"),
             (Some(a), _) if self.max_secs.is_some() => format!(" · {a} s"),
             // Clips stop at the default length when the card sets none.
-            (Some(a), None) => format!(" · {a}–{} s", crate::capture::DEFAULT_MAX_SECS),
+            (Some(a), None) => format!(" · {a}–{} s", DEFAULT_MAX_SECS),
             (None, Some(b)) => format!(" · up to {b} s"),
             _ => String::new(),
         };
@@ -2376,15 +2310,15 @@ fn validate_verify(
             card_id
         ));
     }
-    if let Some(max) = v.max_secs.filter(|max| *max > crate::capture::MAX_CLIP_SECS) {
+    if let Some(max) = v.max_secs.filter(|max| *max > MAX_CLIP_SECS) {
         report.errors.push(format!(
             "{ctx}: max_secs ({max}) is over the {} s limit for a clip",
-            crate::capture::MAX_CLIP_SECS
+            MAX_CLIP_SECS
         ));
     }
     // The phone stops a clip at max_secs, or the default when it's unset.
     if let Some(min) = v.min_secs {
-        let max = v.max_secs.unwrap_or(crate::capture::DEFAULT_MAX_SECS);
+        let max = v.max_secs.unwrap_or(DEFAULT_MAX_SECS);
         if min > max {
             report.errors.push(format!(
                 "Card '{}' {scope}: min_secs ({min}) > max_secs ({max})",

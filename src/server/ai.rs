@@ -11,15 +11,15 @@
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use card_studio::{
+use card_studio::schema::CardDef;
+use proof::{
     capture::{decision_mime, MediaKind},
     decision::{
-        self as decision, evaluate, input, questions, rejection_reason, text_input, CheckOutcome,
-        DecisionAnswer, DecisionRequest, DecisionResponse, Evaluation, MediaSource, Verdict,
-        CHOICE_QUESTION_KEY,
+        evaluate, input, notes, questions, rejection_reason, text_input, CheckOutcome, DecisionAnswer,
+        DecisionRequest, DecisionResponse, Evaluation, MediaSource, Verdict, CHOICE_QUESTION_KEY,
     },
     gps::judge,
-    schema::{CardDef, GpsRuleSpec, ReviewerMode, VerifySpec},
+    spec::{CaptureMode, Near, Place, ReviewerMode, Spec},
 };
 use flow::gps::Position;
 use leptos::prelude::ServerFnError;
@@ -238,8 +238,7 @@ pub(crate) async fn unreadable(
 pub(crate) struct Job {
     pub id: i64,
     pub attempts: i64,
-    pub spec: Option<VerifySpec>,
-    pub vars: BTreeMap<String, String>,
+    pub spec: Option<Spec>,
     pub media: Option<(String, String)>,
     pub duration_ms: Option<i64>,
     pub text: Option<String>,
@@ -303,16 +302,13 @@ impl Job {
             )),
             _ => None,
         };
-        let spec = card.verify_step(&row.checkpoint_id).cloned();
-        let notes = spec.as_ref().map_or_else(Vec::new, |spec| {
-            decision::notes(&card, &row.checkpoint_id, spec, row.label.as_deref(), &vars)
-        });
+        let spec = card.asks(&row.checkpoint_id, &vars);
+        let notes = spec.as_ref().map_or_else(Vec::new, |spec| notes(spec, row.label.as_deref()));
         Ok(Some(Self {
             id,
             attempts: row.attempts,
             spec,
             notes,
-            vars,
             media: row.media_path.zip(row.mime_type),
             duration_ms: row.duration_ms,
             text: row.text_answer,
@@ -393,7 +389,7 @@ pub(crate) async fn rule(
             settle: Settle::Approve { option: None },
             record: None,
         },
-        ReviewerMode::AutoGps => rule_gps(spec, job.fix, &job.vars, box_fix),
+        ReviewerMode::AutoGps => rule_gps(spec, job.fix, box_fix),
         ReviewerMode::GmOnly => Ruling::review("Reviewed by the Gamemaster", None),
         ReviewerMode::AiWithGmFallback => {
             let ruling = ask(client, config, job, spec).await;
@@ -408,13 +404,12 @@ pub(crate) async fn rule(
 /// else. The two fixes must be close enough in time to trust, as for
 /// `auto_gps`; otherwise the model's word stands.
 fn far_from_box(
-    spec: &VerifySpec,
+    spec: &Spec,
     fix: Option<(Position, i64)>,
     box_fix: impl FnOnce() -> Option<(Position, i64)>,
     ruling: Ruling,
 ) -> Ruling {
-    let Some(GpsRuleSpec::Relative { radius_m, .. }) = &spec.gps_rule
-    else {
+    let Some(Near { place: Place::Moving(name), radius_m }) = &spec.near else {
         return ruling;
     };
     let Ruling::Settle {
@@ -433,7 +428,7 @@ fn far_from_box(
     }
     Ruling::review(
         format!(
-            "The model approved it, but the player's location was more than {} m from The Box",
+            "The model approved it, but the player's location was more than {} m from {name}",
             radius_m.round() as i64
         ),
         record.clone(),
@@ -441,45 +436,32 @@ fn far_from_box(
 }
 
 fn rule_gps(
-    spec: &VerifySpec,
+    spec: &Spec,
     fix: Option<(Position, i64)>,
-    vars: &BTreeMap<String, String>,
     box_fix: impl FnOnce() -> Option<(Position, i64)>,
 ) -> Ruling {
     let Some((fix, located_at)) = fix else {
         return Ruling::review("No location was sent", None);
     };
-    let (target, radius, at_box) = match &spec.gps_rule {
-        Some(GpsRuleSpec::Point { lat, lon, radius_m }) => (
-            Position {
-                lat: *lat,
-                lon: *lon,
-                accuracy_m: 0.0,
-            },
-            *radius_m,
-            false,
-        ),
-        Some(GpsRuleSpec::ChosenPoint { input, radius_m }) => {
-            let Some(pos) = vars.get(input).and_then(|s| Position::parse_lat_lon(s)) else {
-                return Ruling::review("No target location was recorded on this card", None);
-            };
-            (pos, *radius_m, false)
-        }
-        Some(GpsRuleSpec::Relative { radius_m, .. }) => match box_fix() {
-            Some((target, at)) if (at - located_at).abs() <= BOX_FIX_MAX_GAP_SECS => {
-                (target, *radius_m, true)
-            }
-            _ => return Ruling::review("The Box's location at that time isn't known", None),
-        },
-        // Some cards only want a location (Radar): any fresh fix passes.
-        None => {
-            return Ruling::Settle {
-                by: "gps",
-                settle: Settle::Approve { option: None },
-                record: None,
-            }
-        }
+    // Some cards only want a location (Radar): any fresh fix passes.
+    let Some(Near { place, radius_m: radius }) = &spec.near else {
+        return Ruling::Settle {
+            by: "gps",
+            settle: Settle::Approve { option: None },
+            record: None,
+        };
     };
+    let (target, moving) = match place {
+        Place::At(target) => (*target, None),
+        Place::Unrecorded => {
+            return Ruling::review(format!("No target location was recorded on this {}", spec.noun), None)
+        }
+        Place::Moving(name) => match box_fix() {
+            Some((target, at)) if (at - located_at).abs() <= BOX_FIX_MAX_GAP_SECS => (target, Some(name)),
+            _ => return Ruling::review(format!("{name}'s location at that time isn't known"), None),
+        },
+    };
+    let radius = *radius;
     let reading = judge(fix, target, radius);
     let metres = |m: f64| m.round() as i64;
     match reading.outcome {
@@ -488,19 +470,18 @@ fn rule_gps(
             settle: Settle::Approve { option: None },
             record: None,
         },
-        // Never tell a team how far they are from The Box.
+        // Never tell a team how far they are from something that moves.
         CheckOutcome::Fail => Ruling::Settle {
             by: "gps",
             settle: Settle::Reject {
                 option: None,
-                reason: if at_box {
-                    format!("You weren't within {} m of The Box.", metres(radius))
-                } else {
-                    format!(
+                reason: match moving {
+                    Some(name) => format!("You weren't within {} m of {name}.", metres(radius)),
+                    None => format!(
                         "You were about {} m from the spot. Get within {} m and send again.",
                         metres(reading.distance_m),
                         metres(radius)
-                    )
+                    ),
                 },
             },
             record: None,
@@ -562,14 +543,14 @@ async fn ask(
     client: &reqwest::Client,
     config: &ServerConfig,
     job: &Job,
-    spec: &VerifySpec,
+    spec: &Spec,
 ) -> Ruling {
-    let questions = questions(spec, &job.vars);
+    let questions = questions(spec);
     let model = config.decision_model.clone();
     // A card with nothing to ask (no checks, no choice, no live-capture
     // check) passes on the evidence alone.
     if questions.is_empty() {
-        return verdict(spec, &job.vars, evaluate(spec, &BTreeMap::new()), None);
+        return verdict(spec, evaluate(spec, &BTreeMap::new()), None);
     }
     let judged = |answers: BTreeMap<String, DecisionAnswer>, input_tokens| {
         let evaluation = evaluate(spec, &answers);
@@ -578,7 +559,7 @@ async fn ask(
             input_tokens,
             answers: answer_rows(&evaluation, &answers),
         };
-        verdict(spec, &job.vars, evaluation, Some(record))
+        verdict(spec, evaluation, Some(record))
     };
     let Some(key) = config.decision_key() else {
         return Ruling::review("No Decision Model is configured", None);
@@ -594,10 +575,10 @@ async fn ask(
     let input = match (&job.media, &job.text) {
         (Some((path, mime)), _) => {
             let kind = match spec.capture {
-                card_studio::schema::CaptureMode::Photo => MediaKind::Image,
-                card_studio::schema::CaptureMode::Video => MediaKind::Video,
-                card_studio::schema::CaptureMode::Audio => MediaKind::Audio,
-                _ => return Ruling::review("The card's capture doesn't match the upload", None),
+                CaptureMode::Photo => MediaKind::Image,
+                CaptureMode::Video => MediaKind::Video,
+                CaptureMode::Audio => MediaKind::Audio,
+                _ => return Ruling::review(format!("The {}'s capture doesn't match the upload", spec.noun), None),
             };
             let Some(mime) = decision_mime(kind, mime) else {
                 return Ruling::review(format!("The Decision Model can't read {mime}"), None);
@@ -665,8 +646,7 @@ fn failed(job: &Job, failure: Failure) -> Ruling {
 }
 
 fn verdict(
-    spec: &VerifySpec,
-    vars: &BTreeMap<String, String>,
+    spec: &Spec,
     evaluation: Evaluation,
     record: Option<Record>,
 ) -> Ruling {
@@ -676,7 +656,7 @@ fn verdict(
         },
         Verdict::Reject { option } => Settle::Reject {
             option: option.clone(),
-            reason: rejection_reason(spec, &evaluation, vars),
+            reason: rejection_reason(spec, &evaluation),
         },
         Verdict::Review => Settle::Review {
             note: Some("The Decision Model wasn't sure".into()),

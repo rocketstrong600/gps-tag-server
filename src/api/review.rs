@@ -1,6 +1,7 @@
 //! The Gamemaster's review queue: evidence the Decision Model was unsure of or
 //! couldn't check, cards only the Gamemaster reviews, and appeals.
-use card_studio::{card_table::CardFace, decision::CheckOutcome, schema::CaptureMode};
+use card_studio::{card_table::CardFace, schema::CaptureMode};
+use proof::decision::CheckOutcome;
 use flow::gps::Position;
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};

@@ -17,11 +17,8 @@
 //!   map, `Some(n)` = temporary for `n` seconds).
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use card_studio::{
-    card_table::Heat,
-    decision::CheckOutcome,
-    schema::{CardDef, GpsRuleSpec},
-};
+use card_studio::{card_table::Heat, schema::{CardDef, GpsRuleSpec}};
+use proof::decision::CheckOutcome;
 use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
 use serde::Deserialize;

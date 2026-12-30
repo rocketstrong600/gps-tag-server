@@ -1,11 +1,7 @@
 //! The location power-ups: what each tells the team about where The Box is,
 //! by its signature.
-use card_studio::{
-    card_table::Heat,
-    decision::CheckOutcome,
-    gps::judge,
-    schema::{CardDef, CardUsageSpec},
-};
+use card_studio::{card_table::Heat, schema::{CardDef, CardUsageSpec}};
+use proof::{decision::CheckOutcome, gps::judge};
 use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
 use rand::Rng;

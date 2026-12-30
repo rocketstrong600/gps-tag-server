@@ -1,28 +1,25 @@
 //! Whether a checkpoint can take evidence right now. The upload pipeline asks
 //! when it issues a capture token and again when it records the submission.
 use super::*;
-use card_studio::{
-    card_table::{CardStatus, CheckpointState},
-    schema::VerifySpec,
-};
+use card_studio::card_table::{CardStatus, CheckpointState};
+use proof::Spec;
 
-/// The verify spec for an open checkpoint of a challenge the team holds, or of
-/// a card played on the team that's waiting for proof, or why it can't take
-/// evidence: the card is gone, the step is approved or waiting on an earlier
-/// one, or an attempt is already in flight.
+/// What an open checkpoint asks for, of a challenge the team holds or a card
+/// played on the team that's waiting for proof, or why it can't take evidence:
+/// the card is gone, the step is approved or waiting on an earlier one, or an
+/// attempt is already in flight.
 pub(crate) async fn open_checkpoint(
     conn: &mut sqlx::SqliteConnection,
     game: i64,
     team: i64,
     instance: i64,
     checkpoint: &str,
-) -> Result<VerifySpec> {
+) -> Result<Spec> {
     let held = Held::load(&mut *conn, game, team, instance).await?;
     held.provable(&mut *conn).await?;
-    let verify = held
+    let asks = held
         .card
-        .verify_step(checkpoint)
-        .cloned()
+        .asks(checkpoint, &held.vars)
         .ok_or_else(|| ServerFnError::new("This card has no such checkpoint"))?;
     // A single-step card closes when it is approved, so only cards with
     // checkpoints have approvals to check.
@@ -59,5 +56,5 @@ pub(crate) async fn open_checkpoint(
             "This checkpoint is already waiting for a decision",
         ));
     }
-    Ok(verify)
+    Ok(asks)
 }

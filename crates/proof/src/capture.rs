@@ -1,4 +1,4 @@
-//! What a phone records for a card's evidence, and how that evidence is sent to
+//! What a phone records as evidence, and how that evidence is sent to
 //! the Decision Model.
 //!
 //! The file has two readers: `gemini-decision-2` and a Gamemaster reviewing the
@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{CameraFacing, CaptureMode, VerifySpec};
+use crate::spec::{CameraFacing, CaptureMode, Spec};
 
 /// Camera mode asked for photos: 4:3, the sensor's own shape, so the photo keeps
 /// the whole field of view.
@@ -37,9 +37,9 @@ pub const VIDEO_AUDIO_BITS_PER_SECOND: u32 = 64_000;
 /// Audio-only clips. The model mixes audio down to about 16 kb/s mono.
 pub const AUDIO_BITS_PER_SECOND: u32 = 32_000;
 
-/// Clip length when a card sets no `max_secs`.
+/// Clip length when a spec sets no `max_secs`.
 pub const DEFAULT_MAX_SECS: u16 = 60;
-/// Longest clip a card may ask for. The validator refuses more.
+/// Longest clip anything may ask for.
 pub const MAX_CLIP_SECS: u16 = 120;
 
 /// Frames per second the model samples from a video. Its default of 1 fps can
@@ -81,8 +81,8 @@ pub struct ClipLength {
 }
 
 /// Everything the phone needs to record one piece of evidence. The server builds
-/// it from the card's verify spec and sends it with the capture token, because
-/// players never receive the spec itself.
+/// it from the [`Spec`] and sends it with the capture token, because players
+/// never receive the spec itself.
 ///
 /// The microphone always runs mono, with echo cancellation, noise suppression
 /// and auto gain off: phones treat a crossing's beeping or a busker's guitar as
@@ -110,9 +110,9 @@ pub enum CaptureProfile {
 }
 
 impl CaptureProfile {
-    /// The profile for a card's evidence, or `None` when nothing is recorded
+    /// The profile for what `v` asks for, or `None` when nothing is recorded
     /// (GPS, text or no capture).
-    pub fn for_verify(v: &VerifySpec) -> Option<Self> {
+    pub fn for_spec(v: &Spec) -> Option<Self> {
         let clip = || ClipLength {
             min_secs: v.min_secs.unwrap_or(0),
             max_secs: v.max_secs.unwrap_or(DEFAULT_MAX_SECS).min(MAX_CLIP_SECS),
@@ -137,10 +137,7 @@ impl CaptureProfile {
                 camera: camera(VIDEO_IDEAL_SIZE, Some(VIDEO_FRAME_RATE)),
                 clip: clip(),
                 video_bits_per_second: VIDEO_BITS_PER_SECOND,
-                audio_bits_per_second: v
-                    .audio
-                    .unwrap_or(false)
-                    .then_some(VIDEO_AUDIO_BITS_PER_SECOND),
+                audio_bits_per_second: v.audio.then_some(VIDEO_AUDIO_BITS_PER_SECOND),
             }),
             CaptureMode::Audio => Some(Self::Audio {
                 clip: clip(),
@@ -343,7 +340,7 @@ pub struct UploadMeta {
     pub capture: CaptureMeta,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gps: Option<GpsFix>,
-    /// What the team says the recording shows, for a `label_prompt` card.
+    /// What the team says the recording shows, when the spec has a `label_prompt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
 }
@@ -503,10 +500,10 @@ pub fn answer_text(text: &str) -> Result<&str, String> {
 mod tests {
     use super::*;
 
-    fn spec(capture: CaptureMode) -> VerifySpec {
-        VerifySpec {
+    fn spec(capture: CaptureMode) -> Spec {
+        Spec {
             capture,
-            ..VerifySpec::default()
+            ..Spec::default()
         }
     }
 
@@ -516,7 +513,7 @@ mod tests {
             camera,
             max_edge,
             jpeg_quality,
-        }) = CaptureProfile::for_verify(&spec(CaptureMode::Photo))
+        }) = CaptureProfile::for_spec(&spec(CaptureMode::Photo))
         else {
             panic!("photo profile");
         };
@@ -532,11 +529,11 @@ mod tests {
     }
 
     #[test]
-    fn facing_follows_the_card() {
+    fn facing_follows_the_spec() {
         let facing = |f| {
             let mut v = spec(CaptureMode::Photo);
             v.camera_facing = f;
-            match CaptureProfile::for_verify(&v) {
+            match CaptureProfile::for_spec(&v) {
                 Some(CaptureProfile::Photo { camera, .. }) => (camera.facing, camera.switchable),
                 _ => panic!("photo profile"),
             }
@@ -552,7 +549,7 @@ mod tests {
     #[test]
     fn video_is_720p_and_a_minute_fits_inline() {
         let mut v = spec(CaptureMode::Video);
-        let profile = CaptureProfile::for_verify(&v).unwrap();
+        let profile = CaptureProfile::for_spec(&v).unwrap();
         let CaptureProfile::Video {
             camera,
             clip,
@@ -580,14 +577,14 @@ mod tests {
         // 60 s at 1.5 Mb/s is 11.25 MB; the cap leaves room but stays under 20 MB inline.
         assert_eq!(profile.max_bytes(), 15_062_500);
 
-        v.audio = Some(true);
+        v.audio = true;
         v.min_secs = Some(3);
         v.max_secs = Some(500);
         let Some(CaptureProfile::Video {
             clip,
             audio_bits_per_second,
             ..
-        }) = CaptureProfile::for_verify(&v)
+        }) = CaptureProfile::for_spec(&v)
         else {
             panic!("video profile");
         };
@@ -603,17 +600,17 @@ mod tests {
 
     #[test]
     fn audio_is_small_and_nothing_else_records() {
-        let profile = CaptureProfile::for_verify(&spec(CaptureMode::Audio)).unwrap();
+        let profile = CaptureProfile::for_spec(&spec(CaptureMode::Audio)).unwrap();
         assert_eq!(profile.kind(), MediaKind::Audio);
         assert_eq!(profile.max_bytes(), 1_300_000);
         for capture in [CaptureMode::Gps, CaptureMode::Text, CaptureMode::None] {
-            assert_eq!(CaptureProfile::for_verify(&spec(capture)), None);
+            assert_eq!(CaptureProfile::for_spec(&spec(capture)), None);
         }
     }
 
     #[test]
     fn profiles_cross_the_wire_tagged_by_kind() {
-        let profile = CaptureProfile::for_verify(&spec(CaptureMode::Photo)).unwrap();
+        let profile = CaptureProfile::for_spec(&spec(CaptureMode::Photo)).unwrap();
         let json = serde_json::to_value(profile).unwrap();
         assert_eq!(json["kind"], "photo");
         assert_eq!(json["camera"]["facing"], "environment");
@@ -651,9 +648,9 @@ mod tests {
     #[test]
     fn every_upload_fits_the_request_cap() {
         let mut v = spec(CaptureMode::Video);
-        v.audio = Some(true);
+        v.audio = true;
         v.max_secs = Some(MAX_CLIP_SECS);
-        let longest = CaptureProfile::for_verify(&v).unwrap();
+        let longest = CaptureProfile::for_spec(&v).unwrap();
         assert!(
             longest.max_bytes() + MB <= MAX_UPLOAD_BYTES,
             "{}",
@@ -664,7 +661,7 @@ mod tests {
 
     #[test]
     fn reports_must_fit_the_profile() {
-        let photo = CaptureProfile::for_verify(&spec(CaptureMode::Photo)).unwrap();
+        let photo = CaptureProfile::for_spec(&spec(CaptureMode::Photo)).unwrap();
         assert_eq!(
             photo.check(&CaptureMeta {
                 width: Some(1600),
@@ -689,7 +686,7 @@ mod tests {
         let mut v = spec(CaptureMode::Video);
         v.min_secs = Some(3);
         v.max_secs = Some(10);
-        let clip = CaptureProfile::for_verify(&v).unwrap();
+        let clip = CaptureProfile::for_spec(&v).unwrap();
         let length = |ms| CaptureMeta {
             duration_ms: Some(ms),
             frame_rate: Some(30.0),

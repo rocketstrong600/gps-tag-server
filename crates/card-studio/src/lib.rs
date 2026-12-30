@@ -2,17 +2,15 @@
 #![recursion_limit = "256"]
 
 pub mod api;
-pub mod capture;
 pub mod card_drawing;
 pub mod card_game;
 pub mod card_motion;
 pub mod card_table;
 pub mod card_type;
 pub mod card_view;
-pub mod decision;
 pub mod effect;
 pub mod errors;
-pub mod gps;
+mod proving;
 pub mod registry;
 pub mod role;
 pub mod rules;

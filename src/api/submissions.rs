@@ -1,10 +1,8 @@
 //! Sending a checkpoint's evidence. Recordings go through the camera: open it
 //! here for a capture token, then upload to `POST /api/upload`. Typed answers,
 //! locations and honor-system checkpoints are sent with [`submit_answer`].
-use card_studio::{
-    capture::{CaptureProfile, GpsFix},
-    card_table::{InstanceId, TableState},
-};
+use card_studio::card_table::{InstanceId, TableState};
+use proof::capture::{CaptureProfile, GpsFix};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 

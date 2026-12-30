@@ -1,7 +1,7 @@
 //! The server build's stand-in for [`device`](super::device). The sheet only
 //! opens on a tap, so none of this runs during server rendering; it keeps the
 //! camera's view code shared between both builds.
-use card_studio::capture::{CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta};
+use proof::capture::{CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta};
 use leptos::{html, prelude::*};
 
 use super::{Blocked, Refused};

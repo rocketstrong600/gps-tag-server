@@ -1,9 +1,9 @@
-//! Maps `[cards.verify]` onto the Gemini Decisions API and judges its answers.
+//! Maps a [`Spec`] onto the Gemini Decisions API and judges its answers.
 //!
 //! The Decisions API answers independent typed questions about one shared input
 //! (the evidence plus optional text context) and returns calibrated probabilities.
 //! It applies no thresholds and never combines answers, so this module does both:
-//! [`questions`] builds the request's `questions` map from a verify spec, and
+//! [`questions`] builds the request's `questions` map from a spec, and
 //! [`evaluate`] turns the returned answers into an approve / reject / review verdict.
 
 use std::collections::BTreeMap;
@@ -12,14 +12,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     capture::{media_options, MediaKind, MediaResolution},
-    card_type::{CardKind, CardType},
-    card_view::interpolate_vars,
-    schema::{CaptureMode, CardDef, VerifyCheckSpec, VerifySpec},
+    spec::{CaptureMode, Check, Spec},
 };
 
 /// Question key of the built-in live-capture (anti-spoof) check.
 pub const LIVE_CAPTURE_CHECK_ID: &str = "live-capture";
-/// Question key of the card's choice question.
+/// Question key of the choice question.
 pub const CHOICE_QUESTION_KEY: &str = "choice";
 
 /// How sure the model must be that the answer is yes before a check passes.
@@ -113,7 +111,7 @@ pub struct VideoProcessing {
 }
 
 /// The shared input for one submission: the evidence, read as
-/// [`media_options`] says, then the card's context. `mime_type` comes from
+/// [`media_options`] says, then the notes. `mime_type` comes from
 /// [`crate::capture::decision_mime`] and `secs` is the clip's recorded length.
 ///
 /// The Gemini guides disagree on whether text goes before or after a single
@@ -178,7 +176,7 @@ pub struct ChoiceResult {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "verdict", rename_all = "snake_case")]
 pub enum Verdict {
-    /// Approved; `option` is the choice option whose `on_choose` actions run.
+    /// Approved; `option` is the choice option it was.
     Approve { option: Option<String> },
     /// Rejected by a confident failed check, or by a confident `reject = true` option.
     Reject { option: Option<String> },
@@ -194,14 +192,14 @@ pub struct Evaluation {
 }
 
 /// The built-in check asked when `anti_spoof` is on, for photo and video capture.
-pub fn live_capture_check(capture: CaptureMode) -> Option<VerifyCheckSpec> {
+pub fn live_capture_check(capture: CaptureMode) -> Option<Check> {
     let (medium, copy) = match capture {
         CaptureMode::Photo => ("photo", "another photo"),
         CaptureMode::Video => ("video", "another recording"),
         _ => return None,
     };
     let taken = if capture == CaptureMode::Photo { "taken" } else { "recorded" };
-    Some(VerifyCheckSpec {
+    Some(Check {
         id: LIVE_CAPTURE_CHECK_ID.to_string(),
         question: format!("Was this {medium} {taken} directly of a real, physical scene?"),
         yes_means: Some("The camera was pointed at the real scene itself.".to_string()),
@@ -216,77 +214,52 @@ pub fn live_capture_check(capture: CaptureMode) -> Option<VerifyCheckSpec> {
 }
 
 /// Every yes/no check the Decision Model answers: the live-capture check (when it
-/// applies) followed by the card's own checks.
-pub fn decision_checks(v: &VerifySpec) -> Vec<VerifyCheckSpec> {
+/// applies) followed by the spec's own.
+pub fn decision_checks(v: &Spec) -> Vec<Check> {
     let live = v.anti_spoof.then(|| live_capture_check(v.capture)).flatten();
     live.into_iter().chain(v.checks.iter().cloned()).collect()
 }
 
-pub fn pass_confidence(v: &VerifySpec, check: &VerifyCheckSpec) -> f32 {
+pub fn pass_confidence(v: &Spec, check: &Check) -> f32 {
     check
         .pass_confidence
         .or(v.pass_confidence)
         .unwrap_or(DEFAULT_PASS_CONFIDENCE)
 }
 
-pub fn fail_confidence(v: &VerifySpec, check: &VerifyCheckSpec) -> f32 {
+pub fn fail_confidence(v: &Spec, check: &Check) -> f32 {
     check
         .fail_confidence
         .or(v.fail_confidence)
         .unwrap_or(DEFAULT_FAIL_CONFIDENCE)
 }
 
-/// The text sent with the evidence, one block each: the challenge as the team
-/// was given it (so a check can ask about "the task"), the team's label for a
-/// recording, marked as their claim, and the card's own `context`.
-pub fn notes(
-    card: &CardDef,
-    checkpoint: &str,
-    v: &VerifySpec,
-    label: Option<&str>,
-    vars: &BTreeMap<String, String>,
-) -> Vec<String> {
-    let fill = |s: &str| interpolate_vars(s, vars);
-    let body = fill(&card.body);
-    // Whatever asks for the evidence, it's a card to prove to the team.
-    let asked = CardKind::first_or_any(CardType::is_proved).one();
-    let mut task = format!("The team's {asked}: {}", fill(&card.title));
-    if !body.trim().is_empty() {
-        task.push_str(&format!("\n{body}"));
-    }
-    if let Some(step) = card.checkpoints.iter().find(|c| c.id == checkpoint) {
-        task.push_str(&format!("\nThis step: {}", fill(&step.label)));
-    }
+/// The text sent with the evidence, one block each: the task as the team was
+/// given it, the team's label for a recording, marked as their claim, and the
+/// context.
+pub fn notes(v: &Spec, label: Option<&str>) -> Vec<String> {
+    let written = |s: &str| (!s.trim().is_empty()).then(|| s.to_string());
     let label = label.map(|label| {
         format!(
             "The team says this recording shows the following. They typed it themselves, \
              so judge it against the recording rather than taking it as true:\n{label}"
         )
     });
-    let context = v
-        .context
-        .as_deref()
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .map(fill);
-    std::iter::once(task).chain(label).chain(context).collect()
+    let context = v.context.as_deref().map(str::trim).and_then(written);
+    written(&v.task).into_iter().chain(label).chain(context).collect()
 }
 
-/// The request's `questions` map for an AI-reviewed verify spec.
-pub fn questions(
-    v: &VerifySpec,
-    vars: &BTreeMap<String, String>,
-) -> BTreeMap<String, DecisionQuestion> {
-    let fill = |s: &str| interpolate_vars(s, vars);
+/// The request's `questions` map for an AI-reviewed spec.
+pub fn questions(v: &Spec) -> BTreeMap<String, DecisionQuestion> {
     let mut out: BTreeMap<String, DecisionQuestion> = decision_checks(v)
         .into_iter()
         .map(|c| {
             let criteria = c.yes_means.zip(c.no_means).map(|(yes, no)| NoulCriteria {
-                true_description: fill(&yes),
-                false_description: fill(&no),
+                true_description: yes,
+                false_description: no,
             });
             let q = DecisionQuestion::Noul {
-                instructions: fill(&c.question),
+                instructions: c.question,
                 criteria,
             };
             (c.id, q)
@@ -296,11 +269,11 @@ pub fn questions(
         out.insert(
             CHOICE_QUESTION_KEY.to_string(),
             DecisionQuestion::Choice {
-                instructions: fill(&choice.prompt),
+                instructions: choice.prompt.clone(),
                 criteria: choice
                     .options
                     .iter()
-                    .map(|o| (o.id.clone(), fill(&o.criteria)))
+                    .map(|o| (o.id.clone(), o.criteria.clone()))
                     .collect(),
             },
         );
@@ -321,7 +294,7 @@ pub fn check_outcome(p_yes: f32, pass_confidence: f32, fail_confidence: f32) -> 
 
 /// Combine the answers into a verdict. Missing or mistyped answers count as unsure,
 /// so API errors and partial responses always reach the Gamemaster.
-pub fn evaluate(v: &VerifySpec, answers: &BTreeMap<String, DecisionAnswer>) -> Evaluation {
+pub fn evaluate(v: &Spec, answers: &BTreeMap<String, DecisionAnswer>) -> Evaluation {
     let checks: Vec<CheckResult> = decision_checks(v)
         .iter()
         .map(|c| {
@@ -375,9 +348,9 @@ pub fn evaluate(v: &VerifySpec, answers: &BTreeMap<String, DecisionAnswer>) -> E
     Evaluation { verdict, checks, choice }
 }
 
-/// All required checks must pass and at least `min_checks_pass` of the card's own
+/// All required checks must pass and at least `min_checks_pass` of the spec's own
 /// checks must pass (default: all of them).
-fn checks_outcome(v: &VerifySpec, results: &[CheckResult]) -> CheckOutcome {
+fn checks_outcome(v: &Spec, results: &[CheckResult]) -> CheckOutcome {
     let own = || results.iter().filter(|r| r.id != LIVE_CAPTURE_CHECK_ID);
     let needed = v.min_checks_pass.map_or(v.checks.len(), usize::from);
     let passed = own().filter(|r| r.outcome == CheckOutcome::Pass).count();
@@ -470,14 +443,10 @@ pub fn text_input(answer: &str, notes: Vec<String>) -> Vec<InputBlock> {
 }
 
 /// The short reason a team sees with an automatic rejection. It names the
-/// first check that failed, the way the card asks it, so the team knows what
+/// first check that failed, the way it was asked, so the team knows what
 /// to fix on the next attempt. A typed answer's checks stay hidden: they
 /// often contain the answer itself.
-pub fn rejection_reason(
-    v: &VerifySpec,
-    evaluation: &Evaluation,
-    vars: &BTreeMap<String, String>,
-) -> String {
+pub fn rejection_reason(v: &Spec, evaluation: &Evaluation) -> String {
     // A typed answer is only ever told it's wrong, so a reason can't give away
     // the right one.
     if v.capture == CaptureMode::Text {
@@ -488,6 +457,7 @@ pub fn rejection_reason(
             return format!("Not accepted: {}", option.label);
         }
     }
+    let unconvinced = || format!("The evidence didn't pass this {}'s checks.", v.noun);
     let failed = |required: bool| {
         evaluation
             .checks
@@ -500,24 +470,23 @@ pub fn rejection_reason(
                 .to_string()
         }
         Some(c) => match decision_checks(v).iter().find(|check| check.id == c.id) {
-            Some(check) => format!("Not convinced: {}", interpolate_vars(&check.question, vars)),
-            None => DEFAULT_REJECTION.to_string(),
+            Some(check) => format!("Not convinced: {}", check.question),
+            None => unconvinced(),
         },
-        None => DEFAULT_REJECTION.to_string(),
+        None => unconvinced(),
     }
 }
 
-const DEFAULT_REJECTION: &str = "The evidence didn't pass this card's checks.";
 const WRONG_ANSWER: &str = "That answer wasn't accepted.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{VerifyChoiceOption, VerifyChoiceSpec};
+    use crate::spec::{Choice, ChoiceOption};
     use serde_json::json;
 
-    fn check(id: &str, required: bool) -> VerifyCheckSpec {
-        VerifyCheckSpec {
+    fn check(id: &str, required: bool) -> Check {
+        Check {
             id: id.to_string(),
             question: format!("Is {id} visible?"),
             yes_means: None,
@@ -528,11 +497,11 @@ mod tests {
         }
     }
 
-    fn spec(checks: Vec<VerifyCheckSpec>) -> VerifySpec {
-        VerifySpec {
+    fn spec(checks: Vec<Check>) -> Spec {
+        Spec {
             anti_spoof: false,
             checks,
-            ..VerifySpec::default()
+            ..Spec::default()
         }
     }
 
@@ -589,7 +558,7 @@ mod tests {
     }
 
     #[test]
-    fn per_check_limits_override_card_and_global_defaults() {
+    fn per_check_limits_override_the_specs_and_the_defaults() {
         let mut v = spec(vec![check("a", true), check("b", true)]);
         v.pass_confidence = Some(0.95);
         v.checks[1].pass_confidence = Some(0.70);
@@ -646,7 +615,7 @@ mod tests {
         let mut v = spec(vec![check("a", true)]);
         v.anti_spoof = true;
         v.min_checks_pass = Some(1);
-        let qs = questions(&v, &BTreeMap::new());
+        let qs = questions(&v);
         assert!(qs.contains_key(LIVE_CAPTURE_CHECK_ID));
         let eval = evaluate(
             &v,
@@ -655,18 +624,17 @@ mod tests {
         assert_eq!(eval.verdict, Verdict::Reject { option: None });
 
         v.capture = CaptureMode::Audio;
-        assert!(!questions(&v, &BTreeMap::new()).contains_key(LIVE_CAPTURE_CHECK_ID));
+        assert!(!questions(&v).contains_key(LIVE_CAPTURE_CHECK_ID));
     }
 
-    fn transport_choice() -> VerifyChoiceSpec {
-        let opt = |id: &str, reject: bool| VerifyChoiceOption {
+    fn transport_choice() -> Choice {
+        let opt = |id: &str, reject: bool| ChoiceOption {
             id: id.to_string(),
             label: id.to_string(),
             criteria: format!("A {id}."),
             reject,
-            on_choose: Vec::new(),
         };
-        VerifyChoiceSpec {
+        Choice {
             prompt: "Which transport is the team riding?".to_string(),
             options: vec![opt("tram", false), opt("ferry", false), opt("other", true)],
             min_confidence: Some(0.70),
@@ -703,15 +671,14 @@ mod tests {
 
     #[test]
     fn questions_match_the_decisions_api_shape() {
-        let mut v = spec(vec![VerifyCheckSpec {
-            yes_means: Some("A real {{item}}.".to_string()),
-            no_means: Some("No {{item}}, or one on a screen.".to_string()),
+        let mut v = spec(vec![Check {
+            yes_means: Some("A real red postbox.".to_string()),
+            no_means: Some("No red postbox, or one on a screen.".to_string()),
             ..check("item", true)
         }]);
-        v.checks[0].question = "Is a real {{item}} visible?".to_string();
+        v.checks[0].question = "Is a real red postbox visible?".to_string();
         v.choice = Some(transport_choice());
-        let vars = BTreeMap::from([("item".to_string(), "red postbox".to_string())]);
-        let json = serde_json::to_value(questions(&v, &vars)).unwrap();
+        let json = serde_json::to_value(questions(&v)).unwrap();
         assert_eq!(
             json["item"],
             serde_json::json!({
@@ -758,31 +725,30 @@ mod tests {
 
     #[test]
     fn rejections_name_what_to_fix() {
-        let vars = BTreeMap::from([("colour".to_string(), "red".to_string())]);
-        let mut v = spec(vec![VerifyCheckSpec {
-            question: "Is the {{colour}} object visible?".into(),
+        let mut v = spec(vec![Check {
+            question: "Is the red object visible?".into(),
             ..check("object", true)
         }]);
         v.capture = CaptureMode::Photo;
         v.anti_spoof = true;
         let judged = |answers| evaluate(&v, &answers);
         let spoof = judged(answers(&[("live-capture", noul(0.02)), ("object", noul(0.99))]));
-        assert!(rejection_reason(&v, &spoof, &vars).starts_with("This looks like a screen"));
+        assert!(rejection_reason(&v, &spoof).starts_with("This looks like a screen"));
         let missing = judged(answers(&[("live-capture", noul(0.99)), ("object", noul(0.01))]));
         assert_eq!(
-            rejection_reason(&v, &missing, &vars),
+            rejection_reason(&v, &missing),
             "Not convinced: Is the red object visible?"
         );
         // A riddle's check names the answer, so a wrong answer isn't told it.
         v.capture = CaptureMode::Text;
         let typed = evaluate(&v, &answers(&[("object", noul(0.01))]));
-        assert_eq!(rejection_reason(&v, &typed, &vars), "That answer wasn't accepted.");
+        assert_eq!(rejection_reason(&v, &typed), "That answer wasn't accepted.");
 
         let mut transport = spec(vec![]);
         transport.choice = Some(transport_choice());
         let walked = evaluate(&transport, &answers(&[("choice", choice("other", 0.9))]));
         assert!(matches!(walked.verdict, Verdict::Reject { .. }));
-        assert_eq!(rejection_reason(&transport, &walked, &vars), "Not accepted: other");
+        assert_eq!(rejection_reason(&transport, &walked), "Not accepted: other");
     }
 
     #[test]

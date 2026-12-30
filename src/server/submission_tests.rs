@@ -1,6 +1,6 @@
 //! The submission service against a real SQLite file, so `BEGIN IMMEDIATE`,
 //! the schema's checks and the card-close trigger behave as in a game.
-use card_studio::capture::{CaptureMeta, CaptureProfile, GpsFix};
+use proof::capture::{CaptureMeta, CaptureProfile, GpsFix};
 use serde_json::json;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},

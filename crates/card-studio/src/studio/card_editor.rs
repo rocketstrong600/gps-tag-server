@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use super::controls::{options, sample_vars, EditorToolbar, FlipButton};
 use super::registry_editor::{blank_items, ListBinding, RegistryList};
 use leptos::prelude::*;
+use proof::decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE};
 use serde_json::Value;
 
 use crate::{
@@ -10,7 +11,6 @@ use crate::{
     card_game::{card_game, Recipe},
     card_type::{those, CardKind, CardType, TargetRule},
     card_view::{CardView, PackFontsStyle},
-    decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
     registry,
     schema::{
         ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardUsageSpec,

@@ -10,8 +10,9 @@
 //! drawing, except for the temperature scale which names its lit level.
 use flow::gps::{turn_deg, FACING_DEG};
 use leptos::prelude::*;
+use proof::decision::CheckOutcome;
 
-use crate::{card_table::Heat, decision::CheckOutcome};
+use crate::card_table::Heat;
 
 /// Whether the art behind a drawing is light, which wants dark ink, or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

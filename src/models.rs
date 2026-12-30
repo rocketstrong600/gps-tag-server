@@ -1,10 +1,7 @@
 use std::{collections::BTreeMap, ops::Deref};
 
-use card_studio::{
-    card_table::{CardFace, Heat, SharedProof},
-    decision::CheckOutcome,
-    rules::MysteryOdds,
-};
+use card_studio::{card_table::{CardFace, Heat, SharedProof}, rules::MysteryOdds};
+use proof::decision::CheckOutcome;
 pub use flow::{
     events::{FlowEvent, LiveEvent},
     model::*,

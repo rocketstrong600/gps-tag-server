@@ -10,10 +10,10 @@
 use std::time::Duration;
 
 use card_studio::{
-    capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS},
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
+use proof::capture::{CameraRequest, CaptureProfile, ClipLength, Facing, UploadMeta, MAX_ANSWER_CHARS};
 use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
@@ -272,7 +272,7 @@ enum CameraJob {
 }
 
 fn team_profile() -> CaptureProfile {
-    use card_studio::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY};
+    use proof::capture::{PHOTO_IDEAL_SIZE, PHOTO_JPEG_QUALITY};
     CaptureProfile::Photo {
         camera: CameraRequest {
             facing: Facing::User,

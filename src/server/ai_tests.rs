@@ -29,7 +29,7 @@ use super::{
     review, submissions,
 };
 use crate::api::review::GmRuling;
-use card_studio::decision::CheckOutcome;
+use proof::decision::CheckOutcome;
 
 const NOW: i64 = 1_800_000_000;
 const PHOTO: i64 = 1;

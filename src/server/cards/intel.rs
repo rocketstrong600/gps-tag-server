@@ -165,7 +165,8 @@ pub(super) async fn returned(conn: &mut SqliteConnection, game: i64, team: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use card_studio::{card_table::Heat, decision::CheckOutcome};
+    use card_studio::card_table::Heat;
+    use proof::decision::CheckOutcome;
 
     fn row(kind: &str, payload: serde_json::Value) -> Row {
         Row {

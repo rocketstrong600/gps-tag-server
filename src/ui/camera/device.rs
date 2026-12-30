@@ -4,7 +4,7 @@
 //! the recording.
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use card_studio::capture::{
+use proof::capture::{
     photo_size, CaptureMeta, CaptureProfile, Facing, GpsFix, UploadMeta,
 };
 use js_sys::{Array, Function, Promise, Reflect};

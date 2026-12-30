@@ -5,10 +5,10 @@
 //! Every write runs in a `BEGIN IMMEDIATE` transaction that rechecks the
 //! player's seat, the game and the checkpoint, so evidence never lands on a
 //! card that left the hand, a paused game, or a player who left the team.
-pub use card_studio::capture::UploadMeta;
-use card_studio::{
+pub use proof::capture::UploadMeta;
+use proof::{
     capture::{answer_text, CaptureProfile, GpsFix},
-    schema::{CaptureMode, ReviewerMode, VerifySpec},
+    spec::{CaptureMode, ReviewerMode, Spec},
 };
 use leptos::prelude::ServerFnError;
 use sqlx::{SqliteConnection, SqlitePool};
@@ -122,7 +122,7 @@ pub async fn issue_token(
     let spec = open_checkpoint(&mut tx, game, team, instance, checkpoint).await?;
     cards::require_in_time(&mut tx, instance, now).await?;
     cards::require_playable(&mut tx, game, team, instance, now).await?;
-    let profile = CaptureProfile::for_verify(&spec)
+    let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     sqlx::query(
         "DELETE FROM capture_tokens WHERE player_id = ? AND instance_id = ? AND checkpoint_id = ?
@@ -170,7 +170,7 @@ pub async fn claim(
     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
     let row = live_token(&mut tx, token, now).await?;
     let spec = admit(&mut tx, session, &row, now, Sending::Starting).await?;
-    let profile = CaptureProfile::for_verify(&spec)
+    let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     profile.check(&meta.capture).map_err(ServerFnError::new)?;
     check_fix(&spec, meta.gps)?;
@@ -235,7 +235,7 @@ pub async fn record_upload(
     // lands even if its token runs out or the game pauses before it finishes.
     let row = live_token(&mut tx, token, media.sent_at).await?;
     let spec = admit(&mut tx, session, &row, now, Sending::Finishing).await?;
-    let profile = CaptureProfile::for_verify(&spec)
+    let profile = CaptureProfile::for_spec(&spec)
         .ok_or_else(|| ServerFnError::new("This checkpoint takes no recording"))?;
     profile
         .check(&media.meta.capture)
@@ -357,7 +357,7 @@ pub async fn record_appeal(
     }
     let spec = open_checkpoint(&mut tx, game, team, instance, &checkpoint).await?;
     if !spec.allow_appeal {
-        return Err(ServerFnError::new("This card doesn't allow appeals"));
+        return Err(ServerFnError::new(format!("This {} doesn't allow appeals", spec.noun)));
     }
     // Only the step's latest attempt: an older rejection was already retried.
     let later: bool = sqlx::query_scalar(
@@ -471,7 +471,7 @@ async fn admit(
     row: &TokenRow,
     now: i64,
     sending: Sending,
-) -> Result<VerifySpec> {
+) -> Result<Spec> {
     if seated(conn, session, row.game, row.team, now).await? != row.player {
         return Err(ServerFnError::new(UNAUTHORIZED));
     }
@@ -541,7 +541,7 @@ async fn running(conn: &mut SqliteConnection, game: i64) -> Result<()> {
 
 /// The team's label for a recording: required, trimmed and short when the
 /// card asks for one, and refused when it doesn't.
-fn check_label<'a>(spec: &VerifySpec, label: Option<&'a str>) -> Result<Option<&'a str>> {
+fn check_label<'a>(spec: &Spec, label: Option<&'a str>) -> Result<Option<&'a str>> {
     match (&spec.label_prompt, label) {
         (Some(_), Some(label)) => answer_text(label).map(Some).map_err(ServerFnError::new),
         (Some(prompt), None) => Err(ServerFnError::new(format!("Answer \"{prompt}\" first"))),
@@ -552,7 +552,7 @@ fn check_label<'a>(spec: &VerifySpec, label: Option<&'a str>) -> Result<Option<&
 
 /// GPS checkpoints and `require_gps` cards need a fresh fix; any fix sent must
 /// make sense.
-fn check_fix(spec: &VerifySpec, gps: Option<GpsFix>) -> Result<()> {
+fn check_fix(spec: &Spec, gps: Option<GpsFix>) -> Result<()> {
     match gps {
         Some(fix) => fix.check().map_err(ServerFnError::new),
         None if spec.require_gps || spec.capture == CaptureMode::Gps => Err(ServerFnError::new(
@@ -565,7 +565,7 @@ fn check_fix(spec: &VerifySpec, gps: Option<GpsFix>) -> Result<()> {
 async fn insert(
     conn: &mut SqliteConnection,
     row: &TokenRow,
-    spec: &VerifySpec,
+    spec: &Spec,
     now: i64,
     evidence: Evidence<'_>,
 ) -> Result<i64> {

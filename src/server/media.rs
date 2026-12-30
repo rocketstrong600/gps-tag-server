@@ -18,7 +18,7 @@ use axum::{
     Json, Router,
 };
 use axum_extra::extract::CookieJar;
-use card_studio::capture::{file_extension, playback_mime, upload_mime, MAX_UPLOAD_BYTES};
+use proof::capture::{file_extension, playback_mime, upload_mime, MAX_UPLOAD_BYTES};
 use leptos::prelude::ServerFnError;
 use serde::{Deserialize, Serialize};
 use tokio::{fs, io::AsyncWriteExt};
