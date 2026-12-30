@@ -93,7 +93,7 @@ async fn place_for(seat: &Seat, instance: InstanceId, box_fix: Option<BoxFix>) -
     drop(tx);
     let state = app_state()?;
     let near = signature.position;
-    let found = places::nearest(&state.pool, &state.server_config, near, kind)
+    let found = places::nearest(&state.flow.pool, &state.server_config, near, kind)
         .await
         .map_err(ServerFnError::new)?;
     Ok(Some(gps_tag::Place { found, near }))

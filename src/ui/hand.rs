@@ -24,12 +24,12 @@ use crate::{
         play::play_card,
         submissions::appeal_submission,
     },
-    models::{IntelReport, ServerEvent},
+    models::{FlowEvent, IntelReport, LiveEvent, ServerEvent},
     ui::{
         error_note, error_text,
         camera::{locate, EvidenceRequest, EvidenceSheet},
         compass::allow,
-        events::{use_live_events, Feed, LiveEvents},
+        events::{use_live_events, Feed, FlowFeed, LiveEvents},
         intel::{show_outcome, InPlayReading, RevealedCard},
         play::{asks_choices, InPlayButtons, PlayTray, Rival},
         ClientOnly,
@@ -158,7 +158,7 @@ impl<T: TableView> LiveTable<T> {
             live.version(Feed::Hand { game_id, team_id });
             live.version(Feed::Decks(game_id));
             // A team that joins is another to play a card on.
-            live.version(Feed::Roster(game_id));
+            live.version(FlowFeed::Roster(game_id));
             let generation = live.resync_generation();
             let request = fetch();
             async move { (generation, request.await) }
@@ -207,7 +207,7 @@ impl<T: TableView> LiveTable<T> {
     }
 
     /// Refetch after a write that doesn't return the table, such as an upload.
-    pub fn wrote(self, events: Vec<ServerEvent>) {
+    pub fn wrote(self, events: Vec<LiveEvent>) {
         for event in events {
             self.live.written(event);
         }
@@ -260,7 +260,7 @@ impl<T: TableView> LiveTable<T> {
         self,
         request: impl Future<Output = Result<R, ServerFnError>> + 'static,
         reply: impl FnOnce(R) -> T + 'static,
-        events: Vec<ServerEvent>,
+        events: Vec<LiveEvent>,
     ) {
         self.busy.set(true);
         self.error.set(String::new());
@@ -297,7 +297,7 @@ impl<T: TableView> LiveTable<T> {
         self,
         request: impl Future<Output = Result<T, ServerFnError>> + 'static,
         reply: impl FnOnce(T) -> T + 'static,
-        events: Vec<ServerEvent>,
+        events: Vec<LiveEvent>,
     ) {
         self.buying.set_value(true);
         self.run(request, reply, events);
@@ -402,9 +402,9 @@ fn PlayerTable(
     acknowledge_on_screen(state, selection, choice_front, Signal::derive(move || revealed.with(Option::is_some)));
     refocus_notice(selection);
     let order = remembered_order();
-    let hand = ServerEvent::HandChanged { game_id, team_id };
-    let decks = ServerEvent::DecksChanged { game_id };
-    let scores = ServerEvent::ScoresChanged { game_id };
+    let hand = LiveEvent::from(ServerEvent::HandChanged { game_id, team_id });
+    let decks = LiveEvent::from(ServerEvent::DecksChanged { game_id });
+    let scores = LiveEvent::from(FlowEvent::ScoresChanged { game_id });
     let close = move |table: TableState| {
         selection.set(None);
         table
@@ -457,7 +457,7 @@ fn PlayerTable(
         now
     });
     let send = Callback::new({
-        let events = vec![hand.clone(), scores.clone(), ServerEvent::EffectsChanged { game_id }];
+        let events = vec![hand.clone(), scores.clone(), FlowEvent::EffectsChanged { game_id }.into()];
         move |mut req: PlayRequest| {
             let Some(shape) = state.with_untracked(|s| s.card(req.instance_id)?.face.card().play.clone()) else {
                 return;
@@ -588,8 +588,8 @@ fn PlayerTable(
         let in_play = move || {
             in_play().map(|p| {
                 let events = vec![
-                    ServerEvent::HandChanged { game_id, team_id },
-                    ServerEvent::ScoresChanged { game_id },
+                    ServerEvent::HandChanged { game_id, team_id }.into(),
+                    FlowEvent::ScoresChanged { game_id }.into(),
                 ];
                 view! {
                     <InPlayButtons table=table id=id in_play=p now=now blocked=blocked note=note
@@ -601,9 +601,9 @@ fn PlayerTable(
         let price = move || state.with(|s| s.discard_price(id));
         let short = move |fee: i64| fee > 0 && balance.get().is_none_or(|cash| cash < fee);
         let events = vec![
-            ServerEvent::HandChanged { game_id, team_id },
-            ServerEvent::DecksChanged { game_id },
-            ServerEvent::ScoresChanged { game_id },
+            ServerEvent::HandChanged { game_id, team_id }.into(),
+            ServerEvent::DecksChanged { game_id }.into(),
+            FlowEvent::ScoresChanged { game_id }.into(),
         ];
         view! {
             {move || destination().and_then(|dest| {

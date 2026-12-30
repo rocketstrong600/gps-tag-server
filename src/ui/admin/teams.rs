@@ -41,19 +41,19 @@ pub fn AdminTeamAllocationUI(
         }
     });
 
-    use crate::models::ServerEvent;
-    live.after_write(create_team.value(), ServerEvent::TeamsChanged { game_id });
-    live.after_write(delete_team.value(), ServerEvent::RosterChanged { game_id });
+    use crate::models::FlowEvent;
+    live.after_write(create_team.value(), FlowEvent::TeamsChanged { game_id });
+    live.after_write(delete_team.value(), FlowEvent::RosterChanged { game_id });
     live.after_write(
         assign_player.value(),
-        ServerEvent::RosterChanged { game_id },
+        FlowEvent::RosterChanged { game_id },
     );
-    live.after_write(auto_assign.value(), ServerEvent::RosterChanged { game_id });
+    live.after_write(auto_assign.value(), FlowEvent::RosterChanged { game_id });
     live.after_write(
         verify_player.value(),
-        ServerEvent::RosterChanged { game_id },
+        FlowEvent::RosterChanged { game_id },
     );
-    live.after_write(kick_player.value(), ServerEvent::RosterChanged { game_id });
+    live.after_write(kick_player.value(), FlowEvent::RosterChanged { game_id });
     let roster = expect_context::<AdminRoster>();
 
     let create_pending = create_team.pending();

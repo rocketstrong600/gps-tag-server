@@ -3,6 +3,7 @@
 
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
+use flow::server::Flow;
 use gps_tag_server::server::{
     ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
     effects::EffectsManager,
@@ -77,7 +78,7 @@ async fn main() {
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
 
-    let ctx_leptos_options = leptos_options.clone();
+    let shell_options = leptos_options.clone();
     let pkg_path = format!("/{}", leptos_options.site_pkg_dir);
     let pkg_files = client_files(&leptos_options);
     let vendor = vendor_files(&leptos_options);
@@ -94,9 +95,8 @@ async fn main() {
 
     let app_state = AppState {
         leptos_options,
-        pool,
+        flow: Flow { pool, events: event_bus, config: server_config.flow() },
         server_config,
-        events: event_bus,
         boxes: box_mgr,
         comms: comms_queue,
         effects: EffectsManager::new(),
@@ -106,7 +106,7 @@ async fn main() {
     app_state.comms.start(app_state.clone());
     app_state.boxes.serve_curses(app_state.clone());
     app_state.decisions.start(app_state.clone());
-    submissions::abandon_all(&app_state.pool).await.expect("failed to clear cut-off uploads");
+    submissions::abandon_all(&app_state.flow.pool).await.expect("failed to clear cut-off uploads");
     app_state.effects.start(app_state.clone());
     places::keep_saved(app_state.clone());
     roads::watch(app_state.clone());
@@ -122,8 +122,11 @@ async fn main() {
             box_keys::require_box_token,
         ));
 
+    // Leptos provides the whole state by itself. Flow's own functions look for their part of it.
+    let flow = app_state.flow.clone();
+    let provide_flow = move || provide_context(flow.clone());
     let app = Router::<AppState>::new()
-        .route("/api/events", get(events::sse_handler))
+        .merge(events::routes())
         .merge(box_routes)
         .merge(packs::routes())
         .merge(media::routes())
@@ -132,10 +135,10 @@ async fn main() {
             "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
             get(pack_snapshot::snapshot_asset_handler),
         )
-        .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
+        .leptos_routes_with_context(&app_state, routes, provide_flow.clone(), move || shell(shell_options.clone()))
         .nest(&pkg_path, pkg_files)
         .nest("/vendor", vendor)
-        .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
+        .fallback(leptos_axum::file_and_error_handler_with_context::<AppState, _>(provide_flow, shell))
         .layer(axum::Extension(studio_state))
         .with_state(app_state); // run our app with hyper
 

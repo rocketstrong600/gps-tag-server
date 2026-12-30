@@ -1,3 +1,4 @@
+//! The stream of [`LiveEvent`]s, and who each one is for.
 use std::{
     collections::VecDeque,
     convert::Infallible,
@@ -9,21 +10,24 @@ use std::{
 };
 
 use axum::{
-    extract::State,
+    extract::{FromRef, State},
     http::{header, HeaderValue},
     response::{
         sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
+    routing::get,
+    Router,
 };
 use axum_extra::extract::CookieJar;
 use sqlx::SqlitePool;
 use tokio::sync::{broadcast, mpsc};
 use tokio_stream::wrappers::ReceiverStream;
 
+use super::{cookies, Flow};
 use crate::{
-    models::{DevBusEventRecord, ServerEvent},
-    server::{cookies, state::AppState},
+    events::{FlowEvent, LiveEvent, PATH},
+    model::DevBusEventRecord,
 };
 
 const BUS_CAPACITY: usize = 256;
@@ -40,11 +44,11 @@ pub enum EventAudience {
     AdminsAndSpectators,
     /// Players and Spectators belonging to `game_id`, plus authenticated Gamemasters.
     Game(i64),
-    /// Players currently on `team_id` in `game_id` (e.g. Hunted-only alerts).
+    /// Players currently on `team_id` in `game_id`.
     Team { game_id: i64, team_id: i64 },
-    /// That team's confirmed players plus authenticated Gamemasters (hand changes).
+    /// That team's confirmed players plus authenticated Gamemasters.
     TeamAndAdmins { game_id: i64, team_id: i64 },
-    /// Players in `game_id` NOT on `excluded_team_id` (e.g. Hunter-only Radar summons).
+    /// Players in `game_id` NOT on `excluded_team_id`.
     ExceptTeam { game_id: i64, excluded_team_id: i64 },
     /// One specific player.
     Player(i64),
@@ -53,7 +57,7 @@ pub enum EventAudience {
 #[derive(Clone, Debug)]
 pub struct BusMessage {
     pub audience: EventAudience,
-    pub event: ServerEvent,
+    pub event: LiveEvent,
 }
 
 #[derive(Debug)]
@@ -93,41 +97,6 @@ fn audience_summary(aud: &EventAudience) -> String {
     }
 }
 
-fn event_summary(ev: &ServerEvent) -> String {
-    match ev {
-        ServerEvent::GameCreated { game_id } => format!("game_created({game_id})"),
-        ServerEvent::GameChanged { game_id } => format!("game_changed({game_id})"),
-        ServerEvent::ActiveGameChanged { previous, current } => {
-            format!("active_game_changed({previous:?}, {current:?})")
-        }
-        ServerEvent::Handoff { game_id } => format!("handoff({game_id})"),
-        ServerEvent::ClaimCodeChanged { game_id } => format!("claim_code_changed({game_id})"),
-        ServerEvent::SpectatorCodeChanged { game_id } => {
-            format!("spectator_code_changed({game_id})")
-        }
-        ServerEvent::PacksChanged { game_id } => format!("packs_changed({game_id})"),
-        ServerEvent::PlayerChanged => "player_changed".into(),
-        ServerEvent::TeamsChanged { game_id } => format!("teams_changed({game_id})"),
-        ServerEvent::CommsChanged => "comms_changed".into(),
-        ServerEvent::RosterChanged { game_id } => format!("roster_changed({game_id})"),
-        ServerEvent::ScoresChanged { game_id } => format!("scores_changed({game_id})"),
-        ServerEvent::EffectsChanged { game_id } => format!("effects_changed({game_id})"),
-        ServerEvent::HandChanged { game_id, team_id } => {
-            format!("hand_changed({game_id}:{team_id})")
-        }
-        ServerEvent::IntelChanged { game_id, team_id } => {
-            format!("intel_changed({game_id}:{team_id})")
-        }
-        ServerEvent::CardNoticesChanged { game_id } => format!("card_notices_changed({game_id})"),
-        ServerEvent::ReviewQueueChanged { game_id } => format!("review_queue_changed({game_id})"),
-        ServerEvent::SectorsChanged { game_id } => format!("sectors_changed({game_id})"),
-        ServerEvent::DecksChanged { game_id } => format!("decks_changed({game_id})"),
-        ServerEvent::BoxUpdated { box_id } => format!("box_updated({box_id})"),
-        ServerEvent::DevPing { seq, .. } => format!("dev_ping(#{seq})"),
-        ServerEvent::Resync => "resync".to_string(),
-    }
-}
-
 impl EventBus {
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(BUS_CAPACITY);
@@ -145,9 +114,10 @@ impl EventBus {
         self.tx.subscribe()
     }
 
-    pub fn emit(&self, audience: EventAudience, event: ServerEvent) {
+    pub fn emit(&self, audience: EventAudience, event: impl Into<LiveEvent>) {
+        let event = event.into();
         let seq = self.telemetry.emitted_total.fetch_add(1, Ordering::Relaxed) + 1;
-        let unix_secs = crate::server::unix_now();
+        let unix_secs = super::unix_now();
         if let Ok(mut buf) = self.telemetry.recent.lock() {
             if buf.len() >= RECENT_EVENTS_CAP {
                 buf.pop_back();
@@ -156,7 +126,7 @@ impl EventBus {
                 seq,
                 unix_secs,
                 audience: audience_summary(&audience),
-                event_type: event_summary(&event),
+                event_type: event.summary(),
             });
         }
         // `Err` only means zero active subscribers, which is normal.
@@ -182,31 +152,31 @@ impl EventBus {
         (subs, emitted, lagged, recent)
     }
 
-    pub fn emit_all(&self, event: ServerEvent) {
+    pub fn emit_all(&self, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::All, event);
     }
 
-    pub fn emit_admins(&self, event: ServerEvent) {
+    pub fn emit_admins(&self, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::Admins, event);
     }
 
-    pub fn emit_admins_and_spectators(&self, event: ServerEvent) {
+    pub fn emit_admins_and_spectators(&self, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::AdminsAndSpectators, event);
     }
 
-    pub fn emit_game(&self, game_id: i64, event: ServerEvent) {
+    pub fn emit_game(&self, game_id: i64, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::Game(game_id), event);
     }
 
-    pub fn emit_team(&self, game_id: i64, team_id: i64, event: ServerEvent) {
+    pub fn emit_team(&self, game_id: i64, team_id: i64, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::Team { game_id, team_id }, event);
     }
 
-    pub fn emit_team_and_admins(&self, game_id: i64, team_id: i64, event: ServerEvent) {
+    pub fn emit_team_and_admins(&self, game_id: i64, team_id: i64, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::TeamAndAdmins { game_id, team_id }, event);
     }
 
-    pub fn emit_except_team(&self, game_id: i64, excluded_team_id: i64, event: ServerEvent) {
+    pub fn emit_except_team(&self, game_id: i64, excluded_team_id: i64, event: impl Into<LiveEvent>) {
         self.emit(
             EventAudience::ExceptTeam {
                 game_id,
@@ -216,7 +186,7 @@ impl EventBus {
         );
     }
 
-    pub fn emit_player(&self, player_id: i64, event: ServerEvent) {
+    pub fn emit_player(&self, player_id: i64, event: impl Into<LiveEvent>) {
         self.emit(EventAudience::Player(player_id), event);
     }
 }
@@ -325,8 +295,15 @@ async fn matches_audience(
     }
 }
 
-/// Axum handler for `GET /api/events`.
-pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Response {
+/// The stream, at [`PATH`].
+pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S>
+where
+    Flow: FromRef<S>,
+{
+    Router::new().route(PATH, get(stream))
+}
+
+async fn stream(State(flow): State<Flow>, jar: CookieJar) -> Response {
     let admin_token = jar
         .get(cookies::ADMIN_COOKIE)
         .map(|c| c.value().to_string());
@@ -337,9 +314,9 @@ pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Respo
         .get(cookies::SPECTATOR_COOKIE)
         .map(|c| c.value().to_string());
 
-    let mut rx = state.events.subscribe();
-    let bus_metrics = state.events.clone();
-    let pool = state.pool.clone();
+    let mut rx = flow.events.subscribe();
+    let bus_metrics = flow.events;
+    let pool = flow.pool;
     let (tx, stream_rx) = mpsc::channel::<Result<Event, Infallible>>(32);
 
     // Flush an immediate handshake `ping` event + 1 s retry interval so HTTP headers,
@@ -384,7 +361,7 @@ pub async fn sse_handler(State(state): State<AppState>, jar: CookieJar) -> Respo
                         }
                         Err(broadcast::error::RecvError::Lagged(skipped)) => {
                             bus_metrics.record_lagged(skipped);
-                            ServerEvent::Resync
+                            FlowEvent::Resync.into()
                         }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };

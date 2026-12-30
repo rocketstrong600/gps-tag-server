@@ -29,7 +29,7 @@ pub fn db() -> Result<sqlx::SqlitePool, leptos::prelude::ServerFnError> {
     use leptos::prelude::{use_context, ServerFnError};
 
     use_context::<AppState>()
-        .map(|state| state.pool)
+        .map(|state| state.flow.pool)
         .ok_or_else(|| ServerFnError::new("AppState missing from context"))
 }
 
@@ -49,7 +49,7 @@ pub fn events() -> Result<crate::server::events::EventBus, leptos::prelude::Serv
     use leptos::prelude::{use_context, ServerFnError};
 
     use_context::<AppState>()
-        .map(|state| state.events)
+        .map(|state| state.flow.events)
         .ok_or_else(|| ServerFnError::new("EventBus missing from context"))
 }
 

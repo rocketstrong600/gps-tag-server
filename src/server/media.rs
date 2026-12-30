@@ -64,14 +64,14 @@ pub async fn upload_handler(
     let token = text_field(&mut form, "token").await?;
     let meta: UploadMeta = serde_json::from_str(&text_field(&mut form, "meta").await?)
         .map_err(|e| bad(format!("Unreadable recording details: {e}")))?;
-    let pool = &state.pool;
+    let pool = &state.flow.pool;
     let sent_at = unix_now();
     // On a task of its own, which ends the wait it started even if the phone
     // goes away while the claim is being saved.
     let claiming = {
         let (state, session, token, meta) = (state.clone(), session.clone(), token.clone(), meta.clone());
         tokio::spawn(async move {
-            let claim = submissions::claim(&state.pool, &session, &token, &meta, sent_at).await?;
+            let claim = submissions::claim(&state.flow.pool, &session, &token, &meta, sent_at).await?;
             Ok::<_, ServerFnError>((claim, Arriving { state, token, landed: false }))
         })
     };
@@ -162,7 +162,7 @@ pub async fn media_handler(
 ) -> Response {
     let admin = jar.get(ADMIN_COOKIE).map(|c| c.value());
     let player = jar.get(PLAYER_COOKIE).map(|c| c.value());
-    let found = submissions::media_for(&state.pool, admin, player, id, unix_now()).await;
+    let found = submissions::media_for(&state.flow.pool, admin, player, id, unix_now()).await;
     let (path, mime) = match found {
         Ok(Some(found)) => found,
         Ok(None) => return StatusCode::NOT_FOUND.into_response(),
@@ -273,7 +273,7 @@ impl Drop for Arriving {
         }
         let (state, token) = (self.state.clone(), std::mem::take(&mut self.token));
         tokio::spawn(async move {
-            match submissions::abandon(&state.pool, &token).await {
+            match submissions::abandon(&state.flow.pool, &token).await {
                 Ok(()) => state.effects.notify(),
                 Err(e) => eprintln!("Couldn't stop waiting for a failed upload: {e}"),
             }

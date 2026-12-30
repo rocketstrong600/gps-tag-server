@@ -8,7 +8,7 @@ use crate::{
     models::{GameSession, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
     ui::{
         error_note, failure,
-        events::{use_live_events, Feed},
+        events::{use_live_events, FlowFeed},
         teams::{team_count_label, TeamMembers, TeamNameField},
         PlayerHeader,
     },
@@ -31,12 +31,12 @@ pub fn GameSetupUI(
     let select_team = ServerAction::<SelectTeam>::new();
     let live = use_live_events();
 
-    use crate::models::ServerEvent;
+    use crate::models::FlowEvent;
     let game_id = game.id;
-    live.after_write(create_team.value(), ServerEvent::RosterChanged { game_id });
-    live.after_write(select_team.value(), ServerEvent::RosterChanged { game_id });
+    live.after_write(create_team.value(), FlowEvent::RosterChanged { game_id });
+    live.after_write(select_team.value(), FlowEvent::RosterChanged { game_id });
     let roster = Resource::new(
-        move || live.version(Feed::Roster(game_id)),
+        move || live.version(FlowFeed::Roster(game_id)),
         |_| get_lobby_roster(),
     );
 

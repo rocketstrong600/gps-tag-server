@@ -75,6 +75,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 box-proto = { path = "crates/box-proto" }
 card-studio = { path = "crates/card-studio" }
+flow = { path = "crates/flow" }
 rand = { version = "0.9", optional = true }
 cfg-if = "1.0.5"
 axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
@@ -97,6 +98,7 @@ world_magnetic_model = { version = "1.2025.0", optional = true }
 hydrate = [
     "leptos/hydrate",
     "card-studio/hydrate",
+    "flow/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
@@ -106,6 +108,7 @@ hydrate = [
 ]
 ssr = [
     "card-studio/ssr",
+    "flow/ssr",
     "box-proto/auth",
     "dep:rand",
     "dep:axum",

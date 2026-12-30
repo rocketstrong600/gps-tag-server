@@ -38,7 +38,7 @@ impl EffectsManager {
                 }
                 // An effect waiting for its notice has no clock yet, and a
                 // deadline whose proof is being decided waits for the verdict.
-                let next = cards::next_due(&state.pool).await;
+                let next = cards::next_due(&state.flow.pool).await;
                 match next {
                     Ok(Some(deadline)) => {
                         let wait_secs = (deadline - unix_now()).max(1) as u64;
@@ -70,7 +70,7 @@ impl EffectsManager {
 /// per transaction, and tell each game what changed. A game that fails is
 /// tried again on the next sweep, without holding up the rest.
 async fn expire_due_effects(state: &AppState, now: i64) -> Result<(), ServerFnError> {
-    for game in cards::games_due(&state.pool, now).await? {
+    for game in cards::games_due(&state.flow.pool, now).await? {
         match expire_due_in(state, game, now).await {
             Ok(changes) => cards::publish_game(state, game, &changes),
             Err(e) => eprintln!("EffectsManager couldn't expire effects in game {game}: {e}"),
@@ -80,7 +80,7 @@ async fn expire_due_effects(state: &AppState, now: i64) -> Result<(), ServerFnEr
 }
 
 async fn expire_due_in(state: &AppState, game: i64, now: i64) -> Result<Changes, ServerFnError> {
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let changes = expire_due_game_effects_tx(&mut tx, game, now).await?;
     tx.commit().await?;
     Ok(changes)

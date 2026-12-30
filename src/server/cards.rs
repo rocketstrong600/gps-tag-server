@@ -53,7 +53,7 @@ use super::{
     state::AppState,
     unix_now,
 };
-use crate::models::{GameSettings, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
+use crate::models::{FlowEvent, GameSettings, GameStatus, LedgerCurrency, LedgerSourceType, ServerEvent};
 
 pub(crate) use evidence::open_checkpoint;
 pub(crate) use settle::{settle_tx, Settle, Settled, NOT_RUNNING};
@@ -198,7 +198,7 @@ pub async fn execute(
     action: Action,
 ) -> Result<Changes> {
     let changes = execute_with_rng(
-        &state.pool,
+        &state.flow.pool,
         token,
         game,
         team,
@@ -246,7 +246,7 @@ pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
             game_id: game,
             team_id: team,
         };
-        state.events.emit_team_and_admins(game, team, event);
+        state.flow.events.emit_team_and_admins(game, team, event);
     }
     publish_game(state, game, changes);
 }
@@ -255,40 +255,40 @@ pub fn publish(state: &AppState, game: i64, team: i64, changes: &Changes) {
 /// it (a clock running out, The Box changing hands).
 pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
     if changes.scores {
-        state
+        state.flow
             .events
-            .emit_game(game, ServerEvent::ScoresChanged { game_id: game });
+            .emit_game(game, FlowEvent::ScoresChanged { game_id: game });
     }
     for &other in &changes.teams {
         let event = ServerEvent::HandChanged {
             game_id: game,
             team_id: other,
         };
-        state.events.emit_team_and_admins(game, other, event);
+        state.flow.events.emit_team_and_admins(game, other, event);
     }
     for &with in &changes.intel {
         let event = ServerEvent::IntelChanged {
             game_id: game,
             team_id: with,
         };
-        state.events.emit_team_and_admins(game, with, event);
+        state.flow.events.emit_team_and_admins(game, with, event);
     }
     if changes.comms {
         state.comms.notify_changed();
     }
     gps_tag::publish(state, changes);
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
-        state
+        state.flow
             .events
             .emit_admins(ServerEvent::CardNoticesChanged { game_id: game });
     }
     if changes.queue {
-        state
+        state.flow
             .events
             .emit_admins(ServerEvent::ReviewQueueChanged { game_id: game });
     }
     if changes.stock {
-        state
+        state.flow
             .events
             .emit_game(game, ServerEvent::DecksChanged { game_id: game });
     }
@@ -296,9 +296,9 @@ pub fn publish_game(state: &AppState, game: i64, changes: &Changes) {
         state.effects.notify();
         // The GM's live effects feed shows the full backfire and instructions.
         // The same feed redacts active curses for other teams.
-        state
+        state.flow
             .events
-            .emit_game(game, ServerEvent::EffectsChanged { game_id: game });
+            .emit_game(game, FlowEvent::EffectsChanged { game_id: game });
     }
 }
 

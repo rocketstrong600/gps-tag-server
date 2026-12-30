@@ -93,6 +93,13 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// The settings Flow has a use for.
+    pub fn flow(&self) -> flow::server::Config {
+        flow::server::Config {
+            secure_cookies: self.effective_secure_cookies(),
+        }
+    }
+
     pub fn effective_secure_cookies(&self) -> bool {
         !self.dev_mode || self.secure_cookies
     }

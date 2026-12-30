@@ -9,7 +9,7 @@ use crate::{
     api::map::get_player_map,
     duration::format_duration,
     models::{IndicatorKind, MapIndicator, MapView},
-    ui::events::{use_live_events, Feed},
+    ui::events::{use_live_events, Feed, FlowFeed},
 };
 
 /// A Box fix older than this is flagged stale on live maps so a disconnected
@@ -195,12 +195,12 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
     let poll = RwSignal::new(0u64);
     let sectors_open = RwSignal::new(false);
     let live = use_live_events();
-    let role_gen = Memo::new(move |_| (live.version(Feed::Holder(game_id)), live.version(Feed::Session)));
+    let role_gen = Memo::new(move |_| (live.version(Feed::Holder(game_id)), live.version(FlowFeed::Session)));
     let feeds = Memo::new(move |_| {
         (
             role_gen.get(),
             live.version(Feed::Sectors(game_id)),
-            live.version(Feed::Play(game_id)),
+            live.version(FlowFeed::Play(game_id)),
             live.version(Feed::Packs(game_id)),
             live.version(Feed::Intel { game_id, team_id }),
         )

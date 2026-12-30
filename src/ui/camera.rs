@@ -18,7 +18,7 @@ use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     api::submissions::{open_capture, submit_answer, CaptureTicket},
-    models::{ServerEvent, TeamPhotoStatus},
+    models::{FlowEvent, ServerEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };
 
@@ -156,7 +156,7 @@ pub fn EvidenceSheet(
                 }
             }),
         }
-        table.wrote(vec![ServerEvent::HandChanged { game_id, team_id }]);
+        table.wrote(vec![ServerEvent::HandChanged { game_id, team_id }.into()]);
         busy.set(false);
         request.set(None);
     });
@@ -212,7 +212,7 @@ pub fn TeamCamera(request: RwSignal<Option<TeamPhotoStatus>>) -> impl IntoView {
             on:cancel=move |ev: leptos::ev::Event| if busy.get_untracked() { ev.prevent_default() }>
             {move || request.get().map(|photo| {
                 let sent = Callback::new(move |()| {
-                    live.written(ServerEvent::RosterChanged { game_id: photo.game_id });
+                    live.written(FlowEvent::RosterChanged { game_id: photo.game_id });
                     close.run(());
                 });
                 view! {

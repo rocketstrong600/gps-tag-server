@@ -164,7 +164,7 @@ pub(crate) async fn record_time_delta_tx(
         tx,
         game_id,
         team_id,
-        LedgerCurrency::TimeSecs,
+        LedgerCurrency::Score,
         applied,
         &reason,
         source_type,
@@ -173,7 +173,7 @@ pub(crate) async fn record_time_delta_tx(
     )
     .await?;
     Ok(LedgerAdjustment {
-        currency: LedgerCurrency::TimeSecs,
+        currency: LedgerCurrency::Score,
         requested: delta,
         applied,
     })

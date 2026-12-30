@@ -1,404 +1,214 @@
-mod changes;
-use crate::models::ServerEvent;
-use changes::Changes;
-pub use changes::Feed;
-use leptos::prelude::*;
-use leptos::reactive::{owner::Owner, signal::MappedSignal};
-use std::collections::BTreeMap;
+//! What each live message makes stale on a page of this app.
+pub use flow::live::{provide_live_events, use_live_events, ConnectionState, FlowFeed, LiveEvents};
+use flow::live::FeedKey;
 
+use crate::models::{FlowEvent, LiveEvent, ServerEvent};
+
+/// What GPS Tag's pages read, beside what [`FlowFeed`] lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConnectionState {
-    Connecting,
-    Connected,
-    Disconnected,
+pub enum Feed {
+    Claim,
+    /// Box holder or role changes (handoff, team change, game status change)
+    /// that invalidate privileged Hunted map indicators immediately.
+    Holder(i64),
+    Packs(i64),
+    /// One team's cards. The GM view keys each team panel on its own team.
+    Hand { game_id: i64, team_id: i64 },
+    /// Anything every table in a game reads: the shared piles, roles, locks,
+    /// card-backed effects and the game phase.
+    Decks(i64),
+    CardNotices(i64),
+    /// What one team has learned from its cards.
+    Intel { game_id: i64, team_id: i64 },
+    /// Any team's intel in a game, for the Gamemaster's live map.
+    GameIntel(i64),
+    /// Evidence waiting for the Gamemaster.
+    ReviewQueue(i64),
+    /// The game's *Echo* sectors.
+    Sectors(i64),
+    Boxes,
+    Comms,
 }
 
-#[cfg(any(feature = "hydrate", test))]
-impl ConnectionState {
-    // Initial hydration and intentional stream replacements are silent. Once a
-    // failure is detected, keep the warning up until the stream actually opens.
-    fn opening(self) -> Self {
-        match self {
-            Self::Disconnected => Self::Disconnected,
-            Self::Connecting | Self::Connected => Self::Connecting,
+impl From<Feed> for FeedKey {
+    fn from(feed: Feed) -> Self {
+        match feed {
+            Feed::Claim => Self("claim", 0, 0),
+            Feed::Holder(game) => Self("holder", game, 0),
+            Feed::Packs(game) => Self("packs", game, 0),
+            Feed::Hand { game_id, team_id } => Self("hand", game_id, team_id),
+            Feed::Decks(game) => Self("decks", game, 0),
+            Feed::CardNotices(game) => Self("card_notices", game, 0),
+            Feed::Intel { game_id, team_id } => Self("intel", game_id, team_id),
+            Feed::GameIntel(game) => Self("game_intel", game, 0),
+            Feed::ReviewQueue(game) => Self("review_queue", game, 0),
+            Feed::Sectors(game) => Self("sectors", game, 0),
+            Feed::Boxes => Self("boxes", 0, 0),
+            Feed::Comms => Self("comms", 0, 0),
         }
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct LiveEvents {
-    changes: RwSignal<Changes>,
-    /// One memo per feed read so far, so a reader reruns only when its own
-    /// feed moves rather than on every event. Owned by the app root, not by
-    /// whichever reader asked first.
-    feeds: StoredValue<BTreeMap<Feed, Memo<u64>>>,
-    generation: Memo<u64>,
-    owner: StoredValue<Owner>,
-    pub connection: RwSignal<ConnectionState>,
-    // Lightweight client-side SSE diagnostics (read by dev-mode bar / panel)
-    pub connect_ms: RwSignal<Option<u32>>,
-    pub events_received: RwSignal<u64>,
-    pub reconnect_count: RwSignal<u64>,
-    pub resync_count: RwSignal<u64>,
-    pub last_event_label: RwSignal<String>,
-    pub last_ping_rtt_ms: RwSignal<Option<i64>>,
-    reconnect_tick: RwSignal<u64>,
+/// What `event` makes stale, beside what Flow says of its own.
+pub fn stale(event: &LiveEvent) -> Vec<FeedKey> {
+    let ours = event.read().map(ours).unwrap_or_default();
+    let of_flows = event.read().map(of_flows).unwrap_or_default();
+    [ours, of_flows].concat()
 }
 
-impl LiveEvents {
-    /// Close and re-open `/api/events` so newly set/cleared auth cookies take effect.
-    pub fn reconnect(&self) {
-        *self.reconnect_count.write() += 1;
-        *self.reconnect_tick.write() += 1;
-    }
-
-    /// Force-refresh all subscribers.
-    pub fn resync(&self) {
-        *self.resync_count.write() += 1;
-        self.changes.update(|changes| {
-            changes.apply(&ServerEvent::Resync);
-        });
-    }
-
-    /// The feed's version, tracking only that feed.
-    pub fn version(self, feed: Feed) -> u64 {
-        self.feed(feed).get()
-    }
-
-    fn feed(self, feed: Feed) -> Memo<u64> {
-        if let Some(memo) = self.feeds.with_value(|feeds| feeds.get(&feed).copied()) {
-            return memo;
+fn ours(event: ServerEvent) -> Vec<FeedKey> {
+    use {Feed::*, FlowFeed::*};
+    match event {
+        ServerEvent::Handoff { game_id: id } => {
+            vec![AdminGame(id).into(), Play(id).into(), Holder(id).into(), Claim.into(), Decks(id).into()]
         }
-        let changes = self.changes;
-        let memo = self.owner.with_value(|owner| {
-            owner.with(|| Memo::new(move |_| changes.with(|c| c.version(feed))))
-        });
-        self.feeds.update_value(|feeds| {
-            feeds.insert(feed, memo);
-        });
-        memo
-    }
-
-    /// Changes whenever the stream reopens or lags, so a card table shows the
-    /// next state as a new baseline instead of replaying arrivals.
-    pub fn resync_generation(self) -> u64 {
-        self.generation.get()
-    }
-
-    pub fn is_connected(self) -> bool {
-        self.connection.get_untracked() == ConnectionState::Connected
-    }
-
-    pub fn written(self, event: ServerEvent) {
-        if !self.is_connected() {
-            self.changes.update(|changes| {
-                changes.apply(&event);
-            });
+        ServerEvent::ClaimCodeChanged { game_id } => vec![AdminGame(game_id).into(), Claim.into()],
+        ServerEvent::PacksChanged { game_id } => vec![Packs(game_id).into()],
+        // Finishing or picking a mandatory challenge can unblock a claim.
+        ServerEvent::HandChanged { game_id, team_id } => vec![Hand { game_id, team_id }.into(), Claim.into()],
+        ServerEvent::IntelChanged { game_id, team_id } => {
+            vec![Intel { game_id, team_id }.into(), GameIntel(game_id).into()]
         }
-    }
-
-    // A committed write is normally observed through SSE. If the stream is down,
-    // update the same dependencies locally, then reconcile when it opens again.
-    pub fn after_write<T: Send + Sync + 'static>(
-        self,
-        result: MappedSignal<Option<Result<T, ServerFnError>>>,
-        event: ServerEvent,
-    ) {
-        Effect::new(move |_| {
-            if result.with(|r| matches!(r, Some(Ok(_)))) {
-                self.written(event.clone());
-            }
-        });
-    }
-
-    pub fn watch_auth<T: Send + Sync + 'static>(
-        self,
-        result: MappedSignal<Option<Result<T, ServerFnError>>>,
-        changed: fn(&T) -> bool,
-    ) {
-        Effect::new(move |_| {
-            if result.with(|r| matches!(r, Some(Ok(value)) if changed(value))) {
-                self.reconnect();
-            }
-        });
+        ServerEvent::CardNoticesChanged { game_id } => vec![CardNotices(game_id).into()],
+        ServerEvent::ReviewQueueChanged { game_id } => vec![ReviewQueue(game_id).into()],
+        ServerEvent::DecksChanged { game_id } => vec![Decks(game_id).into()],
+        ServerEvent::SectorsChanged { game_id } => vec![Sectors(game_id).into()],
+        ServerEvent::BoxUpdated { .. } => vec![Boxes.into()],
+        ServerEvent::CommsChanged => vec![Comms.into()],
     }
 }
 
-pub fn use_live_events() -> LiveEvents {
-    expect_context::<LiveEvents>()
-}
-
-/// Provide a single app-wide SSE connection in Leptos context.
-/// No-op on SSR; connects via `EventSource("/api/events")` on WASM hydration.
-pub fn provide_live_events() -> LiveEvents {
-    let changes = RwSignal::new(Changes::default());
-    let live = LiveEvents {
-        changes,
-        feeds: StoredValue::new(BTreeMap::new()),
-        generation: Memo::new(move |_| changes.with(Changes::resync_generation)),
-        owner: StoredValue::new(Owner::current().expect("live events are provided under the app's owner")),
-        connection: RwSignal::new(ConnectionState::Connecting),
-        connect_ms: RwSignal::new(None),
-        events_received: RwSignal::new(0),
-        reconnect_count: RwSignal::new(0),
-        resync_count: RwSignal::new(0),
-        last_event_label: RwSignal::new("none".to_string()),
-        last_ping_rtt_ms: RwSignal::new(None),
-        reconnect_tick: RwSignal::new(0),
-    };
-    provide_context(live);
-
-    #[cfg(feature = "hydrate")]
-    connect_sse(live);
-
-    live
-}
-
-#[cfg(feature = "hydrate")]
-fn connect_sse(live: LiveEvents) {
-    use std::{cell::Cell, rc::Rc};
-
-    use wasm_bindgen::{closure::Closure, JsCast};
-    use web_sys::{EventSource, MessageEvent, VisibilityState};
-
-    struct ActiveStream {
-        source: EventSource,
-        _on_open: Closure<dyn FnMut()>,
-        _on_message: Closure<dyn FnMut(MessageEvent)>,
-        _on_ping: Closure<dyn FnMut(MessageEvent)>,
-        _on_error: Closure<dyn FnMut()>,
-    }
-
-    impl Drop for ActiveStream {
-        fn drop(&mut self) {
-            self.source.set_onopen(None);
-            self.source.set_onmessage(None);
-            self.source.set_onerror(None);
-            let _ = self.source.remove_event_listener_with_callback(
-                "ping",
-                self._on_ping.as_ref().unchecked_ref(),
-            );
-            self.source.close();
+/// What else on this app's pages Flow's messages make stale.
+fn of_flows(event: FlowEvent) -> Vec<FeedKey> {
+    use Feed::*;
+    match event {
+        FlowEvent::ActiveGameChanged { previous, current } => {
+            let games = [previous, current].into_iter().flatten();
+            let of_games = games.flat_map(|id| [Decks(id), Holder(id)]);
+            [Claim].into_iter().chain(of_games).map(FeedKey::from).collect()
         }
+        FlowEvent::GameChanged { game_id } => vec![Claim.into(), Decks(game_id).into(), Holder(game_id).into()],
+        FlowEvent::PlayerChanged => vec![Claim.into()],
+        FlowEvent::TeamsChanged { game_id } | FlowEvent::RosterChanged { game_id } => vec![Holder(game_id).into()],
+        // A card-backed effect ending also takes its card off the table.
+        FlowEvent::EffectsChanged { game_id } => vec![Decks(game_id).into()],
+        _ => vec![],
     }
-
-    struct LifecycleGuards {
-        _on_vis: Option<Closure<dyn FnMut()>>,
-        _on_online: Option<Closure<dyn FnMut()>>,
-        _on_pagehide: Option<Closure<dyn FnMut()>>,
-        _on_pageshow: Option<Closure<dyn FnMut()>>,
-        watchdog_handle: Option<i32>,
-        _on_watchdog: Option<Closure<dyn FnMut()>>,
-    }
-
-    impl Drop for LifecycleGuards {
-        fn drop(&mut self) {
-            if let Some(window) = web_sys::window() {
-                if let Some(h) = self.watchdog_handle {
-                    window.clear_interval_with_handle(h);
-                }
-                if let (Some(doc), Some(cb)) = (window.document(), &self._on_vis) {
-                    let _ = doc.remove_event_listener_with_callback(
-                        "visibilitychange",
-                        cb.as_ref().unchecked_ref(),
-                    );
-                }
-                if let Some(cb) = &self._on_online {
-                    let _ = window
-                        .remove_event_listener_with_callback("online", cb.as_ref().unchecked_ref());
-                }
-                if let Some(cb) = &self._on_pagehide {
-                    let _ = window.remove_event_listener_with_callback(
-                        "pagehide",
-                        cb.as_ref().unchecked_ref(),
-                    );
-                }
-                if let Some(cb) = &self._on_pageshow {
-                    let _ = window.remove_event_listener_with_callback(
-                        "pageshow",
-                        cb.as_ref().unchecked_ref(),
-                    );
-                }
-            }
-        }
-    }
-
-    let active = StoredValue::new_local(Option::<ActiveStream>::None);
-    let last_activity_ms = Rc::new(Cell::new(js_sys::Date::now()));
-
-    let lifecycle = StoredValue::new_local(Option::<LifecycleGuards>::None);
-    let suspended = StoredValue::new(false);
-    if let Some(window) = web_sys::window() {
-        let doc = window.document();
-        let activity = last_activity_ms.clone();
-        // Only an open, healthy stream needs a foreground refresh. Native retry
-        // owns CONNECTING until it times out. Replacement streams refresh on open.
-        let recover = Rc::new(move |foreground: bool| {
-            if suspended.get_value()
-                || doc
-                    .as_ref()
-                    .is_some_and(|d| d.visibility_state() != VisibilityState::Visible)
-            {
-                return;
-            }
-            let state = active.with_value(|a| a.as_ref().map(|s| s.source.ready_state()));
-            let age = js_sys::Date::now() - activity.get();
-            match state {
-                Some(EventSource::OPEN) if age <= 25_000.0 => {
-                    if foreground {
-                        live.resync();
-                    }
-                }
-                Some(EventSource::CONNECTING) if age <= 8_000.0 => {}
-                _ => {
-                    if state.is_some() {
-                        live.connection.set(ConnectionState::Disconnected);
-                    }
-                    live.reconnect();
-                }
-            }
-        });
-        let on_vis = window.document().map(|doc| {
-            let recover = recover.clone();
-            let cb = Closure::<dyn FnMut()>::new(move || recover(true));
-            let _ = doc
-                .add_event_listener_with_callback("visibilitychange", cb.as_ref().unchecked_ref());
-            cb
-        });
-        let online = recover.clone();
-        let on_online = Closure::<dyn FnMut()>::new(move || online(false));
-        let _ =
-            window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
-        let on_pagehide = Closure::<dyn FnMut()>::new(move || {
-            suspended.set_value(true);
-            active.set_value(None);
-            live.connection.update(|state| *state = state.opening());
-        });
-        let _ = window
-            .add_event_listener_with_callback("pagehide", on_pagehide.as_ref().unchecked_ref());
-        let on_pageshow = Closure::<dyn FnMut()>::new(move || {
-            if suspended.get_value() {
-                suspended.set_value(false);
-                live.reconnect();
-            }
-        });
-        let _ = window
-            .add_event_listener_with_callback("pageshow", on_pageshow.as_ref().unchecked_ref());
-        let wd_cb = Closure::<dyn FnMut()>::new(move || recover(false));
-        let watchdog_handle = window
-            .set_interval_with_callback_and_timeout_and_arguments_0(
-                wd_cb.as_ref().unchecked_ref(),
-                5000,
-            )
-            .ok();
-
-        lifecycle.set_value(Some(LifecycleGuards {
-            _on_vis: on_vis,
-            _on_online: Some(on_online),
-            _on_pagehide: Some(on_pagehide),
-            _on_pageshow: Some(on_pageshow),
-            watchdog_handle,
-            _on_watchdog: Some(wd_cb),
-        }));
-    }
-
-    let act_effect = last_activity_ms;
-    Effect::new(move |_| {
-        let _ = live.reconnect_tick.get();
-        if suspended.get_value() {
-            return;
-        }
-        // Drop any existing stream cleanly before opening a new one.
-        active.set_value(None);
-        live.connection.update(|state| *state = state.opening());
-        act_effect.set(js_sys::Date::now());
-
-        let Ok(source) = EventSource::new("/api/events") else {
-            live.connection.set(ConnectionState::Disconnected);
-            return;
-        };
-        let connect_started_ms = js_sys::Date::now();
-
-        let act_open = act_effect.clone();
-        let on_open = Closure::<dyn FnMut()>::new(move || {
-            let now = js_sys::Date::now();
-            act_open.set(now);
-            let elapsed = (now - connect_started_ms).max(0.0) as u32;
-            live.connect_ms.set(Some(elapsed));
-            live.connection.set(ConnectionState::Connected);
-            // Always resync on open (both initial open to close the SSR->hydration gap
-            // and subsequent reconnects after sleep/drop/auth change).
-            live.resync();
-        });
-
-        let act_ping = act_effect.clone();
-        let on_ping = Closure::<dyn FnMut(MessageEvent)>::new(move |_ev: MessageEvent| {
-            act_ping.set(js_sys::Date::now());
-        });
-
-        let act_msg = act_effect.clone();
-        let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-            act_msg.set(js_sys::Date::now());
-            let Some(raw) = ev.data().as_string() else {
-                return;
-            };
-            *live.events_received.write() += 1;
-            let Ok(event) = serde_json::from_str::<ServerEvent>(&raw) else {
-                return;
-            };
-            let label = match event {
-                ServerEvent::DevPing { seq, sent_at_ms } => {
-                    let rtt = (js_sys::Date::now() as i64 - sent_at_ms).max(0);
-                    live.last_ping_rtt_ms.set(Some(rtt));
-                    format!("dev_ping #{seq} ({rtt}ms)")
-                }
-                ServerEvent::Resync => {
-                    live.resync();
-                    "resync".to_string()
-                }
-                _ => live
-                    .changes
-                    .try_update(|changes| changes.apply(&event))
-                    .unwrap_or_default()
-                    .to_string(),
-            };
-            live.last_event_label.set(label);
-        });
-
-        // EventSource retries transient failures. The single watchdog covers
-        // permanently closed and silent streams, without an orphaned retry timer.
-        let on_error = Closure::<dyn FnMut()>::new(move || {
-            live.connection.set(ConnectionState::Disconnected);
-        });
-
-        source.set_onopen(Some(on_open.as_ref().unchecked_ref()));
-        source.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-        source.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-        let _ = source.add_event_listener_with_callback("ping", on_ping.as_ref().unchecked_ref());
-
-        active.set_value(Some(ActiveStream {
-            source,
-            _on_open: on_open,
-            _on_message: on_message,
-            _on_ping: on_ping,
-            _on_error: on_error,
-        }));
-    });
-
-    on_cleanup(move || {
-        active.set_value(None);
-        lifecycle.set_value(None);
-    });
 }
 
 #[cfg(test)]
 mod tests {
-    use super::ConnectionState::{Connected, Connecting, Disconnected};
+    use super::{stale, Feed::*, FeedKey};
+    use crate::models::{FlowEvent::*, LiveEvent, ServerEvent::*};
+    use flow::live::{Changes, FlowFeed::*};
 
     #[test]
-    fn opening_is_silent_unless_recovering_from_a_failure() {
-        assert_eq!(Connecting.opening(), Connecting);
-        assert_eq!(Connected.opening(), Connecting);
-        assert_eq!(Disconnected.opening(), Disconnected);
+    fn scoped_updates_leave_unrelated_resources_alone() {
+        let mut changes = Changes::new(stale);
+        changes.apply(&ClaimCodeChanged { game_id: 7 }.into());
+        assert_eq!(changes.version(Claim), changes.version(AdminGame(7)));
+        assert_eq!(changes.version(Play(7)), 0);
+        changes.apply(&Handoff { game_id: 7 }.into());
+        assert_eq!(changes.version(Claim), changes.version(Play(7)));
+        assert_eq!(changes.version(Play(7)), 2);
+        changes.apply(&EffectsChanged { game_id: 7 }.into());
+        assert_eq!(changes.version(Play(7)), 3);
+        assert_eq!(changes.version(Claim), 2);
+        let others: [FeedKey; 7] = [
+            Play(4).into(),
+            AdminGame(4).into(),
+            Phase(7).into(),
+            Roster(7).into(),
+            Packs(7).into(),
+            Session.into(),
+            Spectator.into(),
+        ];
+        for feed in others {
+            assert_eq!(changes.version(feed), 0, "{feed:?}");
+        }
+    }
+
+    #[test]
+    fn telemetry_and_queue_updates_are_independent_until_resync() {
+        let mut changes = Changes::new(stale);
+        changes.apply(&CommsChanged.into());
+        assert_eq!(changes.version(Boxes), 0);
+        changes.apply(&BoxUpdated {
+            box_id: "unit".into(),
+        }.into());
+        assert_eq!(changes.version(Comms), 1);
+        assert_eq!(changes.version(Boxes), 2);
+        changes.apply(&Resync.into());
+        let all: [FeedKey; 6] =
+            [Boxes.into(), Comms.into(), Play(7).into(), Roster(1).into(), Session.into(), Claim.into()];
+        for feed in all {
+            assert_eq!(changes.version(feed), 3);
+        }
+    }
+
+    #[test]
+    fn a_hand_change_reaches_only_that_team_and_the_claim_page() {
+        let mut changes = Changes::new(stale);
+        let red = Hand {
+            game_id: 7,
+            team_id: 1,
+        };
+        let blue = Hand {
+            game_id: 7,
+            team_id: 2,
+        };
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        }.into());
+        assert_eq!(changes.version(red), 1);
+        assert_eq!(changes.version(Claim), 1);
+        let others: [FeedKey; 3] = [blue.into(), Decks(7).into(), Play(7).into()];
+        for feed in others {
+            assert_eq!(changes.version(feed), 0, "{feed:?}");
+        }
+        // Shared piles, roles and card-backed effects refresh every table in the game.
+        let events: [LiveEvent; 4] = [
+            DecksChanged { game_id: 7 }.into(),
+            Handoff { game_id: 7 }.into(),
+            EffectsChanged { game_id: 7 }.into(),
+            GameChanged { game_id: 7 }.into(),
+        ];
+        for (sequence, event) in events.into_iter().enumerate() {
+            changes.apply(&event);
+            assert_eq!(changes.version(Decks(7)), sequence as u64 + 2, "{event:?}");
+        }
+        assert_eq!(changes.version(Decks(8)), 0);
+        assert_eq!(changes.version(blue), 0);
+    }
+
+    #[test]
+    fn a_resync_refreshes_every_hand_and_starts_a_new_generation() {
+        let mut changes = Changes::new(stale);
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        }.into());
+        assert_eq!(changes.resync_generation(), 0);
+        changes.apply(&Resync.into());
+        assert_eq!(changes.resync_generation(), 2);
+        for team_id in [1, 2, 3] {
+            assert_eq!(
+                changes.version(Hand {
+                    game_id: 7,
+                    team_id
+                }),
+                2
+            );
+        }
+        changes.apply(&HandChanged {
+            game_id: 7,
+            team_id: 1,
+        }.into());
+        assert_eq!(
+            changes.resync_generation(),
+            2,
+            "an ordinary change is not a resync"
+        );
     }
 }

@@ -347,7 +347,7 @@ pub fn watch(state: AppState) {
         loop {
             tokio::time::sleep(wait).await;
             let Some((at, _)) = latest_box_fix(&saver) else { continue };
-            wait = match save_around(&saver.pool, &saver.server_config.places_api_urls, at, unix_now()).await {
+            wait = match save_around(&saver.flow.pool, &saver.server_config.places_api_urls, at, unix_now()).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
                     let next = (wait * 2).min(LONGEST_WAIT);
@@ -364,7 +364,7 @@ pub fn watch(state: AppState) {
         loop {
             every.tick().await;
             let ribbon_out = state.boxes.list_boxes().iter().any(|b| b.telemetry.as_ref().is_some_and(|t| t.ribbon_pulled));
-            let round = match judge(&state.pool, &mut watches, latest_box_fix(&state), ribbon_out, unix_now()).await {
+            let round = match judge(&state.flow.pool, &mut watches, latest_box_fix(&state), ribbon_out, unix_now()).await {
                 Ok(round) => round,
                 Err(e) => {
                     eprintln!("Road check failed: {e}");

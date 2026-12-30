@@ -12,7 +12,7 @@ use crate::{
         srv_cfg,
     },
     card_packs::CardKind,
-    models::{CardTypeSettings, GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
+    models::{CardTypeSettings, FlowEvent, GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
         gps_tag::{BoxOp, BoxReport},
         effects::{cancel_game_effects_tx, pause_game_effects_tx, resume_game_effects_tx},
@@ -30,7 +30,7 @@ use crate::{
 #[cfg(feature = "ssr")]
 fn emit_game_changed(game_id: i64, is_active: bool) -> Result<(), ServerFnError> {
     let bus = events()?;
-    let ev = ServerEvent::GameChanged { game_id };
+    let ev = FlowEvent::GameChanged { game_id };
     if is_active {
         // Include logged-out browsers watching the active lobby.
         bus.emit_all(ev);
@@ -83,7 +83,7 @@ pub async fn create_game(
     seed_default_enabled_packs_tx(&mut tx, game.id, &cfg.packs_dir).await?;
     tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::GameCreated { game_id: game.id });
+    events()?.emit_admins(FlowEvent::GameCreated { game_id: game.id });
     Ok(game)
 }
 
@@ -124,7 +124,7 @@ pub async fn delete_game(id: i64) -> Result<(), ServerFnError> {
     crate::server::media::remove_game_uploads(&uploads, id).await;
     // Its curses went with it, so a Box still enforcing one should stop.
     boxes()?.report(BoxReport::Curses(vec![BoxOp::Resync]));
-    events()?.emit_all(ServerEvent::GameChanged { game_id: id });
+    events()?.emit_all(FlowEvent::GameChanged { game_id: id });
     Ok(())
 }
 
@@ -206,7 +206,7 @@ pub async fn admin_rotate_spectator_code(game_id: i64) -> Result<String, ServerF
     }
 
     // Emit to All so revoked spectator sessions immediately refetch and lose access.
-    events()?.emit_all(ServerEvent::SpectatorCodeChanged { game_id });
+    events()?.emit_all(FlowEvent::SpectatorCodeChanged { game_id });
     Ok(new_code)
 }
 
@@ -298,7 +298,7 @@ pub async fn set_active_game(game_id: Option<i64>) -> Result<(), ServerFnError> 
         boxes()?.sync_claim_nfc_all(&code);
     }
     if switched {
-        events()?.emit_all(ServerEvent::ActiveGameChanged {
+        events()?.emit_all(FlowEvent::ActiveGameChanged {
             previous: prev_active.map(|(id, _)| id),
             current: game_id,
         });

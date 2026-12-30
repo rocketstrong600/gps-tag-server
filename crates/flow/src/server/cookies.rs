@@ -33,17 +33,12 @@ pub async fn get_cookie(name: &str) -> Result<Option<String>, ServerFnError> {
 }
 
 pub fn set_cookie(name: &'static str, value: String) -> Result<(), ServerFnError> {
-    let secure = leptos::prelude::use_context::<crate::server::state::AppState>()
-        .is_some_and(|s| s.server_config.effective_secure_cookies());
-
-    let mut builder = Cookie::build((name, value))
+    let cookie = Cookie::build((name, value))
         .path("/")
         .http_only(true)
-        .same_site(SameSite::Lax);
-    if secure {
-        builder = builder.secure(true);
-    }
-    let cookie = builder.build();
+        .same_site(SameSite::Lax)
+        .secure(super::flow()?.config.secure_cookies)
+        .build();
 
     let header_str = format!("{cookie}; Max-Age={SESSION_MAX_AGE_SECS}");
     let res = expect_context::<ResponseOptions>();

@@ -37,7 +37,7 @@ pub async fn open_capture(
     checkpoint_id: String,
 ) -> Result<CaptureTicket, ServerFnError> {
     let seat = seat().await?;
-    let pool = app_state()?.pool;
+    let pool = app_state()?.flow.pool;
     let step = Step {
         game: seat.game,
         team: seat.team,
@@ -53,7 +53,7 @@ pub async fn appeal_submission(submission_id: i64) -> Result<TableState, ServerF
     let seat = seat().await?;
     let state = app_state()?;
     let appealed = submissions::record_appeal(
-        &state.pool,
+        &state.flow.pool,
         &seat.token,
         seat.game,
         seat.team,
@@ -86,7 +86,7 @@ pub async fn submit_answer(
         checkpoint: &checkpoint_id,
     };
     let recorded =
-        submissions::record_answer(&state.pool, &seat.token, step, answer, unix_now()).await?;
+        submissions::record_answer(&state.flow.pool, &seat.token, step, answer, unix_now()).await?;
     submissions::announce(&state, recorded);
     read_table(seat.game, seat.team)
         .await?

@@ -26,7 +26,7 @@ use crate::{
             teams::AdminTeamAllocationUI, unsaved::Unsaved, AdminHeader, AdminLoginCard,
         },
         buttons::Confirm,
-        events::{use_live_events, Feed},
+        events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
         live_game::{LiveGames, Viewer},
         map::{GmLiveMap, SectorEditor},
@@ -127,7 +127,7 @@ pub fn AdminGamePage() -> impl IntoView {
         }
     });
 
-    use crate::models::ServerEvent;
+    use crate::models::{FlowEvent, ServerEvent};
     for result in [
         start_game.value(),
         pause_game.value(),
@@ -136,7 +136,7 @@ pub fn AdminGamePage() -> impl IntoView {
     ] {
         Effect::new(move |_| {
             if let Some(Ok(game)) = result.get() {
-                live.written(ServerEvent::GameChanged { game_id: game.id });
+                live.written(FlowEvent::GameChanged { game_id: game.id });
             }
         });
     }
@@ -153,7 +153,7 @@ pub fn AdminGamePage() -> impl IntoView {
             );
             live.after_write(
                 rotate_spectator.value(),
-                ServerEvent::SpectatorCodeChanged { game_id },
+                FlowEvent::SpectatorCodeChanged { game_id },
             );
         }
     });
@@ -163,7 +163,7 @@ pub fn AdminGamePage() -> impl IntoView {
                 game_id(),
                 login.version().get(),
                 logout.version().get(),
-                game_id().map(|id| live.version(Feed::AdminGame(id))),
+                game_id().map(|id| live.version(FlowFeed::AdminGame(id))),
             )
         },
         |(id, ..)| async move {
@@ -488,7 +488,7 @@ pub fn AdminGamePage() -> impl IntoView {
 fn StartCheck(game_id: i64) -> impl IntoView {
     let live = use_live_events();
     let check = LocalResource::new(move || {
-        live.version(Feed::Roster(game_id));
+        live.version(FlowFeed::Roster(game_id));
         admin_start_check(game_id)
     });
     let checked = move || match check.get() {
@@ -562,7 +562,7 @@ fn AdminGamePanels(
             // One client-side roster for Setup, team sheets and proof review.
             let live = use_live_events();
             provide_context(LocalResource::new(move || {
-                live.version(Feed::Roster(id));
+                live.version(FlowFeed::Roster(id));
                 crate::api::teams::get_admin_roster(id)
             }));
             let settings = Memo::new(move |_| latest.get().unwrap_or_else(|| first.clone()));

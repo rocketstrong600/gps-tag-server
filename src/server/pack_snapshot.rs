@@ -782,7 +782,7 @@ pub async fn snapshot_asset_handler(
     .bind(game_id)
     .bind(&pack_id)
     .bind(&clean_rel)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&state.flow.pool)
     .await
     .ok()
     .flatten();

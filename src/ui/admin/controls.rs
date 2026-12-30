@@ -12,7 +12,7 @@ use crate::{
         ledger::AdminAdjustTeamLedger,
     },
     duration::{format_duration, parse_minutes},
-    models::{CommsStatus, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
+    models::{CommsStatus, FlowEvent, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
     ui::{
         alert, error_note,
         events::{use_live_events, Feed},
@@ -151,7 +151,7 @@ pub fn MessageForm(game_id: i64, team_id: i64) -> impl IntoView {
 pub fn AdjustForm(game_id: i64, team_id: i64) -> impl IntoView {
     let live = use_live_events();
     let action = ServerAction::<AdminAdjustTeamLedger>::new();
-    live.after_write(action.value(), ServerEvent::ScoresChanged { game_id });
+    live.after_write(action.value(), FlowEvent::ScoresChanged { game_id });
     let pending = action.pending();
     let currency = RwSignal::new(LedgerCurrency::Cash);
     let amount = RwSignal::new(String::new());
@@ -167,14 +167,14 @@ pub fn AdjustForm(game_id: i64, team_id: i64) -> impl IntoView {
         let text = amount.get();
         match currency.get() {
             LedgerCurrency::Cash => text.trim().parse::<i64>().ok().filter(|n| *n > 0),
-            LedgerCurrency::TimeSecs => parse_minutes(&text).filter(|s| *s > 0),
+            LedgerCurrency::Score => parse_minutes(&text).filter(|s| *s > 0),
         }
     };
     let apply = move |sign: i64| {
         let Some(size) = size() else {
             error.set(Some(match currency.get_untracked() {
                 LedgerCurrency::Cash => "Enter a whole number of dollars.".into(),
-                LedgerCurrency::TimeSecs => "Enter minutes, like 5 or 1:30.".into(),
+                LedgerCurrency::Score => "Enter minutes, like 5 or 1:30.".into(),
             }));
             return;
         };
@@ -202,7 +202,7 @@ pub fn AdjustForm(game_id: i64, team_id: i64) -> impl IntoView {
         <form class="space-y-3" on:submit=|ev| ev.prevent_default()>
             <div role="radiogroup" aria-label="Balance" class="tab-bar">
                 {choice(LedgerCurrency::Cash, "Cash")}
-                {choice(LedgerCurrency::TimeSecs, "Time")}
+                {choice(LedgerCurrency::Score, "Time")}
             </div>
             <div class="form-grid">
                 <label class="field-label">
@@ -242,7 +242,7 @@ pub fn TimerForm(
 ) -> impl IntoView {
     let live = use_live_events();
     let action = ServerAction::<AdminCreateTimedEffect>::new();
-    live.after_write(action.value(), ServerEvent::EffectsChanged { game_id });
+    live.after_write(action.value(), FlowEvent::EffectsChanged { game_id });
     let pending = action.pending();
     let kind = RwSignal::new(TimedEffectKind::Hostile);
     let label = RwSignal::new(String::new());
@@ -343,7 +343,7 @@ pub fn plural(n: usize, one: &str, many: &str) -> String {
 fn adjustment_message(adj: LedgerAdjustment) -> String {
     let what = |n: i64| match adj.currency {
         LedgerCurrency::Cash => format!("${}", n.abs()),
-        LedgerCurrency::TimeSecs => format_duration(n.abs()),
+        LedgerCurrency::Score => format_duration(n.abs()),
     };
     if adj.applied == adj.requested {
         let verb = if adj.applied > 0 { "Added" } else { "Took away" };

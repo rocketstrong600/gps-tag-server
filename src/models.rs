@@ -6,32 +6,15 @@ use card_studio::{
     gps::Heat,
     rules::MysteryOdds,
 };
+pub use flow::{
+    events::{FlowEvent, LiveEvent},
+    model::*,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::card_packs::{
     CardDef, CardKind, CardTemplateDef, ChannelDef, ChannelScope, PackFontDef, PackSummary,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
-#[serde(rename_all = "lowercase")]
-pub enum TeamAllocRule {
-    User,
-    Admin,
-    Auto,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
-#[serde(rename_all = "lowercase")]
-pub enum GameStatus {
-    Setup,
-    Running,
-    Paused,
-    Completed,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
@@ -47,59 +30,6 @@ pub struct GameSession {
     pub starting_cash: i64,
     /// IANA zone for the game clock; `None` = `Config.toml` `time_zone`.
     pub time_zone: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct Player {
-    pub id: i64,
-    pub game_id: i64,
-    pub team_id: Option<i64>,
-    pub player_name: String,
-    pub phone_number: String,
-    pub number_confirmed: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct PublicPlayer {
-    pub id: i64,
-    pub team_id: Option<i64>,
-    pub player_name: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct Team {
-    pub id: i64,
-    pub game_id: i64,
-    pub team_name: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LobbyRoster {
-    pub teams: Vec<Team>,
-    pub players: Vec<PublicPlayer>,
-    /// Only the signed-in player's own team, never the photo itself.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub photo: Option<TeamPhotoStatus>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
-pub struct TeamPhotoStatus {
-    pub game_id: i64,
-    pub team_id: i64,
-    pub version: i64,
-    pub ready: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct AdminGameRoster {
-    /// Team ID to the version the Gamemaster can open.
-    pub photos: BTreeMap<i64, i64>,
-    pub teams: Vec<Team>,
-    pub players: Vec<Player>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -319,24 +249,6 @@ pub struct Scoreboard {
     pub history: Vec<BoxHold>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
-#[cfg_attr(feature = "ssr", sqlx(rename_all = "snake_case"))]
-#[serde(rename_all = "snake_case")]
-pub enum LedgerCurrency {
-    Cash,
-    TimeSecs,
-}
-
-/// What a ledger write actually did. Time penalties are capped at the team's live
-/// score (no time debt), so `applied` can be smaller than `requested`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LedgerAdjustment {
-    pub currency: LedgerCurrency,
-    pub requested: i64,
-    pub applied: i64,
-}
-
 /// What a ledger entry was for, stored and sent as one word: the ones below,
 /// or a card type's id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -518,23 +430,10 @@ pub struct GameLogSnapshot {
     pub entries: Vec<GameLogEntry>,
 }
 
-/// Wire events pushed from `/api/events` (SSE) to connected browsers.
+/// What GPS Tag tells open pages, beside what [`FlowEvent`] does.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
-    /// A new game is available in the GM list.
-    GameCreated {
-        game_id: i64,
-    },
-    /// A game was deleted or changed phase.
-    GameChanged {
-        game_id: i64,
-    },
-    /// Discovery also needs to reach browsers with no session yet.
-    ActiveGameChanged {
-        previous: Option<i64>,
-        current: Option<i64>,
-    },
     /// The holder and rolling claim code changed together.
     Handoff {
         game_id: i64,
@@ -543,31 +442,10 @@ pub enum ServerEvent {
     ClaimCodeChanged {
         game_id: i64,
     },
-    SpectatorCodeChanged {
-        game_id: i64,
-    },
     PacksChanged {
         game_id: i64,
     },
-    /// A player needs to re-authorize or read a new assignment.
-    PlayerChanged,
-    /// A new team also changes the scoreboard and team selection lists.
-    TeamsChanged {
-        game_id: i64,
-    },
     CommsChanged,
-    /// Players or teams in a game changed (signup, confirm, team create/delete, assignment).
-    RosterChanged {
-        game_id: i64,
-    },
-    /// Box ownership, hold ledger, or economy ledger changed.
-    ScoresChanged {
-        game_id: i64,
-    },
-    /// Timed effects (curses, power-ups, cooldowns) created, paused/resumed, expired, or ended.
-    EffectsChanged {
-        game_id: i64,
-    },
     /// A team's cards, checkpoints or mandatory lock changed. Sent to that team and
     /// the Gamemasters only; the cards themselves come back through an authorized read.
     HandChanged {
@@ -601,13 +479,12 @@ pub enum ServerEvent {
     BoxUpdated {
         box_id: String,
     },
-    /// Development-only end-to-end latency ping (`dev_mode = true`).
-    DevPing {
-        seq: u64,
-        sent_at_ms: i64,
-    },
-    /// Receiver lagged behind the broadcast buffer — refetch current state.
-    Resync,
+}
+
+impl From<ServerEvent> for LiveEvent {
+    fn from(event: ServerEvent) -> Self {
+        Self::new(&event)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -759,17 +636,6 @@ pub struct GamePackSnapshot {
     pub cards: Vec<SnapshottedCardItem>,
 }
 
-/// Explicit presentation role passed by each page so shared browser cookies
-/// (e.g., GM opening `/spectate/:code` or a player with a stale spectator cookie)
-/// never silently escalate or downgrade the projected view.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ViewerMode {
-    Admin,
-    Spectator,
-    Player,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DevCheckStatus {
@@ -783,14 +649,6 @@ pub struct DevInvariantCheck {
     pub name: String,
     pub status: DevCheckStatus,
     pub detail: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct DevBusEventRecord {
-    pub seq: u64,
-    pub unix_secs: i64,
-    pub audience: String,
-    pub event_type: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

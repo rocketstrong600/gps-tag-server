@@ -8,7 +8,7 @@ use rand::Rng;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{app_state, comms, db, events, games::get_active_game_id, srv_cfg},
-    models::ServerEvent,
+    models::FlowEvent,
     server::{
         comms::{cancel_verification_tx, queue_verification_tx},
         cookies,
@@ -102,7 +102,7 @@ pub async fn create_player(
     comms()?.notify_changed();
     dev_log_code(player.id, clean_name, &code);
     cookies::set_cookie(cookies::PLAYER_COOKIE, token)?;
-    events()?.emit_admins(ServerEvent::RosterChanged { game_id });
+    events()?.emit_admins(FlowEvent::RosterChanged { game_id });
     Ok(player)
 }
 
@@ -259,7 +259,7 @@ pub async fn confirm_player_phone(code: String) -> Result<bool, ServerFnError> {
         comms()?.notify_changed();
         events()?.emit_game(
             active_player.game_id,
-            ServerEvent::RosterChanged {
+            FlowEvent::RosterChanged {
                 game_id: active_player.game_id,
             },
         );
@@ -305,7 +305,7 @@ pub async fn change_number(phone_contact: String) -> Result<(), ServerFnError> {
     let clean_phone = parse_phone(&phone_contact)?;
 
     rotate_code(&active_player, Some(&clean_phone)).await?;
-    events()?.emit_admins(ServerEvent::RosterChanged {
+    events()?.emit_admins(FlowEvent::RosterChanged {
         game_id: active_player.game_id,
     });
     Ok(())
@@ -395,8 +395,8 @@ pub async fn admin_verify_player(player_id: i64) -> Result<(), ServerFnError> {
     comms()?.notify_changed();
 
     let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::RosterChanged { game_id });
-    bus.emit_player(player_id, ServerEvent::PlayerChanged);
+    bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
+    bus.emit_player(player_id, FlowEvent::PlayerChanged);
     Ok(())
 }
 
@@ -420,9 +420,9 @@ pub async fn admin_kick_player(player_id: i64) -> Result<(), ServerFnError> {
     tx.commit().await?;
     comms()?.notify_changed();
     let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::RosterChanged { game_id });
+    bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     // The deleted session can no longer match a player-scoped audience.
-    bus.emit_all(ServerEvent::PlayerChanged);
+    bus.emit_all(FlowEvent::PlayerChanged);
     Ok(())
 }
 
@@ -506,7 +506,7 @@ pub async fn admin_login(password: String) -> Result<bool, ServerFnError> {
     state.logins.knock(Door::Gamemaster)?;
     if same_secret(&state.server_config.admin_password, &password) {
         state.logins.opened(Door::Gamemaster);
-        let pool = state.pool;
+        let pool = state.flow.pool;
         let token = uuid::Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO auth_sessions (token, player_id, is_admin) VALUES (?, NULL, 1)")
             .bind(&token)

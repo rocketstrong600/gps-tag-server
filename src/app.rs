@@ -10,7 +10,7 @@ use crate::ui::{
     admin::{game::AdminGamePage, packs::AdminPacksPage, AdminHome},
     claim::ClaimPage,
     dev_bar::DevDiagnosticsBar,
-    events::provide_live_events,
+    events::{provide_live_events, stale},
     player::HomePage,
     spectator::SpectatorPage,
     ConnectionWarning,
@@ -60,7 +60,7 @@ fn NotFound() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
-    provide_live_events();
+    provide_live_events(stale);
 
     view! {
         <Title text="GPS Tag" />

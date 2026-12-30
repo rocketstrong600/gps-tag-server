@@ -266,7 +266,7 @@ pub(crate) async fn notice_tx(tx: &mut Tx<'_>, game: i64, notice: Notice, now: i
 
 /// [`notice_tx`] in its own transaction, told to every viewer.
 pub(crate) async fn notice(state: &AppState, game: i64, notice: Notice) -> Result<()> {
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let changes = notice_tx(&mut tx, game, notice, unix_now()).await?;
     tx.commit().await?;
     publish_game(state, game, &changes);

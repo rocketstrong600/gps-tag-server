@@ -7,7 +7,7 @@ use crate::{
     api::map::admin_get_live_map,
     models::{IndicatorKind, MapIndicator},
     ui::{
-        events::{use_live_events, Feed},
+        events::{use_live_events, Feed, FlowFeed},
         map::player::{
             indicator_detail_title, indicator_dot_class, indicator_meta, indicator_priority,
             indicator_stale,
@@ -41,7 +41,7 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
     let live = use_live_events();
     let data = LocalResource::new(move || {
         live.version(Feed::Sectors(game_id));
-        live.version(Feed::Play(game_id));
+        live.version(FlowFeed::Play(game_id));
         live.version(Feed::Packs(game_id));
         live.version(Feed::GameIntel(game_id));
         live.version(Feed::Boxes);

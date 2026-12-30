@@ -19,7 +19,7 @@ use crate::{
     ui::{
         error_note,
         drawer::{Side, SideDrawer},
-        events::{use_live_events, Feed},
+        events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
         hand::{player_table, PlayerHand},
         live_game::{same_game_page, LiveGames, Viewer},
@@ -59,7 +59,7 @@ pub fn HomePage() -> impl IntoView {
                 logout.version().get(),
                 confirm_phone.version().get(),
                 change_num.version().get(),
-                live.version(Feed::Session),
+                live.version(FlowFeed::Session),
             )
         },
         |_| get_session_state(),

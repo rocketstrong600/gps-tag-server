@@ -126,7 +126,7 @@ pub async fn serve(state: AppState, mut reports: UnboundedReceiver<BoxReport>) {
     apply_events(&state).await;
     while let Some(report) = reports.recv().await {
         let result = match report {
-            BoxReport::Online { box_id } => jobs(&state.pool, unix_now()).await.map(|jobs| {
+            BoxReport::Online { box_id } => jobs(&state.flow.pool, unix_now()).await.map(|jobs| {
                 state.boxes.sync_curses_to_box(&box_id, &jobs);
             }),
             BoxReport::Events => {
@@ -147,7 +147,7 @@ async fn tell_boxes(state: &AppState, ops: &[BoxOp]) -> Result<()> {
     let mut running = None;
     for op in ops {
         if running.is_none() && !matches!(op, BoxOp::Cancel(_)) {
-            running = Some(jobs(&state.pool, unix_now()).await?);
+            running = Some(jobs(&state.flow.pool, unix_now()).await?);
         }
         let jobs = running.as_deref().unwrap_or_default();
         match op {
@@ -174,7 +174,7 @@ async fn apply_events(state: &AppState) {
              WHERE applied_at IS NULL AND id > ? ORDER BY id LIMIT 1",
         )
         .bind(after)
-        .fetch_optional(&state.pool)
+        .fetch_optional(&state.flow.pool)
         .await
         {
             Ok(next) => next,
@@ -192,7 +192,7 @@ async fn apply_events(state: &AppState) {
 }
 
 async fn apply_event(state: &AppState, id: i64, json: &str, at: i64) -> Result<()> {
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let caught = apply_event_tx(&mut tx, &mut StdRng::from_os_rng(), id, json, at, unix_now()).await?;
     tx.commit().await?;
     if let Some((game, changes)) = caught {

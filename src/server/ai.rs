@@ -85,14 +85,14 @@ impl Decisions {
                 Ok(client) => client,
                 Err(e) => return eprintln!("Decision worker couldn't start: {e}"),
             };
-            if let Err(e) = recover(&state.pool, unix_now()).await {
+            if let Err(e) = recover(&state.flow.pool, unix_now()).await {
                 eprintln!("Decision worker recovery failed: {e}");
             }
             let mut running = JoinSet::new();
             loop {
                 let free = MAX_IN_FLIGHT.saturating_sub(running.len());
                 if free > 0 {
-                    match claim_due(&state.pool, unix_now(), free).await {
+                    match claim_due(&state.flow.pool, unix_now(), free).await {
                         Ok(ids) => {
                             let deadline = tokio::time::Instant::now() + RULING_TIMEOUT;
                             for id in ids {
@@ -102,7 +102,7 @@ impl Decisions {
                         Err(e) => eprintln!("Decision worker claim failed: {e}"),
                     }
                 }
-                let wait = match next_due(&state.pool).await {
+                let wait = match next_due(&state.flow.pool).await {
                     Ok(Some(at)) => Duration::from_secs((at - unix_now()).clamp(1, 60) as u64),
                     Ok(None) => IDLE_POLL,
                     Err(e) => {
@@ -167,7 +167,7 @@ async fn decide(
     id: i64,
     deadline: tokio::time::Instant,
 ) {
-    let loaded = tokio::time::timeout_at(deadline, Job::load(&state.pool, id))
+    let loaded = tokio::time::timeout_at(deadline, Job::load(&state.flow.pool, id))
         .await
         .unwrap_or_else(|_| Err(ServerFnError::new("Loading it took too long")));
     let job = match loaded {
@@ -175,7 +175,7 @@ async fn decide(
         Ok(None) => return,
         Err(e) => {
             eprintln!("Decision worker couldn't load submission {id}: {e}");
-            match unreadable(&state.pool, id, &message(&e), unix_now()).await {
+            match unreadable(&state.flow.pool, id, &message(&e), unix_now()).await {
                 Ok(Some(settled)) => {
                     cards::publish(&state, settled.game, settled.team, &settled.changes)
                 }
@@ -197,7 +197,7 @@ async fn decide(
             Failure::Transient("The Decision Model took too long".into()),
         )
     });
-    match apply(&state.pool, &job, ruling, unix_now()).await {
+    match apply(&state.flow.pool, &job, ruling, unix_now()).await {
         Ok(Some(settled)) => cards::publish(&state, settled.game, settled.team, &settled.changes),
         Ok(None) => {}
         Err(e) => eprintln!("Decision worker couldn't settle submission {id}: {e}"),

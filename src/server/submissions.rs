@@ -74,9 +74,9 @@ pub struct Recorded {
 pub fn announce(state: &AppState, recorded: Recorded) {
     let (game_id, team_id) = (recorded.game, recorded.team);
     let hand = ServerEvent::HandChanged { game_id, team_id };
-    state.events.emit_team_and_admins(game_id, team_id, hand);
+    state.flow.events.emit_team_and_admins(game_id, team_id, hand);
     if recorded.queued {
-        state
+        state.flow
             .events
             .emit_admins(ServerEvent::ReviewQueueChanged { game_id });
     } else {

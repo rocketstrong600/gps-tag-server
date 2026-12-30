@@ -26,7 +26,7 @@ use crate::{
     ui::{
         alert, error_note, failure,
         admin::{boxes::AdminBoxPanel, comms::AdminCommsPanel, dev::AdminDevDiagnosticsPanel},
-        events::{use_live_events, Feed},
+        events::{use_live_events, FlowFeed},
         teams::{allocation_label, team_limit_label},
         hydrated, ClientOnly, GameStatusBadge,
     },
@@ -183,7 +183,7 @@ pub fn AdminHome() -> impl IntoView {
 
     Effect::new(move |_| {
         if let Some(Ok(game)) = create_game.value().get() {
-            live.written(crate::models::ServerEvent::GameCreated { game_id: game.id });
+            live.written(crate::models::FlowEvent::GameCreated { game_id: game.id });
         }
     });
     let state = Resource::new(
@@ -191,7 +191,7 @@ pub fn AdminHome() -> impl IntoView {
             (
                 login.version().get(),
                 logout.version().get(),
-                live.version(Feed::GameList),
+                live.version(FlowFeed::GameList),
             )
         },
         |_| get_admin_home(),

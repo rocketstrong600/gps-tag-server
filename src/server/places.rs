@@ -219,7 +219,7 @@ pub fn keep_saved(state: AppState) {
         loop {
             tokio::time::sleep(wait).await;
             let Some((at, _)) = latest_box_fix(&state) else { continue };
-            wait = match save_around(&state.pool, &state.server_config.places_api_urls, at, unix_now()).await {
+            wait = match save_around(&state.flow.pool, &state.server_config.places_api_urls, at, unix_now()).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
                     let next = (wait * 2).min(LONGEST_WAIT);

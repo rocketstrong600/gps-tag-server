@@ -291,7 +291,7 @@ pub(crate) async fn cancel_verification_tx(
 }
 
 async fn run_worker(state: AppState, notify: Arc<Notify>) {
-    let pool = &state.pool;
+    let pool = &state.flow.pool;
     // Recover any items interrupted mid-flight by a server restart.
     while let Err(e) = sqlx::query(
         "UPDATE comms_queue SET status = 'pending', next_attempt_at = unixepoch() WHERE status = 'sending'",
@@ -360,7 +360,7 @@ struct Claimed {
 }
 
 async fn process_next(state: &AppState) -> Result<bool, sqlx::Error> {
-    let (pool, cfg, boxes, events) = (&state.pool, &state.server_config, &state.boxes, &state.events);
+    let (pool, cfg, boxes, events) = (&state.flow.pool, &state.server_config, &state.boxes, &state.flow.events);
     // Mark any expired pending messages as failed before claiming work.
     let expired_rows = sqlx::query(
         "UPDATE comms_queue

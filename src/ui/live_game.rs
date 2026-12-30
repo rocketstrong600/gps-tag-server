@@ -5,7 +5,7 @@ use leptos::{prelude::*, reactive::owner::Owner};
 use crate::{
     api::{effects::get_game_log, ledger::get_scoreboard},
     models::{GameLogSnapshot, GameSession, Scoreboard, ViewerMode},
-    ui::events::{use_live_events, Feed},
+    ui::events::{use_live_events, FlowFeed},
 };
 
 /// The scoreboard owns the rolling holder. A background session check should
@@ -43,8 +43,8 @@ impl LiveGame {
         // The GM keeps the same editors mounted through pause, resume and end.
         let source = move || {
             (
-                live.version(Feed::Play(id)),
-                admin.then(|| live.version(Feed::Phase(id))),
+                live.version(FlowFeed::Play(id)),
+                admin.then(|| live.version(FlowFeed::Phase(id))),
             )
         };
         let score_code = code.clone();

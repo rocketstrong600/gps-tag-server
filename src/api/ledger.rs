@@ -16,8 +16,8 @@ use crate::{
         events,
     },
     models::{
-        BoxHold, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType, ServerEvent, Team,
-        TeamScore,
+        BoxHold, FlowEvent, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType,
+        ServerEvent, Team, TeamScore,
     },
     server::{
         games::{active_game_on, generate_claim_code},
@@ -85,7 +85,7 @@ pub async fn get_scoreboard(
             LedgerCurrency::Cash => {
                 cash_by_team.insert(tid, sum);
             }
-            LedgerCurrency::TimeSecs => {
+            LedgerCurrency::Score => {
                 bonus_secs_by_team.insert(tid, sum);
             }
         }
@@ -191,7 +191,7 @@ pub async fn admin_adjust_team_ledger(
 
     let now = unix_now();
     let adjustment = match currency {
-        LedgerCurrency::TimeSecs => {
+        LedgerCurrency::Score => {
             record_time_delta_tx(
                 &mut tx,
                 game_id,
@@ -228,7 +228,7 @@ pub async fn admin_adjust_team_ledger(
     tx.commit().await?;
 
     let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
+    bus.emit_game(game_id, FlowEvent::ScoresChanged { game_id });
     Ok(adjustment)
 }
 
@@ -390,11 +390,11 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
         .ok_or_else(|| ServerFnError::new("Unauthorized"))?;
     let state = crate::api::app_state()?;
     let (game_id, team_name, new_code, changes) =
-        claim_for_session(&state.pool, &token, &normalized).await?;
+        claim_for_session(&state.flow.pool, &token, &normalized).await?;
     state.boxes.sync_claim_nfc_all(&new_code);
     state.boxes.play_sound_all("success");
 
-    state.events.emit_game(game_id, ServerEvent::Handoff { game_id });
+    state.flow.events.emit_game(game_id, ServerEvent::Handoff { game_id });
     crate::server::cards::publish_game(&state, game_id, &changes);
     Ok(team_name)
 }

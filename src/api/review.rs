@@ -93,7 +93,7 @@ pub enum GmRuling {
 #[server]
 pub async fn admin_review_queue(game_id: i64) -> Result<Vec<ReviewItem>, ServerFnError> {
     require_admin().await?;
-    review::queue(&app_state()?.pool, game_id).await
+    review::queue(&app_state()?.flow.pool, game_id).await
 }
 
 #[server(input = leptos::server_fn::codec::Json)]
@@ -104,7 +104,7 @@ pub async fn admin_review_submission(
 ) -> Result<(), ServerFnError> {
     require_admin().await?;
     let state = app_state()?;
-    let settled = review::settle(&state.pool, game_id, submission_id, ruling, unix_now()).await?;
+    let settled = review::settle(&state.flow.pool, game_id, submission_id, ruling, unix_now()).await?;
     crate::server::cards::publish(&state, settled.game, settled.team, &settled.changes);
     Ok(())
 }

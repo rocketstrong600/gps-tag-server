@@ -5,7 +5,7 @@ use crate::{
     api::effects::AdminEndTimedEffect,
     duration::{ago, format_duration},
     models::{
-        GameLogCategory, GameLogEntry, ServerEvent, TimedEffectKind, TimedEffectStatus,
+        FlowEvent, GameLogCategory, GameLogEntry, TimedEffectKind, TimedEffectStatus,
     },
     ui::{
         error_note, failure,
@@ -81,7 +81,7 @@ pub fn GameLogUI(
 
     let filter = RwSignal::new(LogFilter::All);
 
-    live.after_write(end_effect.value(), ServerEvent::EffectsChanged { game_id });
+    live.after_write(end_effect.value(), FlowEvent::EffectsChanged { game_id });
 
     view! {
         <section class="card space-y-5">

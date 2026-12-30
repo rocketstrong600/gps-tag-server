@@ -5,7 +5,7 @@ use crate::models::DevDiagnosticsSnapshot;
 #[cfg(feature = "ssr")]
 use crate::{
     api::{auth::require_admin, events, srv_cfg},
-    models::{DevCheckStatus, DevInvariantCheck, ServerEvent},
+    models::{DevCheckStatus, DevInvariantCheck, FlowEvent},
     server::{audio, box_ota, packs, state::AppState, unix_now},
 };
 
@@ -27,7 +27,7 @@ pub async fn admin_dev_sse_ping(seq: u64, client_sent_ms: i64) -> Result<(), Ser
             "Dev diagnostics are disabled when dev_mode = false",
         ));
     }
-    events()?.emit_admins(ServerEvent::DevPing {
+    events()?.emit_admins(FlowEvent::DevPing {
         seq,
         sent_at_ms: client_sent_ms,
     });
@@ -48,10 +48,10 @@ pub async fn admin_get_dev_diagnostics() -> Result<Option<DevDiagnosticsSnapshot
         return Ok(None);
     }
 
-    let pool = state.pool;
+    let pool = state.flow.pool;
     let now = unix_now();
     let (sse_subscribers, sse_emitted_total, sse_lagged_total, recent_bus_events) =
-        state.events.dev_stats();
+        state.flow.events.dev_stats();
     let db_pool_size = pool.size();
     let db_pool_idle = pool.num_idle();
 

@@ -14,8 +14,8 @@ use crate::{
     },
     duration,
     models::{
-        BoxHold, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason, HoldStartReason,
-        LedgerCurrency, LedgerSourceType, ServerEvent, Team, TeamLedgerEntry, TimedEffectView,
+        BoxHold, FlowEvent, GameLogCategory, GameLogEntry, GameStatus, HoldEndReason,
+        HoldStartReason, LedgerCurrency, LedgerSourceType, Team, TeamLedgerEntry, TimedEffectView,
     },
     server::{
         cards::effect::MANUAL_TIMER,
@@ -315,8 +315,8 @@ pub async fn get_game_log(
                 }
             }
             // A penalty waived by the no-time-debt cap.
-            LedgerCurrency::TimeSecs if row.delta == 0 => "no change".to_string(),
-            LedgerCurrency::TimeSecs => {
+            LedgerCurrency::Score if row.delta == 0 => "no change".to_string(),
+            LedgerCurrency::Score => {
                 if row.delta > 0 {
                     format!("+{}", duration::short(row.delta))
                 } else {
@@ -520,7 +520,7 @@ pub async fn admin_create_timed_effect(
 
     effects_mgr()?.notify();
     let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::EffectsChanged { game_id });
+    bus.emit_game(game_id, FlowEvent::EffectsChanged { game_id });
     Ok(id)
 }
 
@@ -537,7 +537,7 @@ pub async fn admin_end_timed_effect(
     }
 
     let state = crate::api::app_state()?;
-    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
+    let mut tx = state.flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
     // Settle any already-due effects in this game first so a late manual cancel/violate
     // cannot overwrite a logical expiry deadline.
@@ -573,7 +573,7 @@ mod tests {
             id: 1,
             game_id: 1,
             team_id: team,
-            currency: LedgerCurrency::TimeSecs,
+            currency: LedgerCurrency::Score,
             delta: -30,
             reason: "Fragile Box shock violation".into(),
             source_type: LedgerSourceType::Card(crate::card_packs::CardKind::find("curse").unwrap()),

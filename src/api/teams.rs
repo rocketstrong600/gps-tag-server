@@ -9,7 +9,7 @@ use crate::{
         db, events,
         games::get_active_game,
     },
-    models::{GameStatus, Player, ServerEvent, TeamAllocRule},
+    models::{FlowEvent, GameStatus, Player, TeamAllocRule},
     server::{
         games::game_on,
         ledger::record_ledger_tx,
@@ -143,7 +143,7 @@ pub async fn create_team(team_name: String) -> Result<Team, ServerFnError> {
         }
     }
     tx.commit().await?;
-    events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    events()?.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
 
     Ok(team)
 }
@@ -192,7 +192,7 @@ pub async fn select_team(team_id: Option<i64>) -> Result<(), ServerFnError> {
         }
     }
     tx.commit().await?;
-    events()?.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    events()?.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
 
     Ok(())
 }
@@ -228,7 +228,7 @@ pub async fn admin_create_team(game_id: i64, team_name: String) -> Result<Team, 
     }
     tx.commit().await?;
     let bus = events()?;
-    bus.emit_game(game.id, ServerEvent::TeamsChanged { game_id: game.id });
+    bus.emit_game(game.id, FlowEvent::TeamsChanged { game_id: game.id });
 
     Ok(team)
 }
@@ -263,7 +263,7 @@ pub async fn admin_delete_team(team_id: i64) -> Result<(), ServerFnError> {
     };
     tx.commit().await?;
 
-    events()?.emit_game(game_id, ServerEvent::RosterChanged { game_id });
+    events()?.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     Ok(())
 }
 
@@ -282,9 +282,9 @@ pub async fn admin_assign_player(
     ensure_holder_tx(&mut tx, game_id).await?;
     tx.commit().await?;
     let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::RosterChanged { game_id });
+    bus.emit_game(game_id, FlowEvent::RosterChanged { game_id });
     // Also refresh the moved player's own HomePage (so role/team cards update live while Running/Paused).
-    bus.emit_player(player_id, ServerEvent::PlayerChanged);
+    bus.emit_player(player_id, FlowEvent::PlayerChanged);
 
     Ok(())
 }
@@ -303,8 +303,8 @@ pub async fn admin_auto_assign_teams(game_id: i64) -> Result<(), ServerFnError> 
     tx.commit().await?;
 
     let bus = events()?;
-    bus.emit_game(game.id, ServerEvent::RosterChanged { game_id: game.id });
+    bus.emit_game(game.id, FlowEvent::RosterChanged { game_id: game.id });
     // Also refresh running players' own HomePage views so their team & role cards update live.
-    bus.emit_game(game.id, ServerEvent::PlayerChanged);
+    bus.emit_game(game.id, FlowEvent::PlayerChanged);
     Ok(())
 }

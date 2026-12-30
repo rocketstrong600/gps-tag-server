@@ -37,7 +37,7 @@ pub async fn get_player_map() -> Result<MapView, ServerFnError> {
     let seat = seat().await?;
     let state = app_state()?;
     let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
-    let mut conn = state.pool.acquire().await?;
+    let mut conn = state.flow.pool.acquire().await?;
     map_indicators::for_player(&mut conn, seat.game, seat.team, box_fix, unix_now()).await
 }
 
@@ -48,7 +48,7 @@ pub async fn admin_get_live_map(game_id: i64) -> Result<MapView, ServerFnError> 
     require_admin().await?;
     let state = app_state()?;
     let box_fix = latest_box_fix(&state).map(|(position, fixed_at)| BoxFix { position, fixed_at });
-    let mut conn = state.pool.acquire().await?;
+    let mut conn = state.flow.pool.acquire().await?;
     map_indicators::for_admin(&mut conn, game_id, box_fix, unix_now()).await
 }
 

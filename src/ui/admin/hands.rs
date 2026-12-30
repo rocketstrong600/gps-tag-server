@@ -18,7 +18,7 @@ use crate::{
         admin_get_team_table, admin_grant_card, admin_list_backfires, admin_list_game_cards,
         admin_remove_card, GmCardOutcome, GmTable,
     },
-    models::{GameStatus, ServerEvent},
+    models::{FlowEvent, GameStatus, LiveEvent, ServerEvent},
     ui::{
         alert, error_note, error_text,
         events::{use_live_events, Feed},
@@ -187,11 +187,11 @@ fn GmHand(
     let blocked = Signal::derive(move || paused.get() || table.busy.get());
     let events = move || {
         vec![
-            ServerEvent::HandChanged { game_id, team_id },
-            ServerEvent::DecksChanged { game_id },
-            ServerEvent::ScoresChanged { game_id },
+            ServerEvent::HandChanged { game_id, team_id }.into(),
+            ServerEvent::DecksChanged { game_id }.into(),
+            FlowEvent::ScoresChanged { game_id }.into(),
             // Approving or removing a card cancels its queued attempts.
-            ServerEvent::ReviewQueueChanged { game_id },
+            ServerEvent::ReviewQueueChanged { game_id }.into(),
         ]
     };
     let report = move |outcome: GmCardOutcome| {
@@ -472,7 +472,7 @@ fn GrantPicker(
     table: LiveTable<GmTable>,
     blocked: Signal<bool>,
     on_granted: Callback<GmCardOutcome, GmTable>,
-    events: Callback<(), Vec<ServerEvent>>,
+    events: Callback<(), Vec<LiveEvent>>,
 ) -> impl IntoView {
     let live = use_live_events();
     let cards = LocalResource::new(move || {

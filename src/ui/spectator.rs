@@ -16,7 +16,7 @@ use crate::{
     ui::{
         admin::{boxes::describe_event, controls::plural},
         alert, error_note, failure,
-        events::{use_live_events, Feed},
+        events::{use_live_events, Feed, FlowFeed},
         game_log::GameLogUI,
         live_game::{same_game_page, LiveGame, LiveGames, Viewer},
         map::{SectorMap, Spot},
@@ -62,7 +62,7 @@ pub fn SpectatorPage() -> impl IntoView {
                 url_code(),
                 join.version().get(),
                 leave.version().get(),
-                live.version(Feed::Spectator),
+                live.version(FlowFeed::Spectator),
             )
         },
         |(code, ..)| get_spectator_state(code),
@@ -330,7 +330,7 @@ fn SpectatorScoreboard(game: LiveGame, code: String) -> impl IntoView {
     let game_id = game.id;
     let live = use_live_events();
     let roster = Resource::new(
-        move || (code.clone(), live.version(Feed::Roster(game_id))),
+        move || (code.clone(), live.version(FlowFeed::Roster(game_id))),
         move |(code, _)| get_spectator_roster(game_id, Some(code)),
     );
     // Derived rather than a memo, so the scoreboard's transition waits for it.
@@ -352,7 +352,7 @@ fn SpectatorScoreboard(game: LiveGame, code: String) -> impl IntoView {
 fn SpectatorRosterCard(game_id: i64, code: String) -> impl IntoView {
     let live = use_live_events();
     let roster = Resource::new(
-        move || (game_id, code.clone(), live.version(Feed::Roster(game_id))),
+        move || (game_id, code.clone(), live.version(FlowFeed::Roster(game_id))),
         |(gid, c, _)| get_spectator_roster(gid, Some(c)),
     );
 

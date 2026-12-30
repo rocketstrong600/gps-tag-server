@@ -16,7 +16,7 @@ use crate::{
         ReviewFix, ReviewItem,
     },
     duration::ago,
-    models::{GameStatus, Sector, ServerEvent},
+    models::{FlowEvent, GameStatus, LiveEvent, Sector, ServerEvent},
     ui::{
         error_note, error_text,
         events::{use_live_events, Feed},
@@ -140,15 +140,14 @@ fn ReviewEntry(
                 // The server's events refresh the queue and the hand; these
                 // stand in for them while the live feed is down.
                 Ok(()) => {
-                    for event in [
-                        ServerEvent::ReviewQueueChanged { game_id },
-                        ServerEvent::HandChanged { game_id, team_id },
-                        ServerEvent::ScoresChanged { game_id },
-                        ServerEvent::DecksChanged { game_id },
-                        ServerEvent::CardNoticesChanged { game_id },
-                    ] {
-                        live.written(event);
-                    }
+                    let changed: [LiveEvent; 5] = [
+                        ServerEvent::ReviewQueueChanged { game_id }.into(),
+                        ServerEvent::HandChanged { game_id, team_id }.into(),
+                        FlowEvent::ScoresChanged { game_id }.into(),
+                        ServerEvent::DecksChanged { game_id }.into(),
+                        ServerEvent::CardNoticesChanged { game_id }.into(),
+                    ];
+                    changed.into_iter().for_each(|event| live.written(event));
                 }
                 Err(e) => {
                     error.try_set(error_text(&e));

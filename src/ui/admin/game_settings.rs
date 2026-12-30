@@ -6,7 +6,7 @@ use leptos::{html, prelude::*};
 
 use crate::{
     api::games::{AdminUpdateGameSettings, MAX_HAND_LIMIT},
-    models::{CardTypeSettings, GameSettings, ServerEvent},
+    models::{CardTypeSettings, FlowEvent, GameSettings},
     ui::{
         admin::unsaved::{Edit, SaveButton, Unsaved},
         alert, error_text,
@@ -298,7 +298,7 @@ fn fee_text(v: &str) -> String {
 pub fn AdminGameSettingsPanel(game_id: i64, setup: bool, settings: Memo<GameSettings>) -> impl IntoView {
     let live = use_live_events();
     let save = ServerAction::<AdminUpdateGameSettings>::new();
-    live.after_write(save.value(), ServerEvent::GameChanged { game_id });
+    live.after_write(save.value(), FlowEvent::GameChanged { game_id });
 
     let types: Vec<_> = CardKind::all().map(|kind| TypeFields::new(kind, settings)).collect();
     let zone = Edit::new(move || settings.with(|s| s.time_zone.clone().unwrap_or_default()));

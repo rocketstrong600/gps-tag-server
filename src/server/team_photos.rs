@@ -17,7 +17,7 @@ use super::{
     cookies::{is_admin_session, ADMIN_COOKIE, PLAYER_COOKIE, SESSION_MAX_AGE_SECS},
     state::AppState,
 };
-use crate::models::ServerEvent;
+use crate::models::FlowEvent;
 
 pub fn routes() -> Router<AppState> {
     Router::new().route(
@@ -59,7 +59,7 @@ async fn save(
         ));
     }
     // Check before decoding, then check again in the write after the work.
-    if !eligible(&state.pool, session.value(), game, team, version)
+    if !eligible(&state.flow.pool, session.value(), game, team, version)
         .await
         .map_err(internal)?
     {
@@ -81,7 +81,7 @@ async fn save(
             )
         })?;
     if !store(
-        &state.pool,
+        &state.flow.pool,
         session.value(),
         game,
         team,
@@ -94,9 +94,9 @@ async fn save(
     {
         return Err(CHANGED);
     }
-    state
+    state.flow
         .events
-        .emit_team_and_admins(game, team, ServerEvent::RosterChanged { game_id: game });
+        .emit_team_and_admins(game, team, FlowEvent::RosterChanged { game_id: game });
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -177,7 +177,7 @@ async fn photo(
 ) -> Result<Response, Refusal> {
     let missing = (StatusCode::NOT_FOUND, "Photo unavailable.");
     let session = jar.get(ADMIN_COOKIE).ok_or(missing)?;
-    if !is_admin_session(&state.pool, session.value())
+    if !is_admin_session(&state.flow.pool, session.value())
         .await
         .map_err(internal)?
     {
@@ -190,7 +190,7 @@ async fn photo(
     .bind(game)
     .bind(team)
     .bind(version)
-    .fetch_optional(&state.pool)
+    .fetch_optional(&state.flow.pool)
     .await
     .map_err(internal)?
     .ok_or(missing)?;

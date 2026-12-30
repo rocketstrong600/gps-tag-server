@@ -551,7 +551,7 @@ pub fn InPlayButtons(
     /// The card whose Clear waits for a second tap.
     confirm: RwSignal<Option<InstanceId>>,
     /// What a change to the table announces.
-    hand_events: Vec<crate::models::ServerEvent>,
+    hand_events: Vec<crate::models::LiveEvent>,
 ) -> impl IntoView {
     // What stops a card being played stops one in play being used.
     let state = table.state();
