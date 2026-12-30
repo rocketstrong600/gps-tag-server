@@ -1,7 +1,8 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Steps 1 to 3 are built. [`CARD_GAME.md`](CARD_GAME.md)
-describes the cards, and [`FLOW.md`](FLOW.md) describes Flow. Step 4 is next.**
+**Status: approved 29 December 2026. Steps 1 to 4 are built. [`CARD_GAME.md`](CARD_GAME.md)
+describes the cards, [`FLOW.md`](FLOW.md) describes Flow and [`PROOF.md`](PROOF.md) describes Proof.
+Step 5 is next.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -18,7 +19,7 @@ curses or power-ups. Only GPS Tag does.
 |---|---|---|
 | **UI kit** | Buttons, drawers, page layouts, base styles | `src/ui/buttons.rs`, `src/ui/drawer.rs`, `style/input.css` |
 | **Flow** | Games, teams, players, sign-in, lobby, start/pause/end, pause-aware timers, cash and score ledger, live updates, game log, spectators, the Gamemaster and player page frames | `crates/flow`. The pages and the game log are still in `src/ui/{admin,player}` and `src/api` |
-| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `src/server/{ai,submissions,review,media}`, `src/ui/camera`, and `capture`, `decision` and `gps` in `card-studio` |
+| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `crates/proof`. The evidence sheet and the review page are still in `src/ui/camera.rs` and `src/ui/admin/review.rs` |
 | **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio`, `src/server/cards`, `src/ui/{hand,play}` |
 | **Map** | Map view, drawn sectors, place search, compass | `src/ui/map`, `src/ui/compass.rs`, `src/server/{sectors,places}` |
 | **Messages** | Message queue, delivery tracking, retries. How a message is sent (Box modem, webhook) plugs in | `src/server/comms.rs` |
@@ -136,7 +137,7 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 | 1 | Card types become data (done) | Large | New card types without code, in GPS Tag too |
 | 2 | The game supplies roles, targets and effects (done) | Medium | Cards stops knowing about Hunters and The Box |
 | 3 | Flow's core moves out (done) | Large | Games, teams, sign-in, timers and score for any game |
-| 4 | Proof moves out | Medium | Photo, video, GPS and AI checks for any game |
+| 4 | Proof moves out (done) | Medium | Photo, video, GPS and AI checks for any game |
 | 5 | The rest of Cards moves out | Medium | The full card game as one part |
 | 6 | Screens and styles move out | Large | Lobby, hand, scoreboard and Gamemaster pages to reuse |
 | 7 | Map and Messages move out | Medium | Both become optional |
@@ -166,7 +167,10 @@ names something of GPS Tag's.
 
 **4. Proof moves out.** A submission points at "what it's for" instead of always at a card. Today
 Proof calls seven functions in the card code; those become one "proof was decided" call to whoever
-asked for it.
+asked for it. Distances and bearings go to Flow, because Proof and Map both measure with them and
+neither may use the other.
+*Done when* a game with no cards takes and judges proof, and a test fails if Proof names a card or
+something of GPS Tag's.
 
 **5. The rest of Cards moves out.** `src/server/cards` and the hand and play screens join
 `card-studio`.
