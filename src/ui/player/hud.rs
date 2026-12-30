@@ -4,6 +4,7 @@
 //! aren't on a card.
 //! A Hunter team's own claim lock is the notice above its table, with the card
 //! that lifts it. The scores and the history ledger are in the side drawers.
+use flow::ui::{effect_timer, EffectRules, LiveGame};
 use card_studio::{
     card_table::{InstanceId, TableState},
     hand::{ActiveCards, LiveTable},
@@ -13,11 +14,7 @@ use leptos::prelude::*;
 use crate::{
     api::auth::PlayerLogout,
     duration::format_duration,
-    models::{BoxScore, BoxScores, Game, GameStatus, Player, Scoreboard, TimedEffectView},
-    ui::{
-        game_log::{effect_timer, EffectRules},
-        live_game::LiveGame,
-    },
+    models::{BoxScore, BoxScores, Game, GameStatus, Player, Scoreboard, TimerView},
 };
 
 /// Whether The Box can be claimed off its holder right now.
@@ -62,7 +59,7 @@ pub fn GameHud(
             let server_now = log.server_now;
             log.active_effects
                 .into_iter()
-                .filter(|e| !e.on_card && team_id.is_some() && e.target_team_id == team_id)
+                .filter(|e| !e.elsewhere && team_id.is_some() && e.target_team_id == team_id)
                 .map(|effect| view! { <EffectChip effect=effect now=live.now server_now=server_now /> })
                 .collect_view()
         })
@@ -185,8 +182,8 @@ fn TeamSummary(
 
 /// An effect on the team that no card shows, such as one the Gamemaster set.
 #[component]
-fn EffectChip(effect: TimedEffectView, now: RwSignal<i64>, server_now: i64) -> impl IntoView {
-    let TimedEffectView {
+fn EffectChip(effect: TimerView, now: RwSignal<i64>, server_now: i64) -> impl IntoView {
+    let TimerView {
         label,
         instructions,
         consequence,

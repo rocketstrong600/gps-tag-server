@@ -14,6 +14,11 @@ pub use errors::{alert, error_note, error_text, failure};
 pub use photo::Photo;
 pub use unsaved::{Edit, SaveButton, Unsaved};
 
+/// "1 hold", "3 holds".
+pub fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 /// `false` on the server and while the page hydrates, then `true`. Anything
 /// that depends on data the server may have rendered differently (an
 /// attribute such as `hidden`) should wait for it: hydration keeps the

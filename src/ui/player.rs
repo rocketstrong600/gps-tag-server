@@ -2,6 +2,7 @@ pub mod auth;
 pub mod hud;
 pub mod lobby;
 
+use flow::ui::{same_game_page, GameLogUI, LiveGames, ScoreboardUI, Viewer};
 use std::sync::Arc;
 
 use card_studio::{
@@ -25,15 +26,12 @@ use crate::{
     models::{BoxScore, Game, GameStatus, Player, SessionState},
     ui::{
         events::{use_live_events, FlowFeed},
-        game_log::GameLogUI,
         hand::GpsTagHand,
-        live_game::{same_game_page, LiveGames, Viewer},
         player::{
             auth::{LoggedOutUI, PhoneConfirmUI},
             hud::GameHud,
             lobby::GameSetupUI,
         },
-        scoreboard::ScoreboardUI,
         GameStatusBadge, PlayerHeader,
     },
 };

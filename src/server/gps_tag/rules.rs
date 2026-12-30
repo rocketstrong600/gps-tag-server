@@ -5,10 +5,14 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use card_studio::proving::CARD;
 use flow::server::{
+    log::Log,
     rules::{After, Tx},
-    unix_now, Flow, Rules,
+    timers::NewTimer,
+    unix_now,
+    view::Viewer,
+    Flow, Rules,
 };
-use leptos::config::LeptosOptions;
+use leptos::{config::LeptosOptions, prelude::ServerFnError};
 use proof::server::{media::remove_game_uploads, Proof, Worker};
 use rand::{rngs::StdRng, SeedableRng};
 use serde_json::{json, Map, Value};
@@ -16,12 +20,12 @@ use sqlx::{SqliteConnection, SqlitePool};
 
 use super::{box_curses::BoxOp, scores, BoxReport, Result};
 use crate::{
-    models::{Game, HoldEndReason, HoldStartReason, Scoreboard},
+    duration,
+    models::{Game, HoldEndReason, HoldStartReason, Scoreboard, TimedEffectKind, TimerStatus},
     server::{
         cards::{self, asker::CardAsker, snapshot::snapshot_game_packs_tx, Cards, Changes},
         comms::{cancel_verification_tx, queue_verification_tx, CommsQueue},
         config::ServerConfig,
-        effects::expire_due_game_effects_tx,
         games::generate_claim_code,
         ledger::{capped, close_open_hold_tx, ensure_holder_tx, held_secs, open_hold_tx},
         mqtt::BoxManager,
@@ -187,7 +191,7 @@ impl Rules for GpsTag {
             .await?;
         snapshot_game_packs_tx(tx, game.id, &self.server_config.packs_dir)
             .await
-            .map_err(leptos::prelude::ServerFnError::new)?;
+            .map_err(ServerFnError::new)?;
         cards::deal_tx(self, tx, game.id, unix_now(), &mut StdRng::from_os_rng()).await?;
         // Pack loading and dealing must not count towards the first hold.
         let now = unix_now();
@@ -241,13 +245,21 @@ impl Rules for GpsTag {
         scores::add(conn, game, board).await
     }
 
+    async fn log(&self, conn: &mut SqliteConnection, game: &Game, viewer: Viewer, log: &mut Log) -> Result<()> {
+        super::log::add(conn, game, viewer, log).await
+    }
+
+    fn points(&self, points: i64) -> String {
+        duration::short(points)
+    }
+
     fn capped(&self, asked: i64, applied: i64) -> String {
         capped(asked, applied)
     }
 
     /// Each ending runs its card's hooks, so it goes through the card engine.
     async fn expire(&self, tx: &mut Tx, game: i64, now: i64) -> Result<After> {
-        Ok(self.publish(game, expire_due_game_effects_tx(self, tx, game, now).await?))
+        Ok(self.publish(game, cards::expire_due(self, tx, &mut StdRng::from_os_rng(), game, now).await?))
     }
 
     async fn games_due(&self, pool: &SqlitePool, now: i64) -> Result<Vec<i64>> {
@@ -258,6 +270,21 @@ impl Rules for GpsTag {
     /// proof is being decided waits for the verdict.
     async fn next_due(&self, pool: &SqlitePool) -> Result<Option<i64>> {
         cards::next_due(pool).await
+    }
+
+    fn check_timer(&self, timer: &NewTimer<'_>) -> Result<()> {
+        let refused = match TimedEffectKind::find(timer.kind) {
+            Some(TimedEffectKind::Immunity) => "Tag immunity comes from the game settings and starts on capture",
+            Some(TimedEffectKind::Hostile) if timer.target.is_none() => "Select a team for this curse",
+            Some(_) => return Ok(()),
+            None => "Unknown kind of effect",
+        };
+        Err(ServerFnError::new(refused))
+    }
+
+    async fn end_timer(&self, tx: &mut Tx, game: i64, timer: i64, status: TimerStatus, now: i64) -> Result<Option<After>> {
+        let ended = cards::end_by_hand(self, tx, game, timer, status, now).await?;
+        Ok(ended.map(|changes| self.publish(game, changes)))
     }
 
     async fn check_teams(&self, tx: &mut Tx, game: i64) -> Result<()> {

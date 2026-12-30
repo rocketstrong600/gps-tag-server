@@ -10,9 +10,9 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::{admin::controls::plural, events::{use_live_events, Feed}},
+    ui::events::{use_live_events, Feed},
 };
-use ui_kit::{alert, error_note, failure, Confirm};
+use ui_kit::{alert, error_note, failure, plural, Confirm};
 
 /// A Box's event in words, for the Gamemaster and for spectators, who are only
 /// sent the ones they may see.

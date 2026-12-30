@@ -1,3 +1,4 @@
+use flow::ui::{GameLogUI, LiveGames, ScoreboardUI, Viewer};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -25,10 +26,7 @@ use crate::{
             teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
         events::{use_live_events, FlowFeed},
-        game_log::GameLogUI,
-        live_game::{LiveGames, Viewer},
         map::{GmLiveMap, SectorEditor},
-        scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
         GameStatusBadge,
     },

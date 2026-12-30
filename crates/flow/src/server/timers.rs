@@ -9,7 +9,7 @@ use sqlx::{SqliteConnection, SqlitePool};
 use tokio::sync::Notify;
 
 use super::{games::game_on, rules::Tx, unix_now, Flow, Result};
-use crate::{events::FlowEvent, model::GameStatus};
+use crate::{events::FlowEvent, model::{GameStatus, TimerStatus}};
 
 /// Wakes the scheduler. It sleeps until the next timer runs out, so it has to
 /// hear about any change to a timer.
@@ -21,6 +21,10 @@ impl Timers {
         self.0.notify_one();
     }
 }
+
+/// The `effect_type` of a timer the Gamemaster started by hand. Its label may be
+/// the name of something with rules of its own, which it doesn't have.
+pub const BY_HAND: &str = "manual_timer";
 
 /// A timer to start.
 #[derive(Clone, Copy, Debug)]
@@ -157,6 +161,25 @@ pub async fn restart(conn: &mut SqliteConnection, game: i64, now: i64) -> Result
     .execute(conn)
     .await?;
     Ok(started.rows_affected() > 0)
+}
+
+/// End `timer` in `game` at `now` as `status`, and say if it was going. End
+/// those already due first.
+pub async fn end(conn: &mut SqliteConnection, game: i64, timer: i64, status: TimerStatus, now: i64) -> Result<bool> {
+    let ended = sqlx::query(
+        "UPDATE timed_effects
+         SET remaining_secs = CASE WHEN ?1 = 'expired' THEN 0 WHEN started_at IS NOT NULL
+                 THEN max(0, remaining_secs - max(0, ?2 - started_at)) ELSE remaining_secs END,
+             started_at = NULL, awaiting_notice = 0, status = ?1, ended_at = ?2
+         WHERE id = ?3 AND game_id = ?4 AND status = 'active'",
+    )
+    .bind(status)
+    .bind(now)
+    .bind(timer)
+    .bind(game)
+    .execute(conn)
+    .await?;
+    Ok(ended.rows_affected() > 0)
 }
 
 /// Call off whatever is left in `game`, and say if there was anything. End

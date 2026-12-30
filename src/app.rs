@@ -1,4 +1,5 @@
 use card_studio::card_game::CardGameData;
+use flow::ui::provide_screens;
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
 use leptos_router::{
@@ -13,7 +14,7 @@ use crate::ui::{
     events::{provide_live_events, stale},
     player::HomePage,
     spectator::SpectatorPage,
-    ConnectionWarning,
+    ConnectionWarning, GpsTagScreens,
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -61,6 +62,7 @@ fn NotFound() -> impl IntoView {
 pub fn App() -> impl IntoView {
     provide_meta_context();
     provide_live_events(stale);
+    provide_screens(GpsTagScreens);
 
     view! {
         <Title text="GPS Tag" />

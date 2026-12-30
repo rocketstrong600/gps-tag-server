@@ -11,6 +11,7 @@ use flow::{
         events::BusMessage,
         games::{self, NewGame, Own},
         ledger::{self, Entry, Standing},
+        log::game_log,
         rules::{nothing, After, Tx},
         scores::scoreboard,
         teams,
@@ -229,8 +230,25 @@ async fn another_game_runs_from_start_to_end() {
     let board = scoreboard(&*flow.rules, &mut conn, &over, blues, unix_now()).await.unwrap();
     let lines: Vec<_> = board.teams.iter().map(|t| (t.team_id, t.total(board.server_now), t.cash)).collect();
     assert_eq!(lines, [(blue, 1, Some(40)), (red, 0, None)]);
+    // The log is in the game's own words, without what the others have to spend.
+    let log = game_log(&*flow.rules, &mut conn, &over, blues, 60, unix_now()).await.unwrap();
+    assert!(log.active_effects.is_empty());
+    let mut said: Vec<_> = log.entries.iter().map(|e| [&*e.badge, &*e.title, &*e.detail].join(" | ")).collect();
+    said.sort();
+    let name = |id| board.teams.iter().find(|t| t.team_id == id).unwrap().team_name.clone();
+    let (red, blue_id, blue) = (name(red), blue, name(blue));
+    assert_eq!(said, [
+        format!("Catch | {red} +3 points | Caught Blue"),
+        format!("Catch | {red} -3 points | Out of bounds (-5 capped to -3: the team's whole score)"),
+        format!("Catch | {blue} +1 point | Stayed hidden"),
+        format!("Hiding | Hiding on {blue} | 1 s"),
+        format!("Hiding | Hiding on {blue} | 10 min"),
+        format!("Start | {blue} +$40 | Starting cash"),
+        format!("cancelled | Hiding cancelled ({blue}) | Ended (cancelled)"),
+        format!("expired | Hiding expired ({blue}) | Ended (expired)"),
+    ]);
     drop(conn);
-    assert!(refused(add_timer(&flow, game, hide(red, 5)).await).contains("running or paused"));
+    assert!(refused(add_timer(&flow, game, hide(blue_id, 5)).await).contains("running or paused"));
 
     // Nothing of a deleted game stays, in the game's own tables either.
     flow.delete_game(game).await.unwrap();

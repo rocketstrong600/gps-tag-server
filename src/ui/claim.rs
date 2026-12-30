@@ -1,3 +1,4 @@
+use flow::ui::server_clock;
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -14,7 +15,6 @@ use crate::{
     ui::{
         events::{use_live_events, Feed},
         hand::hand_link,
-        live_game::server_clock,
         player::auth::LoginUI,
         GameStatusBadge,
     },

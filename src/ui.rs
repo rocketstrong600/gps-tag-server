@@ -5,14 +5,14 @@ pub mod card_view;
 pub mod claim;
 pub mod dev_bar;
 pub mod events;
-pub mod game_log;
 pub mod hand;
-pub mod live_game;
 pub mod map;
 pub mod player;
-pub mod scoreboard;
+mod screens;
 pub mod spectator;
 pub mod teams;
+
+pub use screens::GpsTagScreens;
 
 use leptos::prelude::*;
 

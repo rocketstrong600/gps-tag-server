@@ -10,6 +10,7 @@ pub mod events;
 pub mod games;
 pub mod ledger;
 mod life;
+pub mod log;
 pub mod login;
 pub mod rules;
 pub mod scores;

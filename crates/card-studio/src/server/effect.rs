@@ -18,8 +18,6 @@ pub const CHARGE_COOLDOWN: &str = "charge_cooldown";
 pub const CHANNEL_COOLDOWN: &str = "channel_cooldown";
 /// A card that fills a slot in the target's hand.
 pub const BLOCKER: &str = "replace_hand_card_blocker";
-/// A timer the Gamemaster started by hand. It only counts down.
-pub const MANUAL_TIMER: &str = "manual_timer";
 
 /// Proof asked of another team.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

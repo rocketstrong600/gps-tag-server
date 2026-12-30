@@ -8,16 +8,14 @@ use crate::{
             admin_team_messages, AdminMessageTeam, AdminRetryComms, TEAM_MESSAGE_MAX,
             TEAM_MESSAGE_PREFIX,
         },
-        effects::AdminCreateTimedEffect,
         ledger::AdminAdjustTeamLedger,
+        timers::AdminCreateTimedEffect,
     },
     duration::{format_duration, parse_minutes},
     models::{CommsStatus, FlowEvent, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
-    ui::{
-        events::{use_live_events, Feed},
-    },
+    ui::events::{use_live_events, Feed},
 };
-use ui_kit::{alert, error_note};
+use ui_kit::{alert, error_note, plural};
 
 /// Texts the team's confirmed phones and lists what was sent to them.
 #[component]
@@ -264,11 +262,10 @@ pub fn TimerForm(
         let optional = |text: RwSignal<String>| Some(text.get_untracked()).filter(|t| !t.trim().is_empty());
         action.dispatch(AdminCreateTimedEffect {
             game_id,
-            kind: kind.get_untracked(),
+            kind: kind.get_untracked().as_str().into(),
             label: label.get_untracked(),
             instructions: optional(instructions),
             consequence: optional(consequence),
-            channel_key: None,
             target_team_id: Some(team_id),
             source_team_id: caster.get_untracked(),
             duration_secs,
@@ -333,10 +330,6 @@ pub fn TimerForm(
             </div>
         </form>
     }
-}
-
-pub fn plural(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// What the Gamemaster sees after an adjustment, including when "no time debt" capped it.

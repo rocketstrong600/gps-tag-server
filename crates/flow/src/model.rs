@@ -223,6 +223,113 @@ impl TeamScore {
     }
 }
 
+/// What something means, for the colour it's shown in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Tone {
+    #[default]
+    Muted,
+    Cyan,
+    Emerald,
+    Amber,
+    Rose,
+}
+
+/// Something that happened in a game, in words for whoever reads it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    /// No other entry in the game has it. Puts those of one second in order.
+    pub key: String,
+    pub timestamp: i64,
+    /// Which of the log's filters it's under: [`ECONOMY`], [`EFFECT`], or a
+    /// word of the rules' own.
+    pub category: String,
+    pub badge: String,
+    pub title: String,
+    pub detail: String,
+    pub tone: Tone,
+}
+
+/// Cash and points.
+pub const ECONOMY: &str = "economy";
+/// Timers.
+pub const EFFECT: &str = "effect";
+
+/// Where a timer is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::Type))]
+#[cfg_attr(feature = "ssr", sqlx(rename_all = "lowercase"))]
+#[serde(rename_all = "lowercase")]
+pub enum TimerStatus {
+    Active,
+    Expired,
+    /// The team it was on broke its rule.
+    Violated,
+    Cancelled,
+}
+
+impl TimerStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::Violated => "violated",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
+/// A timer, as one viewer may see it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]
+pub struct TimerView {
+    pub id: i64,
+    /// What sort of timer it is, and which of that sort: the game's own words.
+    pub kind: String,
+    pub effect_type: String,
+    pub label: String,
+    pub instructions: Option<String>,
+    pub consequence: Option<String>,
+    /// The team it's on, or everyone.
+    pub target_team_id: Option<i64>,
+    pub target_team_name: Option<String>,
+    /// The team it came from.
+    pub source_team_id: Option<i64>,
+    /// 0 for one that only ends when something ends it.
+    pub duration_secs: i64,
+    /// What it had left at `started_at`, or has while it's stopped.
+    pub remaining_secs: i64,
+    pub started_at: Option<i64>,
+    pub status: TimerStatus,
+    pub created_at: i64,
+    pub ended_at: Option<i64>,
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub badge: String,
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub tone: Tone,
+    /// Who it came from, such as "from Blue".
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub origin: Option<String>,
+    /// The Gamemaster can say that the team broke its rule.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub breakable: bool,
+    /// This viewer's page shows it somewhere better, so the list of what's on
+    /// their team leaves it out.
+    #[cfg_attr(feature = "ssr", sqlx(skip))]
+    pub elsewhere: bool,
+}
+
+/// What happened in a game, and the timers going, as one viewer may see them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GameLog {
+    pub game_id: i64,
+    pub status: GameStatus,
+    pub server_now: i64,
+    pub active_effects: Vec<TimerView>,
+    /// The newest first.
+    pub entries: Vec<LogEntry>,
+}
+
 /// One message the server sent, for the Gamemaster's developer tools.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DevBusEventRecord {

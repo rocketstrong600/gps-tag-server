@@ -2,6 +2,7 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
+use flow::ui::LiveGame;
 use card_studio::{
     card_table::CardFaceView, events::CardEvent, hand::CatalogScope, model::CardReview, schema::CaptureMode,
 };
@@ -20,7 +21,6 @@ use crate::{
     models::{FlowEvent, GameStatus, LiveEvent, Sector},
     ui::{
         events::{use_live_events, Feed},
-        live_game::LiveGame,
         map::SectorMap,
     },
 };

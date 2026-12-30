@@ -1,3 +1,4 @@
+use flow::ui::server_clock;
 use leptos::prelude::*;
 
 use crate::{
@@ -6,7 +7,7 @@ use crate::{
     },
     duration::ago,
     models::{CommsChannel, CommsEntry, CommsStatus, CODE_NOT_NEEDED},
-    ui::{events::{use_live_events, Feed}, live_game::server_clock},
+    ui::events::{use_live_events, Feed},
 };
 use ui_kit::{error_note, failure};
 

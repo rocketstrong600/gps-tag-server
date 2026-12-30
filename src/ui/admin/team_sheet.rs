@@ -1,6 +1,7 @@
 //! A team's sheet: tap a team on the scoreboard and everything the Gamemaster
 //! does to one team is here. It rises from the bottom on a phone and slides in
 //! from the right on a wider screen. Tapping the backdrop, Escape or ✕ closes it.
+use flow::ui::LiveGame;
 use leptos::{html, prelude::*};
 use leptos_router::{
     hooks::{use_location, use_navigate},
@@ -12,12 +13,11 @@ use crate::{
     duration::format_duration,
     models::{BoxScore, GameStatus, ServerEvent, TeamScore},
     ui::{
-        admin::controls::{plural, AdjustForm, MessageForm, TimerForm},
+        admin::controls::{AdjustForm, MessageForm, TimerForm},
         events::use_live_events,
-        live_game::LiveGame,
     },
 };
-use ui_kit::failure;
+use ui_kit::{failure, plural};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {

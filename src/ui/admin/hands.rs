@@ -1,6 +1,7 @@
 //! The Gamemaster's view of the teams' cards: one team's table at a time in the
 //! players' own components, with approvals, grants and removals as its
 //! actions, and the backfires in play, a tap from the card.
+use flow::ui::LiveGame;
 use card_studio::{
     events::CardEvent,
     card_table::payout_text,
@@ -22,10 +23,7 @@ use crate::{
         admin_remove_card, GmCardOutcome, GmTable,
     },
     models::{FlowEvent, GameStatus, LiveEvent},
-    ui::{
-        events::{use_live_events, CardFeed},
-        live_game::LiveGame,
-    },
+    ui::events::{use_live_events, CardFeed},
 };
 use ui_kit::{alert, error_note, error_text, ClientOnly};
 

@@ -116,6 +116,12 @@ impl TimedEffectKind {
         if card.hostile { Self::Hostile } else { Self::Helpful }
     }
 
+    /// The one stored and sent as `word`.
+    pub fn find(word: &str) -> Option<Self> {
+        let all = [Self::Hostile, Self::Helpful, Self::ChannelCooldown, Self::Immunity, Self::Other];
+        all.into_iter().find(|kind| kind.as_str() == word)
+    }
+
     /// As stored and sent.
     pub fn as_str(self) -> &'static str {
         match self {

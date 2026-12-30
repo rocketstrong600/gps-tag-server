@@ -1,46 +1,26 @@
-use card_studio::effect::EffectKind;
 use leptos::prelude::*;
 
+use super::{screens::screens, LiveGame};
 use crate::{
-    api::effects::AdminEndTimedEffect,
+    api::timers::AdminEndTimedEffect,
     duration::{ago, format_duration},
-    models::{
-        FlowEvent, GameLogCategory, GameLogEntry, TimedEffectKind, TimedEffectStatus,
-    },
-    ui::{
-        events::use_live_events, live_game::LiveGame,
-    },
+    events::FlowEvent,
+    live::use_live_events,
+    model::{LogEntry, TimerStatus, Tone, ECONOMY, EFFECT},
 };
 use ui_kit::{error_note, failure, Confirm};
 
-fn tone_badge_class(tone: &str) -> &'static str {
+fn tone_badge_class(tone: Tone) -> &'static str {
     match tone {
-        "amber" => "badge-amber",
-        "emerald" => "badge-emerald",
-        "rose" => "badge-rose",
-        "cyan" => "badge-cyan",
-        _ => "badge-muted",
+        Tone::Amber => "badge-amber",
+        Tone::Emerald => "badge-emerald",
+        Tone::Rose => "badge-rose",
+        Tone::Cyan => "badge-cyan",
+        Tone::Muted => "badge-muted",
     }
 }
 
-fn kind_badge_class(kind: TimedEffectKind) -> &'static str {
-    match kind {
-        TimedEffectKind::Hostile => "badge-rose",
-        TimedEffectKind::Helpful => "badge-cyan",
-        TimedEffectKind::ChannelCooldown => "badge-amber",
-        TimedEffectKind::Immunity => "badge-emerald",
-        TimedEffectKind::Other => "badge-muted",
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LogFilter {
-    All,
-    Hold,
-    Economy,
-    Effect,
-}
-
+/// What a timer has left at `now`.
 pub fn effect_timer(remaining: i64, started_at: Option<i64>, now: i64) -> String {
     match started_at {
         Some(start) => format_duration(remaining - (now - start).max(0)),
@@ -48,6 +28,7 @@ pub fn effect_timer(remaining: i64, started_at: Option<i64>, now: i64) -> String
     }
 }
 
+/// What a team must do while a timer is on it, and what breaking that costs.
 #[component]
 pub fn EffectRules(instructions: Option<String>, consequence: Option<String>) -> impl IntoView {
     view! {
@@ -58,6 +39,7 @@ pub fn EffectRules(instructions: Option<String>, consequence: Option<String>) ->
     }
 }
 
+/// What happened in the game, and the timers going.
 #[component]
 pub fn GameLogUI(
     game: LiveGame,
@@ -78,7 +60,9 @@ pub fn GameLogUI(
     let end_effect = ServerAction::<AdminEndTimedEffect>::new();
     let end_pending = end_effect.pending();
 
-    let filter = RwSignal::new(LogFilter::All);
+    let filter = RwSignal::new(None::<&'static str>);
+    let own = screens().log_filters().iter().map(|&(category, label)| (Some(category), label));
+    let filters = [(None, "All")].into_iter().chain(own).chain([(Some(ECONOMY), "Economy"), (Some(EFFECT), "Effects")]);
 
     live.after_write(end_effect.value(), FlowEvent::EffectsChanged { game_id });
 
@@ -87,12 +71,7 @@ pub fn GameLogUI(
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <h2 class="section-title">"Log"</h2>
                 <div class="flex flex-wrap items-center gap-1.5">
-                    {[
-                        (LogFilter::All, "All"),
-                        (LogFilter::Hold, "Box"),
-                        (LogFilter::Economy, "Economy"),
-                        (LogFilter::Effect, "Effects"),
-                    ]
+                    {filters
                     .into_iter()
                     .map(|(f, label)| {
                         view! {
@@ -135,27 +114,21 @@ pub fn GameLogUI(
                                                         .into_iter()
                                                         .map(|eff| {
                                                             let eff_id = eff.id;
-                                                            let can_be_broken = EffectKind::find(&eff.effect_type).is_some_and(|e| e.breakable);
+                                                            let can_be_broken = eff.breakable;
                                                             let label = eff.label.clone();
                                                             let rem_base = eff.remaining_secs;
                                                             let started_at = eff.started_at;
                                                             let target = eff
                                                                 .target_team_name
                                                                 .unwrap_or_else(|| "All teams".to_string());
-                                                            let caster_text = match eff.source_team_name {
-                                                                Some(src) if !eff.is_caster_redacted => {
-                                                                    format!(" · from {src}")
-                                                                }
-                                                                Some(_) => " · caster hidden until expiry".to_string(),
-                                                                None => String::new(),
-                                                            };
+                                                            let caster_text = eff.origin.map(|origin| format!(" · {origin}")).unwrap_or_default();
 
                                                             view! {
                                                                 <div class="panel-row flex-wrap">
                                                                     <div class="min-w-0 space-y-1">
                                                                         <div class="flex flex-wrap items-center gap-2">
-                                                                            <span class=kind_badge_class(eff.kind)>
-                                                                                {eff.kind.label()}
+                                                                            <span class=tone_badge_class(eff.tone)>
+                                                                                {eff.badge}
                                                                             </span>
                                                                             <span class="font-semibold text-slate-100">
                                                                                 {eff.label}
@@ -189,14 +162,14 @@ pub fn GameLogUI(
                                                                                 {can_be_broken.then(|| view! {
                                                                                     <Confirm label="Broken" class="btn-ghost" title=format!("Did {target} break {label}?")
                                                                                         text="It ends, and they take the penalty on the card."
-                                                                                        action="They broke it" disabled=end_pending on_confirm=end(TimedEffectStatus::Violated) />
+                                                                                        action="They broke it" disabled=end_pending on_confirm=end(TimerStatus::Violated) />
                                                                                 })}
                                                                                 <Confirm label="End now" class="btn-ghost" title=format!("End {label} now?")
                                                                                     text="It ends as if its time ran out, with any penalty that brings."
-                                                                                    action="End now" disabled=end_pending on_confirm=end(TimedEffectStatus::Expired) />
+                                                                                    action="End now" disabled=end_pending on_confirm=end(TimerStatus::Expired) />
                                                                                 <Confirm label="Call off" title=format!("Call off {label}?")
                                                                                     text="It stops with no penalty."
-                                                                                    action="Call it off" disabled=end_pending on_confirm=end(TimedEffectStatus::Cancelled) />
+                                                                                    action="Call it off" disabled=end_pending on_confirm=end(TimerStatus::Cancelled) />
                                                                             }
                                                                         })}
                                                                     </div>
@@ -224,8 +197,8 @@ pub fn GameLogUI(
 
 #[component]
 fn LogEntries(
-    entries: Vec<GameLogEntry>,
-    filter: RwSignal<LogFilter>,
+    entries: Vec<LogEntry>,
+    filter: RwSignal<Option<&'static str>>,
     now_secs: RwSignal<i64>,
     snapshot_now: i64,
 ) -> impl IntoView {
@@ -235,12 +208,7 @@ fn LogEntries(
                 let active_filter = filter.get();
                 let visible: Vec<_> = entries
                     .iter()
-                    .filter(|e| match active_filter {
-                        LogFilter::All => true,
-                        LogFilter::Hold => e.category == GameLogCategory::Hold,
-                        LogFilter::Economy => e.category == GameLogCategory::Economy,
-                        LogFilter::Effect => e.category == GameLogCategory::Effect,
-                    })
+                    .filter(|e| active_filter.is_none_or(|kept| e.category == kept))
                     .cloned()
                     .collect();
 
@@ -259,7 +227,7 @@ fn LogEntries(
                                     .into_iter()
                                     .map(|entry| {
                                         let ts = entry.timestamp;
-                                        let badge_cls = tone_badge_class(&entry.tone);
+                                        let badge_cls = tone_badge_class(entry.tone);
                                         view! {
                                             <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
                                                 <div class="min-w-0 space-y-0.5">

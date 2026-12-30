@@ -6,6 +6,7 @@
 //! effect ends.
 use super::*;
 use crate::schema::ActionHook;
+use flow::model::TimerStatus;
 use proof::server::submissions::UPLOAD_GRACE_SECS;
 use sqlx::Connection;
 
@@ -139,6 +140,25 @@ pub async fn end(
     // A card that leaves play takes its proof out of the Gamemasters' queue.
     ender.changes.queue |= ender.changes.effects && reviewing;
     Ok(ender.changes)
+}
+
+/// End effect `id` in `game` by the Gamemaster's hand, as `status`, and say what
+/// that changed: `None` if it isn't going. For [`Rules::end_timer`](flow::server::Rules::end_timer).
+pub async fn end_by_hand(
+    rules: &dyn CardRules,
+    tx: &mut Tx<'_>,
+    game: i64,
+    id: i64,
+    status: TimerStatus,
+    now: i64,
+) -> Result<Option<Changes>> {
+    let ending = match status {
+        TimerStatus::Violated => Ending::Violated,
+        TimerStatus::Expired => Ending::Expired,
+        TimerStatus::Active | TimerStatus::Cancelled => Ending::Cancelled,
+    };
+    let changes = end(rules, tx, &mut StdRng::from_os_rng(), game, now, &[id], ending).await?;
+    Ok(changes.effects.then_some(changes))
 }
 
 /// SQL for a running `timed_effects` row that may run out: not a deadline

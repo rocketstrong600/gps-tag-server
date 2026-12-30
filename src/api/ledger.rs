@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-pub use flow::api::{ledger::*, scores::*};
+pub use flow::api::ledger::*;
 
 use crate::models::ClaimPageState;
 

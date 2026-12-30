@@ -3,8 +3,13 @@ use async_trait::async_trait;
 use serde_json::{Map, Value};
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 
-use super::{timers, Flow, Result};
-use crate::model::{Game, Scoreboard};
+use super::{
+    log::Log,
+    timers::{self, NewTimer},
+    view::Viewer,
+    Flow, Result,
+};
+use crate::model::{Game, Scoreboard, TimerStatus};
 
 pub type Tx = Transaction<'static, Sqlite>;
 
@@ -80,6 +85,20 @@ pub trait Rules: Send + Sync + 'static {
         Ok(())
     }
 
+    /// Add what else happened to `log`, which has what's in the ledger and the
+    /// timers, and take out or reword what isn't for `viewer` to know.
+    async fn log(&self, _conn: &mut SqliteConnection, _game: &Game, _viewer: Viewer, _log: &mut Log) -> Result<()> {
+        Ok(())
+    }
+
+    /// How to say `points` of them, which is never negative.
+    fn points(&self, points: i64) -> String {
+        match points {
+            1 => "1 point".into(),
+            _ => format!("{points} points"),
+        }
+    }
+
     /// What to add to a penalty's reason when a team had fewer points than it
     /// `asked` for, so only `applied` were taken. Both are negative or zero.
     fn capped(&self, asked: i64, applied: i64) -> String {
@@ -109,6 +128,19 @@ pub trait Rules: Send + Sync + 'static {
     /// When the next timer runs out, if any does.
     async fn next_due(&self, pool: &SqlitePool) -> Result<Option<i64>> {
         timers::next_due(pool).await
+    }
+
+    /// The Gamemaster is starting `timer` by hand. Refuse one that only the
+    /// rules may start, or that's missing something.
+    fn check_timer(&self, _timer: &NewTimer<'_>) -> Result<()> {
+        Ok(())
+    }
+
+    /// The Gamemaster ends `timer` in `game` by hand, as `status`. `None` if
+    /// it isn't going any more.
+    async fn end_timer(&self, tx: &mut Tx, game: i64, timer: i64, status: TimerStatus, now: i64) -> Result<Option<After>> {
+        let ended = timers::end(tx, game, timer, status, now).await?;
+        Ok(ended.then(|| -> After { Box::new(move |flow| flow.timers_changed(game)) }))
     }
 
     /// Players moved between teams, or left. Refuse if the game can't go on

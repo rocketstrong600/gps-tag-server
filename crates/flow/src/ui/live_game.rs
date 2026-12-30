@@ -3,30 +3,33 @@
 use leptos::{prelude::*, reactive::owner::Owner};
 
 use crate::{
-    api::{effects::get_game_log, ledger::get_scoreboard},
-    models::{Game, GameLogSnapshot, Scoreboard, ViewerMode},
-    ui::events::{use_live_events, FlowFeed},
+    api::{log::get_game_log, scores::get_scoreboard},
+    live::{use_live_events, FlowFeed},
+    model::{Game, GameLog, Scoreboard, ViewerMode},
 };
 
-/// The scoreboard owns the rolling holder. A background session check should
-/// only replace the page if its identity or phase actually changed.
+/// Whether a page for `a` can stay up for `b`. What the rules add to a game is
+/// on the scoreboard too, so only another game or phase needs a new page.
 pub fn same_game_page(a: &Game, b: &Game) -> bool {
     a.id == b.id && a.game_name == b.game_name && a.is_active == b.is_active && a.status == b.status
 }
 
+/// Whose page it is.
 #[derive(Clone, PartialEq)]
 pub enum Viewer {
     Admin,
     Player,
+    /// With the game's spectator code.
     Spectator(String),
 }
 
+/// A game's scoreboard and log, kept up to date, and the clock they run by.
 #[derive(Clone, Copy)]
 pub struct LiveGame {
     pub id: i64,
     pub admin: bool,
     pub scores: Resource<Result<Scoreboard, ServerFnError>>,
-    pub log: Resource<Result<GameLogSnapshot, ServerFnError>>,
+    pub log: Resource<Result<GameLog, ServerFnError>>,
     pub now: RwSignal<i64>,
 }
 
@@ -78,7 +81,7 @@ impl LiveGame {
 /// walks them to find nested reads, then renders them for real. A view that
 /// called `LiveGame::new` inside one would fetch twice. The browser would then
 /// hydrate the second render's HTML with the first fetch's data, which panics
-/// whenever the two differ, for example when tag immunity runs out between them.
+/// whenever the two differ, for example when a timer runs out between them.
 /// So the page makes this outside its `Transition`, and every render of the
 /// game gets the same reads from it.
 #[derive(Clone, Copy)]
@@ -132,6 +135,7 @@ impl LiveGames {
     }
 }
 
+/// The server's time, once a second.
 #[derive(Clone, Copy)]
 pub struct ServerClock {
     pub seconds: RwSignal<i64>,

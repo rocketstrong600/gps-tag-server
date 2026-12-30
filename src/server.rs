@@ -3,7 +3,6 @@ pub mod box_keys;
 pub mod box_ota;
 pub mod comms;
 pub mod config;
-pub mod effects;
 pub mod games;
 pub mod gps_tag;
 pub mod ledger;

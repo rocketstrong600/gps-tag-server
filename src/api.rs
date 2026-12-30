@@ -1,8 +1,6 @@
 pub mod boxes;
 pub mod comms;
 pub mod dev;
-#[allow(clippy::too_many_arguments)] // the client half of `admin_create_timed_effect`
-pub mod effects;
 pub mod games;
 pub mod ledger;
 pub mod map;
@@ -10,7 +8,7 @@ pub mod readings;
 pub mod spectator;
 
 pub use card_studio::api::{evidence, hand, packs, play, review};
-pub use flow::api::{auth, teams};
+pub use flow::api::{auth, log, scores, teams, timers};
 
 #[cfg(feature = "ssr")]
 pub fn app_state() -> Result<crate::server::state::AppState, leptos::prelude::ServerFnError> {
