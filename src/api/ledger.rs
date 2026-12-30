@@ -504,6 +504,7 @@ mod tests {
 
     #[tokio::test]
     async fn simultaneous_claims_roll_the_code_once_and_preserve_reader_snapshot() {
+        crate::card_packs::install_card_game();
         let path = std::env::temp_dir().join(format!("gps-claim-{}.db", uuid::Uuid::new_v4()));
         let pool = SqlitePoolOptions::new()
             .max_connections(3)

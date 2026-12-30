@@ -47,6 +47,7 @@ fn challenge(id: &str, extra: serde_json::Value) -> String {
 }
 
 async fn game() -> Game {
+    crate::card_packs::install_card_game();
     let path = std::env::temp_dir().join(format!("gps-submissions-{}.db", uuid::Uuid::new_v4()));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)

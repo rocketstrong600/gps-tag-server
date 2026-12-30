@@ -840,6 +840,7 @@ mod tests {
 
     #[tokio::test]
     async fn snapshot_persists_overrides_and_survives_disk_pack_deletion() {
+        crate::card_packs::install_card_game();
         let dir = std::env::temp_dir().join(format!(
             "gps-tag-snapshot-test-{}",
             uuid::Uuid::new_v4()
@@ -918,6 +919,7 @@ mod tests {
 
     #[tokio::test]
     async fn refreshing_follows_pack_edits_without_touching_cards_in_play() {
+        crate::card_packs::install_card_game();
         let dir = std::env::temp_dir().join(format!("gps-tag-refresh-test-{}", uuid::Uuid::new_v4()));
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
@@ -1052,6 +1054,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_standing_card_left_out_in_setup_is_dealt_once_a_refresh_adds_it() {
+        crate::card_packs::install_card_game();
         let dir = std::env::temp_dir().join(format!("gps-tag-standing-test-{}", uuid::Uuid::new_v4()));
         let dir_str = dir.to_str().unwrap();
         packs::ensure_starter_pack(dir_str);
@@ -1132,6 +1135,7 @@ mod tests {
 
     #[tokio::test]
     async fn channel_merge_rewrites_cards_and_rejects_cycles() {
+        crate::card_packs::install_card_game();
         // Cycle detection unit test
         let mut cyc = BTreeMap::new();
         cyc.insert("a".to_string(), "b".to_string());

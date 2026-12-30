@@ -134,6 +134,7 @@ fn statue_check() -> Value {
 }
 
 async fn game() -> Game {
+    crate::card_packs::install_card_game();
     let dir = std::env::temp_dir().join(format!("gps-ai-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(dir.join("uploads/1")).unwrap();
     let pool = SqlitePoolOptions::new()

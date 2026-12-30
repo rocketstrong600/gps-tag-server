@@ -274,6 +274,7 @@ async fn tag_immunity_holds_off_a_photo_tag_until_it_runs_out() {
 
 #[tokio::test]
 async fn a_standing_card_holds_back_only_for_what_it_says() {
+    crate::card_packs::install_card_game();
     // A standing card with no window and no word on immunity, beside a deck
     // curse that waits out tag immunity like a tag.
     let spotted = card(
