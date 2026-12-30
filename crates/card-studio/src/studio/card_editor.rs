@@ -237,8 +237,8 @@ fn set_card_kind(c: &mut CardDef, kind: CardKind) {
     }
 }
 
-/// Turn `c` into the card `recipe` describes. It keeps its text, and the
-/// effects and actions it already has.
+/// Turn `c` into the card `recipe` describes. It keeps its text and its
+/// effects, and only gets the recipe's actions where it has none of its own.
 fn apply_recipe(c: &mut CardDef, kind: CardKind, recipe: &Recipe) {
     set_card_kind(c, kind);
     c.badge = None;
@@ -249,7 +249,10 @@ fn apply_recipe(c: &mut CardDef, kind: CardKind, recipe: &Recipe) {
     for (key, value) in &recipe.card {
         let mut value = value.clone();
         if let (Some(Value::Array(has)), Value::Array(adds)) = (card.get(key), &mut value) {
-            adds.retain(|new| has.iter().all(|old| registry::type_of(old) != registry::type_of(new)));
+            adds.retain(|new| match key.as_str() {
+                "effects" => has.iter().all(|old| registry::type_of(old) != registry::type_of(new)),
+                _ => has.is_empty(),
+            });
             adds.splice(0..0, has.iter().cloned());
         }
         card.insert(key.clone(), value);
@@ -2890,6 +2893,12 @@ mod tests {
             let before = card.clone();
             apply_recipe(&mut card, before.kind, recipe);
             assert_eq!(card, before);
+            // Nor does it add to what the card already does when it's broken.
+            let text = json!([{ "type": "send_sms", "body": "Careful!" }]);
+            let mut card = test_card(json!({ "kind": recipe.kind, "on_violation": text }));
+            let before = card.clone();
+            apply_recipe(&mut card, before.kind, recipe);
+            assert_eq!(card.on_violation, before.on_violation);
         }
     }
 
