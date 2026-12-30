@@ -4,11 +4,12 @@
 pub mod api;
 pub mod app;
 pub mod card_packs;
-pub mod duration;
 pub mod models;
 #[cfg(feature = "ssr")]
 pub mod server;
 pub mod ui;
+
+pub use flow::duration;
 
 #[cfg(feature = "hydrate")]
 #[wasm_bindgen::prelude::wasm_bindgen]

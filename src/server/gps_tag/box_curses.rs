@@ -7,7 +7,8 @@
 //! One worker does all of it, in order, reading the game as it is when each
 //! job runs, so a reconnect's list can't land after a pause emptied it.
 use box_proto::{BoxCurseKind, BoxEvent, CurseJob};
-use card_studio::{card_table::format_duration, schema::ActionHook};
+use card_studio::schema::ActionHook;
+use flow::duration::format_duration;
 use rand::{rngs::StdRng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;

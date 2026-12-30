@@ -1,5 +1,15 @@
 //! Lengths of time as people read and type them. The game stores seconds.
-pub use card_studio::card_table::format_duration;
+
+/// `m:ss`, or `h:mm:ss` from an hour.
+pub fn format_duration(total_secs: i64) -> String {
+    let s = total_secs.max(0);
+    let (hours, mins, secs) = (s / 3600, (s % 3600) / 60, s % 60);
+    if hours > 0 {
+        format!("{hours}:{mins:02}:{secs:02}")
+    } else {
+        format!("{mins:02}:{secs:02}")
+    }
+}
 
 /// Reads "5" as five minutes, "1.5" as a minute and a half, and "1:30" as
 /// minutes and seconds. Never negative: phone keypads have no minus sign, so
@@ -70,6 +80,12 @@ mod tests {
         }
         assert_eq!(minutes_field(600), "10");
         assert_eq!(minutes_field(90), "1:30");
+    }
+
+    #[test]
+    fn a_clock_shows_hours_only_from_an_hour() {
+        assert_eq!(format_duration(65), "01:05");
+        assert_eq!(format_duration(3725), "1:02:05");
     }
 
     #[test]

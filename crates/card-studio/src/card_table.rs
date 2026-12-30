@@ -10,6 +10,7 @@
 mod face;
 pub mod model;
 
+pub use flow::duration::format_duration;
 pub use model::*;
 
 use leptos::prelude::*;

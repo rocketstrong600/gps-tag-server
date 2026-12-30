@@ -13,13 +13,13 @@ use std::collections::BTreeMap;
 
 use super::*;
 use card_studio::{
-    card_table::{format_duration, PlayRequest},
+    card_table::PlayRequest,
     card_type::those,
     card_view::interpolate_vars,
     effect::{Does, EffectKind, NumberOrInput},
     schema::{ActionHook, CardEffectSpec, TargetKind},
 };
-use flow::gps::Position;
+use flow::{duration::format_duration, gps::Position};
 
 use super::{
     actions::Hook,

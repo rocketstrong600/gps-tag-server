@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use flow::gps::Position;
+use flow::{duration::format_duration, gps::Position};
 
 use crate::{
     card_motion::Arrival,
@@ -1248,17 +1248,6 @@ pub struct ClaimLock {
     pub instance_id: Option<InstanceId>,
 }
 
-/// `m:ss`, or `h:mm:ss` from an hour.
-pub fn format_duration(total_secs: i64) -> String {
-    let s = total_secs.max(0);
-    let (hours, mins, secs) = (s / 3600, (s % 3600) / 60, s % 60);
-    if hours > 0 {
-        format!("{hours}:{mins:02}:{secs:02}")
-    } else {
-        format!("{mins:02}:{secs:02}")
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1601,8 +1590,6 @@ mod tests {
         assert_eq!(Countdown::UntilCleared.remaining(0), None);
         assert_eq!(Countdown::UntilCleared.text(0), "until cleared");
         assert_eq!(Countdown::Paused { remaining_secs: 65 }.text(0), "01:05");
-        assert_eq!(format_duration(65), "01:05");
-        assert_eq!(format_duration(3725), "1:02:05");
     }
 
     #[test]
