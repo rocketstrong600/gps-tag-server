@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use card_studio::events::CardEvent;
 use leptos::prelude::*;
 use leptos_router::components::A;
 
@@ -11,13 +12,13 @@ use crate::{
     },
     card_packs::{CardKind, ChannelScope, Choice},
     duration,
-    models::{GameChannelConfig, PackRefresh, ServerEvent, StandingCardSetup},
+    models::{GameChannelConfig, PackRefresh, StandingCardSetup},
     ui::{
         alert, error_note, error_text, failure,
         admin::{controls::plural, unsaved::{Edit, SaveButton, Unsaved}},
         buttons::{Confirm, Switch},
         card_view::{safe_css_color, CardView, PackFontsStyle},
-        events::{use_live_events, Feed},
+        events::{use_live_events, CardFeed},
     },
 };
 
@@ -77,7 +78,7 @@ fn refresh_summary(refresh: &PackRefresh) -> String {
 fn RefreshPacks(game_id: i64) -> impl IntoView {
     let live = use_live_events();
     let refresh = ServerAction::<AdminRefreshGamePacks>::new();
-    live.after_write(refresh.value(), ServerEvent::PacksChanged { game_id });
+    live.after_write(refresh.value(), CardEvent::PacksChanged { game_id });
     view! {
         <div class="space-y-2">
             <Confirm label=Signal::derive(move || if refresh.pending().get() { "Refreshing…" } else { "Refresh from Card Studio" }.to_string())
@@ -141,12 +142,12 @@ fn AdminGamePacksSetup(game_id: i64) -> impl IntoView {
     let reset_channel = ServerAction::<AdminResetGameChannelOverride>::new();
     let set_card = ServerAction::<AdminSetGameCardIncluded>::new();
 
-    live.after_write(toggle_pack.value(), ServerEvent::PacksChanged { game_id });
-    live.after_write(set_card.value(), ServerEvent::PacksChanged { game_id });
-    live.after_write(save_channel.value(), ServerEvent::PacksChanged { game_id });
-    live.after_write(reset_channel.value(), ServerEvent::PacksChanged { game_id });
+    live.after_write(toggle_pack.value(), CardEvent::PacksChanged { game_id });
+    live.after_write(set_card.value(), CardEvent::PacksChanged { game_id });
+    live.after_write(save_channel.value(), CardEvent::PacksChanged { game_id });
+    live.after_write(reset_channel.value(), CardEvent::PacksChanged { game_id });
     let setup = Resource::new(
-        move || live.version(Feed::Packs(game_id)),
+        move || live.version(CardFeed::Packs(game_id)),
         move |_| admin_get_game_packs_setup(game_id),
     );
 
@@ -590,7 +591,7 @@ fn AdminGamePackSnapshotView(game_id: i64, refreshable: Signal<bool>) -> impl In
     let show_cards = RwSignal::new(false);
     let live = use_live_events();
     let snapshot = Resource::new(
-        move || live.version(Feed::Packs(game_id)),
+        move || live.version(CardFeed::Packs(game_id)),
         move |_| admin_get_game_pack_snapshot(game_id),
     );
 

@@ -10,6 +10,7 @@
 use std::time::Duration;
 
 use card_studio::{
+    events::CardEvent,
     card_table::{Attempt, AttemptStage, CheckpointState, Countdown, InstanceId, PlayerCheckpoint, TableState},
     schema::{CaptureMode, SINGLE_STEP_CHECKPOINT},
 };
@@ -19,7 +20,7 @@ use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     api::submissions::{card_step, submit_answer},
-    models::{FlowEvent, ServerEvent, TeamPhotoStatus},
+    models::{FlowEvent, TeamPhotoStatus},
     ui::{error_text, hand::LiveTable},
 };
 
@@ -104,7 +105,7 @@ pub fn EvidenceSheet(
                 }
             }),
         }
-        table.wrote(vec![ServerEvent::HandChanged { game_id, team_id }.into()]);
+        table.wrote(vec![CardEvent::HandChanged { game_id, team_id }.into()]);
         busy.set(false);
         request.set(None);
     });

@@ -10,6 +10,7 @@ use card_studio::card_table::{
 };
 use card_studio::card_type::{CardKind, CardType};
 use card_studio::{
+    events::CardEvent,
     role::{held_thing, Role},
     schema::SINGLE_STEP_CHECKPOINT,
 };
@@ -24,12 +25,12 @@ use crate::{
         play::play_card,
         submissions::appeal_submission,
     },
-    models::{FlowEvent, IntelReport, LiveEvent, ServerEvent},
+    models::{FlowEvent, IntelReport, LiveEvent},
     ui::{
         error_note, error_text,
         camera::{locate, EvidenceRequest, EvidenceSheet},
         compass::allow,
-        events::{use_live_events, Feed, FlowFeed, LiveEvents},
+        events::{use_live_events, CardFeed, FlowFeed, LiveEvents},
         intel::{show_outcome, InPlayReading, RevealedCard},
         play::{asks_choices, InPlayButtons, PlayTray, Rival},
         ClientOnly,
@@ -56,7 +57,7 @@ pub fn CatalogScope(game_id: i64, children: ChildrenFn) -> impl IntoView {
     let stored = StoredValue::new(CardCatalog::default());
     let live = use_live_events();
     let catalog = LocalResource::new(move || {
-        live.version(Feed::Packs(game_id));
+        live.version(CardFeed::Packs(game_id));
         get_card_catalog(game_id)
     });
     let shown = RwSignal::new(None);
@@ -155,8 +156,8 @@ impl<T: TableView> LiveTable<T> {
         };
         let fetched = LocalResource::new(move || {
             this.reload.track();
-            live.version(Feed::Hand { game_id, team_id });
-            live.version(Feed::Decks(game_id));
+            live.version(CardFeed::Hand { game_id, team_id });
+            live.version(CardFeed::Decks(game_id));
             // A team that joins is another to play a card on.
             live.version(FlowFeed::Roster(game_id));
             let generation = live.resync_generation();
@@ -402,8 +403,8 @@ fn PlayerTable(
     acknowledge_on_screen(state, selection, choice_front, Signal::derive(move || revealed.with(Option::is_some)));
     refocus_notice(selection);
     let order = remembered_order();
-    let hand = LiveEvent::from(ServerEvent::HandChanged { game_id, team_id });
-    let decks = LiveEvent::from(ServerEvent::DecksChanged { game_id });
+    let hand = LiveEvent::from(CardEvent::HandChanged { game_id, team_id });
+    let decks = LiveEvent::from(CardEvent::DecksChanged { game_id });
     let scores = LiveEvent::from(FlowEvent::ScoresChanged { game_id });
     let close = move |table: TableState| {
         selection.set(None);
@@ -588,7 +589,7 @@ fn PlayerTable(
         let in_play = move || {
             in_play().map(|p| {
                 let events = vec![
-                    ServerEvent::HandChanged { game_id, team_id }.into(),
+                    CardEvent::HandChanged { game_id, team_id }.into(),
                     FlowEvent::ScoresChanged { game_id }.into(),
                 ];
                 view! {
@@ -601,8 +602,8 @@ fn PlayerTable(
         let price = move || state.with(|s| s.discard_price(id));
         let short = move |fee: i64| fee > 0 && balance.get().is_none_or(|cash| cash < fee);
         let events = vec![
-            ServerEvent::HandChanged { game_id, team_id }.into(),
-            ServerEvent::DecksChanged { game_id }.into(),
+            CardEvent::HandChanged { game_id, team_id }.into(),
+            CardEvent::DecksChanged { game_id }.into(),
             FlowEvent::ScoresChanged { game_id }.into(),
         ];
         view! {

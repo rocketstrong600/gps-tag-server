@@ -10,6 +10,8 @@ use crate::models::{BearingReading, GooglePlace, IntelReport};
 use card_studio::card_table::PlayRequest;
 
 #[cfg(feature = "ssr")]
+use card_studio::events::CardEvent;
+#[cfg(feature = "ssr")]
 use crate::{
     api::{
         app_state,
@@ -17,7 +19,6 @@ use crate::{
         db, events,
         hand::read_table,
     },
-    models::ServerEvent,
     server::{
         cards::{self, Action, Found},
         games::game_on,
@@ -101,7 +102,7 @@ pub async fn read_bearing(instance_id: InstanceId, fix: Position) -> Result<Bear
     events()?.emit_team_and_admins(
         seat.game,
         seat.team,
-        ServerEvent::IntelChanged {
+        CardEvent::IntelChanged {
             game_id: seat.game,
             team_id: seat.team,
         },

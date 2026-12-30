@@ -314,7 +314,7 @@ pub struct GameLogSnapshot {
     pub entries: Vec<GameLogEntry>,
 }
 
-/// What GPS Tag tells open pages, beside what [`FlowEvent`] does.
+/// What GPS Tag tells open pages, beside what its parts do.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerEvent {
@@ -326,33 +326,9 @@ pub enum ServerEvent {
     ClaimCodeChanged {
         game_id: i64,
     },
-    PacksChanged {
-        game_id: i64,
-    },
     CommsChanged,
-    /// A team's cards, checkpoints or mandatory lock changed. Sent to that team and
-    /// the Gamemasters only; the cards themselves come back through an authorized read.
-    HandChanged {
-        game_id: i64,
-        team_id: i64,
-    },
-    /// A team learned something from a card (a reading, a sighting, a
-    /// teammate's proof). Sent to that team and the Gamemasters only.
-    IntelChanged {
-        game_id: i64,
-        team_id: i64,
-    },
-    /// Pending manual work for the Gamemasters only.
-    CardNoticesChanged {
-        game_id: i64,
-    },
     /// The Gamemaster drew, renamed, restacked or removed an *Echo* sector.
     SectorsChanged {
-        game_id: i64,
-    },
-    /// Cards left or rejoined the shared draw piles, so every team's pile counts
-    /// and shop odds may have moved.
-    DecksChanged {
         game_id: i64,
     },
     /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).

@@ -2,7 +2,7 @@
 //! Decision Model answered against the card's limits, and the card's private
 //! notes, with Approve and Reject. **Mark complete** on the team's hand stays
 //! as the override.
-use card_studio::{card_table::CardFaceView, model::CardReview, schema::CaptureMode};
+use card_studio::{card_table::CardFaceView, events::CardEvent, model::CardReview, schema::CaptureMode};
 use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
 use proof::{
@@ -15,7 +15,7 @@ use proof::{
 use crate::{
     api::review::admin_review_queue,
     duration::ago,
-    models::{FlowEvent, GameStatus, LiveEvent, Sector, ServerEvent},
+    models::{FlowEvent, GameStatus, LiveEvent, Sector},
     ui::{
         error_note, error_text,
         events::{use_live_events, Feed},
@@ -141,10 +141,10 @@ fn ReviewEntry(
                 Ok(()) => {
                     let changed: [LiveEvent; 5] = [
                         ProofEvent::ReviewQueueChanged { game_id }.into(),
-                        ServerEvent::HandChanged { game_id, team_id }.into(),
+                        CardEvent::HandChanged { game_id, team_id }.into(),
                         FlowEvent::ScoresChanged { game_id }.into(),
-                        ServerEvent::DecksChanged { game_id }.into(),
-                        ServerEvent::CardNoticesChanged { game_id }.into(),
+                        CardEvent::DecksChanged { game_id }.into(),
+                        CardEvent::CardNoticesChanged { game_id }.into(),
                     ];
                     changed.into_iter().for_each(|event| live.written(event));
                 }

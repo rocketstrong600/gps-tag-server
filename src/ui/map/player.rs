@@ -9,7 +9,7 @@ use crate::{
     api::map::get_player_map,
     duration::format_duration,
     models::{IndicatorKind, MapIndicator, MapView},
-    ui::events::{use_live_events, Feed, FlowFeed},
+    ui::events::{use_live_events, CardFeed, Feed, FlowFeed},
 };
 
 /// A Box fix older than this is flagged stale on live maps so a disconnected
@@ -201,8 +201,8 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
             role_gen.get(),
             live.version(Feed::Sectors(game_id)),
             live.version(FlowFeed::Play(game_id)),
-            live.version(Feed::Packs(game_id)),
-            live.version(Feed::Intel { game_id, team_id }),
+            live.version(CardFeed::Packs(game_id)),
+            live.version(CardFeed::Intel { game_id, team_id }),
         )
     });
     let shown = RwSignal::new(None::<Result<MapView, ()>>);

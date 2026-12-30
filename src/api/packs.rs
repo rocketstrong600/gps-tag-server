@@ -7,12 +7,14 @@ use crate::{
 
 #[cfg(feature = "ssr")]
 use crate::models::StandingCardSetup;
+#[cfg(feature = "ssr")]
+use card_studio::events::CardEvent;
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{auth::require_admin, db, events, games::get_game, srv_cfg},
     card_packs::{is_valid_pack_id, Choice},
-    models::{GameStatus, ServerEvent},
+    models::GameStatus,
     server::{games::game_on, pack_snapshot, packs},
 };
 
@@ -99,7 +101,7 @@ pub async fn admin_set_game_card_included(
             .await?;
     }
     tx.commit().await?;
-    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
+    events()?.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -156,7 +158,7 @@ pub async fn admin_toggle_game_pack(
     }
     tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
+    events()?.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -228,7 +230,7 @@ pub async fn admin_save_game_channel_override(
     .await?;
     tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
+    events()?.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -247,7 +249,7 @@ pub async fn admin_reset_game_channel_override(
         .await?;
     tx.commit().await?;
 
-    events()?.emit_admins(ServerEvent::PacksChanged { game_id });
+    events()?.emit_admins(CardEvent::PacksChanged { game_id });
     Ok(())
 }
 
@@ -289,7 +291,7 @@ pub async fn admin_refresh_game_packs(game_id: i64) -> Result<PackRefresh, Serve
 
     // Players refetch the catalog on PacksChanged and their tables on DecksChanged.
     let events = events()?;
-    events.emit_game(game_id, ServerEvent::PacksChanged { game_id });
-    events.emit_game(game_id, ServerEvent::DecksChanged { game_id });
+    events.emit_game(game_id, CardEvent::PacksChanged { game_id });
+    events.emit_game(game_id, CardEvent::DecksChanged { game_id });
     Ok(refresh)
 }

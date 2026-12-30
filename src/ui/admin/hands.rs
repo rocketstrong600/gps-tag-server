@@ -2,6 +2,7 @@
 //! players' own components, with approvals, grants and removals as its
 //! actions, and the backfires in play, a tap from the card.
 use card_studio::{
+    events::CardEvent,
     card_table::payout_text,
     card_table::{HandTable, InstanceId, TableActions, TableSelection, TableState},
     schema::{CardDef, VerifyChoiceSpec},
@@ -19,10 +20,10 @@ use crate::{
         admin_get_team_table, admin_grant_card, admin_list_backfires, admin_list_game_cards,
         admin_remove_card, GmCardOutcome, GmTable,
     },
-    models::{FlowEvent, GameStatus, LiveEvent, ServerEvent},
+    models::{FlowEvent, GameStatus, LiveEvent},
     ui::{
         alert, error_note, error_text,
-        events::{use_live_events, Feed},
+        events::{use_live_events, CardFeed},
         hand::{CatalogScope, LiveTable},
         live_game::LiveGame,
         ClientOnly,
@@ -94,7 +95,7 @@ pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {
     };
     // A backfire takes a card from the deck, so the decks feed announces it.
     let backfires = LocalResource::new(move || {
-        live.version(Feed::Decks(game_id));
+        live.version(CardFeed::Decks(game_id));
         admin_list_backfires(game_id)
     });
 
@@ -188,8 +189,8 @@ fn GmHand(
     let blocked = Signal::derive(move || paused.get() || table.busy.get());
     let events = move || {
         vec![
-            ServerEvent::HandChanged { game_id, team_id }.into(),
-            ServerEvent::DecksChanged { game_id }.into(),
+            CardEvent::HandChanged { game_id, team_id }.into(),
+            CardEvent::DecksChanged { game_id }.into(),
             FlowEvent::ScoresChanged { game_id }.into(),
             // Approving or removing a card cancels its queued attempts.
             ProofEvent::ReviewQueueChanged { game_id }.into(),
@@ -197,7 +198,7 @@ fn GmHand(
     };
     let report = move |outcome: GmCardOutcome| {
         if !outcome.shortfalls.is_empty() || !outcome.deferred.is_empty() {
-            live.written(ServerEvent::CardNoticesChanged { game_id });
+            live.written(CardEvent::CardNoticesChanged { game_id });
         }
         outcome.table
     };
@@ -360,7 +361,7 @@ fn CardNotices(game_id: i64, teams: Memo<Vec<(i64, String)>>) -> impl IntoView {
     let live = use_live_events();
     let error = RwSignal::new(String::new());
     let notices = LocalResource::new(move || {
-        live.version(Feed::CardNotices(game_id));
+        live.version(CardFeed::CardNotices(game_id));
         admin_card_notices(game_id)
     });
     let acknowledge = move |id| {
@@ -477,7 +478,7 @@ fn GrantPicker(
 ) -> impl IntoView {
     let live = use_live_events();
     let cards = LocalResource::new(move || {
-        live.version(Feed::Decks(game_id));
+        live.version(CardFeed::Decks(game_id));
         admin_list_game_cards(game_id)
     });
     let search = RwSignal::new(String::new());

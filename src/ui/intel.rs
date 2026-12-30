@@ -23,7 +23,7 @@ use crate::{
     ui::{
         compass::DowsingCompass,
         error_note, error_text,
-        events::{use_live_events, Feed},
+        events::{use_live_events, CardFeed, Feed},
         map::{SectorMap, Spot},
         photo::Photo,
     },
@@ -351,7 +351,7 @@ pub fn TeamIntel(
 ) -> impl IntoView {
     let live = use_live_events();
     let reports = LocalResource::new(move || {
-        live.version(Feed::Intel { game_id, team_id });
+        live.version(CardFeed::Intel { game_id, team_id });
         get_team_intel()
     });
     move || {

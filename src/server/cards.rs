@@ -39,6 +39,7 @@ mod tests;
 use card_studio::{
     card_game::card_game,
     card_type::{one_of, sentence_start, CardType},
+    events::CardEvent,
     role::held_thing,
     rules::{CardGrant, Payout},
     schema::{CardActionSpec, CardDef, CardKind, Role},
@@ -51,7 +52,7 @@ use sqlx::{Sqlite, SqlitePool, Transaction};
 
 use flow::server::{cookies::SESSION_MAX_AGE_SECS, ledger::{self, Entry}, unix_now, Flow};
 use proof::events::ProofEvent;
-use crate::models::{CardSettings, FlowEvent, GameStatus, LedgerCurrency, ServerEvent};
+use crate::models::{CardSettings, FlowEvent, GameStatus, LedgerCurrency};
 
 use locks::open_lock_row;
 pub(crate) use locks::{claim_block, handoff_tx, open_lock, Lock};
@@ -281,7 +282,7 @@ impl Changes {
 /// Tell every viewer what a committed card change by `team` touched.
 pub fn publish(flow: &Flow, rules: &dyn CardRules, game: i64, team: i64, changes: &Changes) {
     if changes.changed {
-        let event = ServerEvent::HandChanged {
+        let event = CardEvent::HandChanged {
             game_id: game,
             team_id: team,
         };
@@ -298,14 +299,14 @@ pub fn publish_game(flow: &Flow, rules: &dyn CardRules, game: i64, changes: &Cha
             .emit_game(game, FlowEvent::ScoresChanged { game_id: game });
     }
     for &other in &changes.teams {
-        let event = ServerEvent::HandChanged {
+        let event = CardEvent::HandChanged {
             game_id: game,
             team_id: other,
         };
         flow.events.emit_team_and_admins(game, other, event);
     }
     for &with in &changes.intel {
-        let event = ServerEvent::IntelChanged {
+        let event = CardEvent::IntelChanged {
             game_id: game,
             team_id: with,
         };
@@ -313,7 +314,7 @@ pub fn publish_game(flow: &Flow, rules: &dyn CardRules, game: i64, changes: &Cha
     }
     if !changes.deferred.is_empty() || !changes.shortfalls.is_empty() {
         flow.events
-            .emit_admins(ServerEvent::CardNoticesChanged { game_id: game });
+            .emit_admins(CardEvent::CardNoticesChanged { game_id: game });
     }
     if changes.queue {
         flow.events
@@ -321,7 +322,7 @@ pub fn publish_game(flow: &Flow, rules: &dyn CardRules, game: i64, changes: &Cha
     }
     if changes.stock {
         flow.events
-            .emit_game(game, ServerEvent::DecksChanged { game_id: game });
+            .emit_game(game, CardEvent::DecksChanged { game_id: game });
     }
     if changes.effects {
         // The GM's live effects feed shows the full backfire and instructions.

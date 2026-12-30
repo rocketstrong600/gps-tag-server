@@ -258,7 +258,7 @@ pub async fn admin_acknowledge_card_notice(game_id: i64, id: i64) -> Result<(), 
     .bind(id)
     .execute(&db()?)
     .await?;
-    crate::api::events()?.emit_admins(crate::models::ServerEvent::CardNoticesChanged { game_id });
+    crate::api::events()?.emit_admins(card_studio::events::CardEvent::CardNoticesChanged { game_id });
     Ok(())
 }
 
