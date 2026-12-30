@@ -1,20 +1,26 @@
-//! A private street map for the player: map sectors plus only the indicators
-//! this team is allowed to see (The Box and active spoofs while Hunted, plus
-//! the team's own Radar, target spots and intel indicators). Phone GPS stays on
-//! the device.
+//! A private street map for the player: the sectors, and only the indicators
+//! their team may see. Phone GPS stays on the device.
+use flow::live::{use_live_events, FeedKey, FlowFeed};
 use leptos::{html, prelude::*};
 
 use crate::{
-    api::map::get_player_map,
-    models::{Indicator, MapView},
-    ui::events::{use_live_events, CardFeed, Feed, FlowFeed},
+    api::get_player_map,
+    events::MapFeed,
+    model::{Indicator, MapView},
 };
 
-/// Outside the live score row so a score update can't close the map.
+/// A button that opens the map. Put it outside whatever a live update draws
+/// again, such as the scores, or that closes the map.
 #[component]
 pub fn PlayerMap(
     game_id: i64,
-    team_id: i64,
+    /// What says who has which role. When it changes, what only a role may see
+    /// goes at once.
+    #[prop(default = None)]
+    role: Option<FeedKey>,
+    /// What else the game reads what's on the map from.
+    #[prop(default = vec![])]
+    watch: Vec<FeedKey>,
     /// When set to an indicator ID, opens the map and frames that indicator.
     focus_indicator: RwSignal<Option<String>>,
 ) -> impl IntoView {
@@ -60,7 +66,7 @@ pub fn PlayerMap(
                 </form>
             </header>
             <Show when=move || open.get()>
-                <MapBody game_id=game_id team_id=team_id focus_indicator=focus_indicator />
+                <MapBody game_id=game_id role=role watch=watch.clone() focus_indicator=focus_indicator />
             </Show>
         </dialog>
     }
@@ -69,21 +75,26 @@ pub fn PlayerMap(
 /// Lives only while the dialog is open. The opening task and any map it
 /// created are dropped together, even if the style hasn't finished loading.
 #[component]
-fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>) -> impl IntoView {
+fn MapBody(
+    game_id: i64,
+    role: Option<FeedKey>,
+    watch: Vec<FeedKey>,
+    focus_indicator: RwSignal<Option<String>>,
+) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
     let poll = RwSignal::new(0u64);
     let sectors_open = RwSignal::new(false);
     let live = use_live_events();
-    let role_gen = Memo::new(move |_| (live.version(Feed::Holder(game_id)), live.version(FlowFeed::Session)));
+    let role_gen =
+        Memo::new(move |_| (role.map_or(0, |role| live.version(role)), live.version(FlowFeed::Session)));
     let feeds = Memo::new(move |_| {
         (
             role_gen.get(),
-            live.version(Feed::Sectors(game_id)),
+            live.version(MapFeed::Sectors(game_id)),
             live.version(FlowFeed::Play(game_id)),
-            live.version(CardFeed::Packs(game_id)),
-            live.version(CardFeed::Intel { game_id, team_id }),
+            watch.iter().map(|&feed| live.version(feed)).collect::<Vec<_>>(),
         )
     });
     let shown = RwSignal::new(None::<Result<MapView, ()>>);
@@ -95,11 +106,11 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
     });
 
     // On a player session change (reassignment/kick), clear all team-scoped
-    // indicators while keeping sector outlines; on a holder change alone, drop
+    // indicators while keeping sector outlines; on a role change alone, drop
     // those only a role may see immediately while refetching.
     Effect::new(move |prev_gen: Option<(u64, u64)>| {
-        let (holder, session) = role_gen.get();
-        if let Some((prev_holder, prev_session)) = prev_gen {
+        let (role, session) = role_gen.get();
+        if let Some((prev_role, prev_session)) = prev_gen {
             if session != prev_session {
                 shown.update(|slot| {
                     if let Some(Ok(view)) = slot {
@@ -107,7 +118,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                         view.live = false;
                     }
                 });
-            } else if holder != prev_holder {
+            } else if role != prev_role {
                 shown.update(|slot| {
                     if let Some(Ok(view)) = slot {
                         view.indicators.retain(|ind| !ind.role_only);
@@ -115,7 +126,7 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
                 });
             }
         }
-        (holder, session)
+        (role, session)
     });
 
     // Reject responses captured before a newer feed invalidation arrived.
@@ -137,9 +148,8 @@ fn MapBody(game_id: i64, team_id: i64, focus_indicator: RwSignal<Option<String>>
     {
         use super::{
             ffi::{SectorView, ViewMode},
-            Task,
+            Task, Tone,
         };
-        use card_studio::card_drawing::Tone;
 
         let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {

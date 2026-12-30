@@ -1,6 +1,7 @@
 use axum::extract::FromRef;
 use flow::server::Flow;
 use leptos::config::LeptosOptions;
+use map::server::Map;
 use messages::server::Messages;
 use proof::server::Proof;
 
@@ -15,6 +16,7 @@ pub struct AppState {
     pub server_config: ServerConfig,
     pub boxes: BoxManager,
     pub messages: Messages,
+    pub map: Map,
     pub proof: Proof,
     pub cards: Cards,
 }

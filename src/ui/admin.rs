@@ -14,6 +14,10 @@ use leptos_router::{
     hooks::{use_location, use_navigate},
     NavigateOptions,
 };
+use map::{
+    model::Sector,
+    ui::{GmLiveMap, SectorEditor, SectorMap, SectorWords},
+};
 use messages::ui::{QueuePanel, TeamForm};
 use proof::model::ReviewFix;
 use serde_json::{Map, Value};
@@ -26,13 +30,12 @@ use crate::{
         ledger::AdminSetHunted,
     },
     duration::{self, parse_minutes},
-    models::{from_extra, BoxGame, BoxScore, FlowEvent, Game, GameStatus, GmOnly, Sector, ServerEvent},
+    models::{from_extra, BoxGame, BoxScore, FlowEvent, Game, GameStatus, GmOnly, ServerEvent},
     ui::{
         admin::{
             boxes::AdminBoxPanel, dev::AdminDevDiagnosticsPanel,
         },
-        events::use_live_events,
-        map::{GmLiveMap, SectorEditor, SectorMap},
+        events::{use_live_events, CardFeed, Feed, ProofFeed},
     },
 };
 
@@ -143,7 +146,7 @@ impl GmScreens for GpsTagGm {
     fn play_tabs(&self) -> Vec<Tab<GmPage>> {
         vec![
             // The Box, spoofs, sectors, Radar and team intel.
-            Tab::new("map", "Map", |page: GmPage| view! { <GmLiveMap game_id=page.id open=page.open /> }.into_any()),
+            Tab::new("map", "Map", live_map),
             hands_tab(),
         ]
     }
@@ -211,7 +214,7 @@ impl GmScreens for GpsTagGm {
 
     fn after_teams(&self, page: GmPage) -> Option<AnyView> {
         let finished = Signal::derive(move || page.game.with(|game| game.status == GameStatus::Completed));
-        Some(view! { <SectorEditor game_id=page.id open=page.open locked=finished /> }.into_any())
+        Some(view! { <SectorEditor game_id=page.id open=page.open locked=finished words=SECTORS /> }.into_any())
     }
 
     fn sheet(&self, team: SheetTeam) -> SheetParts {
@@ -273,6 +276,27 @@ fn SheetActions(team: SheetTeam, can_give: Signal<bool>, give_box: ServerAction<
         <button type="button" class="btn-secondary" on:click=open_hand>"Hand & grant →"</button>
     }
 }
+
+/// The Map tab: The Box, active spoofs, and every team's Radar and card intel.
+fn live_map(page: GmPage) -> AnyView {
+    let game = page.id;
+    let watch = vec![
+        CardFeed::Packs(game).into(),
+        CardFeed::GameIntel(game).into(),
+        Feed::Boxes.into(),
+        ProofFeed::ReviewQueue(game).into(),
+    ];
+    view! { <GmLiveMap game_id=game open=page.open watch=watch /> }.into_any()
+}
+
+/// What *Echo* and the cards that ask for a spot do with sectors.
+const SECTORS: SectorWords = SectorWords {
+    about: "Used by Echo to name which sector holds The Box, and by location-picking cards to bound chosen spots. \
+            Where sectors overlap, the top one wins (newest unless reordered). Echo needs at least two.",
+    overlap: "Where sectors overlap, Echo names the one on top.",
+    none: "No sectors yet, so Echo can't be played.",
+    one: Some("One sector so far. Echo needs at least two."),
+};
 
 /// Where a team was, on the game's map with the place its card asked for.
 fn map_of_fix(ReviewFix { at, target, radius_m }: ReviewFix) -> AnyView {

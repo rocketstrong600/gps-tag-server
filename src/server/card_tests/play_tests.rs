@@ -2343,46 +2343,46 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
         assert_eq!(blocked, Some((Some(incoming_id), "Voodoo Doll".to_string())));
 
         // Target spot indicator appears on Red (target), Blue (caster), and GM maps — never Green.
-        let red_map = crate::server::map_indicators::for_player(&mut conn, 1, RED, None, now)
+        let red_map = crate::server::gps_tag::marks::for_player(&mut conn, 1, RED, None, now)
             .await
             .unwrap();
         let red_spot = red_map
             .indicators
             .iter()
-            .find(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot)
+            .find(|i| i.kind == crate::server::gps_tag::marks::IndicatorKind::TargetSpot)
             .expect("target team should see TargetSpot");
         assert_eq!(red_spot.label, "Voodoo Doll");
         assert_eq!(red_spot.expires_at, None);
 
-        let blue_map = crate::server::map_indicators::for_player(&mut conn, 1, BLUE, None, now)
+        let blue_map = crate::server::gps_tag::marks::for_player(&mut conn, 1, BLUE, None, now)
             .await
             .unwrap();
         assert!(
             blue_map
                 .indicators
                 .iter()
-                .any(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll"),
+                .any(|i| i.kind == crate::server::gps_tag::marks::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll"),
             "caster should see TargetSpot labelled with target team"
         );
 
-        let gm_map = crate::server::map_indicators::for_admin(&mut conn, 1, None, now)
+        let gm_map = crate::server::gps_tag::marks::for_admin(&mut conn, 1, None, now)
             .await
             .unwrap();
         assert!(
             gm_map
                 .indicators
                 .iter()
-                .any(|i| i.kind == crate::server::map_indicators::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll")
+                .any(|i| i.kind == crate::server::gps_tag::marks::IndicatorKind::TargetSpot && i.label == "Red: Voodoo Doll")
         );
 
-        let green_map = crate::server::map_indicators::for_player(&mut conn, 1, GREEN, None, now)
+        let green_map = crate::server::gps_tag::marks::for_player(&mut conn, 1, GREEN, None, now)
             .await
             .unwrap();
         assert!(
             green_map
                 .indicators
                 .iter()
-                .all(|i| i.kind != crate::server::map_indicators::IndicatorKind::TargetSpot),
+                .all(|i| i.kind != crate::server::gps_tag::marks::IndicatorKind::TargetSpot),
             "unrelated hunter team must not see Red's TargetSpot"
         );
     }
@@ -2407,13 +2407,13 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
     assert_eq!(game.table_of(RED).await.claim_blocked_by, None);
     let mut conn = game.pool.acquire().await.unwrap();
     assert_eq!(claim_block(&mut conn, 1, RED).await.unwrap(), None);
-    let red_map_after = crate::server::map_indicators::for_player(&mut conn, 1, RED, None, now)
+    let red_map_after = crate::server::gps_tag::marks::for_player(&mut conn, 1, RED, None, now)
         .await
         .unwrap();
     assert!(
         red_map_after
             .indicators
             .iter()
-            .all(|i| i.kind != crate::server::map_indicators::IndicatorKind::TargetSpot)
+            .all(|i| i.kind != crate::server::gps_tag::marks::IndicatorKind::TargetSpot)
     );
 }

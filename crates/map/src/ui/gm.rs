@@ -1,35 +1,32 @@
-//! The Gamemaster's live tactical map on the Map tab: sectors, The Box's live
-//! position, active *Decoy* / *Projection* spoofs, and every team's Radar and
-//! card intel indicators. Only mounts MapLibre while the Map tab is open.
+//! The Gamemaster's live map, for a tab of its own: the sectors and everything
+//! the game puts on it. Only mounts MapLibre while the tab is open.
+use flow::live::{use_live_events, FeedKey, FlowFeed};
 use leptos::{html, prelude::*};
 
-use crate::{
-    api::map::admin_get_live_map,
-    models::Indicator,
-    ui::{
-        events::{use_live_events, CardFeed, Feed, FlowFeed, ProofFeed},
-        map::player::IndicatorChip,
-    },
-};
+use super::player::IndicatorChip;
+use crate::{api::admin_get_live_map, events::MapFeed, model::Indicator};
 
 #[component]
 pub fn GmLiveMap(
     game_id: i64,
     #[prop(into)]
     open: Signal<bool>,
+    /// What else the game reads what's on the map from.
+    #[prop(default = vec![])]
+    watch: Vec<FeedKey>,
 ) -> impl IntoView {
     view! {
         <section class="gm-live-map-card space-y-2" aria-labelledby="gm-live-map-heading">
             <h2 id="gm-live-map-heading" class="sr-only">"Live map"</h2>
             <Show when=move || open.get()>
-                <GmLiveMapBody game_id=game_id />
+                <GmLiveMapBody game_id=game_id watch=watch.clone() />
             </Show>
         </section>
     }
 }
 
 #[component]
-fn GmLiveMapBody(game_id: i64) -> impl IntoView {
+fn GmLiveMapBody(game_id: i64, watch: Vec<FeedKey>) -> impl IntoView {
     let host = NodeRef::<html::Div>::new();
     let ready = RwSignal::new(false);
     let problem = RwSignal::new(None::<String>);
@@ -37,12 +34,11 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
     let sectors_open = RwSignal::new(false);
     let live = use_live_events();
     let data = LocalResource::new(move || {
-        live.version(Feed::Sectors(game_id));
+        live.version(MapFeed::Sectors(game_id));
         live.version(FlowFeed::Play(game_id));
-        live.version(CardFeed::Packs(game_id));
-        live.version(CardFeed::GameIntel(game_id));
-        live.version(Feed::Boxes);
-        live.version(ProofFeed::ReviewQueue(game_id));
+        for &feed in &watch {
+            live.version(feed);
+        }
         poll.get();
         admin_get_live_map(game_id)
     });
@@ -53,9 +49,8 @@ fn GmLiveMapBody(game_id: i64) -> impl IntoView {
     {
         use super::{
             ffi::{SectorView, ViewMode},
-            Task,
+            Task, Tone,
         };
-        use card_studio::card_drawing::Tone;
 
         let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {

@@ -68,6 +68,7 @@ impl GpsTag {
             boxes: self.boxes.clone(),
             messages: Messages::new(flow.clone(), self.messages.clone(), self.clone()),
             proof: self.proof(flow),
+            map: map::server::Map::new(flow.clone(), self.clone()),
             cards: Cards::new(flow.clone(), self.clone(), &self.server_config.packs_dir),
         }
     }

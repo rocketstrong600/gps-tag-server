@@ -16,8 +16,6 @@ leptos_meta = { version = "0.8.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "fs", "io-util"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
 wasm-bindgen-futures = { version = "0.4", optional = true }
-# Map openings that stop when their component goes (Abortable).
-futures = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 js-sys = { version = "0.3", optional = true }
 web-sys = { version = "0.3", features = [
     "Document",
@@ -52,6 +50,7 @@ serde_json = "1"
 box-proto = { path = "crates/box-proto" }
 card-studio = { path = "crates/card-studio" }
 flow = { path = "crates/flow" }
+map = { path = "crates/map" }
 messages = { path = "crates/messages" }
 proof = { path = "crates/proof" }
 ui-kit = { path = "crates/ui-kit" }
@@ -74,19 +73,20 @@ hydrate = [
     "leptos/hydrate",
     "card-studio/hydrate",
     "flow/hydrate",
+    "map/hydrate",
     "messages/hydrate",
     "proof/hydrate",
     "ui-kit/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
-    "dep:futures",
     "dep:js-sys",
     "dep:web-sys",
 ]
 ssr = [
     "card-studio/ssr",
     "flow/ssr",
+    "map/ssr",
     "messages/ssr",
     "proof/ssr",
     "ui-kit/ssr",

@@ -1,6 +1,7 @@
 //! What spectators see of The Box.
 use flow::gps::Position;
 use leptos::prelude::*;
+use map::ui::{SectorMap, Spot};
 use ui_kit::{error_note, plural};
 
 use crate::{
@@ -9,7 +10,6 @@ use crate::{
     ui::{
         admin::boxes::describe_event,
         events::{use_live_events, Feed},
-        map::{SectorMap, Spot},
     },
 };
 

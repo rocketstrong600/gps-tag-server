@@ -2,20 +2,24 @@
 //! place on and to show where proof came from, and drawings of what its cards
 //! find out about The Box.
 use card_studio::{
-    card_drawing::{CompassDial, PlaceSign, RangeRing, Reading},
+    card_drawing::{CompassDial, DrawnOn, PlaceSign, RangeRing, Reading, Tone},
     card_table::{InstanceId, PlayShape},
     hand::{after, Asking, HandScreen, HowHot, PlaceQuestion, Spot},
     model::Report,
 };
 use leptos::prelude::*;
+use map::{
+    api::get_sectors,
+    model::Sector,
+    ui::{LocationPicker, SectorMap, Spot as Marked, Tone as MapTone},
+};
 
 use crate::{
-    api::{map::get_sectors, readings::get_google_place},
-    models::{range_label, Finding, GooglePlace, IntelReport, Sector},
+    api::readings::get_google_place,
+    models::{range_label, Finding, GooglePlace, IntelReport},
     ui::{
         compass::{allow, DowsingCompass},
-        events::{use_live_events, Feed},
-        map::{self, LocationPicker, SectorMap},
+        events::{use_live_events, MapFeed},
     },
 };
 use ui_kit::error_text;
@@ -53,7 +57,7 @@ impl HandScreen for GpsTagHand {
     }
 
     fn places(&self, spots: Vec<Spot>) -> AnyView {
-        let spots = spots.into_iter().map(|Spot { at, name }| map::Spot { at, name }).collect();
+        let spots = spots.into_iter().map(|Spot { at, name }| Marked { at, name }).collect();
         view! { <IntelMap game_id=self.game_id drawn=Vec::new() answer=Vec::new() spots=spots /> }.into_any()
     }
 
@@ -142,15 +146,21 @@ fn FromGoogle(report: i64, place: Option<GooglePlace>, summary: String) -> impl 
 /// The sectors *Echo* looked at (`drawn`) with its answer picked out, or
 /// the game's sectors now behind where a team sent its proof from.
 #[component]
-fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<map::Spot>) -> impl IntoView {
+fn IntelMap(game_id: i64, drawn: Vec<Sector>, answer: Vec<Sector>, spots: Vec<Marked>) -> impl IntoView {
+    let fitted = use_context::<DrawnOn>().map(|card| {
+        Signal::derive(move || match card.tone.get() {
+            Tone::Light => MapTone::Light,
+            Tone::Dark => MapTone::Dark,
+        })
+    });
     if !drawn.is_empty() {
-        return view! { <SectorMap sectors=drawn answer=answer spots=spots /> }.into_any();
+        return view! { <SectorMap sectors=drawn answer=answer spots=spots fitted=fitted /> }.into_any();
     }
     let live = use_live_events();
     let current = LocalResource::new(move || {
-        live.version(Feed::Sectors(game_id));
+        live.version(MapFeed::Sectors(game_id));
         get_sectors()
     });
     let sectors = Signal::derive(move || current.get().and_then(Result::ok).unwrap_or_default());
-    view! { <SectorMap sectors=sectors answer=answer spots=spots /> }.into_any()
+    view! { <SectorMap sectors=sectors answer=answer spots=spots fitted=fitted /> }.into_any()
 }

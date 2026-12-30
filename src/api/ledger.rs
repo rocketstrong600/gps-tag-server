@@ -154,10 +154,10 @@ async fn claim_block_destination(
     }) else {
         return Ok(None);
     };
-    let sectors = crate::server::sectors::list(&mut *conn, game_id)
+    let sectors = map::server::sectors::list(&mut *conn, game_id)
         .await
         .map_err(ServerFnError::new)?;
-    let place = crate::server::sectors::on_top(&sectors, target.pos)
+    let place = map::server::sectors::on_top(&sectors, target.pos)
         .map(|s| s.name.as_str())
         .unwrap_or("Marked spot");
     Ok(Some(format!("{place} · {:.0} m", target.radius_m)))

@@ -4,6 +4,7 @@ use card_studio::{card_table::Heat, schema::{CardDef, CardUsageSpec}};
 use proof::{decision::CheckOutcome, gps::judge};
 use flow::gps::{self, Position};
 use leptos::prelude::ServerFnError;
+use map::{model::Sector, server::sectors};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,7 +23,6 @@ use crate::{
         },
         magnetic,
         places,
-        sectors,
     },
 };
 
@@ -345,7 +345,7 @@ pub(super) async fn sector(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>) -> R
     let signature = signature(turn.tx, turn.game, Field::of(play.found).box_fix, turn.now).await?;
     // Where sectors overlap, the one on top holds the signature.
     let top = sectors::on_top(&drawn, signature.position);
-    let summary = signature.aged(&sectors::answer(top), turn.now);
+    let summary = signature.aged(&sector_answer(top), turn.now);
     // Every sector as it was drawn, so the report's map still shows
     // what Echo looked at if the Gamemaster redraws them.
     let payload = serde_json::json!({
@@ -356,6 +356,14 @@ pub(super) async fn sector(turn: &mut Turn<'_, '_>, play: &mut Playing<'_>) -> R
     turn.intel(Some(play.held.id), "sector", &card.title, &summary, payload).await?;
     play.messages.push(summary);
     Ok(())
+}
+
+/// *Echo*'s answer, in words for the Hunters.
+fn sector_answer(on_top: Option<&Sector>) -> String {
+    match on_top {
+        Some(sector) => format!("The Box is in {}.", sector.name),
+        None => "The Box is outside every sector.".to_string(),
+    }
 }
 
 /// What a report of `kind` shows, to draw it. The report doesn't keep Google's
@@ -580,5 +588,33 @@ mod tests {
         assert!(at_200.len() > 1, "{at_200:?}");
         let fixed = HeatScale { vary_pct: 0, ..card };
         assert_eq!(fixed.rolled(&mut rng), fixed);
+    }
+
+    fn sector(id: i64, name: &str, west: f64) -> Sector {
+        let d = 0.001;
+        Sector {
+            id,
+            name: name.to_string(),
+            outline: vec![[west, 0.0], [west + 2.0 * d, 0.0], [west + 2.0 * d, d], [west, d]],
+            revision: 1,
+            layer: 0,
+        }
+    }
+
+    #[test]
+    fn where_sectors_overlap_echo_names_the_one_on_top() {
+        let mut sectors = vec![sector(1, "Esplanade", 0.0), sector(2, "Lagoon", 0.001), sector(3, "Pier", 0.0015)];
+        let at = |lon: f64| Position { lat: 0.0005, lon, accuracy_m: 5.0 };
+        let named = |sectors: &[Sector], lon| sector_answer(sectors::on_top(sectors, at(lon)));
+        assert_eq!(named(&sectors, 0.0005), "The Box is in Esplanade.");
+        // Level, the newer sector is on top.
+        assert_eq!(named(&sectors, 0.0012), "The Box is in Lagoon.");
+        assert_eq!(named(&sectors, 0.0018), "The Box is in Pier.");
+        assert_eq!(named(&sectors, 0.01), "The Box is outside every sector.");
+        // Brought to the front, Esplanade covers the others where they overlap.
+        sectors[0].layer = 1;
+        assert_eq!(named(&sectors, 0.0018), "The Box is in Esplanade.");
+        // Outside Esplanade, the order is as it was.
+        assert_eq!(named(&sectors, 0.0025), "The Box is in Pier.");
     }
 }

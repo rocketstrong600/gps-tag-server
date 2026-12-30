@@ -6,12 +6,10 @@ pub mod games;
 pub mod gps_tag;
 pub mod ledger;
 pub mod magnetic;
-pub mod map_indicators;
 pub mod mqtt;
 pub mod packs;
 pub mod places;
 pub mod roads;
-pub mod sectors;
 pub mod state;
 
 pub use card_studio::server as cards;

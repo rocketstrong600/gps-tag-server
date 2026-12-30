@@ -1,14 +1,11 @@
-//! Full-screen map location picker for card play inputs of type `location`.
-//! Shows the game's drawn sectors and enforces picking inside a sector before
-//! sending the chosen coordinates on play.
-use flow::gps::{self, Position};
+//! A full-screen map for choosing a spot in one of the game's sectors.
+use flow::{
+    gps::{self, Position},
+    live::use_live_events,
+};
 use leptos::{html, prelude::*};
 
-use crate::{
-    api::map::get_sectors,
-    models::Sector,
-    ui::events::{use_live_events, Feed},
-};
+use crate::{api::get_sectors, events::MapFeed, model::Sector};
 
 fn top_sector(sectors: &[Sector], pos: Position) -> Option<&Sector> {
     sectors
@@ -43,7 +40,7 @@ pub fn LocationPicker(
     // state before opening a picker the player cannot confirm.
     let live = use_live_events();
     let retry = RwSignal::new(0u64);
-    let fetch_key = Memo::new(move |_| (live.version(Feed::Sectors(game_id)), retry.get()));
+    let fetch_key = Memo::new(move |_| (live.version(MapFeed::Sectors(game_id)), retry.get()));
     let sectors = LocalResource::new(move || {
         let key = fetch_key.get();
         async move { (key, get_sectors().await) }
@@ -220,9 +217,8 @@ fn PickerBody(
     {
         use super::{
             ffi::{SectorView, ViewMode},
-            Task,
+            Task, Tone,
         };
-        use card_studio::card_drawing::Tone;
 
         let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {

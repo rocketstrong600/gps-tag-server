@@ -8,6 +8,7 @@ pub use card_studio::model::{
     CardSettings, CardTypeSettings, GameChannelConfig, GamePackSetupState, GamePackSnapshot, GameSettings, PackRefresh,
     StandingCardSetup, TimedEffectKind,
 };
+use map::model::Sector;
 use proof::decision::CheckOutcome;
 pub use flow::{
     events::{FlowEvent, LiveEvent},
@@ -182,10 +183,6 @@ pub enum ServerEvent {
     ClaimCodeChanged {
         game_id: i64,
     },
-    /// The Gamemaster drew, renamed, restacked or removed an *Echo* sector.
-    SectorsChanged {
-        game_id: i64,
-    },
     /// A hardware box updated its status, telemetry, or emitted an event (Admins + active game Spectators).
     BoxUpdated {
         box_id: String,
@@ -321,86 +318,4 @@ pub fn range_label(outcome: CheckOutcome) -> &'static str {
         CheckOutcome::Fail => "No",
         CheckOutcome::Unsure => "Too close to call",
     }
-}
-
-/// A named part of the game's map, drawn by the Gamemaster for *Echo*.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Sector {
-    pub id: i64,
-    pub name: String,
-    /// `[lon, lat]` corners; the last joins back to the first.
-    pub outline: Vec<flow::gps::LonLat>,
-    /// Goes up with each change, so an edit made from an older copy is
-    /// refused.
-    #[serde(default)]
-    pub revision: i64,
-    /// Stacking order: where sectors overlap, the higher one is on top.
-    #[serde(default)]
-    pub layer: i64,
-}
-
-/// The longest a sector's name may be.
-pub const MAX_SECTOR_NAME: usize = 40;
-
-/// Everything one viewer may see on the game map right now.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct MapView {
-    pub sectors: Vec<Sector>,
-    pub indicators: Vec<Indicator>,
-    /// Something on it moves, ages or runs out, so an open map asks again every
-    /// few seconds.
-    pub live: bool,
-    /// What the Gamemaster should know isn't on it.
-    pub missing: Option<String>,
-}
-
-/// Something drawn over the map, and the button that jumps to it. The server
-/// works each out for one viewer, so nothing restricted leaks.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Indicator {
-    pub id: String,
-    pub label: String,
-    /// A CSS colour.
-    pub colour: String,
-    /// How big its dot is, in pixels from the middle.
-    pub size: f64,
-    /// How solid its area is, from 0 to 1.
-    pub fill: f64,
-    /// Its area has a dashed edge.
-    pub dashed: bool,
-    /// Where its button goes: the lowest is first.
-    pub order: u8,
-    /// What its button says after the label, such as the time left.
-    pub note: Option<String>,
-    /// More about it, for a pointer or a screen reader.
-    pub title: Option<String>,
-    /// It was last seen a while ago, so it may not be there now.
-    pub stale: bool,
-    /// Only for whoever has a role now: it goes as soon as roles change.
-    pub role_only: bool,
-    pub shape: IndicatorShape,
-}
-
-/// Geometry of an [`Indicator`].
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum IndicatorShape {
-    /// A single point, with optional GPS accuracy circle in metres.
-    Point {
-        at: flow::gps::Position,
-        #[serde(default)]
-        accuracy_m: f64,
-    },
-    /// A line/ray with a highlighted point (e.g. Box→Projection, Decoy track
-    /// with live position, or Dowsing origin→ray).
-    Path {
-        points: Vec<flow::gps::LonLat>,
-        marker: flow::gps::Position,
-    },
-    /// A polygon or circle outline with an optional centre dot.
-    Area {
-        outline: Vec<flow::gps::LonLat>,
-        #[serde(default)]
-        centre: Option<flow::gps::Position>,
-    },
 }

@@ -9,11 +9,12 @@ use card_studio::{
 };
 use flow::ui::{GameHud, HudParts, Playing};
 use leptos::prelude::*;
+use map::ui::PlayerMap;
 
 use crate::{
     duration::format_duration,
     models::{BoxScore, BoxScores, GameStatus, Scoreboard, TeamScore},
-    ui::map::PlayerMap,
+    ui::events::{CardFeed, Feed},
 };
 
 /// Whether The Box can be claimed off its holder right now.
@@ -39,7 +40,11 @@ pub fn BoxHud(
 ) -> impl IntoView {
     let (game_id, now) = (play.game.id, play.live.now);
     let map = play.player.team_id.map(|team_id| {
-        view! { <PlayerMap game_id=game_id team_id=team_id focus_indicator=map_focus /> }.into_any()
+        let watch = vec![CardFeed::Packs(game_id).into(), CardFeed::Intel { game_id, team_id }.into()];
+        view! {
+            <PlayerMap game_id=game_id role=Some(Feed::Holder(game_id).into()) watch=watch focus_indicator=map_focus />
+        }
+        .into_any()
     });
     let running =
         table.map(|table| view! { <ActiveCards table=table holder=hunted now=now reveal=reveal /> }.into_any());

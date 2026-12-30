@@ -101,11 +101,13 @@ async fn main() {
     let proof = app_state.proof.clone();
     let cards = app_state.cards.clone();
     let messages = app_state.messages.clone();
+    let map = app_state.map.clone();
     let provide_parts = move || {
         provide_context(flow.clone());
         provide_context(proof.clone());
         provide_context(cards.clone());
         provide_context(messages.clone());
+        provide_context(map.clone());
     };
     let app = Router::<AppState>::new()
         .merge(events::routes())

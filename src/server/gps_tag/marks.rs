@@ -1,4 +1,4 @@
-//! Server-authoritative live map indicators for players and the Gamemaster.
+//! What GPS Tag puts on the live map, for players and for the Gamemaster.
 //!
 //! Each viewer only receives what the game rules allow:
 //! - **Gamemaster**: sectors, The Box's live fix, active *Decoy* / *Projection*
@@ -17,23 +17,31 @@
 //!   map, `Some(n)` = temporary for `n` seconds).
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use async_trait::async_trait;
 use card_studio::{card_table::Heat, schema::CardDef};
-use proof::decision::CheckOutcome;
-use flow::gps::{self, Position};
+use flow::{
+    gps::{self, Position},
+    server::view::Viewer,
+};
 use leptos::prelude::ServerFnError;
+use map::{
+    model::{age as seen_ago, Indicator, IndicatorShape, Sector},
+    server::{MapRules, Marks},
+};
+use proof::decision::CheckOutcome;
 use serde::Deserialize;
 use sqlx::SqliteConnection;
 
+use super::{latest_box_fix, BearingState, BoxFix, GpsTag, Spoof, BEARING};
 use crate::{
     duration::format_duration,
-    models::{GameStatus, Indicator, IndicatorShape, MapView, Sector},
+    models::GameStatus,
     server::{
         cards::{
             effect,
             spots::{card_gps_targets, target_spot_expires_at},
         },
         games::game_on,
-        gps_tag::{BearingState, BoxFix, Spoof, BEARING},
     },
 };
 
@@ -43,6 +51,24 @@ const BEARING_RAY_M: f64 = 2_000.0;
 /// A Box fix older than this is flagged stale on live maps so a disconnected
 /// Box doesn't look current indefinitely.
 const BOX_STALE_SECS: i64 = 120;
+
+#[async_trait]
+impl MapRules for GpsTag {
+    async fn marks(&self, conn: &mut SqliteConnection, game: i64, viewer: Viewer, now: i64) -> super::Result<Marks> {
+        let box_fix = super::box_fix(&self.boxes);
+        let seen = match viewer {
+            Viewer::Admin => for_admin(conn, game, box_fix, now).await?,
+            Viewer::Player { team_id: Some(team) } => for_player(conn, game, team, box_fix, now).await?,
+            _ => Seen::default(),
+        };
+        Ok(seen.marks(now))
+    }
+
+    /// The Box is likely in the town the game is in.
+    async fn near(&self) -> Option<Position> {
+        latest_box_fix(&self.boxes).map(|(at, _)| at)
+    }
+}
 
 /// What one viewer may see on the map beside its sectors.
 #[derive(Debug, Default)]
@@ -55,11 +81,10 @@ pub struct Seen {
 }
 
 impl Seen {
-    /// The map that shows these over `sectors`, `now`.
-    pub fn view(self, sectors: Vec<Sector>, now: i64) -> MapView {
+    /// How the map draws these, `now`.
+    fn marks(self, now: i64) -> Marks {
         let timed = self.indicators.iter().any(|i| i.expires_at.is_some() || i.at_unix.is_some());
-        MapView {
-            sectors,
+        Marks {
             live: self.live_tracking || timed,
             missing: self.no_box_fix.then(|| "No Box fix".to_string()),
             indicators: self.indicators.into_iter().map(|i| i.drawn(now)).collect(),
@@ -181,19 +206,6 @@ fn indicator_priority(kind: IndicatorKind) -> u8 {
     }
 }
 
-fn format_age(secs: i64) -> String {
-    let secs = secs.max(0);
-    if secs < 5 {
-        "just now".to_string()
-    } else if secs < 60 {
-        format!("{secs}s ago")
-    } else if secs < 3600 {
-        format!("{}m ago", secs / 60)
-    } else {
-        format!("{}h ago", secs / 3600)
-    }
-}
-
 fn indicator_stale(ind: &MapIndicator, server_now: i64) -> bool {
     ind.kind == IndicatorKind::Box
         && ind.at_unix.is_some_and(|at| server_now - at >= BOX_STALE_SECS)
@@ -205,12 +217,12 @@ fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
     match ind.kind {
         IndicatorKind::Box => age.map(|secs| {
             if secs >= BOX_STALE_SECS {
-                format!("stale · {}", format_age(secs))
+                format!("stale · {}", seen_ago(secs))
             } else {
-                format_age(secs)
+                seen_ago(secs)
             }
         }),
-        IndicatorKind::TeamPin => age.map(format_age).or_else(|| {
+        IndicatorKind::TeamPin => age.map(seen_ago).or_else(|| {
             ind.expires_at
                 .map(|exp| format_duration((exp - server_now).max(0)))
         }),
@@ -224,7 +236,7 @@ fn indicator_meta(ind: &MapIndicator, server_now: i64) -> Option<String> {
         _ => ind
             .expires_at
             .map(|exp| format_duration((exp - server_now).max(0)))
-            .or_else(|| age.map(format_age)),
+            .or_else(|| age.map(seen_ago)),
     }
 }
 
@@ -235,9 +247,9 @@ fn indicator_detail_title(ind: &MapIndicator, server_now: i64) -> Option<String>
     let mut parts = Vec::new();
     if let Some(secs) = age {
         if indicator_stale(ind, server_now) {
-            parts.push(format!("stale ({})", format_age(secs)));
+            parts.push(format!("stale ({})", seen_ago(secs)));
         } else {
-            parts.push(format_age(secs));
+            parts.push(seen_ago(secs));
         }
     }
     if let Some(exp) = ind.expires_at {

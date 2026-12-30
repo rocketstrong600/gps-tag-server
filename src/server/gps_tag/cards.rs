@@ -7,6 +7,7 @@ use card_studio::{
 };
 use flow::{gps::Position, server::{unix_now, Flow}};
 use leptos::prelude::ServerFnError;
+use map::server::sectors;
 use messages::server::{queue_team_tx, Outgoing};
 use serde_json::Value;
 use sqlx::SqliteConnection;
@@ -18,7 +19,7 @@ use crate::{
         cards::{Areas, CardRules, Changes, Found, Message, Playing, Turn},
         games::game_on,
         ledger::immunity_secs,
-        places, sectors,
+        places,
     },
 };
 

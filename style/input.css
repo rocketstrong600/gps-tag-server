@@ -3,5 +3,5 @@
 @import "../crates/proof/style/proof.css";
 @import "../crates/flow/style/flow.css";
 @import "./gps-tag.css";
-@import "./map.css";
+@import "../crates/map/style/map.css";
 @import "../crates/ui-kit/style/kit.css";

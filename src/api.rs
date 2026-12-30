@@ -2,7 +2,6 @@ pub mod boxes;
 pub mod dev;
 pub mod games;
 pub mod ledger;
-pub mod map;
 pub mod readings;
 pub mod spectator;
 

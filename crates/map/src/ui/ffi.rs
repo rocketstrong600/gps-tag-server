@@ -13,11 +13,10 @@ use serde_json::{json, Value};
 use wasm_bindgen::{closure::Closure, prelude::*, JsCast};
 use wasm_bindgen_futures::JsFuture;
 
-use card_studio::card_drawing::Tone;
 use flow::gps::{self, LonLat, Position};
 
-use super::{Spot, STALE_COLOUR};
-use crate::models::{Indicator, IndicatorShape, Sector};
+use super::{Spot, Tone, STALE_COLOUR};
+use crate::model::{Indicator, IndicatorShape, Sector};
 
 const MAPLIBRE: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.mjs";
 const MAPLIBRE_CSS: &str = "/vendor/maplibre-gl-6.23.0/maplibre-gl.css";
@@ -255,7 +254,7 @@ fn polygon(outline: &[LonLat]) -> Value {
     json!({ "type": "Polygon", "coordinates": [ring(outline)] })
 }
 
-/// Sectors as GeoJSON, `answer` marking the ones Echo named.
+/// Sectors as GeoJSON, `answer` marking the ones to pick out.
 fn collection<'a>(sectors: impl IntoIterator<Item = (&'a Sector, bool)>) -> JsValue {
     let features: Vec<Value> = sectors
         .into_iter()
@@ -515,8 +514,8 @@ fn spot_collection(spots: &[Spot]) -> JsValue {
     js(json!({ "type": "FeatureCollection", "features": features }))
 }
 
-/// A map that shows the game's sectors, Echo's answer picked out, and where
-/// shared proof was sent from.
+/// A map that shows the game's sectors, some of them picked out, and the
+/// places marked on it.
 pub struct SectorView {
     map: Owned,
     /// What `show` last framed.
@@ -526,7 +525,8 @@ pub struct SectorView {
 pub enum ViewMode {
     /// Leave one finger to scroll the containing page.
     Inline,
-    Card,
+    /// Fills what it's drawn on.
+    Fitted,
     /// Full-screen player map with local GPS tracking and live indicators.
     Player,
     /// Full-screen location picker for choosing a map spot.
@@ -802,7 +802,7 @@ impl SectorView {
         outlines.iter().flatten().all(|at| bounds.contains(&js(json!(at))))
     }
 
-    /// Show `sectors`, `answer` (as Echo saw them) over them and `spots`,
+    /// Show `sectors`, `answer` (as they were then) over them and `spots`,
     /// framed on the spots and the answer, else every sector. After that the
     /// view only moves to follow what it was showing: someone who has moved
     /// the map to look elsewhere isn't pulled back.

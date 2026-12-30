@@ -1,89 +1,40 @@
-//! The game's map, for *Echo*'s sectors. The Gamemaster draws and names them
-//! on the Setup tab ([`SectorEditor`]); a team sees them behind Echo's answer,
-//! or where a team sent its proof from (*Radar*), on the card that asked
-//! ([`SectorMap`]). MapLibre GL draws the map and Terra Draw the outlines,
-//! both loaded from `public/vendor` only when a map opens.
+//! A game's sectors: a map that shows them, and the Gamemaster's to draw them
+//! on.
 use std::collections::VecDeque;
 
-use card_studio::card_drawing::DrawnOn;
-use flow::gps::{LonLat, Position};
+use flow::gps::LonLat;
 use leptos::prelude::*;
-
-use crate::{
-    api::map::{
-        admin_add_sector, admin_delete_sector, admin_get_sectors, admin_rename_sector, admin_reshape_sector,
-        admin_restack_sector, SectorWrite,
-    },
-    models::{Sector, MAX_SECTOR_NAME},
-};
 use ui_kit::{alert, error_text};
 
 #[cfg(feature = "hydrate")]
-mod ffi;
-mod gm;
-mod picker;
-mod player;
-pub use gm::GmLiveMap;
-pub use picker::LocationPicker;
-pub use player::PlayerMap;
+use super::{ffi, Task};
+use super::{Spot, Tone};
+use crate::{
+    api::{
+        admin_add_sector, admin_delete_sector, admin_get_sectors, admin_rename_sector, admin_reshape_sector,
+        admin_restack_sector, SectorWrite,
+    },
+    model::{Sector, MAX_SECTOR_NAME},
+};
 
-/// What an indicator last seen a while ago is drawn in, whatever its colour.
-const STALE_COLOUR: &str = "#f59e0b";
-
-/// Work that stops when this is dropped. A map still opening when its
-/// component goes, or its tab closes, goes with it: it can't keep a WebGL
-/// context or reach the component's signals after they're gone.
-#[cfg(feature = "hydrate")]
-struct Task(futures::future::AbortHandle);
-
-#[cfg(feature = "hydrate")]
-impl Task {
-    fn spawn(work: impl std::future::Future<Output = ()> + 'static) -> Self {
-        let (handle, registration) = futures::future::AbortHandle::new_pair();
-        leptos::task::spawn_local(async move {
-            let _ = futures::future::Abortable::new(work, registration).await;
-        });
-        Self(handle)
-    }
-}
-
-#[cfg(feature = "hydrate")]
-impl Drop for Task {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-/// A place marked on a [`SectorMap`], with a name beside it if it has one.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Spot {
-    pub at: Position,
-    pub name: String,
-}
-
-impl From<Position> for Spot {
-    fn from(at: Position) -> Self {
-        Self { at, name: String::new() }
-    }
-}
-
-/// A map of the game's sectors, with *Echo*'s answer picked out. Drawn on a
-/// card it fills the space it's given, in light or dark to suit the card.
+/// A map of the game's sectors, some of them picked out.
 #[component]
 pub fn SectorMap(
     /// The game's sectors now.
     #[prop(into)]
     sectors: Signal<Vec<Sector>>,
-    /// The sectors Echo named, as they were drawn then.
+    /// The sectors picked out, as they were drawn when they were.
     #[prop(optional, into)]
     answer: Signal<Vec<Sector>>,
     /// Places to mark, which the map frames.
     #[prop(optional, into)]
     spots: Signal<Vec<Spot>>,
+    /// Fill the space it's given, in light or dark to suit what it's drawn on.
+    #[prop(default = None)]
+    fitted: Option<Signal<Tone>>,
 ) -> impl IntoView {
     let host = NodeRef::<leptos::html::Div>::new();
     let problem = RwSignal::new(None::<String>);
-    let card = use_context::<DrawnOn>();
     #[cfg(feature = "hydrate")]
     {
         // Dropping the map, when this unmounts, frees its WebGL context, and
@@ -92,13 +43,13 @@ pub fn SectorMap(
         let opening = StoredValue::new_local(None::<Task>);
         Effect::new(move |_| {
             let Some(el) = host.get() else { return };
-            let tone = card.map(|c| c.tone.get()).unwrap_or_default();
-            // Opened again if the card turns out lighter or darker than it
+            let tone = fitted.map(|tone| tone.get()).unwrap_or_default();
+            // Opened again if what it's on turns out lighter or darker than it
             // looked: the old map goes first, as phones allow few at once.
             opening.set_value(None);
             map.set_value(None);
             let task = Task::spawn(async move {
-                let mode = if card.is_some() { ffi::ViewMode::Card } else { ffi::ViewMode::Inline };
+                let mode = if fitted.is_some() { ffi::ViewMode::Fitted } else { ffi::ViewMode::Inline };
                 match ffi::SectorView::open(&el, tone, mode).await {
                     Ok(view) => {
                         let shown = (sectors.try_get_untracked(), answer.try_get_untracked(), spots.try_get_untracked());
@@ -130,15 +81,38 @@ pub fn SectorMap(
         false => "Map of where they were",
     };
     view! {
-        <div class="sector-map-frame" class:on-card=card.is_some() data-control=card.map(|_| "")>
+        <div class="sector-map-frame" class:fitted=fitted.is_some() data-control=fitted.map(|_| "")>
             <div class="sector-map compact" node_ref=host role="region" aria-label=label></div>
             {move || problem.get().map(|p| view! { <p class="sector-map-note">{format!("The map couldn't open: {p}")}</p> })}
         </div>
     }
 }
 
-/// The Gamemaster's Echo sectors, on the Setup tab: a map to draw, reshape,
-/// name and delete them on, and their names as a list.
+/// What the [`SectorEditor`] says sectors are for.
+#[derive(Clone, Copy, Debug)]
+pub struct SectorWords {
+    pub about: &'static str,
+    /// What being on top means, where sectors overlap.
+    pub overlap: &'static str,
+    /// There are no sectors yet.
+    pub none: &'static str,
+    /// There's only one, if that isn't enough.
+    pub one: Option<&'static str>,
+}
+
+impl Default for SectorWords {
+    fn default() -> Self {
+        Self {
+            about: "The parts of the map that players see and choose spots in.",
+            overlap: "Where sectors overlap, the one on top counts.",
+            none: "No sectors yet.",
+            one: None,
+        }
+    }
+}
+
+/// The game's sectors, on the Setup tab: a map to draw, reshape, name and
+/// delete them on, and their names as a list.
 #[component]
 pub fn SectorEditor(
     game_id: i64,
@@ -148,6 +122,8 @@ pub fn SectorEditor(
     /// The game is over, so the sectors are fixed.
     #[prop(into)]
     locked: Signal<bool>,
+    #[prop(optional)]
+    words: SectorWords,
 ) -> impl IntoView {
     let loaded = LocalResource::new(move || admin_get_sectors(game_id));
     let sectors = RwSignal::new(Vec::<Sector>::new());
@@ -344,7 +320,7 @@ pub fn SectorEditor(
                     <p class="field-hint">"Drag a corner to move it, or the dot between two corners to add one."</p>
                     <Show when=move || sectors.with(|l| l.len() > 1)>
                         <div class="sector-tools">
-                            <p class="field-hint">"Where sectors overlap, Echo names the one on top."</p>
+                            <p class="field-hint">{words.overlap}</p>
                             <button type="button" class="btn-ghost" disabled=move || tools.busy.get() || at_end(true)
                                 on:click=move |_| restack(true)>"Bring to front"</button>
                             <button type="button" class="btn-ghost" disabled=move || tools.busy.get() || at_end(false)
@@ -396,10 +372,7 @@ pub fn SectorEditor(
         <section id="sectors" class="card space-y-3" aria-labelledby="map-sectors">
             <div class="space-y-1">
                 <h2 id="map-sectors" class="section-title">"Map sectors"</h2>
-                <p class="text-sm text-slate-400">
-                    "Used by Echo to name which sector holds The Box, and by location-picking cards to bound chosen spots. "
-                    "Where sectors overlap, the top one wins (newest unless reordered). Echo needs at least two."
-                </p>
+                <p class="text-sm text-slate-400">{words.about}</p>
             </div>
             {move || load_error.get().map(alert)}
             <Show
@@ -435,14 +408,14 @@ pub fn SectorEditor(
                     }
                 }).collect_view()}
             </ul>
-            <Show when=move || ready.get() && sectors.with(|l| l.len() < 2)>
-                <p class="meta-text">
-                    {move || match sectors.with(Vec::len) {
-                        0 => "No sectors yet, so Echo can't be played.",
-                        _ => "One sector so far. Echo needs at least two.",
-                    }}
-                </p>
-            </Show>
+            {move || {
+                let few = match sectors.with(Vec::len) {
+                    0 => Some(words.none),
+                    1 => words.one,
+                    _ => None,
+                };
+                few.filter(|_| ready.get()).map(|few| view! { <p class="meta-text">{few}</p> })
+            }}
         </section>
     }
 }
