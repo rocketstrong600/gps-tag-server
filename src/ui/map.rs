@@ -15,8 +15,8 @@ use crate::{
         admin_restack_sector, SectorWrite,
     },
     models::{Sector, MAX_SECTOR_NAME},
-    ui::{alert, error_text},
 };
+use ui_kit::{alert, error_text};
 
 #[cfg(feature = "hydrate")]
 mod ffi;

@@ -6,8 +6,9 @@ use crate::{
     },
     duration::ago,
     models::{CommsChannel, CommsEntry, CommsStatus, CODE_NOT_NEEDED},
-    ui::{error_note, failure, events::{use_live_events, Feed}, live_game::server_clock},
+    ui::{events::{use_live_events, Feed}, live_game::server_clock},
 };
+use ui_kit::{error_note, failure};
 
 #[component]
 pub fn AdminCommsPanel() -> impl IntoView {

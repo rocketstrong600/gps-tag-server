@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use leptos::prelude::*;
 
-use super::ClientOnly;
 use crate::api::teams::get_team_bubbles;
+use ui_kit::ClientOnly;
 
 /// Only player pages load thumbnails. In particular, completed scoreboards
 /// are public and can also be opened without a player session.

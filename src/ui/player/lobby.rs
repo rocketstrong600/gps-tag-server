@@ -7,12 +7,12 @@ use crate::{
     },
     models::{Game, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
     ui::{
-        error_note, failure,
         events::{use_live_events, FlowFeed},
         teams::{team_count_label, TeamMembers, TeamNameField},
         PlayerHeader,
     },
 };
+use ui_kit::{error_note, failure};
 
 #[component]
 pub fn GameSetupUI(
@@ -25,7 +25,7 @@ pub fn GameSetupUI(
     let current_player_id = player.id;
     let initial_team_id = player.team_id;
     let camera = RwSignal::new(None);
-    let ready = crate::ui::hydrated();
+    let ready = ui_kit::hydrated();
 
     let create_team = ServerAction::<CreateTeam>::new();
     let select_team = ServerAction::<SelectTeam>::new();

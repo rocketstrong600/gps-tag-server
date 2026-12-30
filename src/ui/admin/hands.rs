@@ -23,12 +23,11 @@ use crate::{
     },
     models::{FlowEvent, GameStatus, LiveEvent},
     ui::{
-        alert, error_note, error_text,
         events::{use_live_events, CardFeed},
         live_game::LiveGame,
-        ClientOnly,
     },
 };
+use ui_kit::{alert, error_note, error_text, ClientOnly};
 
 #[component]
 pub fn AdminHandsPanel(game: LiveGame) -> impl IntoView {

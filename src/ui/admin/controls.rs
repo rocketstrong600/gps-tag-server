@@ -14,10 +14,10 @@ use crate::{
     duration::{format_duration, parse_minutes},
     models::{CommsStatus, FlowEvent, LedgerAdjustment, LedgerCurrency, ServerEvent, TimedEffectKind},
     ui::{
-        alert, error_note,
         events::{use_live_events, Feed},
     },
 };
+use ui_kit::{alert, error_note};
 
 /// Texts the team's confirmed phones and lists what was sent to them.
 #[component]

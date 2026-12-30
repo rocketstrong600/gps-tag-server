@@ -6,8 +6,9 @@ use crate::{
         ResendConfirmationCode,
     },
     models::{Game, GameStatus, Player},
-    ui::{alert, error_note, failure, GameStatusBadge, PlayerHeader},
+    ui::{GameStatusBadge, PlayerHeader},
 };
+use ui_kit::{alert, error_note, failure};
 
 #[component]
 pub fn LoggedOutUI(

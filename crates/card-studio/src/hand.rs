@@ -8,10 +8,10 @@ use std::{borrow::Cow, future::Future, sync::Arc, time::Duration};
 use flow::{
     events::{FlowEvent, LiveEvent},
     live::{use_live_events, FlowFeed, LiveEvents},
-    ui::{error_note, error_text, ClientOnly},
 };
 use leptos::{context::Provider, prelude::*};
 use proof::{camera::position, sheet::ProofRequest};
+use ui_kit::{error_note, error_text, ClientOnly};
 
 use crate::{
     api::{

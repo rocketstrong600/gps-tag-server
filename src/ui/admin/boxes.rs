@@ -10,8 +10,9 @@ use crate::{
         },
         comms::AdminPrefetchBoxAudio,
     },
-    ui::{alert, error_note, failure, admin::controls::plural, buttons::Confirm, events::{use_live_events, Feed}},
+    ui::{admin::controls::plural, events::{use_live_events, Feed}},
 };
+use ui_kit::{alert, error_note, failure, Confirm};
 
 /// A Box's event in words, for the Gamemaster and for spectators, who are only
 /// sent the ones they may see.
@@ -34,7 +35,6 @@ pub(crate) fn describe_event(ev: &BoxEvent) -> String {
         BoxEvent::SmsReceived { from, text } => format!("Text from {from}: {text}"),
     }
 }
-
 fn done(text: String) -> AnyView {
     view! { <p class="alert-success" role="status">{text}</p> }.into_any()
 }

@@ -26,7 +26,7 @@ pub fn PlayerMap(
 ) -> impl IntoView {
     let dialog = NodeRef::<html::Dialog>::new();
     let open = RwSignal::new(false);
-    let ready = crate::ui::hydrated();
+    let ready = ui_kit::hydrated();
     let show = move |_| {
         #[cfg(feature = "hydrate")]
         if let Some(el) = dialog.get_untracked() {

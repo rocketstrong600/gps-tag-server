@@ -11,9 +11,9 @@ use flow::{
     events::FlowEvent,
     live::use_live_events,
     model::{TeamPhotoStatus, TEAM_PHOTO_MAX_EDGE},
-    ui::error_text,
 };
 use leptos::{html, prelude::*, task::spawn_local};
+use ui_kit::error_text;
 
 use crate::{
     api::open_capture,

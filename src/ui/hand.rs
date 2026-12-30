@@ -14,11 +14,11 @@ use crate::{
     models::{range_label, Finding, GooglePlace, IntelReport, Sector},
     ui::{
         compass::{allow, DowsingCompass},
-        error_text,
         events::{use_live_events, Feed},
         map::{self, LocationPicker, SectorMap},
     },
 };
+use ui_kit::error_text;
 
 /// The page a link to a team's hand opens: the card if given, or else the
 /// choice of mandatory challenge the team owes.

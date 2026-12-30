@@ -1,0 +1,15 @@
+[package]
+name = "ui-kit"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+leptos = { version = "0.8.0", features = ["nightly"] }
+
+# Browser only
+wasm-bindgen = { version = "0.2.106", optional = true }
+web-sys = { version = "0.3", features = ["HtmlDialogElement"], optional = true }
+
+[features]
+hydrate = ["leptos/hydrate", "dep:wasm-bindgen", "dep:web-sys"]
+ssr = ["leptos/ssr"]

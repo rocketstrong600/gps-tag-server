@@ -1,5 +1,5 @@
 use super::controls::{EditorToolbar, ManifestDraft};
-use flow::ui::{alert, failure};
+use ui_kit::{alert, failure};
 use leptos::prelude::*;
 
 use crate::{

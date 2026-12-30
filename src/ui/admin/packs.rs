@@ -8,11 +8,11 @@ use crate::{
     },
     models::AdminHomeState,
     ui::{
-        error_note,
         admin::{AdminHeader, AdminLoginCard},
         events::use_live_events,
     },
 };
+use ui_kit::error_note;
 
 #[component]
 pub fn AdminPacksPage() -> impl IntoView {

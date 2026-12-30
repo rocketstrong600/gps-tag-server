@@ -5,10 +5,7 @@
 use card_studio::{
     card_table::CardFaceView, events::CardEvent, hand::CatalogScope, model::CardReview, schema::CaptureMode,
 };
-use flow::{
-    gps::{circle_outline, distance_m},
-    ui::Photo,
-};
+use flow::gps::{circle_outline, distance_m};
 use leptos::prelude::*;
 use proof::{
     api::admin_review_submission,
@@ -22,13 +19,12 @@ use crate::{
     duration::ago,
     models::{FlowEvent, GameStatus, LiveEvent, Sector},
     ui::{
-        error_note, error_text,
         events::{use_live_events, Feed},
         live_game::LiveGame,
         map::SectorMap,
-        ClientOnly,
     },
 };
+use ui_kit::{error_note, error_text, ClientOnly, Photo};
 
 #[component]
 pub fn AdminReviewPanel(

@@ -8,7 +8,7 @@ pub mod upload;
 
 use controls::{sample_vars, FlipButton};
 
-use flow::ui::{error_note, failure};
+use ui_kit::{error_note, failure};
 use leptos::prelude::*;
 
 use crate::{

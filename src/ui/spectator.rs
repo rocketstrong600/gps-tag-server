@@ -15,7 +15,6 @@ use crate::{
     models::{GameStatus, SpectatorBoxInfo, SpectatorState},
     ui::{
         admin::{boxes::describe_event, controls::plural},
-        alert, error_note, failure,
         events::{use_live_events, Feed, FlowFeed},
         game_log::GameLogUI,
         live_game::{same_game_page, LiveGame, LiveGames, Viewer},
@@ -25,6 +24,7 @@ use crate::{
         GameStatusBadge,
     },
 };
+use ui_kit::{alert, error_note, failure};
 
 #[component]
 pub fn SpectatorPage() -> impl IntoView {

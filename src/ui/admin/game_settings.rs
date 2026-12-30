@@ -8,12 +8,9 @@ use leptos::{html, prelude::*};
 use crate::{
     api::games::AdminUpdateGameSettings,
     models::{CardTypeSettings, FlowEvent, GameSettings},
-    ui::{
-        admin::unsaved::{Edit, SaveButton, Unsaved},
-        alert, error_text,
-        events::use_live_events,
-    },
+    ui::events::use_live_events,
 };
+use ui_kit::{alert, error_text, Edit, SaveButton, Unsaved};
 
 /// A numeric setting keeps its input text while the GM edits it, including a
 /// temporarily empty field or a partially typed decimal.

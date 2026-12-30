@@ -8,11 +8,10 @@ use crate::{
         FlowEvent, GameLogCategory, GameLogEntry, TimedEffectKind, TimedEffectStatus,
     },
     ui::{
-        error_note, failure,
-        buttons::Confirm,
         events::use_live_events, live_game::LiveGame,
     },
 };
+use ui_kit::{error_note, failure, Confirm};
 
 fn tone_badge_class(tone: &str) -> &'static str {
     match tone {

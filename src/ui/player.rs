@@ -24,8 +24,6 @@ use crate::{
     },
     models::{Game, GameStatus, Player, SessionState},
     ui::{
-        error_note,
-        drawer::{Side, SideDrawer},
         events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
         hand::GpsTagHand,
@@ -39,6 +37,7 @@ use crate::{
         GameStatusBadge, PlayerHeader,
     },
 };
+use ui_kit::{error_note, Side, SideDrawer};
 
 /// Main player home page state machine (`/`).
 #[component]

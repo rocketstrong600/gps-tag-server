@@ -18,23 +18,22 @@ use crate::{
     duration,
     models::{AdminGameState, GameStatus},
     ui::{
-        alert, error_note, failure,
         admin::{
             dev::AdminDevDiagnosticsPanel, game_packs::AdminGamePacksPanel,
             game_settings::AdminGameSettingsPanel,
             hands::AdminHandsPanel, review::AdminReviewPanel, team_sheet::TeamSheet,
-            teams::AdminTeamAllocationUI, unsaved::Unsaved, AdminHeader, AdminLoginCard,
+            teams::AdminTeamAllocationUI, AdminHeader, AdminLoginCard,
         },
-        buttons::Confirm,
         events::{use_live_events, FlowFeed},
         game_log::GameLogUI,
         live_game::{LiveGames, Viewer},
         map::{GmLiveMap, SectorEditor},
         scoreboard::ScoreboardUI,
         teams::{allocation_label, team_limit_label},
-        hydrated, ClientOnly, GameStatusBadge,
+        GameStatusBadge,
     },
 };
+use ui_kit::{alert, error_note, failure, hydrated, ClientOnly, Confirm, Unsaved};
 
 /// The game page's sections, one at a time under the sticky bar. The address
 /// keeps the open one (`?tab=cards`), so a reload stays there.

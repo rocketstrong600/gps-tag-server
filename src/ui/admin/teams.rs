@@ -10,15 +10,13 @@ use crate::{
     },
     models::TeamAllocRule,
     ui::{
-        error_note, failure,
-        buttons::Confirm,
         events::use_live_events,
         teams::{allocation_label, team_count_label, TeamMembers, TeamNameField},
     },
 };
+use ui_kit::{error_note, failure, Confirm};
 
 pub(super) type AdminRoster = LocalResource<Result<crate::models::AdminGameRoster, ServerFnError>>;
-
 #[component]
 pub fn AdminTeamAllocationUI(
     game_id: i64,
@@ -299,7 +297,7 @@ pub(super) fn TeamPhoto(team_id: i64) -> impl IntoView {
         ))
     }));
     move || photo.get().map(|(src, alt)| view! {
-        <flow::ui::Photo src=src alt=alt class="team-photo" lazy=true />
+        <ui_kit::Photo src=src alt=alt class="team-photo" lazy=true />
     })
 }
 

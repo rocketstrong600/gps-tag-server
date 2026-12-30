@@ -14,13 +14,12 @@ use crate::{
     duration,
     models::{GameChannelConfig, PackRefresh, StandingCardSetup},
     ui::{
-        alert, error_note, error_text, failure,
-        admin::{controls::plural, unsaved::{Edit, SaveButton, Unsaved}},
-        buttons::{Confirm, Switch},
+        admin::controls::plural,
         card_view::{safe_css_color, CardView, PackFontsStyle},
         events::{use_live_events, CardFeed},
     },
 };
+use ui_kit::{alert, error_note, error_text, failure, Confirm, Edit, SaveButton, Switch, Unsaved};
 
 fn scope_label(scope: ChannelScope) -> String {
     match scope {

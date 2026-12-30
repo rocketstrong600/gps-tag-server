@@ -53,6 +53,7 @@ box-proto = { path = "crates/box-proto" }
 card-studio = { path = "crates/card-studio" }
 flow = { path = "crates/flow" }
 proof = { path = "crates/proof" }
+ui-kit = { path = "crates/ui-kit" }
 rand = { version = "0.9", optional = true }
 async-trait = { version = "0.1", optional = true }
 cfg-if = "1.0.5"
@@ -73,6 +74,7 @@ hydrate = [
     "card-studio/hydrate",
     "flow/hydrate",
     "proof/hydrate",
+    "ui-kit/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
     "dep:wasm-bindgen-futures",
@@ -84,6 +86,7 @@ ssr = [
     "card-studio/ssr",
     "flow/ssr",
     "proof/ssr",
+    "ui-kit/ssr",
     "box-proto/auth",
     "dep:async-trait",
     "dep:rand",

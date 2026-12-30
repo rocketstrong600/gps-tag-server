@@ -4,12 +4,9 @@
 //! its answer ([`RevealedCard`]), and [`TeamIntel`] lists them all, each
 //! opening its card again. The game draws what only it can find out
 //! ([`HandScreen::finding`](super::HandScreen::finding)).
-use flow::{
-    duration::ago,
-    live::use_live_events,
-    ui::{error_note, Photo},
-};
+use flow::{duration::ago, live::use_live_events};
 use leptos::prelude::*;
+use ui_kit::{error_note, Photo};
 
 use super::screen::{Screen, Spot};
 use crate::{

@@ -5,8 +5,9 @@ use leptos::prelude::*;
 use crate::{
     duration::format_duration,
     models::{GameStatus, TeamScore},
-    ui::{error_note, live_game::LiveGame},
+    ui::live_game::LiveGame,
 };
+use ui_kit::error_note;
 
 // Team ID gives tied rows a stable display order, never a winning margin.
 fn standings(mut scores: Vec<(i64, i64)>) -> Vec<(i64, usize)> {
