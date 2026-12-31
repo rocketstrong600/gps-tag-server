@@ -32,7 +32,7 @@ packs/
 ```
 
 - **Pack ID:** The directory name (`[a-z0-9_-]+`, e.g. `melbourne-base`).
-- **Asset URLs:** Served by `gps-tag-server` at `GET /api/packs/{pack_id}/assets/{rel_path}` with strict path-traversal & canonical symlink containment checks (matching `src/server/audio.rs`).
+- **Asset URLs:** Served by `gps-tag-server` to the Gamemaster at `GET /api/packs/{pack_id}/assets/{rel_path}` with strict path-traversal & canonical symlink containment checks (matching `src/server/audio.rs`).
 - **`.zip` Import/Export:** Exporting zips the pack directory cleanly; importing validates `pack.toml`, all referenced assets, file-size limits, and card schemas before extracting atomically into `packs_dir`.
 
 ---

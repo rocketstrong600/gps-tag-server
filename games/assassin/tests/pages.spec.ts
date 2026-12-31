@@ -72,6 +72,10 @@ test("a team is given a target, catches it and gets another", async ({ browser }
     const names = ["Alex", "Kim", "Sam"];
     const players = await Promise.all(names.map(() => open(browser, url)));
     for (const [i, name] of names.entries()) await signUp(players[i], name, `040000000${i}`);
+    // The pack being edited is the Gamemaster's to see. Players get their game's copy.
+    const art = `${url}/api/packs/spies/assets/front_mission.svg`;
+    expect((await gm.request.get(art)).status()).toBe(200);
+    expect((await players[0].request.get(art)).status()).toBe(401);
     await gm.getByRole("button", { name: "Start game" }).click();
     await gm.getByRole("dialog").getByRole("button", { name: "Start game" }).click();
 

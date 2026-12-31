@@ -1178,11 +1178,15 @@ fn svg_back(bg: &str, accent: &str, label: &str) -> String {
 }
 
 /// `GET /api/packs/{pack_id}/assets/{*rel_path}` — serve pack artwork/fonts safely.
+/// Players get theirs from their game's own copy instead.
 pub async fn asset_handler(
     Extension(studio): Extension<CardStudioState>,
     req_headers: HeaderMap,
     AxumPath((pack_id, rel_path)): AxumPath<(String, String)>,
 ) -> Response {
+    if let Err(err) = studio.authorize(&req_headers).await {
+        return (StatusCode::UNAUTHORIZED, err).into_response();
+    }
     let Ok(clean_rel) = sanitize_asset_rel_path(&rel_path, false) else {
         return (StatusCode::BAD_REQUEST, "Invalid asset path").into_response();
     };
