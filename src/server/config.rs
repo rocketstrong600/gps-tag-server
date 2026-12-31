@@ -174,8 +174,11 @@ pub fn check_time_zone(name: &str) -> Result<(), String> {
 pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
     let path = path.as_ref();
     match fs::read_to_string(path) {
-        Ok(content) => toml::from_str(&content)
-            .unwrap_or_else(|e| panic!("Invalid TOML in {}: {e}", path.display())),
+        Ok(content) => toml::from_str(&content).unwrap_or_else(|e| {
+            // The whole error quotes the line, which can have a password in it.
+            let line = e.span().map_or(1, |at| content[..at.start].matches('\n').count() + 1);
+            panic!("Invalid TOML in {} at line {line}: {}", path.display(), e.message())
+        }),
         Err(e) if e.kind() == ErrorKind::NotFound => {
             let cfg = ServerConfig {
                 admin_password: random_password(),
