@@ -39,8 +39,6 @@ async fn the_migrations_make_every_table_the_parts_use() {
         part.run(&mut parts).await.unwrap();
     }
     let mut ours = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    // Twice, as every start after the first finds it done.
-    tables::migrate(&mut ours).await.unwrap();
     tables::migrate(&mut ours).await.unwrap();
 
     let have = columns(&mut ours).await;
@@ -54,4 +52,13 @@ async fn the_migrations_make_every_table_the_parts_use() {
     for (name, wanted) in guards(&mut parts).await {
         assert_eq!(have.get(&name), Some(&wanted), "{name}");
     }
+}
+
+#[tokio::test]
+async fn every_start_after_the_first_changes_nothing() {
+    let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
+    tables::migrate(&mut db).await.unwrap();
+    let first = columns(&mut db).await;
+    tables::migrate(&mut db).await.unwrap();
+    assert_eq!(columns(&mut db).await, first);
 }
