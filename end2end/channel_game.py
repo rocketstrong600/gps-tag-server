@@ -91,11 +91,15 @@ with server() as (url, password, db):
                 instance_id=instance, target_team_id=teams[target]["team"],
                 inputs={"challenge": str(i) for i in passed}, fix=None))
         elif verb == "grant":
-            # A card taken from another team is in the discard pile.
+            card = cards[rest[1]]["game_card_id"]
+            # A card taken from another team is in the discard pile. The only copy
+            # may also have been dealt as somebody's first challenge.
             with sqlite3.connect(db) as conn:
                 conn.execute("UPDATE game_card_copies SET location = 'deck' WHERE location = 'discard'")
-            gm.call("admin_grant_card", game_id=game, team_id=teams[rest[0]]["team"],
-                    game_card_id=cards[rest[1]]["game_card_id"])
+                conn.execute("INSERT INTO game_card_copies(game_id, game_card_id, kind, location)"
+                             " SELECT game_id, id, kind, 'deck' FROM game_cards WHERE id = ? AND NOT EXISTS"
+                             " (SELECT 1 FROM game_card_copies WHERE game_card_id = ? AND location = 'deck')", (card, card))
+            gm.call("admin_grant_card", game_id=game, team_id=teams[rest[0]]["team"], game_card_id=card)
         elif verb == "take":
             gm.call("admin_remove_card", game_id=game, team_id=teams[rest[0]]["team"],
                     instance_id=held(*rest)[0])
