@@ -32,13 +32,13 @@ with server() as (url, password, db):
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     players = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         team = player.call("create_team", team_name=name)["id"]
         # A teammate on a second phone, to watch the team's table change.
-        mate = Session(url, routes)
+        mate = Session(url, routes).invited(gm, game)
         mid = mate.call("create_player", game_id=game, player_name=name + " 2",
                         phone_contact=f"040000001{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=mid)

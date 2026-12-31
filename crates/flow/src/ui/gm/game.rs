@@ -1,7 +1,7 @@
 //! One game, from setting it up to its final scores.
 use std::sync::Arc;
 
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
 use leptos_router::{
     components::A,
     hooks::{use_navigate, use_params_map, use_query_map},
@@ -17,8 +17,8 @@ use crate::{
     api::{
         auth::{AdminLogin, AdminLogout},
         games::{
-            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame, AdminStartGame,
-            DeleteGame, SetActiveGame,
+            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
+            AdminRotateInviteCode, AdminStartGame, DeleteGame, SetActiveGame,
         },
         spectator::AdminRotateSpectatorCode,
         teams::get_admin_roster,
@@ -66,6 +66,7 @@ pub fn AdminGamePage() -> impl IntoView {
     let pause_game = ServerAction::<AdminPauseGame>::new();
     let resume_game = ServerAction::<AdminResumeGame>::new();
     let complete_game = ServerAction::<AdminCompleteGame>::new();
+    let rotate_invite = ServerAction::<AdminRotateInviteCode>::new();
     let rotate_spectator = ServerAction::<AdminRotateSpectatorCode>::new();
     let live = use_live_events();
 
@@ -98,6 +99,7 @@ pub fn AdminGamePage() -> impl IntoView {
     });
     Effect::new(move |_| {
         if let Some(game_id) = game_id() {
+            live.after_write(rotate_invite.value(), FlowEvent::GameChanged { game_id });
             live.after_write(rotate_spectator.value(), FlowEvent::SpectatorCodeChanged { game_id });
         }
     });
@@ -202,6 +204,7 @@ pub fn AdminGamePage() -> impl IntoView {
                             }
                             Ok(AdminGameState::Authorized {
                                 game,
+                                invite_code,
                                 spectator_code,
                                 private,
                             }) => {
@@ -317,6 +320,7 @@ pub fn AdminGamePage() -> impl IntoView {
 
                                     {[start_game.value(), pause_game.value(), resume_game.value(), complete_game.value()].map(failure)}
                                     {[set_active.value(), delete_game.value()].map(failure)}
+                                    {failure(rotate_invite.value())}
                                     {failure(rotate_spectator.value())}
                                     {own.with_value(|own| own.failures())}
 
@@ -329,6 +333,11 @@ pub fn AdminGamePage() -> impl IntoView {
                                             <p class="meta-text">{rules}</p>
                                         </div>
                                         <div class="gm-codes">
+                                            // Nobody can join once it has started.
+                                            {(status == GameStatus::Setup).then(|| view! {
+                                                <InviteCode game_id=id code=invite_code shown=show_codes rotate=rotate_invite />
+                                            }
+                                                .into_any())}
                                             <span class="meta-text">"Spectator code"</span>
                                             <code class="gm-code text-cyan-300">
                                                 {move || if show_codes.get() { spectator_code.clone() } else { "••••••••".to_string() }}
@@ -402,6 +411,70 @@ pub fn AdminGamePage() -> impl IntoView {
                 }}
                 <AdminGamePanels state=state tab=current own=own review_count=review_count />
             </Transition>
+        </div>
+    }
+}
+
+/// The invite's line among the codes, with a dialog for handing it out.
+#[component]
+fn InviteCode(
+    game_id: i64,
+    code: String,
+    #[prop(into)] shown: Signal<bool>,
+    rotate: ServerAction<AdminRotateInviteCode>,
+) -> impl IntoView {
+    let dialog = NodeRef::<html::Dialog>::new();
+    // Only the browser knows the address the site is on.
+    let link = RwSignal::new(String::new());
+    let copied = RwSignal::new(false);
+    let path = format!("/join/{code}");
+    let show = move |_| {
+        copied.set(false);
+        #[cfg(feature = "hydrate")]
+        if let Some(dialog) = dialog.get_untracked() {
+            link.set(window().location().origin().unwrap_or_default() + &path);
+            let _ = dialog.show_modal();
+        }
+        #[cfg(not(feature = "hydrate"))]
+        let _ = &path;
+    };
+    let hide = move |_| {
+        #[cfg(feature = "hydrate")]
+        if let Some(dialog) = dialog.get_untracked() {
+            dialog.close();
+        }
+    };
+    let copy = move |_| {
+        #[cfg(feature = "hydrate")]
+        leptos::task::spawn_local(async move {
+            let clipboard = window().navigator().clipboard();
+            let done = wasm_bindgen_futures::JsFuture::from(clipboard.write_text(&link.get_untracked())).await;
+            copied.set(done.is_ok());
+        });
+    };
+    view! {
+        <span class="meta-text">"Invite code"</span>
+        <code class="gm-code text-emerald-300">
+            {move || if shown.get() { code.clone() } else { "••••••••".to_string() }}
+        </code>
+        <div class="flex flex-wrap gap-2">
+            <button type="button" class="btn-ghost" aria-haspopup="dialog" on:click=show>"Invite players"</button>
+            <Confirm label=Signal::derive(move || if rotate.pending().get() { "Changing…" } else { "New code" }.to_string())
+                class="btn-ghost" title="Make a new invite?".to_string()
+                text="The old link and code stop working. Players who have signed up already stay in."
+                action="Make a new code" disabled=rotate.pending()
+                on_confirm=move |()| { rotate.dispatch(AdminRotateInviteCode { game_id }); } />
+            <dialog node_ref=dialog class="confirm" aria-label="Invite players">
+                <h2 class="section-title">"Invite players"</h2>
+                <p class="text-sm text-slate-300">"Anyone with this link can sign up until the game starts."</p>
+                <p class="invite-link">{link}</p>
+                <div class="form-actions">
+                    <button type="button" class="btn-secondary" on:click=hide>"Close"</button>
+                    <button type="button" class="btn-success" on:click=copy>
+                        {move || if copied.get() { "Copied" } else { "Copy link" }}
+                    </button>
+                </div>
+            </dialog>
         </div>
     }
 }

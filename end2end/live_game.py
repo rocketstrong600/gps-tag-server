@@ -106,6 +106,11 @@ class Session:
         with self.client.open(self.base + path, timeout=12) as response:
             return response.read().decode()
 
+    def invited(self, gm, game):
+        """This session once it has opened the game's invite link, as a new player must."""
+        self.get("/join/" + gm.call("get_admin_game", id=game)["Authorized"]["invite_code"])
+        return self
+
     def call(self, action, *, reject=None, as_json=False, **fields):
         """`as_json` is for the functions that take their input as JSON."""
         headers = {"Accept": "application/json"}
@@ -176,7 +181,19 @@ def exercise(url, password, database):
                    max_teams_rule=5, starting_cash=100, tag_immunity_secs=0)
     gid = game["id"]
     gm.call("set_active_game", game_id=gid)
-    assert 'name="game_id"' in guest.get("/")
+    # Only the invite says which game is on and lets anyone sign up.
+    newcomer = dict(game_id=gid, player_name="Unverified", phone_contact="0400000008", pin="1234")
+    page = guest.get("/")
+    assert "Invite code" in page and "Field Test" not in page and 'name="game_id"' not in page
+    guest.call("create_player", **newcomer, reject="invite to sign up")
+    guest.call("enter_invite", code="WRONG", reject="invite code")
+    guest.invited(gm, gid)
+    gm.call("admin_rotate_invite_code", game_id=gid)
+    assert "doesn’t work for this game" in guest.get("/")
+    guest.call("create_player", **newcomer, reject="invite to sign up")
+    guest.invited(gm, gid)
+    page = guest.get("/")
+    assert "Field Test" in page and 'name="game_id"' in page
     info = gm.call("get_admin_game", id=gid)["Authorized"]
     code = info["spectator_code"]
     assert spectator.call("spectator_join", code=code) == code
@@ -185,7 +202,7 @@ def exercise(url, password, database):
     players = {}
     with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as db:
         for n, team in enumerate(["Red", "Blue", "Green"], 1):
-            client = Session(url, routes)
+            client = Session(url, routes).invited(gm, gid)
             player = client.call("create_player", game_id=gid, player_name=f"Player {n}",
                                  phone_contact=f"040000000{n}", pin="1234")
             pid = player["id"]
@@ -231,8 +248,7 @@ def exercise(url, password, database):
     assert len(spectator.call("get_spectator_roster", game_id=gid)["players"]) == 3
     # A pending signup must neither appear on the roster nor survive game completion
     # as a dispatchable verification job.
-    guest.call("create_player", game_id=gid, player_name="Unverified",
-               phone_contact="0400000008", pin="1234")
+    guest.call("create_player", **newcomer)
     assert len(spectator.call("get_spectator_roster", game_id=gid)["players"]) == 3
     assert gm.call("admin_get_game_packs_setup", game_id=gid)["enabled_pack_ids"]
     with spectator.client.open(url + "/api/events", timeout=12) as stream:
@@ -399,7 +415,7 @@ def exercise(url, password, database):
     gm.call("set_active_game", game_id=gid)
     users = {}
     for n, name in enumerate(["Sun", "Moon"], 1):
-        client = Session(url, routes)
+        client = Session(url, routes).invited(gm, gid)
         pid = client.call("create_player", game_id=gid, player_name=name,
                           phone_contact=f"041000000{n}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)

@@ -3,7 +3,7 @@ use leptos::prelude::ServerFnError;
 use rand::Rng;
 use sqlx::{Executor, QueryBuilder, Sqlite, SqliteConnection};
 
-use super::{Flow, Result};
+use super::{invites::generate_invite_code, Flow, Result};
 use crate::model::{Game, TeamAllocRule};
 
 /// Every column a [`Game`](crate::model::Game) is read from, for a query to list.
@@ -24,7 +24,7 @@ pub async fn active_game_on<'e>(conn: impl Executor<'e, Database = Sqlite>) -> R
     Ok(sqlx::query_as(select).fetch_optional(conn).await?)
 }
 
-/// A game to make. It gets a spectator code of its own.
+/// A game to make. It gets an invite and a spectator code of its own.
 #[derive(Clone, Copy, Debug)]
 pub struct NewGame<'a> {
     pub name: &'a str,
@@ -44,7 +44,7 @@ pub enum Own<'a> {
 /// Make `game`, with the rules' `own` columns beside it, and say which it is.
 pub async fn create(conn: &mut SqliteConnection, game: NewGame<'_>, own: &[(&'static str, Own<'_>)]) -> Result<i64> {
     let mut insert = QueryBuilder::new(
-        "INSERT INTO game_sessions (game_name, team_alloc_rule, max_teams_rule, spectator_code, starting_cash, time_zone",
+        "INSERT INTO game_sessions (game_name, team_alloc_rule, max_teams_rule, invite_code, spectator_code, starting_cash, time_zone",
     );
     for (column, _) in own {
         insert.push(", ").push(*column);
@@ -55,6 +55,7 @@ pub async fn create(conn: &mut SqliteConnection, game: NewGame<'_>, own: &[(&'st
         .push_bind(game.name)
         .push_bind(game.team_alloc_rule)
         .push_bind(game.max_teams)
+        .push_bind(generate_invite_code())
         .push_bind(generate_spectator_code())
         .push_bind(game.starting_cash.max(0))
         .push_bind(game.time_zone);

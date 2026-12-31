@@ -105,7 +105,7 @@ with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") 
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     teams = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)

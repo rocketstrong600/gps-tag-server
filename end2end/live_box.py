@@ -102,8 +102,8 @@ def exercise(url, password, database):
 
     # Leave an older verification ahead of the new game's messages while offline.
     old = create("Prior")
-    Session(url, routes).call("create_player", game_id=old, player_name="Earlier",
-                              phone_contact="0400000009", pin="1234")
+    Session(url, routes).invited(gm, old).call("create_player", game_id=old, player_name="Earlier",
+                                               phone_contact="0400000009", pin="1234")
     gid = create("Current")
     spectator = Session(url, routes)
 
@@ -141,7 +141,7 @@ def exercise(url, password, database):
         assert not public()
         teams = {}
         for idx in [1, 2]:
-            player = Session(url, routes)
+            player = Session(url, routes).invited(gm, gid)
             phone = f"040000000{idx}"
             player.call("create_player", game_id=gid, player_name=f"Player {idx}",
                         phone_contact=phone, pin="1234")

@@ -13,12 +13,16 @@ ui-kit = { path = "../ui-kit" }
 # Browser only
 js-sys = { version = "0.3", optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
 web-sys = { version = "0.3", features = [
+    "Clipboard",
     "Document",
     "Element",
     "EventSource",
     "HtmlDialogElement",
+    "Location",
     "MessageEvent",
+    "Navigator",
     "VisibilityState",
     "Window",
 ], optional = true }
@@ -48,6 +52,7 @@ hydrate = [
     "ui-kit/hydrate",
     "dep:js-sys",
     "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
     "dep:web-sys",
 ]
 ssr = [

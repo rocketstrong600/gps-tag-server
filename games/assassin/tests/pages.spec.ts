@@ -70,7 +70,20 @@ test("a team is given a target, catches it and gets another", async ({ browser }
     await gm.getByRole("button", { name: "Set active" }).first().click();
 
     const names = ["Alex", "Kim", "Sam"];
-    const players = await Promise.all(names.map(() => open(browser, url)));
+    await gm.getByRole("button", { name: "Invite players" }).click();
+    const invite = await gm.getByText(`${url}/join/`).innerText();
+    await gm.getByRole("button", { name: "Close" }).click();
+    // The address alone says nothing of the game. The Gamemaster's link does.
+    const stranger = await open(browser, url);
+    await expect(stranger.getByLabel("Invite code")).toBeVisible();
+    await expect(stranger.getByText("Office")).toHaveCount(0);
+    await stranger.getByLabel("Invite code").fill("WRONG");
+    await stranger.getByRole("button", { name: "Continue" }).click();
+    await expect(stranger.getByText("That isn’t this game’s invite code.")).toBeVisible();
+    await stranger.getByLabel("Invite code").fill(invite.split("/join/")[1].toLowerCase());
+    await stranger.getByRole("button", { name: "Continue" }).click();
+    await expect(stranger.getByRole("button", { name: "Join game" })).toBeVisible();
+    const players = await Promise.all(names.map(() => open(browser, invite)));
     for (const [i, name] of names.entries()) await signUp(players[i], name, `040000000${i}`);
     // The pack being edited is the Gamemaster's to see. Players get their game's copy.
     const art = `${url}/api/packs/spies/assets/front_mission.svg`;

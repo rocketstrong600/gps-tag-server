@@ -264,7 +264,7 @@ def seed(binary, password):
     for team, players in TEAMS.items():
         for name in players:
             number += 1
-            player = local_session(routes)
+            player = local_session(routes).invited(gm, game)
             pid = player.call("create_player", game_id=game, player_name=name,
                               phone_contact=f"04000000{number:02}", pin=PIN)["id"]
             gm.call("admin_verify_player", player_id=pid)

@@ -9,6 +9,8 @@ use leptos_axum::{extract, ResponseOptions};
 pub const PLAYER_COOKIE: &str = "player_session";
 pub const ADMIN_COOKIE: &str = "admin_session";
 pub const SPECTATOR_COOKIE: &str = "spectator_session";
+/// The code of the last invite opened.
+pub const INVITE_COOKIE: &str = "game_invite";
 
 pub const SESSION_MAX_AGE_SECS: i64 = 604_800;
 
@@ -41,17 +43,16 @@ pub async fn get_cookie(name: &str) -> Result<Option<String>, ServerFnError> {
     Ok(jar.get(name).map(|c| c.value().to_string()))
 }
 
-pub fn set_cookie(name: &'static str, value: String) -> Result<(), ServerFnError> {
-    let cookie = Cookie::build((name, value))
-        .path("/")
-        .http_only(true)
-        .same_site(SameSite::Lax)
-        .secure(super::flow()?.config.secure_cookies)
-        .build();
+/// The header that has a browser keep a cookie for as long as a sign-in lasts.
+/// `secure` is whether to only send it back over HTTPS.
+pub(super) fn header(name: &'static str, value: &str, secure: bool) -> Result<HeaderValue, ServerFnError> {
+    let cookie = Cookie::build((name, value)).path("/").http_only(true).same_site(SameSite::Lax).secure(secure).build();
+    Ok(HeaderValue::from_str(&format!("{cookie}; Max-Age={SESSION_MAX_AGE_SECS}"))?)
+}
 
-    let header_str = format!("{cookie}; Max-Age={SESSION_MAX_AGE_SECS}");
-    let res = expect_context::<ResponseOptions>();
-    res.append_header(SET_COOKIE, HeaderValue::from_str(&header_str)?);
+pub fn set_cookie(name: &'static str, value: String) -> Result<(), ServerFnError> {
+    let header = header(name, &value, super::flow()?.config.secure_cookies)?;
+    expect_context::<ResponseOptions>().append_header(SET_COOKIE, header);
     Ok(())
 }
 

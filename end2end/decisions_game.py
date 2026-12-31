@@ -141,7 +141,7 @@ with TestServer(config) as srv:
             card_id="photo-tag", included="false")
     teams = []
     for num, name in enumerate(("Red", "Blue"), 1):
-        player = Session(srv.url, routes)
+        player = Session(srv.url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)

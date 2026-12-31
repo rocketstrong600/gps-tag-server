@@ -3,20 +3,22 @@
 //! cards, and points only ever come from the ledger.
 #![cfg(feature = "ssr")]
 #![recursion_limit = "256"]
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
     body::{to_bytes, Body},
-    http::Request,
+    http::{Request, Response},
     Router as Server,
 };
 use flow::{
+    api::auth::CreatePlayer,
     live::provide_live_events,
     model::{Game, GameStatus, LedgerAdjustment, LedgerCurrency, TeamAllocRule},
     server::{
         events::BusMessage,
         games::{self, NewGame, Own},
+        invites,
         ledger::{self, Entry, Standing},
         log::game_log,
         rules::{nothing, After, Tx},
@@ -29,8 +31,8 @@ use flow::{
     },
     ui::{provide_screens, AdminGamePage, AdminHome, HomePage, Screens, SpectatorPage, Words},
 };
-use leptos::{config::LeptosOptions, prelude::*};
-use leptos_axum::{generate_route_list, LeptosRoutes};
+use leptos::{config::LeptosOptions, prelude::*, server_fn::ServerFn};
+use leptos_axum::{generate_route_list, AxumRouteListing, LeptosRoutes};
 use leptos_router::{
     components::{Route, Router, Routes},
     path, SsrMode,
@@ -337,17 +339,32 @@ fn Site() -> impl IntoView {
     }
 }
 
-/// The page at `address`, for whoever has `cookie`.
-async fn page(flow: &Flow, address: &str, cookie: &str) -> String {
+/// Listing the routes stops every page in the process from loading its data, so
+/// it's done once, before the first page opens.
+static ROUTES: LazyLock<Vec<AxumRouteListing>> = LazyLock::new(|| generate_route_list(Site));
+
+/// What the web server answers to `request`.
+async fn ask(flow: &Flow, request: Request<Body>) -> Response<Body> {
     let options = LeptosOptions::builder().output_name("assassin").build();
     let given = flow.clone();
-    let site = Server::new()
-        .leptos_routes_with_context(&options, generate_route_list(Site), move || provide_context(given.clone()), Site)
-        .with_state(options);
-    let request = Request::get(address).header("cookie", cookie).body(Body::empty()).unwrap();
-    let answer = site.oneshot(request).await.unwrap();
-    assert_eq!(answer.status(), 200, "{address}");
+    Server::new()
+        .leptos_routes_with_context(&options, ROUTES.clone(), move || provide_context(given.clone()), Site)
+        .with_state(options)
+        .merge(invites::routes().with_state(flow.clone()))
+        .oneshot(request)
+        .await
+        .unwrap()
+}
+
+async fn text(answer: Response<Body>) -> String {
     String::from_utf8(to_bytes(answer.into_body(), usize::MAX).await.unwrap().into()).unwrap()
+}
+
+/// The page at `address`, for whoever has `cookie`.
+async fn page(flow: &Flow, address: &str, cookie: &str) -> String {
+    let answer = ask(flow, Request::get(address).header("cookie", cookie).body(Body::empty()).unwrap()).await;
+    assert_eq!(answer.status(), 200, "{address}");
+    text(answer).await
 }
 
 #[tokio::test]
@@ -373,11 +390,11 @@ async fn another_game_has_every_page() {
         pages.push(page);
     };
 
-    open("/", "", &["Assassin", "Office"]).await;
+    open("/", "", &["Assassin", "Invite code"]).await;
     open("/", alex, &["Office", "Alex"]).await;
     open(&gm_page, "", &["password"]).await;
     open("/admin", gm, &["Office", "Make a round of Assassin"]).await;
-    open(&gm_page, gm, &["Office", "Setup", "Random teams"]).await;
+    open(&gm_page, gm, &["Office", "Setup", "Random teams", "Invite players"]).await;
 
     flow.start_game(game).await.unwrap();
     let caught = points(game, 1, 3, "Caught Blue");
@@ -391,6 +408,49 @@ async fn another_game_has_every_page() {
 
     let leaks: Vec<_> = pages.iter().flat_map(|page| page.split('<')).filter(|text| names_gps_tag(text)).collect();
     assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// Someone who only finds the address learns nothing of the game, can't sign up
+/// and can't have a code sent to anyone.
+#[tokio::test]
+async fn nobody_signs_up_without_an_invite() {
+    let flow = server().await;
+    let game = new_game(&flow, "Office").await;
+    flow.activate(Some(game)).await.unwrap();
+    let invite = "SELECT invite_code FROM game_sessions";
+    let code: String = sqlx::query_scalar(invite).fetch_one(&flow.pool).await.unwrap();
+    let sign_up = async |name: &str, cookie: &str| {
+        let form = format!("game_id={game}&player_name={name}&phone_contact=0400000001&pin=1234");
+        let request = Request::post(CreatePlayer::PATH)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("accept", "application/json")
+            .header("cookie", cookie)
+            .body(Body::from(form))
+            .unwrap();
+        text(ask(&flow, request).await).await
+    };
+
+    for (cookie, says) in [("", "New players need an invite"), ("game_invite=WRONG", "Your invite doesn’t work")] {
+        let page = page(&flow, "/", cookie).await;
+        assert!(page.contains(says) && !page.contains("Office"), "{page}");
+        assert!(sign_up("Alex", cookie).await.contains("invite to sign up"));
+    }
+    // A game nobody made an invite for can't be joined by having none.
+    sqlx::query("UPDATE game_sessions SET invite_code = ''").execute(&flow.pool).await.unwrap();
+    assert!(sign_up("Alex", "game_invite=").await.contains("invite to sign up"));
+    sqlx::query("UPDATE game_sessions SET invite_code = ?").bind(&code).execute(&flow.pool).await.unwrap();
+
+    // The link hands over the code, however it was typed.
+    let link = format!("/join/{}", code.to_lowercase());
+    let answer = ask(&flow, Request::get(link).body(Body::empty()).unwrap()).await;
+    assert_eq!((answer.status().as_u16(), &answer.headers()["location"]), (303, &"/".parse().unwrap()));
+    let cookie = answer.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    assert_eq!(cookie, format!("game_invite={code}"));
+    let page = page(&flow, "/", &cookie).await;
+    assert!(page.contains("Office") && page.contains("Join game"), "{page}");
+    assert!(sign_up("Alex", &cookie).await.contains("\"player_name\":\"Alex\""));
+    let players: Vec<String> = sqlx::query_scalar("SELECT player_name FROM players").fetch_all(&flow.pool).await.unwrap();
+    assert_eq!(players, ["Alex"]);
 }
 
 /// Flow asks the game for its rules, so its code never names what's in one, and

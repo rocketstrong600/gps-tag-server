@@ -335,6 +335,7 @@ impl AppState {
         };
         Router::<Self>::new()
             .merge(flow::server::events::routes())
+            .merge(flow::server::invites::routes())
             .merge(team_photos::routes())
             .merge(media::routes())
             .merge(snapshot::routes())

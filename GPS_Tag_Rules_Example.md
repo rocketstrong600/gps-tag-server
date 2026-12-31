@@ -14,7 +14,7 @@ The team with the most time at the end of the game wins. You can be on the other
 
 ## Starting the game
 
-Sign up on the website with your name, phone number and PIN. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
+Open the Gamemaster’s invite link, or type its code on the website, and sign up with your name, phone number and PIN. The invite works until the game starts. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
 
 Once your team’s together, tap **Take team photo** in the lobby. Get everyone in the shot so the Gamemaster can see who’s on your team and what you’re wearing. One photo does the whole team. You can retake it before the game starts. If someone joins or leaves before then, take a new one.
 

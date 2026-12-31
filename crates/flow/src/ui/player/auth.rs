@@ -2,36 +2,50 @@
 use leptos::prelude::*;
 
 use crate::{
-    api::auth::{
-        ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout,
-        ResendConfirmationCode,
+    api::{
+        auth::{
+            ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout,
+            ResendConfirmationCode,
+        },
+        games::EnterInvite,
     },
-    model::{Game, GameStatus, Player},
+    model::{Game, Player},
     ui::{screens::{screens, words}, GameStatusBadge, PlayerHeader},
 };
 use ui_kit::{alert, error_note, failure};
 
 #[component]
 pub fn LoggedOutUI(
-    game: Game,
+    /// Which game it is, for a browser with its invite.
+    game: Option<Game>,
+    /// New players can still sign up.
+    open: bool,
+    /// The invite it has doesn't work.
+    wrong_invite: bool,
     login: ServerAction<PlayerLogin>,
+    invite: ServerAction<EnterInvite>,
     signup: ServerAction<CreatePlayer>,
 ) -> impl IntoView {
-    let allow_signup = game.status == GameStatus::Setup;
-    let show_signup = RwSignal::new(allow_signup);
+    let show_signup = RwSignal::new(open);
+    let game_id = game.as_ref().map(|g| g.id);
+    let (title, status) = match game {
+        Some(game) => (game.game_name, Some(game.status)),
+        None if open => ("Join the game".into(), None),
+        None => ("Sign in".into(), None),
+    };
 
     view! {
         <div class="pt-6 space-y-6">
             <header class="page-header">
                 <div class="min-w-0">
                     <p class="eyebrow">{words().game}</p>
-                    <h1 class="truncate page-title">{game.game_name}</h1>
+                    <h1 class="truncate page-title">{title}</h1>
                 </div>
-                <GameStatusBadge status=game.status />
+                {status.map(|status| view! { <GameStatusBadge status=status /> })}
             </header>
 
             <section class="card space-y-5">
-                {if allow_signup {
+                {if open {
                     view! {
                         <div class="tab-bar" role="tablist">
                             <button
@@ -53,10 +67,10 @@ pub fn LoggedOutUI(
                         </div>
 
                         {move || {
-                            if show_signup.get() {
-                                view! { <PlayerCreationUI game_id=game.id signup=signup /> }.into_any()
-                            } else {
-                                view! { <LoginUI login=login /> }.into_any()
+                            match (show_signup.get(), game_id) {
+                                (true, Some(id)) => view! { <PlayerCreationUI game_id=id signup=signup /> }.into_any(),
+                                (true, None) => view! { <InviteUI wrong=wrong_invite invite=invite /> }.into_any(),
+                                (false, _) => view! { <LoginUI login=login /> }.into_any(),
                             }
                         }}
                     }
@@ -72,6 +86,37 @@ pub fn LoggedOutUI(
                 }}
             </section>
         </div>
+    }
+}
+
+/// Asks for the invite's code. Its link does the same without any typing.
+#[component]
+fn InviteUI(wrong: bool, invite: ServerAction<EnterInvite>) -> impl IntoView {
+    let pending = invite.pending();
+    view! {
+        <ActionForm action=invite attr:class="space-y-4">
+            {wrong.then(|| alert("Your invite doesn’t work for this game. Ask the Gamemaster for a new one."))}
+            <label class="field-label">
+                "Invite code"
+                <input
+                    type="text"
+                    name="code"
+                    required
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    placeholder="K7M2P9QX"
+                    class="input-code uppercase"
+                />
+                <span class="field-hint">"New players need an invite. Open the Gamemaster’s link, or type its code."</span>
+            </label>
+
+            {failure(invite.value())}
+
+            <button type="submit" disabled=pending class="btn-primary">
+                {move || if pending.get() { "Checking…" } else { "Continue" }}
+            </button>
+        </ActionForm>
     }
 }
 

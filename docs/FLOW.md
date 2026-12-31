@@ -19,6 +19,7 @@ those pages. It never asks which game it's in. The game answers its questions th
 | `gps` | Places on the ground: distances, bearings, headings and outlines |
 | `server` | `Flow`, which holds everything the server needs, and its methods for a game's life: `activate`, `start_game`, `pause_game`, `resume_game`, `complete_game`, `delete_game` |
 | `server::teams`, `server::team_photos` | Who's on which team, the random draw, and a photo of each team |
+| `server::invites` | The invite link a new player needs. Without it a visitor can only sign in, and isn't told which game is on |
 | `server::timers` | Anything that runs out. Timers stop while the game is paused |
 | `server::ledger` | Each team's cash and points |
 | `server::scores`, `server::log` | The scoreboard, and what has happened |
@@ -98,7 +99,7 @@ flow.start(); // the timers, and clearing old sign-ins
 
 Then, in the web server:
 
-- Merge `events::routes()` and `team_photos::routes()`. The app's state needs `FromRef` to `Flow`.
+- Merge `events::routes()`, `invites::routes()` and `team_photos::routes()`. The app's state needs `FromRef` to `Flow`.
 - Give Leptos the `Flow` as context, for Flow's server functions.
 
 And in the app, which the server and the browser share:

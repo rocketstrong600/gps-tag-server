@@ -7,24 +7,16 @@ use crate::model::{AdminGameState, AdminHomeState, Game, SessionState};
 use super::auth::{active_player_on, is_admin, is_admin_on, require_admin};
 #[cfg(feature = "ssr")]
 use crate::{
+    events::FlowEvent,
     game_columns,
     model::GameStatus,
     server::{
+        cookies::{self, INVITE_COOKIE},
         flow,
         games::{active_game_on, game_on},
+        invites::{self, generate_invite_code},
     },
 };
-
-/// Get Game by ID
-#[server]
-pub async fn get_game(id: i64) -> Result<Option<Game>, ServerFnError> {
-    let flow = flow()?;
-    let mut conn = flow.pool.acquire().await?;
-    match game_on(&mut *conn, id).await? {
-        Some(game) => Ok(Some(flow.show(&mut conn, game).await?)),
-        None => Ok(None),
-    }
-}
 
 /// Get All Games
 #[server]
@@ -64,16 +56,16 @@ pub async fn get_admin_game(id: i64) -> Result<AdminGameState, ServerFnError> {
     };
     let game = flow.show(&mut tx, game).await?;
     let private = flow.rules.private(&mut tx, &game).await?;
-    let spectator_code = sqlx::query_scalar("SELECT spectator_code FROM game_sessions WHERE id = ?")
+    let (invite_code, spectator_code) = sqlx::query_as("SELECT invite_code, spectator_code FROM game_sessions WHERE id = ?")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
     tx.commit().await?;
-    Ok(AdminGameState::Authorized { game: Box::new(game), spectator_code, private })
+    Ok(AdminGameState::Authorized { game: Box::new(game), invite_code, spectator_code, private })
 }
 
-/// Gets the currently activated game
-#[server]
+/// The active game. For the server's own use: strangers aren't told which it is.
+#[cfg(feature = "ssr")]
 pub async fn get_active_game() -> Result<Option<Game>, ServerFnError> {
     let flow = flow()?;
     let mut conn = flow.pool.acquire().await?;
@@ -83,7 +75,7 @@ pub async fn get_active_game() -> Result<Option<Game>, ServerFnError> {
     }
 }
 
-#[server]
+#[cfg(feature = "ssr")]
 pub async fn get_active_game_id() -> Result<i64, ServerFnError> {
     Ok(get_active_game()
         .await?
@@ -100,15 +92,58 @@ pub async fn get_session_state() -> Result<SessionState, ServerFnError> {
     };
     let game = flow.show(&mut tx, game).await?;
     let player = active_player_on(&mut *tx).await?;
+    let invite = cookies::get_cookie(INVITE_COOKIE).await?;
+    let invited = match &invite {
+        Some(code) => invites::is_to(&mut *tx, game.id, code).await?,
+        None => false,
+    };
     tx.commit().await?;
 
     Ok(match (game.status, player) {
         (GameStatus::Completed, player) => SessionState::GameCompleted { game, player },
-        (_, None) => SessionState::LoggedOut { game },
+        (status, None) => SessionState::LoggedOut {
+            game: invited.then_some(game),
+            open: status == GameStatus::Setup,
+            wrong_invite: invite.is_some() && !invited,
+        },
         (_, Some(player)) if !player.number_confirmed => SessionState::PhoneConfirm { game, player },
         (GameStatus::Setup, Some(player)) => SessionState::GameSetup { game, player },
         (_, Some(player)) => SessionState::GameRunning { game, player },
     })
+}
+
+/// Use an invite by its code, for someone who was told it. A link does the same.
+#[server]
+pub async fn enter_invite(code: String) -> Result<(), ServerFnError> {
+    let code = invites::tidy(&code);
+    let mut conn = flow()?.pool.acquire().await?;
+    let right = match active_game_on(&mut *conn).await? {
+        Some(game) => invites::is_to(&mut *conn, game.id, &code).await?,
+        None => false,
+    };
+    if !right {
+        return Err(ServerFnError::new("That isn’t this game’s invite code. Check it with the Gamemaster."));
+    }
+    cookies::set_cookie(INVITE_COOKIE, code)
+}
+
+/// Give a game another invite. The old one stops working, for those who haven't
+/// signed up yet.
+#[server]
+pub async fn admin_rotate_invite_code(game_id: i64) -> Result<(), ServerFnError> {
+    require_admin().await?;
+    let flow = flow()?;
+    let changed = sqlx::query("UPDATE game_sessions SET invite_code = ? WHERE id = ?")
+        .bind(generate_invite_code())
+        .bind(game_id)
+        .execute(&flow.pool)
+        .await?;
+    if changed.rows_affected() == 0 {
+        return Err(ServerFnError::new("Game not found"));
+    }
+    // To everyone, so a page with the old invite asks for the new one.
+    flow.events.emit_all(FlowEvent::GameChanged { game_id });
+    Ok(())
 }
 
 /// Make a game the active one, or none. A different one still running is paused.

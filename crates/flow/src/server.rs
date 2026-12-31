@@ -8,6 +8,7 @@ use sqlx::{migrate::Migrator, SqlitePool};
 pub mod cookies;
 pub mod events;
 pub mod games;
+pub mod invites;
 pub mod ledger;
 mod life;
 pub mod log;

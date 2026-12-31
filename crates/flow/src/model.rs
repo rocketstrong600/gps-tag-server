@@ -129,7 +129,14 @@ pub struct AdminGameRoster {
 pub enum SessionState {
     /// The Gamemaster has to create or activate one.
     NoActiveGame,
-    LoggedOut { game: Game },
+    LoggedOut {
+        /// Only a browser with the game's invite is told which it is.
+        game: Option<Game>,
+        /// New players can still sign up.
+        open: bool,
+        /// It has an invite, but to another game or from before the code was changed.
+        wrong_invite: bool,
+    },
     /// Signed up, but the phone number isn't confirmed yet.
     PhoneConfirm { game: Game, player: Player },
     GameSetup { game: Game, player: Player },
@@ -151,6 +158,7 @@ pub enum AdminGameState {
     NotFound,
     Authorized {
         game: Box<Game>,
+        invite_code: String,
         spectator_code: String,
         /// What the rules show the Gamemaster only, sent beside the fields above.
         #[serde(flatten)]

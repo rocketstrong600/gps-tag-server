@@ -3,7 +3,7 @@
 
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
-use flow::server::{games::check_time_zone, Flow};
+use flow::server::{games::check_time_zone, invites, Flow};
 use gps_tag_server::server::{
     audio, box_keys, box_ota, config,
     events::{self, EventBus},
@@ -112,6 +112,7 @@ async fn main() {
     };
     let app = Router::<AppState>::new()
         .merge(events::routes())
+        .merge(invites::routes())
         .merge(box_routes)
         .merge(packs::routes())
         .merge(proof::server::media::routes())

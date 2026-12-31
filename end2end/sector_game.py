@@ -20,7 +20,7 @@ with server() as (url, password, db):
     gm.call("set_active_game", game_id=game)
     players = {}
     for num, name in enumerate(("Red", "Blue"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
@@ -30,7 +30,7 @@ with server() as (url, password, db):
             cookies=cookies(player),
         )
     # Give Red a teammate so the GM can reassign Red off the Hunted team mid-game.
-    red2 = Session(url, routes)
+    red2 = Session(url, routes).invited(gm, game)
     red2_id = red2.call("create_player", game_id=game, player_name="Red 2",
                         phone_contact="0400000003", pin="1234")["id"]
     gm.call("admin_verify_player", player_id=red2_id)

@@ -13,7 +13,7 @@ use super::games::get_active_game_id;
 use crate::{
     events::FlowEvent,
     server::{
-        cookies, flow,
+        cookies, flow, invites,
         login::{same_secret, Door},
         rules::After,
         unix_now, Flow,
@@ -98,9 +98,14 @@ pub async fn create_player(
     }
 
     let flow = flow()?;
+    // Before the work of a hash, which anyone could otherwise ask for.
+    let invite = cookies::get_cookie(cookies::INVITE_COOKIE).await?.unwrap_or_default();
+    if !invites::is_to(&flow.pool, game_id, &invite).await? {
+        return Err(ServerFnError::new("You need the game’s invite to sign up. Ask the Gamemaster for the link."));
+    }
     let pin_hash = flow.logins.hash_pin(pin).await?;
     let (player, token, code, after) =
-        register_player(&flow, game_id, clean_name, &clean_phone, &pin_hash).await?;
+        register_player(&flow, game_id, &invite, clean_name, &clean_phone, &pin_hash).await?;
     after(&flow);
     dev_log_code(&flow, player.id, clean_name, &code);
     cookies::set_cookie(cookies::PLAYER_COOKIE, token)?;
@@ -112,14 +117,14 @@ pub async fn create_player(
 async fn register_player(
     flow: &Flow,
     game_id: i64,
+    invite: &str,
     name: &str,
     phone: &str,
     pin_hash: &str,
 ) -> Result<(Player, String, String, After), ServerFnError> {
     let mut tx = flow.pool.begin_with("BEGIN IMMEDIATE").await?;
     let now = unix_now();
-    // Anyone who can open the page can sign up any number, and each one is a
-    // text from the game's SIM.
+    // Anyone with the invite can sign up any number, and each one is sent a code.
     let recent: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM players WHERE game_id = ? AND last_code_sent_at > ?",
     )
@@ -139,7 +144,7 @@ async fn register_player(
              confirmation_code, last_code_sent_at, code_expires_at
          )
          SELECT id, ?, ?, ?, ?, ?, ? FROM game_sessions
-         WHERE id = ? AND is_active = 1 AND status = 'setup'
+         WHERE id = ? AND invite_code = ? AND is_active = 1 AND status = 'setup'
          RETURNING id, game_id, team_id, player_name, phone_number, number_confirmed",
     )
     .bind(name)
@@ -149,6 +154,7 @@ async fn register_player(
     .bind(now)
     .bind(now + VERIFY_CODE_TTL_SECS)
     .bind(game_id)
+    .bind(invite)
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| {
@@ -597,14 +603,18 @@ mod tests {
     #[tokio::test]
     async fn signup_is_bound_to_the_displayed_setup_game() {
         let (flow, _) = setup().await;
-        assert!(register_player(&flow, 1, "Alex", "0412345678", "hash")
+        assert!(register_player(&flow, 1, "", "Alex", "0412345678", "hash")
+            .await
+            .is_err());
+        // The Gamemaster replaced the invite in the meantime.
+        assert!(register_player(&flow, 2, "OLD", "Alex", "0412345678", "hash")
             .await
             .is_err());
         sqlx::query("UPDATE game_sessions SET status = 'running' WHERE id = 2")
             .execute(&flow.pool)
             .await
             .unwrap();
-        assert!(register_player(&flow, 2, "Alex", "0412345678", "hash")
+        assert!(register_player(&flow, 2, "", "Alex", "0412345678", "hash")
             .await
             .is_err());
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM players")
@@ -617,7 +627,7 @@ mod tests {
     #[tokio::test]
     async fn a_code_that_cannot_be_sent_rolls_back_registration_and_number_change() {
         let (flow, phone) = setup().await;
-        let (player, _, code, _) = register_player(&flow, 2, "Alex", "0412345678", "hash")
+        let (player, _, code, _) = register_player(&flow, 2, "", "Alex", "0412345678", "hash")
             .await
             .unwrap();
         sqlx::query("UPDATE players SET last_code_sent_at = 0")
@@ -625,7 +635,7 @@ mod tests {
             .await
             .unwrap();
         phone.broken.store(true, Ordering::Relaxed);
-        assert!(register_player(&flow, 2, "Sam", "0400000001", "hash")
+        assert!(register_player(&flow, 2, "", "Sam", "0400000001", "hash")
             .await
             .is_err());
         assert!(replace_verification(&flow, player.id, Some("0400000002"))

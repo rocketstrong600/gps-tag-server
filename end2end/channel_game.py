@@ -41,7 +41,7 @@ with server() as (url, password, db):
                 max_active=1, cooldown_secs=cooldown)
     teams = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)

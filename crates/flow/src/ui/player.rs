@@ -19,7 +19,7 @@ use super::{
 use crate::{
     api::{
         auth::{ChangeNumber, ConfirmPlayerPhone, CreatePlayer, PlayerLogin, PlayerLogout},
-        games::get_session_state,
+        games::{get_session_state, EnterInvite},
     },
     live::{use_live_events, FlowFeed},
     model::{Game, Player, SessionState},
@@ -41,6 +41,7 @@ pub struct Playing {
 #[component]
 pub fn HomePage() -> impl IntoView {
     let login = ServerAction::<PlayerLogin>::new();
+    let invite = ServerAction::<EnterInvite>::new();
     let signup = ServerAction::<CreatePlayer>::new();
     let logout = ServerAction::<PlayerLogout>::new();
     let confirm_phone = ServerAction::<ConfirmPlayerPhone>::new();
@@ -58,6 +59,7 @@ pub fn HomePage() -> impl IntoView {
         move || {
             (
                 login.version().get(),
+                invite.version().get(),
                 signup.version().get(),
                 logout.version().get(),
                 confirm_phone.version().get(),
@@ -100,8 +102,17 @@ pub fn HomePage() -> impl IntoView {
                                 Ok(SessionState::NoActiveGame) => {
                                     view! { <NoActiveGameUI /> }.into_any()
                                 }
-                                Ok(SessionState::LoggedOut { game }) => {
-                                    view! { <LoggedOutUI game=game login=login signup=signup /> }
+                                Ok(SessionState::LoggedOut { game, open, wrong_invite }) => {
+                                    view! {
+                                        <LoggedOutUI
+                                            game=game
+                                            open=open
+                                            wrong_invite=wrong_invite
+                                            login=login
+                                            invite=invite
+                                            signup=signup
+                                        />
+                                    }
                                         .into_any()
                                 }
                                 Ok(SessionState::PhoneConfirm { game, player }) => {
