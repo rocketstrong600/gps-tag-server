@@ -999,21 +999,26 @@ pub fn ensure_starter_pack(packs_dir: &str, starter: &StarterPack) {
 fn seed_starter_pack(packs_dir: &str, starter: &StarterPack) -> Result<LoadedPack, String> {
     let mut manifest: PackManifest =
         toml::from_str(&starter.manifest).map_err(|e| format!("The starter pack's pack.toml: {e}"))?;
+    let mut manifest_text = starter.manifest.clone();
+    if manifest.templates.is_empty() {
+        manifest.templates = plain_templates();
+        manifest_text =
+            toml::to_string_pretty(&manifest).map_err(|e| format!("Failed to serialize pack.toml: {e}"))?;
+    }
     let pack_id = &manifest.pack.id;
     ensure_valid_pack_id(pack_id)?;
     let dir = Path::new(packs_dir).join(pack_id);
     if dir.exists() {
         return Err(format!("Refusing to seed {pack_id}: '{}' already exists", dir.display()));
     }
-    fs::create_dir_all(dir.join("assets")).map_err(|e| format!("Create {pack_id} dir failed: {e}"))?;
-    write_plain_art(&dir)?;
-    for (file, text) in [("pack.toml", &starter.manifest), ("cards.toml", &starter.cards)] {
-        fs::write(dir.join(file), text).map_err(|e| format!("Write {pack_id}/{file} failed: {e}"))?;
+    // It only gets its name once it's whole, so a start that was cut short does it again.
+    let staging = Path::new(packs_dir).join(format!(".{pack_id}"));
+    fs::create_dir_all(staging.join("assets")).map_err(|e| format!("Create {pack_id} dir failed: {e}"))?;
+    write_plain_art(&staging)?;
+    for (file, text) in [("pack.toml", &manifest_text), ("cards.toml", &starter.cards)] {
+        fs::write(staging.join(file), text).map_err(|e| format!("Write {pack_id}/{file} failed: {e}"))?;
     }
-    if manifest.templates.is_empty() {
-        manifest.templates = plain_templates();
-        return save_pack_manifest(packs_dir, &manifest);
-    }
+    fs::rename(&staging, &dir).map_err(|e| format!("Finish {pack_id} failed: {e}"))?;
     load_pack(packs_dir, pack_id)
 }
 
