@@ -142,7 +142,7 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 | 5 | The rest of Cards moves out (done) | Medium | The full card game as one part |
 | 6 | Screens and styles move out (done) | Large | Lobby, hand, scoreboard and Gamemaster pages to reuse |
 | 7 | Map and Messages move out (done) | Medium | Both become optional |
-| 8 | Each part owns its tables; build a sample game | Medium | Proof that a new game needs no GPS Tag code |
+| 8 | Each part owns its tables; build a sample game (done) | Medium | Proof that a new game needs no GPS Tag code |
 
 **1. Card types become data.** This comes first because nothing else has to move for it.
    1. Write the three definitions in code and replace each type check with the property it
