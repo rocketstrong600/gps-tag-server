@@ -1,5 +1,6 @@
-//! Only the Gamemaster can open a full reference photo. Players get a thumbnail.
-//! Keep it out of the submission, evidence sharing and Decision Model paths.
+//! A photo of each team, for everyone playing to know each other by. Spectators
+//! and the public don't get them, as a spectator link can end up with anyone.
+//! Keep them out of the submission, evidence sharing and Decision Model paths.
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, FromRef, Path, State},
@@ -10,7 +11,7 @@ use axum::{
 };
 use axum_extra::extract::CookieJar;
 use image::{codecs::jpeg::JpegEncoder, ImageFormat, ImageReader, Limits};
-use sqlx::SqlitePool;
+use sqlx::{QueryBuilder, SqlitePool};
 
 use super::{
     cookies::{is_admin_session, ADMIN_COOKIE, PLAYER_COOKIE, SESSION_MAX_AGE_SECS},
@@ -25,12 +26,12 @@ pub fn routes<S: Clone + Send + Sync + 'static>() -> Router<S>
 where
     Flow: FromRef<S>,
 {
-    Router::new().route(
-        "/api/team-photo/{game}/{team}/{version}",
-        get(photo)
-            .put(save)
-            .layer(DefaultBodyLimit::max(TEAM_PHOTO_MAX_BYTES)),
-    )
+    Router::new()
+        .route(
+            "/api/team-photo/{game}/{team}/{version}",
+            get(full).put(save).layer(DefaultBodyLimit::max(TEAM_PHOTO_MAX_BYTES)),
+        )
+        .route("/api/team-photo/{game}/{team}/{version}/small", get(small))
 }
 
 /// How every JPEG file begins.
@@ -100,8 +101,7 @@ async fn save(
     {
         return Err(CHANGED);
     }
-    flow.events
-        .emit_team_and_admins(game, team, FlowEvent::RosterChanged { game_id: game });
+    flow.events.emit_game(game, FlowEvent::RosterChanged { game_id: game });
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -110,16 +110,16 @@ const CHANGED: Refusal = (
     "The game, team or photo changed. Close the camera and check the lobby.",
 );
 
-/// Re-encode from pixels to keep metadata and full-sized data out of player views.
+/// Big enough to be sharp beside a team's name, without the download of the full one.
 fn thumbnail(jpeg: &[u8]) -> image::ImageResult<Vec<u8>> {
     let mut reader = ImageReader::with_format(std::io::Cursor::new(jpeg), ImageFormat::Jpeg);
     let mut limits = Limits::default();
     limits.max_image_width = Some(TEAM_PHOTO_MAX_EDGE);
     limits.max_image_height = Some(TEAM_PHOTO_MAX_EDGE);
     reader.limits(limits);
-    let small = reader.decode()?.thumbnail(96, 96);
+    let small = reader.decode()?.thumbnail(256, 256);
     let mut bytes = Vec::new();
-    JpegEncoder::new_with_quality(&mut bytes, 65).encode_image(&small)?;
+    JpegEncoder::new_with_quality(&mut bytes, 70).encode_image(&small)?;
     Ok(bytes)
 }
 
@@ -175,34 +175,64 @@ async fn store(
     Ok(true)
 }
 
+/// The Gamemaster and everyone playing `game` may see its teams.
+async fn may_see(pool: &SqlitePool, jar: &CookieJar, game: i64) -> sqlx::Result<bool> {
+    if let Some(session) = jar.get(ADMIN_COOKIE) {
+        if is_admin_session(pool, session.value()).await? {
+            return Ok(true);
+        }
+    }
+    let Some(session) = jar.get(PLAYER_COOKIE) else { return Ok(false) };
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM auth_sessions s JOIN players p ON p.id = s.player_id
+         WHERE s.token = ? AND NOT s.is_admin AND s.created_at > unixepoch() - ?
+           AND p.number_confirmed AND p.game_id = ?)",
+    )
+    .bind(session.value())
+    .bind(SESSION_MAX_AGE_SECS)
+    .bind(game)
+    .fetch_one(pool)
+    .await
+}
+
+async fn full(flow: State<Flow>, jar: CookieJar, path: Path<(i64, i64, i64)>) -> Result<Response, Refusal> {
+    photo(flow, jar, path, "photo_jpeg").await
+}
+
+async fn small(flow: State<Flow>, jar: CookieJar, path: Path<(i64, i64, i64)>) -> Result<Response, Refusal> {
+    photo(flow, jar, path, "photo_bubble").await
+}
+
 async fn photo(
     State(flow): State<Flow>,
     jar: CookieJar,
     Path((game, team, version)): Path<(i64, i64, i64)>,
+    size: &'static str,
 ) -> Result<Response, Refusal> {
     let missing = (StatusCode::NOT_FOUND, "Photo unavailable.");
-    let session = jar.get(ADMIN_COOKIE).ok_or(missing)?;
-    if !is_admin_session(&flow.pool, session.value())
-        .await
-        .map_err(internal)?
-    {
+    if !may_see(&flow.pool, &jar, game).await.map_err(internal)? {
         return Err(missing);
     }
-    let jpeg: Vec<u8> = sqlx::query_scalar(
-        "SELECT photo_jpeg FROM teams
-         WHERE game_id = ? AND id = ? AND photo_version = ? AND photo_jpeg IS NOT NULL",
-    )
-    .bind(game)
-    .bind(team)
-    .bind(version)
-    .fetch_optional(&flow.pool)
-    .await
-    .map_err(internal)?
-    .ok_or(missing)?;
+    let jpeg: Vec<u8> = QueryBuilder::new("SELECT ")
+        .push(size)
+        .push(" FROM teams WHERE ")
+        .push(size)
+        .push(" IS NOT NULL AND game_id = ")
+        .push_bind(game)
+        .push(" AND id = ")
+        .push_bind(team)
+        .push(" AND photo_version = ")
+        .push_bind(version)
+        .build_query_scalar()
+        .fetch_optional(&flow.pool)
+        .await
+        .map_err(internal)?
+        .ok_or(missing)?;
     Ok((
         [
             (header::CONTENT_TYPE, "image/jpeg"),
-            (header::CACHE_CONTROL, "private, no-store"),
+            // A new photo has a new address, so a phone only downloads each once.
+            (header::CACHE_CONTROL, "private, max-age=604800, immutable"),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
         jpeg,

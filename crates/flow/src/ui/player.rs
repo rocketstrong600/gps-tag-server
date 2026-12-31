@@ -12,7 +12,7 @@ use self::{
     lobby::GameSetupUI,
 };
 use super::{
-    provide_team_bubbles, same_game_page,
+    provide_team_photos, same_game_page,
     screens::{screens, words},
     GameLogUI, GameStatusBadge, LiveGame, LiveGames, PlayerHeader, ScoreboardUI, Viewer,
 };
@@ -128,6 +128,7 @@ pub fn HomePage() -> impl IntoView {
                                         .into_any()
                                 }
                                 Ok(SessionState::GameSetup { game, player }) => {
+                                    provide_team_photos(game.id);
                                     view! {
                                         <GameSetupUI
                                             game=game
@@ -138,7 +139,7 @@ pub fn HomePage() -> impl IntoView {
                                         .into_any()
                                 }
                                 Ok(SessionState::GameRunning { game, player }) => {
-                                    provide_team_bubbles(game.id);
+                                    provide_team_photos(game.id);
                                     let live = games.get(game.id, Viewer::Player);
                                     screens.with_value(|s| s.playing(Playing { game, player, live, logout }))
                                 }
@@ -203,7 +204,7 @@ fn GameCompletedUI(
 ) -> impl IntoView {
     let live = games.get(game.id, Viewer::Player);
     if player.as_ref().is_some_and(|p| p.number_confirmed) {
-        provide_team_bubbles(game.id);
+        provide_team_photos(game.id);
     }
     let my_team_id = player.as_ref().and_then(|p| p.team_id);
 

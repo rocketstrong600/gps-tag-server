@@ -1,6 +1,6 @@
 use leptos::prelude::*;
 
-use super::{gm::gm_words, screens::screens, LiveGame};
+use super::{gm::gm_words, screens::screens, LiveGame, TeamBubble};
 use crate::{
     api::timers::AdminEndTimedEffect,
     duration::{ago, format_duration},
@@ -231,7 +231,8 @@ fn LogEntries(
                                         let badge_cls = tone_badge_class(entry.tone);
                                         view! {
                                             <div class="flex items-start justify-between gap-3 rounded-lg border border-slate-800/70 bg-slate-950/50 px-3 py-2 text-xs">
-                                                <div class="min-w-0 space-y-0.5">
+                                                {entry.team_id.map(|team| view! { <TeamBubble team_id=team /> })}
+                                                <div class="min-w-0 flex-1 space-y-0.5">
                                                     <div class="flex flex-wrap items-center gap-2">
                                                         <span class=badge_cls>{entry.badge}</span>
                                                         <span class="font-medium text-slate-100">

@@ -9,7 +9,7 @@ use crate::{
     events::FlowEvent,
     live::{use_live_events, FlowFeed},
     model::{Game, LobbyRoster, Player, PublicPlayer, TeamAllocRule},
-    ui::{screens::screens, team_count_label, PlayerHeader, TeamMembers, TeamNameField},
+    ui::{screens::screens, team_count_label, PlayerHeader, TeamMembers, TeamNameField, TeamPicture},
 };
 use ui_kit::{error_note, failure};
 
@@ -82,9 +82,9 @@ pub fn GameSetupUI(
                                             </div>
                                             <p class="text-sm text-slate-300">
                                                 {if asked.ready {
-                                                    "The Gamemaster has your photo. You can replace it until the game starts."
+                                                    "Everyone playing can see it. You can replace it until the game starts."
                                                 } else {
-                                                    "Get everyone in one photo. Players see a small copy during the game. Only the Gamemaster sees it full size."
+                                                    "Get everyone in one photo, so the other teams and the Gamemaster know who’s who."
                                                 }}
                                             </p>
                                             <button type="button" class=if asked.ready { "btn-secondary" } else { "btn-primary" }
@@ -204,6 +204,7 @@ pub fn TeamSelectionUI(
 
                                 view! {
                                     <div class=if is_mine { "panel-row-selected" } else { "panel-row" }>
+                                        <TeamPicture team_id=tid name=team.team_name.clone() />
                                         <TeamMembers name=team.team_name members=members viewer=current_player_id />
                                         {allow_select.then(|| {
                                             if is_mine {

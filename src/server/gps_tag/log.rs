@@ -48,6 +48,7 @@ fn entry(hold: &BoxHold, team: String) -> LogEntry {
         key: format!("hold-{}", hold.id),
         timestamp: hold.started_at,
         category: "hold".into(),
+        team_id: Some(hold.team_id),
         badge: "Box".into(),
         title: format!("{team} {took}"),
         detail: match hold.ended_at.zip(lost) {

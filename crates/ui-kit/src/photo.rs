@@ -5,6 +5,9 @@ use leptos::{html, portal::Portal, prelude::*};
 #[component]
 pub fn Photo(
     src: String,
+    /// A smaller copy for its place on the page. `src` then only loads once it's opened.
+    #[prop(optional, into)]
+    small: Option<String>,
     /// Whose it is, such as "Their photo".
     alt: String,
     /// On the photo in its place on the page.
@@ -13,6 +16,7 @@ pub fn Photo(
 ) -> impl IntoView {
     let open = RwSignal::new(false);
     let full = StoredValue::new((src.clone(), alt.clone()));
+    let src = small.unwrap_or(src);
     view! {
         // Not draggable, so a mouse can swipe whatever it's on by its photo.
         <button type="button" class=class aria-haspopup="dialog" aria-label=format!("{alt}: see it full screen")

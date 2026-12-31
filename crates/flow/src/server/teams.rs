@@ -25,9 +25,12 @@ pub async fn insert_team_tx(
         }
     }
 
+    // A deleted team's id is used again. Counting photos from the time, in ms,
+    // keeps the new team from showing the old one's, which phones have kept by
+    // its version.
     let team = sqlx::query_as::<_, Team>(
-        "INSERT INTO teams (game_id, team_name)
-         VALUES (?, ?)
+        "INSERT INTO teams (game_id, team_name, photo_version)
+         VALUES (?, ?, CAST(unixepoch('subsec') * 1000 AS INTEGER))
          RETURNING id, game_id, team_name",
     )
     .bind(game_id)

@@ -9,7 +9,7 @@ games, so any part and any game can use it.
 | `Confirm` | A button that asks before it acts |
 | `Switch` | Something that's on or off |
 | `SideDrawer` | A drawer that pulls out from the side of the screen |
-| `Photo` | A photo that fills the screen when it's tapped |
+| `Photo` | A photo that fills the screen when it's tapped. It can show a smaller copy until then |
 | `Edit`, `SaveButton`, `Unsaved` | A form that knows what in it hasn't been saved |
 | `hydrated`, `ClientOnly` | For what only the browser can show |
 | `plural` | "1 catch", "3 catches" |

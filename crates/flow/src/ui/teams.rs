@@ -3,33 +3,69 @@ use std::collections::BTreeMap;
 
 use leptos::prelude::*;
 
-use crate::{api::teams::get_team_bubbles, model::TeamAllocRule};
-use ui_kit::ClientOnly;
+use crate::{
+    api::teams::get_team_photos,
+    live::{use_live_events, FlowFeed},
+    model::TeamAllocRule,
+};
+use ui_kit::{ClientOnly, Photo};
 
-/// Only player pages load thumbnails. In particular, completed scoreboards
-/// are public and can also be opened without a player session.
+/// The game's team photos, on the pages of its players. Everyone else sees none.
 #[derive(Clone, Copy)]
-struct TeamBubbles(LocalResource<Result<BTreeMap<i64, String>, ServerFnError>>);
-
-/// Load the photos [`TeamBubble`] shows below here.
-pub fn provide_team_bubbles(game_id: i64) {
-    provide_context(TeamBubbles(LocalResource::new(move || {
-        get_team_bubbles(game_id)
-    })));
+struct TeamPhotos {
+    game: i64,
+    versions: LocalResource<Result<BTreeMap<i64, i64>, ServerFnError>>,
 }
 
-/// A small copy of the team's photo, if it has one. Decorative, so the team name stays the button's accessible name.
-/// There is no link to the Gamemaster's full-size reference.
+impl TeamPhotos {
+    /// Where `team`'s photo is, if it has one.
+    fn of(self, team: i64) -> Memo<Option<String>> {
+        Memo::new(move |_| self.versions.with(|versions| {
+            let version = versions.as_ref()?.as_ref().ok()?.get(&team)?;
+            Some(format!("/api/team-photo/{}/{team}/{version}", self.game))
+        }))
+    }
+}
+
+/// Have [`TeamPicture`] and [`TeamBubble`] show photos below here.
+pub fn provide_team_photos(game: i64) {
+    let live = use_live_events();
+    let versions = LocalResource::new(move || {
+        live.version(FlowFeed::Roster(game));
+        get_team_photos(game)
+    });
+    provide_context(TeamPhotos { game, versions });
+}
+
+/// The team's photo, if it has one. Tapping it fills the screen.
+#[component]
+pub fn TeamPicture(team_id: i64, name: String) -> impl IntoView {
+    use_context::<TeamPhotos>().map(|photos| view! {
+        <ClientOnly>
+            {
+                let (photo, name) = (photos.of(team_id), name.clone());
+                move || photo.get().map(|src| view! {
+                    <Photo small=format!("{src}/small") src=src alt=format!("Team photo of {name}") class="team-picture" />
+                })
+            }
+        </ClientOnly>
+    }.into_any())
+}
+
+/// A small round copy of it, for beside the team's name inside something else.
+/// Decorative, so a button it's in is still called by the team's name.
 #[component]
 pub fn TeamBubble(team_id: i64) -> impl IntoView {
-    use_context::<TeamBubbles>().map(|TeamBubbles(photos)| view! {
+    use_context::<TeamPhotos>().map(|photos| view! {
         <ClientOnly>
-            {move || photos.with(|result| {
-                let src = result.as_ref()?.as_ref().ok()?.get(&team_id)?.clone();
-                Some(view! { <img class="team-bubble" src=src alt="" draggable="false" /> })
-            })}
+            {
+                let photo = photos.of(team_id);
+                move || photo.get().map(|src| view! {
+                    <img class="team-bubble" src=format!("{src}/small") alt="" draggable="false" />
+                })
+            }
         </ClientOnly>
-    })
+    }.into_any())
 }
 
 pub fn allocation_label(rule: TeamAllocRule) -> &'static str {

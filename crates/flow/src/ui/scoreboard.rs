@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use leptos::prelude::*;
 
-use super::{screens::screens, LiveGame, TeamBubble};
+use super::{screens::screens, LiveGame, TeamPicture};
 use crate::model::{GameStatus, Scoreboard};
 use ui_kit::error_note;
 
@@ -89,11 +89,11 @@ pub fn ScoreboardUI(
                             open();
                         }
                     }>
-                    <div class="min-w-0 space-y-1">
+                    <TeamPicture team_id=id name=name.clone() />
+                    <div class="min-w-0 flex-1 space-y-1">
                         <div class="flex flex-wrap items-center gap-2">
                             <span class="flex min-w-0 items-center gap-2">
                                 <span class="meta-text shrink-0">{move || format!("#{}", rank())}</span>
-                                <TeamBubble team_id=id />
                                 <span class="font-semibold text-slate-100 wrap-anywhere">{name}</span>
                             </span>
                             {own.first}

@@ -97,7 +97,7 @@ pub struct Team {
 pub struct LobbyRoster {
     pub teams: Vec<Team>,
     pub players: Vec<PublicPlayer>,
-    /// Only the signed-in player's own team, never the photo itself.
+    /// The signed-in player's own team's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub photo: Option<TeamPhotoStatus>,
 }
@@ -266,6 +266,8 @@ pub struct LogEntry {
     /// Which of the log's filters it's under: [`ECONOMY`], [`EFFECT`], or a
     /// word of the rules' own.
     pub category: String,
+    /// The team its title names, whose photo goes beside it.
+    pub team_id: Option<i64>,
     pub badge: String,
     pub title: String,
     pub detail: String,

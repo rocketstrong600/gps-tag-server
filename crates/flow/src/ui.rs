@@ -22,5 +22,5 @@ pub use scoreboard::ScoreboardUI;
 pub use screens::{provide_screens, ScoreRow, Screens, Words};
 pub use spectator::SpectatorPage;
 pub use teams::{
-    allocation_label, provide_team_bubbles, team_count_label, team_limit_label, TeamBubble, TeamMembers, TeamNameField,
+    allocation_label, provide_team_photos, team_count_label, team_limit_label, TeamBubble, TeamMembers, TeamNameField, TeamPicture,
 };

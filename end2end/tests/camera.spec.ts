@@ -306,7 +306,7 @@ test("photo, clip, answer and location proofs, an appeal and the review queue", 
   }
 });
 
-test("a team takes a lobby photo and the Gamemaster sees it through the start", async ({ browser, browserName }) => {
+test("a team takes a lobby photo, and the Gamemaster and players see it through the start", async ({ browser, browserName }) => {
   test.skip(browserName === "webkit", "No working camera in Linux WebKit");
   test.setTimeout(60000);
   const server = spawn("python3", [path.join(__dirname, "../curse_shop_game.py")],
@@ -356,11 +356,15 @@ test("a team takes a lobby photo and the Gamemaster sees it through the start", 
     await preview.scrollIntoViewIfNeeded();
     await expect.poll(() => preview.evaluate(img => (img as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     const src = (await preview.getAttribute("src"))!;
-    expect((await player.request.get(url + src)).status()).toBe(404);
+    // Everyone playing sees who's on the team, in the lobby and once it starts.
+    const picture = player.getByRole("button", { name: /^Team photo of Red/ });
+    await expect(picture.locator("img")).toHaveAttribute("src", src + "/small");
     await gm.getByRole("button", { name: "Start game" }).first().click();
     const start = gm.getByRole("dialog", { name: "Start the game?" });
     await expect(start).toContainText("Missing team photos for Blue.");
     await start.getByRole("button", { name: "Start game" }).click();
+    await player.getByRole("button", { name: "Scoreboard", exact: true }).click();
+    await expect(picture).toBeVisible();
     await gm.getByRole("tab", { name: "Live" }).click();
     await gm.locator(".row-button").filter({ hasText: "Red" }).click();
     const photo = gm.locator(".team-sheet .team-photo");

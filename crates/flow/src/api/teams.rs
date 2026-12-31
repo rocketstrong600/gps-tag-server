@@ -1,5 +1,7 @@
 //! Who's on which team: players choosing in the lobby, and the Gamemaster
 //! moving them.
+use std::collections::BTreeMap;
+
 use leptos::prelude::*;
 
 use crate::model::{AdminGameRoster, LobbyRoster, Team};
@@ -42,25 +44,21 @@ pub async fn get_lobby_roster() -> Result<LobbyRoster, ServerFnError> {
     Ok(roster)
 }
 
-/// The small player pictures are fixed at the start. Fetch them together
-/// once so scoreboard refreshes and target changes reuse the same bytes.
+/// Which teams in their game a player can see a photo of, and its version.
 #[server]
-pub async fn get_team_bubbles(game_id: i64) -> Result<std::collections::BTreeMap<i64, String>, ServerFnError> {
-    use base64::{engine::general_purpose::STANDARD, Engine};
+pub async fn get_team_photos(game_id: i64) -> Result<BTreeMap<i64, i64>, ServerFnError> {
     let player = require_confirmed_player().await?;
     if player.game_id != game_id {
         return Err(ServerFnError::new("Unauthorized"));
     }
-    let rows = sqlx::query_as::<_, (i64, Vec<u8>)>(
-        "SELECT t.id, t.photo_bubble FROM teams t JOIN game_sessions g ON g.id = t.game_id
-         WHERE t.game_id = ? AND g.is_active AND g.status <> 'setup' AND t.photo_bubble IS NOT NULL",
-    )
-    .bind(game_id)
-    .fetch_all(&flow()?.pool)
-    .await?;
-    Ok(rows.into_iter().map(|(id, jpeg)| {
-        (id, format!("data:image/jpeg;base64,{}", STANDARD.encode(jpeg)))
-    }).collect())
+    photo_versions(&flow()?.pool, game_id).await
+}
+
+#[cfg(feature = "ssr")]
+async fn photo_versions(pool: &sqlx::SqlitePool, game: i64) -> Result<BTreeMap<i64, i64>, ServerFnError> {
+    let select = "SELECT id, photo_version FROM teams WHERE game_id = ? AND photo_jpeg IS NOT NULL";
+    let photos: Vec<(i64, i64)> = sqlx::query_as(select).bind(game).fetch_all(pool).await?;
+    Ok(photos.into_iter().collect())
 }
 
 /// Get teams and full player info for a game (Gamemaster only)
@@ -89,14 +87,7 @@ pub async fn get_admin_roster(game_id: i64) -> Result<AdminGameRoster, ServerFnE
     .fetch_all(&pool)
     .await?;
 
-    let photos = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT id, photo_version FROM teams WHERE game_id = ? AND photo_jpeg IS NOT NULL",
-    )
-    .bind(game_id)
-    .fetch_all(&pool)
-    .await?
-    .into_iter()
-    .collect();
+    let photos = photo_versions(&pool, game_id).await?;
     Ok(AdminGameRoster { teams, players, photos })
 }
 

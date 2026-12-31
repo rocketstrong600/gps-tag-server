@@ -23,7 +23,7 @@ use flow::{
         log::game_log,
         rules::{nothing, After, Tx},
         scores::scoreboard,
-        teams,
+        team_photos, teams,
         timers::{self, NewTimer},
         unix_now,
         view::Viewer,
@@ -408,6 +408,39 @@ async fn another_game_has_every_page() {
 
     let leaks: Vec<_> = pages.iter().flat_map(|page| page.split('<')).filter(|text| names_gps_tag(text)).collect();
     assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+/// Everyone playing can see who's on each team. Nobody else can.
+#[tokio::test]
+async fn only_players_see_team_photos() {
+    let flow = server().await;
+    let (game, other) = (new_game(&flow, "Office").await, new_game(&flow, "Other").await);
+    sign_up(&flow, game, &["Alex", "New"]).await;
+    sign_up(&flow, other, &["Kim"]).await;
+    sqlx::raw_sql(
+        "INSERT INTO teams (id, game_id, team_name, photo_version, photo_jpeg, photo_bubble) VALUES (1, 1, 'Red', 3, 'full', 'small');
+         UPDATE players SET number_confirmed = 0 WHERE player_name = 'New';
+         INSERT INTO auth_sessions (token, player_id, is_admin) VALUES ('alex', 1, 0), ('new', 2, 0), ('kim', 3, 0), ('gm', NULL, 1);
+         INSERT INTO auth_sessions (token, player_id, created_at) VALUES ('old', 1, 0);",
+    )
+    .execute(&flow.pool)
+    .await
+    .unwrap();
+    let get = async |address: &str, cookie: &str| {
+        let photos = team_photos::routes().with_state(flow.clone());
+        let request = Request::get(address).header("cookie", cookie).body(Body::empty()).unwrap();
+        let answer = photos.oneshot(request).await.unwrap();
+        (answer.status().as_u16(), text(answer).await)
+    };
+    for (address, photo) in [("/api/team-photo/1/1/3", "full"), ("/api/team-photo/1/1/3/small", "small")] {
+        for cookie in ["player_session=alex", "admin_session=gm", "admin_session=x; player_session=alex"] {
+            assert_eq!(get(address, cookie).await, (200, photo.into()), "{cookie}");
+        }
+        for cookie in ["", "player_session=new", "player_session=kim", "player_session=old", "player_session=gm"] {
+            assert_eq!(get(address, cookie).await.0, 404, "{cookie}");
+        }
+    }
+    assert_eq!(get("/api/team-photo/1/1/2", "player_session=alex").await.0, 404);
 }
 
 /// Someone who only finds the address learns nothing of the game, can't sign up
