@@ -11,7 +11,7 @@ use card_studio::{
 };
 use flow::{
     events::{FlowEvent, LiveEvent},
-    live::{provide_live_events, use_live_events},
+    live::{provide_live_events, use_live_events, FlowFeed},
     model::{from_extra, GameStatus, Scoreboard, TeamPhotoStatus, TeamScore},
     ui::{
         provide_screens, AdminGamePage, AdminHome, ConnectionWarning, CreateGameFields, GameHud, GameLogUI, GmPage,
@@ -269,6 +269,8 @@ fn Targets(game: i64) -> impl IntoView {
     let live = use_live_events();
     let all = LocalResource::new(move || {
         live.version(hunts(game));
+        // A team added now is given a target.
+        live.version(FlowFeed::Roster(game));
         get_hunts(game)
     });
     let row = |(team, target)| view! { <li class="panel-row">{format!("{team} is after {target}")}</li> };
