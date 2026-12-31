@@ -22,7 +22,7 @@
             root = ./.;
             # The guide to packs and the packs themselves are built into Card Studio.
             fileset = lib.fileset.unions [
-              ./Cargo.toml ./Cargo.lock ./src ./crates ./migrations ./style ./public ./packs ./docs/CARD_PACKS.md
+              ./Cargo.toml ./Cargo.lock ./card-game.toml ./src ./crates ./migrations ./style ./public ./packs ./docs/CARD_PACKS.md
             ];
           };
           cargoLock.lockFile = ./Cargo.lock;

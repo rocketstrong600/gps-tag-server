@@ -32,13 +32,13 @@ with server() as (url, password, db):
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     players = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         team = player.call("create_team", team_name=name)["id"]
         # A teammate on a second phone, to watch the team's table change.
-        mate = Session(url, routes)
+        mate = Session(url, routes).invited(gm, game)
         mid = mate.call("create_player", game_id=game, player_name=name + " 2",
                         phone_contact=f"040000001{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=mid)
@@ -46,7 +46,8 @@ with server() as (url, password, db):
         players[team] = dict(team=team, name=name, cookies=cookies(player), mate=cookies(mate))
     gm.call("admin_create_team", game_id=game, team_name="Empty")
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges=0, curse_steps_json=?",
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
+        conn.execute("UPDATE game_card_types SET odds_json = json_set(odds_json, '$.steps', json(?)) WHERE kind = 'curse'",
                      (json.dumps([dict(spend=50, rarity=20, backfire=1), dict(spend=350, rarity=95, backfire=1)]),))
     holder = gm.call("admin_start_game", game_id=game)["hunted_team_id"]
     buyer, other = [team for team in players if team != holder]

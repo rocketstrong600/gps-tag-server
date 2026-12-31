@@ -5,10 +5,11 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    card_type::CardKind,
     card_view::interpolate_vars,
     rules::{CardGrant, Payout, PayoutError},
     schema::{
-        CameraFacing, CaptureMode, CardActionSpec, CardDef, CardEffectSpec, CardKind,
+        CameraFacing, CaptureMode, CardActionSpec, CardDef,
         EvidenceShareMode, PlayInputSpec, PlayInputType, TargetKind, VerifySpec,
         SINGLE_STEP_CHECKPOINT,
     },
@@ -51,8 +52,8 @@ pub struct PlayerCard {
     /// `"default"` key. `None` when the card asks for no proof.
     #[serde(default)]
     pub proof: Option<PlayerCheckpoint>,
-    /// What playing a curse or power-up asks of the player. `None` for a
-    /// challenge.
+    /// What playing the card asks of the player. `None` for one that isn't
+    /// played.
     #[serde(default)]
     pub play: Option<PlayShape>,
     /// A card every team holds all game, played by sending its `proof`.
@@ -144,11 +145,11 @@ impl PlayerCard {
                 evidence: proof(verify),
                 reward: rewards(Some(verify), |option| card.completion_payout(option)),
             });
-        let play = (card.kind != CardKind::Challenge).then(|| PlayShape {
+        let play = card.kind.is_played().then(|| PlayShape {
             target: card.target(),
             chooses_team: card.chooses_team(),
             reads_position: card.reads_position(),
-            compass: card.effects.iter().any(|e| matches!(e, CardEffectSpec::Bearing { .. })),
+            compass: card.effects.iter().any(|e| e.kind.compass),
             verb: card.verb().to_string(),
             inputs: card
                 .play_inputs
@@ -198,7 +199,7 @@ fn proof(verify: &VerifySpec) -> Option<String> {
     }
     match verify.share_evidence_with {
         EvidenceShareMode::Caster => parts.push("shared with the team that played it".into()),
-        EvidenceShareMode::AllHunters => parts.push("shared with all Hunters".into()),
+        EvidenceShareMode::Every(role) => parts.push(format!("shared with all {}", role.plural)),
         EvidenceShareMode::None => {}
     }
     Some(parts.join(" · "))
@@ -236,24 +237,18 @@ pub fn payout_text(value: &Payout) -> String {
     for grant in &value.grants {
         parts.push(match *grant {
             CardGrant::Draw { deck, count } => {
-                let name = match deck {
-                    CardKind::Challenge => "challenge",
-                    CardKind::Curse => "curse",
-                    CardKind::Powerup => "power-up",
-                };
-                format!("{count} {name} card{}", if count == 1 { "" } else { "s" })
+                format!("{count} {} card{}", deck.one(), if count == 1 { "" } else { "s" })
             }
-            CardGrant::Curse {
+            CardGrant::Mystery {
+                deck,
                 risk_free,
                 rarity_min,
                 rarity_max,
             } => {
-                let mut label = if risk_free {
-                    "1 risk-free curse"
-                } else {
-                    "1 curse with backfire risk"
-                }
-                .to_owned();
+                let mut label = match risk_free {
+                    true => format!("1 risk-free {}", deck.one()),
+                    false => format!("1 {} with backfire risk", deck.one()),
+                };
                 if rarity_min.is_some() || rarity_max.is_some() {
                     label.push_str(&format!(
                         " (R{}–{})",
@@ -272,80 +267,9 @@ pub fn payout_text(value: &Payout) -> String {
 fn public_action(action: &CardActionSpec) -> Option<String> {
     use CardActionSpec::*;
     match action {
-        AddCash { .. } | AddTimeSecs { .. } | DrawCards { .. } | GrantCurseCard { .. } => {
+        AddCash { .. } | AddTimeSecs { .. } | DrawCards { .. } | GrantCard { .. } => {
             Some(action.describe())
         }
         PlaceCall { .. } | SendSms { .. } | Custom { .. } => None,
     }
-}
-
-/// Also used in the live GM effect feed.
-pub fn effect_details(card: &CardDef) -> Vec<String> {
-    use CardEffectSpec::*;
-    let mut lines = Vec::new();
-    for effect in &card.effects {
-        let movement = |warmup, duration, ends: bool| {
-            let end = if ends {
-                "Ends on the first violation"
-            } else {
-                "Each violation counts"
-            };
-            format!("{warmup} s warning · {duration} s active · {end}")
-        };
-        match *effect {
-            BoxFragile {
-                warmup_secs,
-                duration_secs,
-                max_accel_mg,
-                max_gyro_dps,
-                ends_on_violation,
-            }
-            | BoxDontMove {
-                warmup_secs,
-                duration_secs,
-                max_accel_mg,
-                max_gyro_dps,
-                ends_on_violation,
-            } => {
-                lines.push(movement(warmup_secs, duration_secs, ends_on_violation));
-                if max_accel_mg > 0 {
-                    lines.push(format!("Acceleration limit · {max_accel_mg} mg"));
-                }
-                if max_gyro_dps > 0 {
-                    lines.push(format!("Rotation limit · {max_gyro_dps}°/s"));
-                }
-            }
-            BoxSpeedLimit {
-                warmup_secs,
-                duration_secs,
-                max_speed_mps,
-                window_secs,
-                ends_on_violation,
-            } => {
-                lines.push(movement(warmup_secs, duration_secs, ends_on_violation));
-                lines.push(format!(
-                    "Speed limit · {max_speed_mps} m/s over {window_secs} s"
-                ));
-            }
-            ReplaceHandCardBlocker { remove_cost_cash } => {
-                lines.push(format!("Pay ${remove_cost_cash} to remove"))
-            }
-            BoxProjection { duration_secs, .. }
-            | BoxDecoy { duration_secs, .. }
-            | Bearing { duration_secs }
-            | Lethargy { duration_secs }
-            | Stranded { duration_secs, .. } => lines.push(format!("Duration · {duration_secs} s")),
-            _ => {}
-        }
-    }
-    for (label, actions) in [
-        ("On play", &card.on_play),
-        ("On violation", &card.on_violation),
-        ("On expiry", &card.on_expire),
-    ] {
-        for action in actions.iter().filter_map(public_action) {
-            lines.push(format!("{label} · {action}"));
-        }
-    }
-    lines
 }

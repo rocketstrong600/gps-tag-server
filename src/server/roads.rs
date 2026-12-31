@@ -20,18 +20,22 @@ use std::{
     time::Duration,
 };
 
-use card_studio::gps::{distance_m, Position};
+use flow::gps::{distance_m, Position};
+use map::server::places::{answer, client, hundredth};
 use rand::{rngs::StdRng, SeedableRng};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
 use super::{
-    ai::latest_box_fix,
-    cards::{self, effect::RoadRule, Changes, Ending},
-    places::{answer, client, hundredth},
+    cards::{self, CardRules, Changes, Ending},
+    config::USER_AGENT,
+    gps_tag::latest_box_fix,
     state::AppState,
     unix_now,
 };
+
+/// The effect's id in `card-game.toml`.
+pub(crate) const STRANDED: &str = "stranded";
 
 /// How far around The Box streets are saved, and how close to the edge it may
 /// get before they're saved again.
@@ -226,6 +230,18 @@ fn countdown(secs: i64) -> String {
     format!("back:d=16,o=7,b=60:{}", beats.join(","))
 }
 
+/// A curse against crossing a road (*Stranded*).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoadRule {
+    /// How long a team that crosses has to go back. 0: only the Gamemaster
+    /// says a road was crossed.
+    #[serde(default)]
+    pub get_back_secs: u32,
+    /// When that time runs out, while they're across.
+    #[serde(default)]
+    pub back_by: Option<i64>,
+}
+
 /// A running curse that The Box watches the roads for.
 #[derive(sqlx::FromRow)]
 struct Curse {
@@ -247,6 +263,7 @@ pub(crate) struct Round {
 
 /// Judge the newest fix against every running curse that asks.
 pub(crate) async fn judge(
+    rules: &dyn CardRules,
     pool: &SqlitePool,
     watches: &mut HashMap<i64, Watch>,
     newest: Option<(Position, i64)>,
@@ -256,10 +273,11 @@ pub(crate) async fn judge(
     let curses: Vec<Curse> = sqlx::query_as(
         "SELECT e.id, e.game_id, e.target_team_id, e.started_at, e.params_json
          FROM timed_effects e JOIN game_sessions g ON g.id = e.game_id
-         WHERE g.is_active = 1 AND g.status = 'running' AND e.status = 'active' AND e.effect_type = 'stranded'
+         WHERE g.is_active = 1 AND g.status = 'running' AND e.status = 'active' AND e.effect_type = ?
          AND e.started_at IS NOT NULL AND e.target_team_id = g.hunted_team_id
          AND json_extract(e.params_json, '$.get_back_secs') > 0",
     )
+    .bind(STRANDED)
     .fetch_all(pool)
     .await?;
     // A pause forgets where home was, so nobody is chased for what they did in it.
@@ -288,7 +306,7 @@ pub(crate) async fn judge(
                     round.sound = Some("error");
                     let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
                     let mut rng = StdRng::from_os_rng();
-                    match cards::end(&mut tx, &mut rng, curse.game_id, now, &[curse.id], Ending::Violated).await {
+                    match cards::end(rules, &mut tx, &mut rng, curse.game_id, now, &[curse.id], Ending::Violated).await {
                         Ok(changes) => {
                             tx.commit().await?;
                             round.changed.push((curse.game_id, changes));
@@ -330,8 +348,8 @@ pub fn watch(state: AppState) {
         let mut wait = CHECK_EVERY;
         loop {
             tokio::time::sleep(wait).await;
-            let Some((at, _)) = latest_box_fix(&saver) else { continue };
-            wait = match save_around(&saver.pool, &saver.server_config.places_api_urls, at, unix_now()).await {
+            let Some((at, _)) = latest_box_fix(&saver.boxes) else { continue };
+            wait = match save_around(&saver.flow.pool, &saver.server_config.places_api_urls, at, unix_now()).await {
                 Ok(()) => CHECK_EVERY,
                 Err(e) => {
                     let next = (wait * 2).min(LONGEST_WAIT);
@@ -348,7 +366,7 @@ pub fn watch(state: AppState) {
         loop {
             every.tick().await;
             let ribbon_out = state.boxes.list_boxes().iter().any(|b| b.telemetry.as_ref().is_some_and(|t| t.ribbon_pulled));
-            let round = match judge(&state.pool, &mut watches, latest_box_fix(&state), ribbon_out, unix_now()).await {
+            let round = match judge(&*state.cards.rules, &state.flow.pool, &mut watches, latest_box_fix(&state.boxes), ribbon_out, unix_now()).await {
                 Ok(round) => round,
                 Err(e) => {
                     eprintln!("Road check failed: {e}");
@@ -356,7 +374,7 @@ pub fn watch(state: AppState) {
                 }
             };
             for (game, changes) in &round.changed {
-                cards::publish_game(&state, *game, changes);
+                state.cards.publish(*game, changes);
             }
             if let Some(tune) = round.tune {
                 state.boxes.play_rtttl_all(&tune);
@@ -448,7 +466,7 @@ async fn fetch(url: &str, at: Position) -> Result<Vec<Road>, String> {
         "[out:json][timeout:{}];way[\"highway\"~\"^((motorway|trunk|primary|secondary|tertiary)(_link)?|unclassified|residential|living_street)$\"](around:{SAVED_M:.0},{},{});out skel geom;",
         SAVE_TIMEOUT.as_secs(), at.lat, at.lon
     );
-    let sent = client(SAVE_TIMEOUT)?.post(url).form(&[("data", query)]).send().await;
+    let sent = client(USER_AGENT, SAVE_TIMEOUT)?.post(url).form(&[("data", query)]).send().await;
     let found: Answer = answer(sent).await?;
     if let Some(remark) = found.remark.filter(|r| r.contains("error")) {
         return Err(remark);

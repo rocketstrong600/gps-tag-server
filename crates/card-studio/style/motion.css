@@ -1,0 +1,848 @@
+@layer components {
+    /* Every card animation's duration is multiplied by this. Slow motion (2.5×)
+       is the default, so each step reads clearly. A host can override it, as the
+       Card Lab's motion menu does. Reduced motion still turns motion off. */
+    :root { --card-tempo: 2.5; }
+
+    /* One native scroll surface. Each untransformed slot is a snap point. */
+    .card-fan {
+        container-type: size;
+        flex: 1;
+        min-height: 0;
+        min-width: 0;
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) 44px;
+        width: 100%;
+    }
+    .fan-track {
+        /* Reserve room for navigation, the seal and the sweep of the side cards. */
+        --leaf: min(64vw, 20rem, calc((100cqh - 66px) / 1.68));
+        /* A flat row has no animated stacking order to lift the centre card. */
+        --step: calc(var(--leaf) + .5rem);
+        display: flex;
+        align-items: center;
+        overflow-x: auto;
+        overflow-y: hidden;
+        scroll-snap-type: x mandatory;
+        overscroll-behavior-x: contain;
+        isolation: isolate;
+        scrollbar-width: none;
+        padding-block: 20px calc(var(--leaf) * .27);
+    }
+    .card-fan.locked .fan-track { overflow-x: hidden; }
+    .card-fan.locked .fan-nav { pointer-events: none; opacity: .35; }
+    .fan-track::-webkit-scrollbar { display: none; }
+    /* Full height, not the zero height centring would give them: Firefox
+       leaves a zero-height box out of the scroll range, so the last card
+       couldn't reach the centre. */
+    .fan-track::before, .fan-track::after {
+        content: "";
+        flex: 0 0 calc((100% - var(--step)) / 2);
+        align-self: stretch;
+    }
+    /* While a removed card's space closes to the left of the focused card, the
+       leading spacer grows by the same amount so the focused card stays put. */
+    .fan-track::before { flex-basis: calc((100% - var(--step)) / 2 + var(--lead)); }
+    .fan-track.lead {
+        --lead: var(--step);
+        transition: --lead calc(345ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+    }
+    .fan-track.settling { scroll-snap-type: none; }
+    .card-slot.in-flight { opacity: 0; }
+    .card-slot {
+        flex: 0 0 var(--step);
+        min-width: 0;
+        scroll-snap-align: center;
+        position: relative;
+    }
+    /* The space of a removed card. Margins move the layout, so the scroll-driven
+       pose of every neighbour follows the closing gap. */
+    .card-slot.gap-before { margin-left: var(--step); }
+    .card-slot.gap-after { margin-right: var(--step); }
+    .card-slot.closing { transition: margin calc(345ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1); }
+    /* A sorted card slides from its old place; see `reorder` in the fan controller. */
+    .card-slot.sorting { transition: left calc(420ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1); }
+    /* Centre the opening card before the app loads where supported. */
+    :is(.card-fan[data-initial="1"] .card-slot:nth-child(2),
+        .card-fan[data-initial="2"] .card-slot:nth-child(3),
+        .card-fan[data-initial="3"] .card-slot:nth-child(4)) { scroll-initial-target: nearest; }
+    .card-leaf {
+        position: relative;
+        width: var(--leaf);
+        margin-left: calc((var(--step) - var(--leaf)) / 2);
+        border-radius: 14px;
+        box-shadow: 0 14px 24px #0005, 0 0 0 1px #fff3;
+    }
+
+    /* The fan pose follows the native scroll position, so the browser moves the
+       cards in step with the swipe, before the app loads and without script.
+       Each slot is its own view timeline. The range covers 1.6 steps either side
+       of centre. A card turns and drops as it leaves the centre. Adjacent cards
+       separate before the stacking order swaps at the midpoint, then settle
+       flat at the snap point. Sampled from:
+         spread = sign(d) * 14% * sin(pi * |d|)^2 when |d| < 1
+         transform: translate(spread, |d| * 10%) rotate(d * 11deg) scale(1 - |d| * .087) */
+    @supports (animation-timeline: view()) {
+        @media (prefers-reduced-motion: no-preference) {
+            .fan-track { --step: calc(var(--leaf) * .74); }
+            .card-slot {
+                view-timeline: --slot inline;
+                animation: fan-depth linear both;
+                animation-timeline: --slot;
+                animation-range: cover calc(50% - 1.6 * var(--step)) cover calc(50% + 1.6 * var(--step));
+            }
+            .card-leaf {
+                animation: fan-pose linear both;
+                animation-timeline: --slot;
+                animation-range: cover calc(50% - 1.6 * var(--step)) cover calc(50% + 1.6 * var(--step));
+            }
+        }
+    }
+    .fan-nav, .fan-dots {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: .55rem;
+    }
+    .fan-nav button {
+        width: 44px;
+        height: 44px;
+        color: var(--color-slate-300);
+        font: 1.8rem/1 system-ui;
+    }
+    .fan-nav button:disabled { opacity: .25; }
+    .fan-nav { gap: .35rem; }
+    .fan-dots { gap: .3rem; max-width: 60%; flex-wrap: wrap; }
+    /* Between the drawers' handles, with no room for dots on the smallest phones. */
+    .hand-pane .fan-nav { padding-inline: 1.75rem; }
+    @media (max-width: 22rem) {
+        .hand-pane .fan-dots { display: none; }
+    }
+    /* Sorts by type while it's lit; the hand is in dealt order otherwise. */
+    .fan-nav .hand-sort {
+        display: flex;
+        flex-shrink: 0;
+        align-items: center;
+        justify-content: center;
+        gap: .25rem;
+        width: auto;
+        padding: 0 .6rem;
+        border-radius: 999px;
+        font: inherit;
+        font-size: .8rem;
+        font-weight: 600;
+        color: var(--color-slate-300);
+    }
+    .fan-nav .hand-sort[hidden] { display: none; }
+    .fan-nav .hand-sort[aria-pressed="true"] {
+        color: var(--color-cyan-100);
+        background: color-mix(in oklab, var(--color-cyan-500) 28%, transparent);
+    }
+    .fan-dots i { width: 6px; height: 6px; border-radius: 10px; background: var(--color-slate-500); }
+    .fan-dots .current { width: 18px; background: var(--color-cyan-300); }
+    .fan-dots .lit { background: #ff677a; box-shadow: 0 0 8px #ff436e; }
+    /* Arrivals. The real card already sits in its slot. An inert copy in a fixed
+       layer crosses the scroll boundary. The app measures the path once and
+       passes it in as transforms; the browser runs the motion. */
+    .game-card-stage.card-flight {
+        position: fixed;
+        z-index: 100;
+        pointer-events: none;
+        border-radius: 14px;
+        animation: card-deal calc(460ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1) var(--delay, 0ms) both;
+    }
+    /* Large reveals pause at the centre at reading size. One easing curve runs
+       across the whole path so the card doesn't brake before landing. */
+    .game-card-stage.card-flight.reveal {
+        animation: card-reveal calc(1150ms * var(--card-tempo, 1)) linear var(--delay, 0ms) both;
+    }
+    .game-card-stage.card-flight.lottery { animation-name: card-lottery; }
+    .card-flight.turn .game-card-flip {
+        animation: card-turn calc(350ms * var(--card-tempo, 1)) cubic-bezier(.45,.02,.22,1)
+            calc(var(--delay, 0ms) + 65ms * var(--card-tempo, 1)) both;
+    }
+    .card-flight.turn .game-card-face {
+        animation: card-face-in calc(350ms * var(--card-tempo, 1)) linear
+            calc(var(--delay, 0ms) + 65ms * var(--card-tempo, 1)) both;
+    }
+    .card-flight.turn .game-card-back { animation-name: card-face-out; }
+    .card-flight.turn.reveal :is(.game-card-flip, .game-card-face) {
+        animation-duration: calc(400ms * var(--card-tempo, 1));
+        animation-delay: calc(var(--delay, 0ms) + 125ms * var(--card-tempo, 1));
+    }
+    @keyframes card-deal {
+        from { transform: var(--from); }
+        52% { transform: var(--mid); }
+        to { transform: var(--to); }
+    }
+    @keyframes card-reveal {
+        from { transform: var(--from); animation-timing-function: cubic-bezier(.28,.08,.2,1); }
+        36% { transform: var(--centre); }
+        72% { transform: var(--centre); animation-timing-function: cubic-bezier(.28,.08,.2,1); }
+        to { transform: var(--to); }
+    }
+    @keyframes card-lottery {
+        from { transform: var(--from); opacity: 0; animation-timing-function: cubic-bezier(.28,.08,.2,1); }
+        23% { transform: var(--centre); opacity: 1; }
+        72% { transform: var(--centre); animation-timing-function: cubic-bezier(.28,.08,.2,1); }
+        to { transform: var(--to); }
+    }
+    @keyframes card-turn {
+        from { transform: rotateY(180deg); }
+        to { transform: rotateY(0); }
+    }
+    /* Swap faces exactly as the eased turn reaches its edge (37.33% of the time). */
+    @keyframes card-face-in {
+        0%, 37.33% { opacity: 0; }
+        37.34%, 100% { opacity: 1; }
+    }
+    @keyframes card-face-out {
+        0%, 37.33% { opacity: 1; }
+        37.34%, 100% { opacity: 0; }
+    }
+    /* A decelerating run of public deck backs keeps the draw hidden. */
+    .lottery-back {
+        position: fixed;
+        z-index: 99;
+        border-radius: 14px;
+        pointer-events: none;
+        box-shadow: 0 12px 28px #000a;
+        animation: lottery-sweep calc(335ms * var(--card-tempo, 1)) linear var(--delay, 0ms) both;
+    }
+    @keyframes lottery-sweep {
+        from { transform: var(--centre) translateX(135%) rotate(13deg) scale(.7); opacity: 0; }
+        14% { transform: var(--centre) translateX(85%) rotate(8deg) scale(.84); opacity: 1; }
+        45% { transform: var(--centre); opacity: 1; }
+        81% { transform: var(--centre) translateX(-90%) rotate(-8deg) scale(.84); opacity: 1; }
+        to { transform: var(--centre) translateX(-135%) rotate(-13deg) scale(.7); opacity: 0; }
+    }
+    .hand-pick, .pile-action {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        cursor: pointer;
+        border-radius: 14px;
+    }
+    :is(.card-fan, .card-inspection, .pile) :is(button, select) { cursor: pointer; min-height: 44px; }
+    :is(.card-fan, .card-inspection, .pile) :disabled { cursor: default; }
+    :is(.card-fan, .card-inspection, .pile) :focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 3px; }
+    .card-lock, .active-seal {
+        position: absolute;
+        top: -.55rem;
+        left: 50%;
+        transform: translateX(-50%);
+        background: var(--color-slate-900);
+        border: 1px solid #fff3;
+        color: var(--color-amber-300);
+        display: flex;
+        gap: .25rem;
+        align-items: center;
+        padding: .32rem .55rem;
+        border-radius: 2rem;
+        box-shadow: 0 3px 8px #0005;
+    }
+    .card-lock[hidden] { display: none; }
+    .card-lock svg { margin-right: .1rem; }
+    /* How long the card in front has to wait; the ones beside it keep quiet. */
+    .card-lock.wait { font-size: .8rem; font-weight: 700; line-height: 1.05rem; font-variant-numeric: tabular-nums; }
+    .card-lock.wait svg { width: .8rem; }
+    .card-slot:not(.centred) .card-lock.wait { display: none; }
+    :is(.card-lock, .active-seal) .check-mark { --mark: 1.05rem; --ring: var(--color-slate-200); --ring-fill: transparent; }
+    .card-lock .check-mark.waiting { --ring: var(--color-amber-300); }
+    /* A step's ring, filled once there's an answer, wherever it shows. */
+    .check-mark {
+        display: grid;
+        place-items: center;
+        flex: none;
+        box-sizing: border-box;
+        width: var(--mark, 1rem);
+        height: var(--mark, 1rem);
+        border: .13em solid var(--ring, currentColor);
+        border-radius: 50%;
+        background: var(--ring-fill, transparent);
+    }
+    .check-mark svg {
+        width: 80%;
+        fill: none;
+        stroke: var(--ring, currentColor);
+        stroke-width: 3.4;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .check-mark.locked { opacity: .4; }
+    .check-mark.done { background: var(--tick, #12805a); border-color: var(--tick, #12805a); }
+    .check-mark.refused { background: #b4233a; border-color: #b4233a; }
+    .check-mark:is(.done, .refused) svg { stroke: white; }
+    /* The rim belongs to both rotating faces, never the stationary perspective stage. */
+    :is(.active-hostile, .card-flight.incoming) .game-card-face {
+        border-radius: 14px;
+        box-shadow: 0 0 0 3px #ff7386, 0 0 16px 5px #ff275bdd, 0 0 42px 7px #ff164655;
+    }
+    .active-seal {
+        white-space: nowrap;
+        font-variant-numeric: tabular-nums;
+        border-color: #ff8a96;
+        color: white;
+        background: var(--color-rose-700);
+        font-weight: 700;
+        font-size: .85rem;
+    }
+    .active-seal.benefit { background: var(--color-teal-800); border-color: var(--color-teal-300); }
+    .active-seal.deadline { background: var(--color-amber-950); border-color: var(--color-amber-300); }
+
+    /* Deck piles and shop stacks. */
+    .table-piles {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-evenly;
+        width: 100%;
+        margin-bottom: clamp(.2rem, 1.5dvh, 1rem);
+    }
+    .pile {
+        width: clamp(4.35rem, min(72vw / var(--piles, 3), 13dvh), 7.8rem);
+        position: relative;
+        padding-bottom: 2.6rem;
+        isolation: isolate;
+    }
+    .pile-art, .pile-back, .pile-edges i, .pile .game-card-face {
+        border-radius: 9px;
+    }
+    .pile-art, .pile-back {
+        display: block;
+        position: relative;
+        width: 100%;
+        aspect-ratio: 5/7;
+    }
+    .pile-art { background: var(--color-slate-950); box-shadow: 0 9px 14px #0008; }
+    .pile-edges i {
+        position: absolute;
+        inset: 0;
+        background: var(--color-slate-800);
+        border: 1.5px solid var(--color-slate-300);
+        transform: translate(calc(var(--layer) * -1.2px), calc(var(--layer) * 3px))
+            rotate(calc(-1.7deg * var(--layer)));
+    }
+    .pile-back { box-shadow: 0 0 0 1px #ffffff40; }
+    /* A shop's pile fans its top three offers. */
+    .market-faces { position: relative; }
+    .market-faces .game-card-stage:not(:last-child) { position: absolute; inset: 0; transform: rotate(-8deg); }
+    .market-faces .game-card-stage:nth-last-child(2) { transform: rotate(7deg); }
+    .pile-action {
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+        gap: .35rem;
+        padding-bottom: .2rem;
+        font-size: clamp(.75rem, 3.4vw, .88rem);
+        font-weight: 600;
+    }
+    :is(.card-fan, .card-inspection, .pile) .game-card-stage, .card-flight {
+        -webkit-text-size-adjust: none;
+        text-size-adjust: none;
+    }
+    .pile-value { color: var(--color-cyan-300); font-variant-numeric: tabular-nums; }
+    .pile.empty .pile-back { visibility: hidden; }
+    .pile.empty .pile-art { box-shadow: none; background: #0002; outline: 1px dashed #fff5; }
+    .pile-action:disabled { color: var(--color-slate-400); }
+    .pile-action:disabled .pile-value { color: var(--color-amber-300); }
+
+    /* The artwork itself is the inspection surface. */
+    .card-inspection {
+        width: min(90vw, 51dvh, 26rem);
+        max-height: 98dvh;
+        max-width: 95vw;
+        margin: auto;
+        color: inherit;
+        background: transparent;
+        overflow: visible;
+        padding-block: 3.3rem .5rem;
+    }
+    .card-inspection:has(.mystery) { width: min(90vw, calc((100dvh - 266px) / 1.4), 24rem); }
+    .card-inspection:has(.power-market) { width: min(95vw, 40rem); }
+    .market-browse { display: flex; height: min(100dvh - 74px, 124vw, 39rem); }
+    .market-browse .fan-track { --leaf: min(71cqw, calc((100cqh - 66px) / 1.68)); }
+    /* Choosing a mandatory card: what it's for sits beside Close, and a
+       card on its way up has room above the row, or its edge would cut it. */
+    .mandatory-pick .fan-track { margin-top: -50dvh; padding-top: calc(50dvh + 20px); }
+    .card-inspection:has(.mandatory-pick) > form[method="dialog"] { z-index: 1; }
+    .choose-first .swipe-up:not(.chosen) .swipe-cue { display: none; }
+    .fan-head {
+        position: absolute;
+        bottom: 100%;
+        inset-inline: .5rem 3.5rem;
+        min-height: 2.75rem;
+        align-content: center;
+        color: var(--color-slate-300);
+        font-size: .95rem;
+        line-height: 1.25;
+        transition: opacity calc(120ms * var(--card-tempo, 1));
+    }
+    .fan-head:is([hidden], :empty) { display: none; }
+    .fan-head.refused { color: var(--color-rose-300); }
+    .mandatory-pick:has(.swipe-up.dragging) .fan-head { opacity: 0; }
+    /* One the team can't pay for yet. */
+    .too-dear { filter: grayscale(.7) brightness(.5); }
+    /* Tapping anywhere else cancels the chosen card. */
+    .market-browse .card-leaf { container-type: inline-size; }
+    .market-browse .card-fan.locked .card-slot:not(:has(.swipe-up.chosen)) .hand-pick {
+        background: rgb(2 6 23 / 55%);
+    }
+
+    /* Swipe up to commit. The card follows the finger through --lift and
+       settles back, holds up while the host asks what to play it on, or is
+       thrown off the top while its request is on its way. */
+    .swipe-up {
+        position: relative;
+        transform: translate3d(0, calc(var(--lift, 0px) * -1), 0);
+        transform-origin: 50% 0;
+        transition:
+            transform calc(200ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1),
+            opacity calc(200ms * var(--card-tempo, 1)) ease-out;
+    }
+    .swipe-up.live { touch-action: none; cursor: grab; }
+    /* The browser keeps sideways flicks for the row and leaves the rest to
+       the swipe. */
+    .swipe-up.live.in-row { touch-action: pan-x; }
+    /* The cue is a tab on the lower edge. Start a swipe there too. */
+    .swipe-up.live .swipe-cue { pointer-events: auto; }
+    .swipe-up.dragging { transition: none; cursor: grabbing; }
+    /* The cue was tapped: show the way instead. */
+    .swipe-up.hop:not(.dragging) { animation: swipe-hop calc(150ms * var(--card-tempo, 1)) cubic-bezier(.3,.7,.4,1) 2 alternate; }
+    @keyframes swipe-hop { to { transform: translateY(-3.5rem); } }
+    .swipe-up.raised { transform: scale(.55); }
+    .swipe-up.thrown {
+        transform: translate3d(0, -115dvh, 0) rotate(-5deg);
+        opacity: 0;
+        transition:
+            transform calc(260ms * var(--card-tempo, 1)) cubic-bezier(.5,0,.75,0),
+            opacity calc(260ms * var(--card-tempo, 1)) ease-in;
+    }
+    .swipe-cue {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        transform: translate(-50%, 100%);
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: .4rem;
+        min-height: 44px;
+        width: max-content;
+        max-width: 100%;
+        padding-inline: 1.1rem 1.3rem;
+        border-radius: 0 0 .9rem .9rem;
+        text-align: center;
+        pointer-events: none;
+        background: var(--color-slate-900);
+        color: var(--color-cyan-200);
+        font-weight: 700;
+        font-size: 1.05rem;
+        line-height: 1.2;
+    }
+    .swipe-cue[hidden], .swipe-commit:focus-visible + .swipe-cue,
+    .card-slot:not(.centred) .swipe-up:not(.chosen, .dragging) .swipe-cue,
+    .fan-track:has(.dragging) .swipe-up:not(.dragging) .swipe-cue { display: none; }
+    .swipe-cue .capture { width: 1.4rem; flex: none; }
+    .swipe-cue .way {
+        width: 1.25rem;
+        flex: none;
+        fill: none;
+        stroke: currentColor;
+        stroke-width: 2.5;
+        stroke-linecap: round;
+        stroke-linejoin: round;
+    }
+    .swipe-up:not(.dragging) .swipe-cue .way {
+        animation: swipe-hint calc(540ms * var(--card-tempo, 1)) ease-in-out infinite alternate;
+    }
+    .swipe-cue.blocked { color: var(--color-amber-200); }
+    /* Held up for a time: what holds it, over how long. */
+    .swipe-cue > span:has(b) { display: grid; text-align: center; font-size: .75rem; font-weight: 600; line-height: 1.2; color: var(--color-slate-300); }
+    .swipe-cue b { font-size: .95rem; font-weight: 700; color: var(--color-amber-200); font-variant-numeric: tabular-nums; }
+    /* Sent, and nothing to do but carry on. */
+    .swipe-cue:has(.waits) { color: var(--color-slate-300); }
+    .swipe-cue.taps:not(.blocked) { cursor: pointer; }
+    .swipe-cue.blocked .way, .swipe-up:not(.will-commit) .release-mark, .will-commit .lift-arrow { display: none; }
+    .will-commit .swipe-cue { color: var(--color-slate-950); background: var(--color-cyan-300); }
+    @keyframes swipe-hint { to { transform: translateY(-5px); } }
+    .inspection-face:has(.swipe-cue:not([hidden])) + .inspect-actions {
+        margin-top: 44px;
+    }
+    /* For keyboards and screen readers; it stands in for the cue once focused. */
+    .swipe-commit:not(:focus-visible) {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        min-height: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+    }
+    .swipe-commit:focus-visible {
+        position: absolute;
+        left: 50%;
+        bottom: 0;
+        transform: translate(-50%, 50%);
+        z-index: 3;
+        padding: .45rem 1.6rem;
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+        font-weight: 700;
+        border-radius: 2rem;
+    }
+    .swipe-commit[hidden] { display: none; }
+    /* While the card is held up, its play is chosen in the tray below, which
+       has its own Cancel. */
+    .card-inspection:has(.inspection-face > .swipe-up.dragging) .inspect-actions,
+    .card-inspection:has(.swipe-up.raised) > form[method="dialog"],
+    .card-inspection:has(.swipe-up.raised) .inspect-actions,
+    .card-inspection:has(.swipe-up.thrown) .inspect-actions { visibility: hidden; }
+    .power-error:empty { display: none; }
+    .power-error {
+        position: absolute;
+        top: -.55rem;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 2;
+        white-space: nowrap;
+        padding: .35rem .85rem;
+        background: var(--color-slate-900);
+        border: 1px solid var(--color-rose-400);
+        color: var(--color-rose-300);
+        font-size: .82rem;
+        font-weight: 600;
+        border-radius: 2rem;
+        box-shadow: 0 4px 12px #0008;
+    }
+    .card-inspection::backdrop { background: rgb(2 6 23 / 91%); }
+    body:has(.card-inspection[open]) { overflow: hidden; }
+    .card-inspection:focus { outline: none; }
+    .card-inspection > form[method="dialog"] { position: absolute; right: 0; top: 0; }
+    .card-inspection:has(.inspect-actions) > form[method="dialog"] { right: calc((100vw - var(--card-width)) / 2); }
+    .card-inspection > form[method="dialog"] button { width: 44px; font: 1.8rem/1 system-ui; }
+    /* Turning over the card lives opposite Close, away from play and proof. */
+    .card-turn {
+        position: absolute;
+        top: 0;
+        left: calc((100vw - var(--card-width)) / 2);
+        /* A lifted card passes over it, as it does over Close. */
+        z-index: -1;
+        display: grid;
+        place-items: center;
+    }
+    .inspection-face { position: relative; container-type: inline-size; }
+    /* Lift from the card's slot, tilt included, and return the same way. */
+    .inspection-face.lifting {
+        animation: inspect-lift calc(220ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+    }
+    .inspection-face.returning {
+        animation: inspect-return calc(180ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1) forwards;
+    }
+    @keyframes inspect-lift { from { transform: var(--origin); } }
+    @keyframes inspect-return {
+        from { transform: var(--start); }
+        to { transform: var(--origin); }
+    }
+    /* Keep the art intact underneath a scrollable checkpoint list. */
+    .card-extra {
+        position: absolute;
+        inset: 5% 6%;
+        z-index: 3;
+        border-radius: .9rem;
+        padding: .8rem;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        background: #fffaf0;
+        color: #161923;
+        font: 400 1rem/1.35 system-ui, sans-serif;
+        overflow-wrap: anywhere;
+    }
+    .card-extra {
+        --ink: #161923;
+        --tick: #12805a;
+        opacity: 0;
+        transform: translateY(6px);
+        pointer-events: none;
+    }
+    .checkpoint-count { font-size: .84rem; font-weight: 600; margin-block: .2rem; }
+    .checkpoint-lock {
+        display: flex;
+        align-items: center;
+        gap: .4em;
+        margin: 0;
+        font: 700 .7em/1 var(--category-font, ui-monospace, monospace);
+        letter-spacing: .08em;
+        text-transform: uppercase;
+    }
+    .checkpoint-lock svg { width: 1.15em; height: 1.15em; }
+    .checkpoint-list {
+        --mark: 1.2em;
+        --inset: .4em;
+        --row-gap: .2em;
+        --icon: 1.25em;
+        --col-gap: .5em;
+        display: flex;
+        flex-direction: column;
+        gap: var(--row-gap);
+        width: 100%;
+        margin: 0;
+        padding: 0;
+        list-style: none;
+    }
+    .checkpoint-list li { position: relative; }
+    /* The rail joins each marker to the next and turns green as the route is walked. */
+    .checkpoint-list li:not(:last-child)::before {
+        content: "";
+        position: absolute;
+        left: calc(var(--inset) + var(--mark) / 2 - .06em);
+        top: calc(50% + var(--mark) / 2);
+        height: calc(100% - var(--mark) + var(--row-gap));
+        width: .12em;
+        background: color-mix(in srgb, var(--ink) 30%, transparent);
+    }
+    .checkpoint-list li.complete:not(:last-child)::before { background: var(--tick); }
+    :is(.card-inspection, .details-list) .checkpoint-list button {
+        display: grid;
+        grid-template-columns: var(--mark) var(--icon) 1fr auto;
+        align-items: center;
+        column-gap: var(--col-gap);
+        width: 100%;
+        min-height: 44px;
+        padding: .3em var(--inset);
+        border-radius: .55em;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+    }
+    /* A step that can be sent looks like a button, and the others don't. */
+    .checkpoint-list button:not(:disabled) { background: color-mix(in srgb, var(--ink) 9%, transparent); }
+    .checkpoint-list button:not(:disabled):active { background: color-mix(in srgb, var(--ink) 18%, transparent); }
+    .checkpoint-list .go { font: 1.5em/1 system-ui; }
+    .checkpoint-list button:disabled .go { display: none; }
+    .checkpoint-list .check-mark { --ring: var(--ink); --ring-fill: white; }
+    .checkpoint-list .step { min-width: 0; }
+    .checkpoint-list .name { display: block; font-weight: 700; overflow-wrap: anywhere; }
+    :is(.checkpoint-list .evidence, .camera-brief)::first-letter { text-transform: uppercase; }
+    .checkpoint-list .evidence, .checkpoint-list .reward {
+        display: block;
+        font-size: .83rem;
+        line-height: 1.3;
+        color: #40475b;
+    }
+    .checkpoint-list .reward { color: #066448; font-weight: 600; }
+    /* What to capture follows the tick or ring, ahead of the stop. */
+    .checkpoint-list .capture { width: var(--icon); height: var(--icon); }
+    /* Finished stops step back; only the tick and the rail stay strong. */
+    .checkpoint-list .complete :is(.name, .capture) { font-weight: 400; opacity: .55; }
+    .checkpoint-list .complete .evidence { display: none; }
+    /* How a sent step's check is going. */
+    .checkpoint-list .attempt {
+        display: block;
+        margin-top: .15rem;
+        font-size: .8rem;
+        font-weight: 700;
+        line-height: 1.3;
+        color: #6a4b00;
+    }
+    .rejection {
+        box-sizing: border-box;
+        max-width: 100%;
+        margin: .1em 0 .55em;
+        padding: .5em .7em .6em;
+        border: .12em solid #b4233a;
+        border-radius: .6em;
+        background: #fdf1f2;
+        color: #161923;
+        text-align: left;
+        text-shadow: none;
+    }
+    .rejection p { margin: 0; }
+    .rejection-title { font-weight: 700; color: #8f1a2d; }
+    .rejection .rejection-reason { margin-top: .15em; font-size: .85em; line-height: 1.3; }
+    .card-inspection .rejection button {
+        min-height: 44px;
+        margin-top: .5em;
+        padding: .25em .85em;
+        border: .1em solid #b4233a;
+        border-radius: 999px;
+        color: #8f1a2d;
+        font-size: .8em;
+        font-weight: 700;
+        line-height: 1.2;
+    }
+    .rejection button:disabled { opacity: .5; }
+    .verdict { font-weight: 700; text-align: center; text-wrap: balance; }
+    .show-details .card-extra { pointer-events: auto; }
+    .inspection-face .game-card-face > [data-region="body"], .card-extra {
+        transition: opacity calc(95ms * var(--card-tempo, 1)), transform calc(95ms * var(--card-tempo, 1));
+    }
+    .show-details .game-card-face > [data-region="body"] { opacity: 0; transform: translateY(-6px); }
+    .show-details .card-extra { opacity: 1; transform: none; transition-delay: calc(72ms * var(--card-tempo, 1)); }
+    /* A template's details face crossfades in over the front, and the steps
+       take the font and colour of its list region. */
+    .card-details {
+        position: absolute;
+        inset: 0;
+        z-index: 2;
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity calc(180ms * var(--card-tempo, 1)) ease;
+    }
+    .card-details.shown { opacity: 1; pointer-events: auto; }
+    .card-details .details-list > * {
+        opacity: 0;
+        transform: translateY(.4em);
+        transition: opacity calc(160ms * var(--card-tempo, 1)), transform calc(220ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+    }
+    .card-details.shown .details-list > * {
+        opacity: 1;
+        transform: none;
+        transition-delay: calc(110ms * var(--card-tempo, 1));
+    }
+    .details-list { --ink: currentColor; --tick: #12805a; }
+    /* The region's alignment places the list; each row still reads from its mark. */
+    .details-list .checkpoint-list { width: auto; max-width: 100%; }
+    .details-list .checkpoint-list .check-mark { --ring-fill: transparent; }
+    .details-list .checkpoint-count { font-size: .8em; }
+    .details-list .checkpoint-list :is(.evidence, .reward, .attempt) { font-size: .8em; color: inherit; }
+    .details-list .checkpoint-list .evidence { opacity: .75; }
+    .inspect-actions { display: flex; justify-content: space-evenly; flex-wrap: wrap; gap: .15rem .5rem; margin-top: .5rem; }
+    .inspect-actions button { min-height: 44px; min-width: 44px; font-size: .93rem; color: var(--color-cyan-200); }
+    /* A card with actions can outgrow a short screen, so the dialog scrolls,
+       and a scroller clips at its edges. Span the viewport and pad the card to
+       the middle, so a hostile card's glow and the Close ring fade at the screen edge
+       rather than stopping in a hard line beside the card. */
+    .card-inspection:has(.inspect-actions) {
+        --card-width: min(91vw, 48dvh, 26rem);
+        width: 100vw;
+        max-width: 100vw;
+        padding-inline: calc((100vw - var(--card-width)) / 2);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+    }
+    .card-inspection:has(.choice-form) .inspection-face,
+    .card-inspection:has(.choice-form) .inspect-actions { display: none; }
+    .card-inspection .choice-form { max-width: 100%; }
+    .spend-amount { display: flex; align-items: center; justify-content: space-between; font-size: .88rem; margin-top: .35rem; }
+    .purchase .spend-amount input { width: 6rem; background: var(--color-slate-800); border-radius: .5rem; padding-inline: .45rem; font-size: 1rem; }
+    .purchase { text-align: center; }
+    /* Give the wager its own space directly below the card, clear of the print. */
+    .wager { margin: .8rem auto 0; width: min(90vw, 23rem); position: relative; left: 50%; translate: -50% 0; }
+    .odds { display: flex; justify-content: space-between; font-size: .88rem; }
+    .odds span:first-child { color: var(--color-cyan-200); }
+    .odds span:last-child { color: var(--color-rose-200); }
+    .odds.stale { opacity: .5; }
+    .purchase input { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
+    .purchase button, .pending-hostile {
+        width: 100%;
+        font-weight: 700;
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+        border-radius: .8rem;
+    }
+    .pending-hostile { background: var(--color-rose-400); }
+    .purchase button:disabled { opacity: .45; cursor: not-allowed; }
+    .purchase [role="alert"]:not(:empty) { color: var(--color-rose-300); margin-top: .4rem; }
+    /* Some WebKit renderers paint both surfaces despite backface-visibility.
+       Switch opacity exactly when the symmetric rotation reaches its edge. */
+    :is(.card-fan, .card-inspection) .game-card-flip {
+        transition: transform calc(310ms * var(--card-tempo, 1)) ease-in-out;
+    }
+    :is(.card-fan, .card-inspection) .game-card-face {
+        transition: opacity calc(310ms * var(--card-tempo, 1)) steps(2, jump-none);
+    }
+    :is(.pile, .card-fan, .card-inspection, .card-flight) .game-card-face[aria-hidden="true"] { opacity: 0; }
+    .card-fan:has(.card-slot[data-arrival="backfire"].in-flight) .fan-dots .lit.current {
+        background: var(--color-cyan-300);
+        box-shadow: none;
+    }
+    @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+        .card-inspection, .card-inspection:has(.mystery) {
+            padding: 0;
+            width: min(62dvh, 40vw);
+        }
+        .card-inspection > form[method="dialog"] { right: -4rem; }
+        .card-inspection[open]:has(.inspect-actions) {
+            display: grid;
+            width: min(94vw, 43rem);
+            grid-template-columns: min(61dvh, 44vw) minmax(0, 1fr);
+            gap: .6rem;
+            align-content: center;
+            padding: .5rem;
+        }
+        .card-inspection:has(.inspect-actions) > form[method="dialog"] { right: 0; }
+        .card-turn { left: auto; right: 3rem; }
+        .card-inspection:has(.inspect-actions) .inspection-face { grid-row: 1 / span 5; }
+        .card-inspection:has(.inspect-actions) > :not(.inspection-face, form[method="dialog"]) { grid-column: 2; }
+        .card-inspection:has(.choice-form) { display: block; padding-top: 2.75rem; }
+        .inspect-actions { margin: 2.6rem 0 0; align-self: end; }
+        .card-inspection[open]:has(.mystery) {
+            display: grid;
+            grid-template-columns: min(55dvh, 34vw) minmax(12rem, 37vw);
+            width: max-content;
+            gap: 1rem;
+            align-items: center;
+        }
+        .wager { width: 100%; left: auto; translate: none; margin: 0; }
+        .odds { flex-direction: column; }
+        .card-inspection:has(.power-market) { width: min(72vw, 36rem); }
+        .market-browse { height: 96dvh; }
+        .fan-head { inset: .75rem calc(100% + .5rem) auto auto; width: 12vw; }
+        /* The card fills the height, so its tab sits on it. */
+        .swipe-cue { transform: translate(-50%, -.5rem); border-radius: .9rem; }
+        .market-browse .swipe-cue { transform: translate(-50%, 50%); }
+        /* A wait's tab says what the chip under it does. */
+        .swipe-up:has(.swipe-cue b) .channel-chip { visibility: hidden; }
+        .pending-hostile { position: absolute; left: 106%; bottom: 0; width: 7rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        :is(.card-fan, .card-inspection) .game-card-flip,
+        :is(.card-fan, .card-inspection) .game-card-face,
+        .card-extra,
+        .card-details,
+        .card-details .details-list > *,
+        .inspection-face .game-card-face > [data-region="body"] { transition: none; }
+        .card-leaf { transform: none !important; }
+        .swipe-up:not(.dragging) .swipe-cue .way, .swipe-up.hop:not(.dragging) { animation: none; }
+        .swipe-up:not(.dragging) { transition-duration: 1ms; }
+    }
+}
+
+/* Global at-rules for the fan. See the scroll-driven pose in the layer above. */
+@property --lead {
+    syntax: "<length>";
+    inherits: true;
+    initial-value: 0px;
+}
+@keyframes fan-pose {
+    0% { transform: translate3d(0%, 16%, 0) rotate(17.6deg) scale(0.8608); }
+    18.75% { transform: translate3d(0%, 10%, 0) rotate(11deg) scale(0.913); }
+    21.875% { transform: translate3d(1.337%, 9%, 0) rotate(9.9deg) scale(0.9217); }
+    25% { transform: translate3d(4.837%, 8%, 0) rotate(8.8deg) scale(0.9304); }
+    28.125% { transform: translate3d(9.163%, 7%, 0) rotate(7.7deg) scale(0.9391); }
+    31.25% { transform: translate3d(12.663%, 6%, 0) rotate(6.6deg) scale(0.9478); }
+    34.375% { transform: translate3d(14%, 5%, 0) rotate(5.5deg) scale(0.9565); }
+    37.5% { transform: translate3d(12.663%, 4%, 0) rotate(4.4deg) scale(0.9652); }
+    40.625% { transform: translate3d(9.163%, 3%, 0) rotate(3.3deg) scale(0.9739); }
+    43.75% { transform: translate3d(4.837%, 2%, 0) rotate(2.2deg) scale(0.9826); }
+    46.875% { transform: translate3d(1.337%, 1%, 0) rotate(1.1deg) scale(0.9913); }
+    50% { transform: translate3d(0%, 0%, 0) rotate(0deg) scale(1); }
+    53.125% { transform: translate3d(-1.337%, 1%, 0) rotate(-1.1deg) scale(0.9913); }
+    56.25% { transform: translate3d(-4.837%, 2%, 0) rotate(-2.2deg) scale(0.9826); }
+    59.375% { transform: translate3d(-9.163%, 3%, 0) rotate(-3.3deg) scale(0.9739); }
+    62.5% { transform: translate3d(-12.663%, 4%, 0) rotate(-4.4deg) scale(0.9652); }
+    65.625% { transform: translate3d(-14%, 5%, 0) rotate(-5.5deg) scale(0.9565); }
+    68.75% { transform: translate3d(-12.663%, 6%, 0) rotate(-6.6deg) scale(0.9478); }
+    71.875% { transform: translate3d(-9.163%, 7%, 0) rotate(-7.7deg) scale(0.9391); }
+    75% { transform: translate3d(-4.837%, 8%, 0) rotate(-8.8deg) scale(0.9304); }
+    78.125% { transform: translate3d(-1.337%, 9%, 0) rotate(-9.9deg) scale(0.9217); }
+    81.25% { transform: translate3d(0%, 10%, 0) rotate(-11deg) scale(0.913); }
+    100% { transform: translate3d(0%, 16%, 0) rotate(-17.6deg) scale(0.8608); }
+}
+/* Matches the pose: 100 - |d| * 50, rounded. */
+@keyframes fan-depth {
+    0%, 100% { z-index: 20; }
+    50% { z-index: 100; }
+}

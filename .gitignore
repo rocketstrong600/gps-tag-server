@@ -27,6 +27,8 @@ game.db-shm
 game.db-wal
 uploads/
 audio/
+# The same for a game in games/
+games/*/data/
 
 # Code review / audit scratch prompts & reports
 audit/

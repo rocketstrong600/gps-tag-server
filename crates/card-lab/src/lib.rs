@@ -7,6 +7,14 @@ use leptos_meta::{provide_meta_context, MetaTags, Stylesheet, Title};
 mod lab;
 mod state;
 
+/// GPS Tag's cards, with one more type that only the lab has.
+#[cfg(feature = "ssr")]
+pub fn install_card_game() {
+    use card_studio::card_game::{install, CardGame};
+    let game = concat!(include_str!("../../../card-game.toml"), include_str!("card-game.toml"));
+    install(CardGame::parse(game).expect("the lab's card game"));
+}
+
 /// Load the illustrated sample pack combined with local lab test scenarios.
 #[server]
 pub async fn lab_samples() -> Result<LoadedPack, ServerFnError> {
@@ -22,6 +30,11 @@ pub async fn lab_samples() -> Result<LoadedPack, ServerFnError> {
             .retain(|r| r != "category" && r != "title");
     }
     pack.cards.extend(scenarios.cards);
+    // A type the pack has no artwork for gets its plain cards.
+    for kind in card_studio::schema::CardKind::all() {
+        let plain = || card_studio::storage::plain_template(kind);
+        pack.manifest.templates.entry(kind.id.clone()).or_insert_with(plain);
+    }
     Ok(pack)
 }
 
@@ -33,6 +46,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
                 <AutoReload options=options.clone() />
+                <card_studio::card_game::CardGameData />
                 <HydrationScripts options />
                 <MetaTags />
             </head>
@@ -60,5 +74,6 @@ pub fn CardLabApp() -> impl IntoView {
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn hydrate() {
     console_error_panic_hook::set_once();
+    card_studio::card_game::install_from_page();
     leptos::mount::hydrate_body(CardLabApp);
 }

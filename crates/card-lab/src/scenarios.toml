@@ -137,3 +137,27 @@ reward_cash = 60
 [cards.verify]
 capture = "photo"
 reviewer = "gm_only"
+
+# The type only the lab has (card-game.toml).
+[[cards]]
+id = "tripwire"
+kind = "trap"
+template = "trap"
+category = "(For the hunters)"
+title = "Tripwire"
+body = "Another team can't use stairs for the next 10 minutes."
+copies = 2
+
+[cards.targeting]
+target = "hunter"
+
+[[cards]]
+id = "false-trail"
+kind = "trap"
+template = "trap"
+category = "(For the hunters)"
+title = "False Trail"
+body = "Another team's next search answer is wrong. They won't know which."
+
+[cards.targeting]
+target = "hunter"

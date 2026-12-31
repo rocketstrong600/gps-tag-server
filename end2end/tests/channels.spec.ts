@@ -86,13 +86,27 @@ test("a card that has to wait says what for and how long", ({ browser }) =>
     await red.getByRole("button", { name: "Scoreboard", exact: true }).click();
     const scores = red.getByRole("dialog", { name: "Scoreboard" });
     await expect(scores).toBeVisible();
-    const bubble = scores.locator(".team-bubble");
-    await expect(bubble).toHaveCount(1);
-    await expect.poll(() => bubble.evaluate(img => (img as HTMLImageElement).naturalHeight)).toBe(96);
-    const src = await bubble.getAttribute("src");
-    expect(src).toMatch(/^data:image\/jpeg;base64,/);
+    // Only one team has a photo. It fills the screen when it's tapped.
+    const picture = scores.locator(".team-picture");
+    await expect(picture).toHaveCount(1);
+    const small = picture.locator("img");
+    await expect.poll(() => small.evaluate(img => (img as HTMLImageElement).naturalHeight)).toBe(256);
+    const src = await small.getAttribute("src");
     if (process.env.SHOTS) await red.screenshot({ animations: "disabled", path: `${process.env.SHOTS}/scores.png` });
+    await picture.click();
+    const full = red.getByRole("dialog", { name: "Team photo of Blue" });
+    await expect(full.getByRole("img")).toHaveAttribute("src", src!.replace("/small", ""));
+    if (process.env.SHOTS) await red.screenshot({ animations: "disabled", path: `${process.env.SHOTS}/team-photo.png` });
+    await full.click();
+    await expect(full).toBeHidden();
+    await expect(scores).toBeVisible();
     await scores.getByRole("button", { name: "Close Scoreboard" }).click();
+
+    await red.getByRole("button", { name: "Log", exact: true }).click();
+    const log = red.getByRole("dialog", { name: "Log" });
+    await expect(log.locator(".log-list .team-bubble").first()).toHaveAttribute("src", src!);
+    if (process.env.SHOTS) await red.screenshot({ animations: "disabled", path: `${process.env.SHOTS}/log.png` });
+    await log.getByRole("button", { name: "Close Log" }).click();
 
     // In the fan only the card in front shows its wait.
     await held(red, "Don't Move").evaluate(card => card.closest(".card-slot")!.scrollIntoView({ inline: "center" }));

@@ -6,11 +6,25 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+pub use crate::{
+    card_type::CardKind,
+    effect::{CardEffectSpec, EffectKind, NumberOrInput},
+    role::{Choice, ChannelScope, EvidenceShareMode, Near, Recipient, Role, TargetKind, UsedBy},
+};
+pub use proof::spec::{CameraFacing, CaptureMode, Check as VerifyCheckSpec, ReviewerMode};
+use proof::{
+    capture::{DEFAULT_MAX_SECS, MAX_CLIP_SECS},
+    decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
+};
 
 use crate::{
-    decision::{CHOICE_QUESTION_KEY, LIVE_CAPTURE_CHECK_ID},
-    gps::HeatScale,
+    card_game::card_game,
+    card_type::{one_of, those, CardType, Source, TargetRule},
+    effect::Does,
+    registry::{self, FieldDef, FieldKind},
+    role::{any_of, held_thing},
 };
 
 pub const PACK_SCHEMA_VERSION: u32 = 1;
@@ -24,7 +38,7 @@ pub struct PackManifest {
     #[serde(default)]
     pub fonts: BTreeMap<String, PackFontDef>,
     #[serde(default)]
-    pub channels: BTreeMap<String, CurseChannelDef>,
+    pub channels: BTreeMap<String, ChannelDef>,
     #[serde(default)]
     pub templates: BTreeMap<String, CardTemplateDef>,
 }
@@ -34,10 +48,10 @@ fn default_schema_version() -> u32 {
 }
 
 impl PackManifest {
-    /// Merge built-in default channels (`box_movement`, `task_prompt`, `disruption`)
-    /// with any overrides or custom channels declared in `pack.toml`.
-    pub fn effective_channels(&self) -> BTreeMap<String, CurseChannelDef> {
-        let mut out = default_curse_channels();
+    /// The game's own channels, with any overrides or custom channels declared
+    /// in `pack.toml`.
+    pub fn effective_channels(&self) -> BTreeMap<String, ChannelDef> {
+        let mut out = default_channels();
         for (key, def) in &self.channels {
             out.insert(key.clone(), def.clone());
         }
@@ -84,20 +98,8 @@ fn default_font_style_str() -> String {
     "normal".to_string()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelScope {
-    /// Protect every team in the game.
-    #[default]
-    All,
-    /// Protect only the Hunted team.
-    Hunted,
-    /// Disable channel cap & cooldown.
-    None,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CurseChannelDef {
+pub struct ChannelDef {
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -111,9 +113,9 @@ pub struct CurseChannelDef {
     pub max_active: u8,
     #[serde(default = "default_channel_cooldown")]
     pub cooldown_secs: u32,
-    /// End this channel's curses on the old Hunted, and reset its cooldown, when
-    /// The Box changes hands, so the new Hunted never inherit them. Use it for
-    /// channels whose curses restrict how The Box moves.
+    /// End this channel's cards on the old holder, and reset its cooldown, when
+    /// what they hold changes hands, so the new holder never inherits them. Use
+    /// it for channels whose cards restrict what's held.
     #[serde(default, skip_serializing_if = "is_false")]
     pub clears_on_handoff: bool,
 }
@@ -130,50 +132,13 @@ fn default_channel_cooldown() -> u32 {
     120
 }
 
-/// Built-in default Curse Channels available to every pack unless overridden in `pack.toml`.
-pub fn default_curse_channels() -> BTreeMap<String, CurseChannelDef> {
-    let mut map = BTreeMap::new();
-    map.insert(
-        "box_movement".to_string(),
-        CurseChannelDef {
-            name: "Box Movement".to_string(),
-            description: "Restricts how the Hunted team can move or handle The Box.".to_string(),
-            icon: Some("box".to_string()),
-            color: "#ef4444".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 180,
-            clears_on_handoff: true,
-        },
-    );
-    map.insert(
-        "task_prompt".to_string(),
-        CurseChannelDef {
-            name: "Photo & Task".to_string(),
-            description: "Requires the target to complete a timed photo, video, or location prompt."
-                .to_string(),
-            icon: Some("camera".to_string()),
-            color: "#f59e0b".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 120,
-            clears_on_handoff: false,
-        },
-    );
-    map.insert(
-        "disruption".to_string(),
-        CurseChannelDef {
-            name: "Disruption".to_string(),
-            description: "Interferes with power-ups, cards, or team actions.".to_string(),
-            icon: Some("bolt".to_string()),
-            color: "#a855f7".to_string(),
-            applies_to: ChannelScope::All,
-            max_active: 1,
-            cooldown_secs: 90,
-            clears_on_handoff: false,
-        },
-    );
-    map
+/// The channels every pack has, unless its `pack.toml` changes them.
+pub fn default_channels() -> BTreeMap<String, ChannelDef> {
+    let read = |(key, def): (&String, &serde_json::Value)| match serde_json::from_value(def.clone()) {
+        Ok(def) => (key.clone(), def),
+        Err(e) => panic!("the game's channel '{key}': {e}"),
+    };
+    card_game().channels.iter().map(read).collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -367,14 +332,6 @@ pub struct CardsFile {
     pub cards: Vec<CardDef>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum CardKind {
-    Challenge,
-    Curse,
-    Powerup,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckpointMode {
@@ -402,40 +359,41 @@ pub struct CardDef {
     pub badge: Option<String>,
     /// Template text regions not drawn on this card's face, because the art
     /// already has that text or symbol baked in. Use `"channel"` to hide the
-    /// floating curse-channel chip. The text is still used for alt text,
+    /// floating channel chip. The text is still used for alt text,
     /// lists, screen readers and AI context.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hide_regions: Vec<String>,
-    /// Curses only (`1..=100`): higher Curse Shop spend favours rarer curses.
+    /// Cards bought unseen only (`1..=100`): the more a team spends, the rarer
+    /// the card it's likely to get.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rarity: Option<u8>,
-    /// Curses only: `false` keeps this curse out of Curse Shop backfires.
+    /// Cards bought unseen only: `false` keeps this one from landing on its buyer.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub can_backfire: bool,
-    /// Challenges and curses: the card's stock for the whole game. Power-ups never run out.
+    /// The card's stock for the whole game, for types that run out.
     #[serde(default = "default_copies", skip_serializing_if = "is_one")]
     pub copies: u16,
-    /// Curses only: instead of sitting in the deck, the card is in every
-    /// team's hand for the whole game, when the game includes it. It's played
+    /// For types that [can stand](CardType::can_stand): instead of sitting in the
+    /// deck, the card is in every team's hand for the whole game, when the
+    /// game includes it. It's played
     /// by sending its `[cards.verify]` proof, and its effects land on the
-    /// Hunted once the proof is approved, if the same team has held The Box
-    /// since the proof was sent. Playing it doesn't use it up. It has
-    /// no stock, rarity or Curse Shop price, never backfires and doesn't count
+    /// [holder](Role::holder) once the proof is approved, if the same team has
+    /// been the holder since the proof was sent. Playing it doesn't use it up.
+    /// It has no stock, rarity or price, never backfires and doesn't count
     /// toward hand limits. See [`CardDef::proof_to_play`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub standing: bool,
-    /// Curses and power-ups: the word the hand's swipe-up cue uses for playing
-    /// the card, such as "Tag", which the swipe cue shows. Defaults to "Play".
+    /// Cards that are played: the word the hand's swipe-up cue uses for it,
+    /// such as "Tag". Defaults to "Play".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_verb: Option<String>,
     /// How long indicators this card adds to the game map stay visible, in
-    /// seconds (`None` = stay for the current Box hold / game, `Some(0)` =
+    /// seconds (`None` = stay for the current hold / game, `Some(0)` =
     /// don't show on the map, `Some(n)` = fade after `n` seconds). Active
-    /// effect indicators (*Decoy*, *Projection*) always follow their effect's
-    /// duration.
+    /// effects' own indicators always follow their effect's duration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_indicator_secs: Option<u32>,
-    /// Power-ups only: which side can use the card.
+    /// Types that go [by role](CardType::by_role) only: which side can use the card.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used_by: Option<UsedBy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -485,33 +443,6 @@ fn is_one(n: &u16) -> bool {
     *n == 1
 }
 
-/// The two sides a team can be on at any moment.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TeamRole {
-    Hunted,
-    Hunter,
-}
-
-/// Which side can use a power-up (the Hunter / Hunted / Mixed headings in the rules).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UsedBy {
-    Hunter,
-    Hunted,
-    Any,
-}
-
-impl UsedBy {
-    pub fn allows(self, role: TeamRole) -> bool {
-        match self {
-            UsedBy::Any => true,
-            UsedBy::Hunter => role == TeamRole::Hunter,
-            UsedBy::Hunted => role == TeamRole::Hunted,
-        }
-    }
-}
-
 /// The checkpoint ID of a card verified by a single `[cards.verify]`, so
 /// submissions and approvals treat every card as a list of checkpoints.
 pub const SINGLE_STEP_CHECKPOINT: &str = "default";
@@ -534,19 +465,23 @@ impl CardDef {
         self.targeting.as_ref().map_or(TargetKind::None, |t| t.target)
     }
 
-    /// Whether this card assigns one of the caster's own challenges to the target.
-    pub fn assigns_challenge(&self) -> bool {
-        self.effects
-            .iter()
-            .any(|e| matches!(e, CardEffectSpec::AssignChallenge { .. }))
+    /// The effect that passes one of the player's own cards to the target,
+    /// against the clock.
+    pub fn passes_card(&self) -> Option<EffectKind> {
+        self.effects.iter().map(|e| e.kind).find(|kind| kind.does == Some(Does::PassCard))
     }
 
-    /// A curse or power-up whose target team must send proof (photos, a GPS fix,
+    /// Whether an effect trades hands with another team.
+    fn swaps_hands(&self) -> bool {
+        self.effects.iter().any(|e| e.kind.does == Some(Does::SwapHands))
+    }
+
+    /// A played card whose target team must send proof (photos, a GPS fix,
     /// an assigned challenge) before `targeting.deadline_secs` runs out.
     pub fn asks_target_for_proof(&self) -> bool {
-        self.kind != CardKind::Challenge
+        self.kind.is_played()
             && !self.proof_to_play()
-            && (self.verify.is_some() || !self.checkpoints.is_empty() || self.assigns_challenge())
+            && (self.verify.is_some() || !self.checkpoints.is_empty() || self.passes_card().is_some())
     }
 
     /// The seconds and cash its target loses by letting its deadline run out.
@@ -589,56 +524,45 @@ impl CardDef {
         self.play_verb.as_deref().map(str::trim).filter(|v| !v.is_empty()).unwrap_or("Play")
     }
 
-    /// Whether the card can't be played on the Hunted while tag immunity runs.
-    pub fn waits_out_tag_immunity(&self) -> bool {
-        self.target() == TargetKind::Hunted
+    /// Whether the card can't be played on the holder while their immunity runs.
+    pub fn waits_out_immunity(&self) -> bool {
+        self.target().is_holder()
             && self.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity)
     }
 
     /// Whether playing this card measures from the player's own position.
     pub fn reads_position(&self) -> bool {
-        self.effects.iter().any(|e| {
-            matches!(
-                e,
-                CardEffectSpec::Bearing { .. } | CardEffectSpec::WithinRadius { .. } | CardEffectSpec::HotterColder { .. }
-            )
-        })
+        self.effects.iter().any(|e| e.kind.reads_position)
     }
 
-    /// Whether the player picks the team a play lands on: a curse or
-    /// power-up aimed at one Hunter or any team, or one whose effect works
-    /// against another team (*Change of Plans*), unless that's the Hunted.
+    /// Whether the player picks the team a play lands on: a card aimed at a
+    /// team of their choice, or one whose effect works against another team
+    /// (*Change of Plans*), unless only one team can be meant.
     pub fn chooses_team(&self) -> bool {
-        matches!(self.target(), TargetKind::Hunter | TargetKind::AnyTeam)
+        self.target().is_picked()
             || self.play_inputs.iter().any(|i| i.input_type == PlayInputType::TargetTeam)
-            || (self.target() != TargetKind::Hunted
-                && self.effects.iter().any(|e| matches!(e, CardEffectSpec::SwapHands {})))
+            || (!self.target().is_holder() && self.swaps_hands())
     }
 
     pub fn deadline_secs(&self) -> Option<u32> {
         self.targeting.as_ref().and_then(|t| t.deadline_secs)
     }
 
-    /// Whether an active play of this card blocks the target team from claiming The Box.
+    /// Whether an active play of this card blocks the target team from becoming the holder.
     pub fn blocks_claim(&self) -> bool {
         self.targeting.as_ref().is_some_and(|t| t.blocks_claim)
     }
 
     /// Whether this card can be played on (or, for backfires, hit) a team in `role`.
-    pub fn can_target_role(&self, role: TeamRole) -> bool {
-        match self.target() {
-            TargetKind::None => false,
-            TargetKind::Hunted => role == TeamRole::Hunted,
-            TargetKind::Hunter | TargetKind::AllHunters => role == TeamRole::Hunter,
-            TargetKind::AnyTeam => true,
-        }
+    pub fn can_target_role(&self, role: Role) -> bool {
+        self.target().includes(role)
     }
 
-    /// Whether a Curse Shop backfire may hit a buyer currently in `buyer_role`:
-    /// only curses that can affect the buyer's side, whose choices can be made
-    /// at random, and never opted-out ones.
-    pub fn backfire_eligible(&self, buyer_role: TeamRole) -> bool {
-        self.kind == CardKind::Curse
+    /// Whether a mystery buy of this card may land on a buyer currently in
+    /// `buyer_role`: only cards that can affect the buyer's side, whose choices
+    /// can be made at random, and never opted-out ones.
+    pub fn backfire_eligible(&self, buyer_role: Role) -> bool {
+        self.kind.is_mystery()
             && !self.standing
             && self.can_backfire
             && self.can_target_role(buyer_role)
@@ -656,37 +580,29 @@ impl CardDef {
                 PlayInputType::Distance if input.max.is_none() => return None,
                 PlayInputType::Direction | PlayInputType::Distance => {}
                 PlayInputType::TargetTeam => picks.other_team = true,
-                PlayInputType::OwnHandCard => picks.own_challenge = true,
+                PlayInputType::OwnHandCard => picks.own_card = true,
             }
         }
-        for effect in &self.effects {
-            match effect {
-                CardEffectSpec::SwapHands {} => picks.other_team = true,
-                CardEffectSpec::AssignChallenge { .. } => picks.own_challenge = true,
-                _ => {}
-            }
-        }
+        picks.other_team |= self.swaps_hands();
+        picks.own_card |= self.passes_card().is_some();
         Some(picks)
     }
 
-    /// Whether a team in `role` can use this card (power-ups); other kinds are unrestricted.
-    pub fn usable_by(&self, role: TeamRole) -> bool {
-        match self.kind {
-            CardKind::Powerup => self.used_by.is_some_and(|u| u.allows(role)),
-            _ => true,
-        }
+    /// Whether a team in `role` can use this card. Only types that go by role
+    /// are restricted.
+    pub fn usable_by(&self, role: Role) -> bool {
+        !self.kind.by_role || self.used_by.is_some_and(|u| u.allows(role))
     }
 
     /// Short stock line for Studio lists, e.g. "Rarity 75 · Stock 2".
     pub fn stock_summary(&self) -> String {
-        match self.kind {
+        let copies = self.copies;
+        match self.rarity.filter(|_| self.kind.is_mystery()) {
             _ if self.standing => "Always in hand".to_string(),
-            CardKind::Curse => match self.rarity {
-                Some(r) => format!("Rarity {r} · Stock {}", self.copies),
-                None => format!("No rarity · Stock {}", self.copies),
-            },
-            CardKind::Challenge => format!("Stock {}", self.copies),
-            CardKind::Powerup => "Unlimited".to_string(),
+            _ if !self.kind.runs_out() => "Unlimited".to_string(),
+            Some(r) => format!("Rarity {r} · Stock {copies}"),
+            None if self.kind.is_mystery() => format!("No rarity · Stock {copies}"),
+            None => format!("Stock {copies}"),
         }
     }
 
@@ -699,10 +615,11 @@ impl CardDef {
     /// The badge the card shows when it doesn't set its own `badge`.
     pub fn derived_badge(&self) -> Option<String> {
         let econ = self.economy.clone().unwrap_or_default();
-        match self.kind {
-            CardKind::Powerup => econ.cost_cash.filter(|c| *c > 0).map(|c| format!("${c}")),
-            CardKind::Curse => self.rarity.map(|r| format!("R{r}")),
-            CardKind::Challenge => {
+        match self.kind.source {
+            Source::Shop => econ.cost_cash.filter(|c| *c > 0).map(|c| format!("${c}")),
+            Source::Mystery => self.rarity.map(|r| format!("R{r}")),
+            _ if !self.kind.is_proved() => None,
+            Source::Draw | Source::Given => {
                 let base_cash = econ.reward_cash
                     + self.checkpoints.iter().filter_map(|cp| cp.reward_cash).sum::<i64>()
                     + action_cash(&self.on_complete);
@@ -790,60 +707,6 @@ pub struct CardVarSpec {
     pub pattern: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CaptureMode {
-    #[default]
-    Photo,
-    Video,
-    Audio,
-    Gps,
-    Text,
-    None,
-}
-
-impl CaptureMode {
-    /// What a team sends, in a word.
-    pub fn word(self) -> &'static str {
-        match self {
-            Self::Photo => "Photo",
-            Self::Video => "Clip",
-            Self::Audio => "Voice",
-            Self::Text => "Answer",
-            Self::Gps => "Location",
-            Self::None => "Confirm",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum CameraFacing {
-    #[default]
-    Any,
-    Environment,
-    User,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum ReviewerMode {
-    #[default]
-    AiWithGmFallback,
-    GmOnly,
-    AutoGps,
-    Honor,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum EvidenceShareMode {
-    #[default]
-    None,
-    Caster,
-    AllHunters,
-}
-
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GpsRuleSpec {
@@ -853,7 +716,7 @@ pub enum GpsRuleSpec {
         radius_m: f64,
     },
     Relative {
-        kind: RelativeGpsKind,
+        kind: Near,
         radius_m: f64,
     },
     /// Within `radius_m` of a map spot chosen when the card was played (stored
@@ -862,40 +725,6 @@ pub enum GpsRuleSpec {
         input: String,
         radius_m: f64,
     },
-}
-
-/// What a relative GPS rule measures the distance to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RelativeGpsKind {
-    /// Within `radius_m` of The Box's real location (not its signature).
-    WithinBoxM,
-}
-
-/// One yes/no question the Decision Model answers about the evidence (a Decisions
-/// API `noul` question). Questions are answered independently and never see the
-/// card or each other, so each must be complete on its own. See `crate::decision`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct VerifyCheckSpec {
-    /// Short stable key (`[a-z0-9_-]`, e.g. `"public-statue"`); also the API question key.
-    pub id: String,
-    /// The full yes/no question (supports `{{var}}` and `{{current_time}}`).
-    pub question: String,
-    /// What counts as yes (API `true_description`); set together with `no_means`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub yes_means: Option<String>,
-    /// What counts as no (API `false_description`); set together with `yes_means`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub no_means: Option<String>,
-    /// When `true` (default), this check must pass regardless of `min_checks_pass`.
-    #[serde(default = "default_true")]
-    pub required: bool,
-    /// How sure of yes the model must be to pass (`0.5 < x <= 1.0`); inherits the card's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pass_confidence: Option<f32>,
-    /// How sure of no the model must be to fail (`0.5 < x <= 1.0`); inherits the card's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub fail_confidence: Option<f32>,
 }
 
 /// A single selectable branch for a Decision Model choice prompt (`[cards.verify.choice]`).
@@ -911,7 +740,7 @@ pub struct VerifyChoiceOption {
     /// Use one as a catch-all, since a choice always picks some option.
     #[serde(default)]
     pub reject: bool,
-    /// Rewards or actions executed when this option is selected (e.g. `add_cash`, `grant_curse_card`).
+    /// Rewards or actions executed when this option is selected (e.g. `add_cash`, `draw_cards`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub on_choose: Vec<CardActionSpec>,
 }
@@ -1003,7 +832,7 @@ impl VerifySpec {
             (Some(a), Some(b)) if a < b => format!(" · {a}–{b} s"),
             (Some(a), _) if self.max_secs.is_some() => format!(" · {a} s"),
             // Clips stop at the default length when the card sets none.
-            (Some(a), None) => format!(" · {a}–{} s", crate::capture::DEFAULT_MAX_SECS),
+            (Some(a), None) => format!(" · {a}–{} s", DEFAULT_MAX_SECS),
             (None, Some(b)) => format!(" · up to {b} s"),
             _ => String::new(),
         };
@@ -1048,23 +877,6 @@ pub struct CheckpointDef {
     pub verify: VerifySpec,
 }
 
-/// Which team a curse or power-up is played on (the Hunted / Hunter / Mixed headings).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TargetKind {
-    /// No target team (power-ups that only help the player's own team).
-    #[default]
-    None,
-    /// Whoever holds The Box.
-    Hunted,
-    /// A Hunter team the player chooses.
-    Hunter,
-    /// Any other team the player chooses (Mixed).
-    AnyTeam,
-    /// Every Hunter team at once (power-ups only, e.g. *Radar*).
-    AllHunters,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct TargetingSpec {
     #[serde(default)]
@@ -1073,42 +885,14 @@ pub struct TargetingSpec {
     /// The countdown starts once the team has seen the notice (see `PLAN.md`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_secs: Option<u32>,
-    /// With `target = "hunted"`: the card can't be played while the Hunted's
-    /// tag immunity runs, as if it were a tag.
+    /// Played on the [holder](Role::holder): the card can't be played while
+    /// their immunity runs, as if it were a tag.
     #[serde(default, skip_serializing_if = "is_false")]
     pub not_during_tag_immunity: bool,
-    /// While this card is active on the target team, that team cannot claim
-    /// The Box until the card is completed, expires, or is cleared.
+    /// While this card is active on the target team, that team can't become
+    /// the holder until the card is completed, expires, or is cleared.
     #[serde(default, skip_serializing_if = "is_false")]
     pub blocks_claim: bool,
-}
-
-/// Who an action pays or penalises, relative to the play rather than to whoever
-/// holds a role when it resolves.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Recipient {
-    /// The team that holds, completed or played the card.
-    #[serde(rename = "self")]
-    SelfTeam,
-    /// The team the card was played on (each one, for `all_hunters`).
-    Target,
-    /// Whoever holds The Box when the action runs.
-    Hunted,
-    /// Every Hunter team when the action runs.
-    AllHunters,
-}
-
-impl Recipient {
-    /// The team in words, as in "Pay $50 to the Hunted".
-    pub fn describe(self) -> &'static str {
-        match self {
-            Self::SelfTeam => "the team",
-            Self::Target => "the target",
-            Self::Hunted => "the Hunted",
-            Self::AllHunters => "every Hunter",
-        }
-    }
 }
 
 /// When an action list runs.
@@ -1154,6 +938,23 @@ pub enum PlayInputType {
     Text,
 }
 
+impl PlayInputType {
+    pub const ALL: [Self; 6] =
+        [Self::Direction, Self::Distance, Self::Location, Self::TargetTeam, Self::OwnHandCard, Self::Text];
+
+    /// What packs call it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Direction => "direction",
+            Self::Distance => "distance",
+            Self::Location => "location",
+            Self::TargetTeam => "target_team",
+            Self::OwnHandCard => "own_hand_card",
+            Self::Text => "text",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlayInputSpec {
     pub key: String,
@@ -1169,9 +970,9 @@ pub struct PlayInputSpec {
 /// What a backfire picks at random beyond directions and distances.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BackfirePicks {
-    /// One of the buyer's loose challenges (*Not It*).
-    pub own_challenge: bool,
-    /// Another team (*Change of Plans*).
+    /// One of the buyer's own cards that can be passed on.
+    pub own_card: bool,
+    /// Another team.
     pub other_team: bool,
 }
 
@@ -1184,176 +985,10 @@ pub struct CardUsageSpec {
     pub expires_after_secs: Option<u32>,
 }
 
+/// A one-off thing a card does. Packs write [`GrantCard`](Self::GrantCard)
+/// with the type's name in it: `grant_curse_card`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum CardEffectSpec {
-    BoxFragile {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        #[serde(default = "default_fragile_accel")]
-        max_accel_mg: u16,
-        #[serde(default)]
-        max_gyro_dps: u16,
-        /// End the curse at the first violation (default off: every bump costs).
-        #[serde(default)]
-        ends_on_violation: bool,
-    },
-    BoxDontMove {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        #[serde(default = "default_dont_move_accel")]
-        max_accel_mg: u16,
-        #[serde(default = "default_dont_move_gyro")]
-        max_gyro_dps: u16,
-        /// End the curse at the first violation (default on).
-        #[serde(default = "default_true")]
-        ends_on_violation: bool,
-    },
-    BoxSpeedLimit {
-        #[serde(default)]
-        warmup_secs: u32,
-        duration_secs: u32,
-        max_speed_mps: f32,
-        #[serde(default = "default_speed_window")]
-        window_secs: u16,
-        /// End the curse at the first violation (default off).
-        #[serde(default)]
-        ends_on_violation: bool,
-    },
-    /// *Projection*: the signature stays `distance_m` from the Hunted in direction `bearing_deg`.
-    BoxProjection {
-        duration_secs: u32,
-        bearing_deg: NumberOrInput,
-        distance_m: NumberOrInput,
-    },
-    /// *Decoy*: a false signature heads off `distance_m` in direction `bearing_deg` at
-    /// `speed_mps` (default walking pace) and stays there until `duration_secs` ends.
-    BoxDecoy {
-        duration_secs: u32,
-        bearing_deg: NumberOrInput,
-        distance_m: NumberOrInput,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        speed_mps: Option<f32>,
-    },
-    /// *Dowsing*: the bearing from the player to the signature, live for `duration_secs`.
-    Bearing {
-        duration_secs: u32,
-    },
-    /// *Echo*: which of the sectors the Gamemaster drew on the game's map
-    /// holds the signature. (Older packs give a `sectors` count, which is ignored.)
-    Sector {},
-    /// *Farsighted* / *Nearsighted*: whether the signature is within `radius_m` of the player.
-    WithinRadius {
-        radius_m: f64,
-    },
-    /// *Thermometer*: how hot or cold the player is, from the distance to the
-    /// signature, at each press (pair with `[cards.usage]`).
-    HotterColder {
-        #[serde(flatten)]
-        scale: HeatScale,
-    },
-    /// *Take-Out*: the name of the nearest `place_type` (e.g. `"restaurant"`) to the signature.
-    NearestPlace {
-        place_type: String,
-    },
-    /// *Change of Plans*: swap challenge hands with the target team.
-    SwapHands {},
-    /// *Not It*: the target must complete the player's challenge chosen in the
-    /// `own_hand_card` play input `input`, within `targeting.deadline_secs`.
-    AssignChallenge {
-        input: String,
-    },
-    Lethargy {
-        duration_secs: u32,
-    },
-    Stranded {
-        duration_secs: u32,
-        /// How long a team that crosses a road has to go back before the curse
-        /// is broken, as The Box's GPS sees it. 0: the Gamemaster is the judge.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        get_back_secs: u32,
-    },
-    ReplaceHandCardBlocker {
-        remove_cost_cash: i64,
-    },
-    Custom {
-        handler: String,
-        #[serde(default)]
-        params: BTreeMap<String, serde_json::Value>,
-    },
-}
-
-/// A fixed number, or the value the player gives for a play input (`{ input = "key" }`).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum NumberOrInput {
-    Number(f64),
-    Input { input: String },
-}
-
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
-/// The effects that set a rule the target can break, which runs the card's
-/// `on_violation`. The Box reports it for its own curses. For the rest, and
-/// for anything The Box missed, the Gamemaster says so.
-pub const BREAKABLE: [&str; 4] = ["box_fragile", "box_dont_move", "box_speed_limit", "stranded"];
-
-impl CardEffectSpec {
-    pub fn can_be_broken(&self) -> bool {
-        BREAKABLE.contains(&self.type_name())
-    }
-
-    /// Box curse effects: tied to whoever holds The Box.
-    pub fn is_box_curse(&self) -> bool {
-        matches!(
-            self,
-            CardEffectSpec::BoxFragile { .. }
-                | CardEffectSpec::BoxDontMove { .. }
-                | CardEffectSpec::BoxSpeedLimit { .. }
-        )
-    }
-
-    pub fn type_name(&self) -> &'static str {
-        match self {
-            CardEffectSpec::BoxFragile { .. } => "box_fragile",
-            CardEffectSpec::BoxDontMove { .. } => "box_dont_move",
-            CardEffectSpec::BoxSpeedLimit { .. } => "box_speed_limit",
-            CardEffectSpec::BoxProjection { .. } => "box_projection",
-            CardEffectSpec::BoxDecoy { .. } => "box_decoy",
-            CardEffectSpec::Bearing { .. } => "bearing",
-            CardEffectSpec::Sector {} => "sector",
-            CardEffectSpec::WithinRadius { .. } => "within_radius",
-            CardEffectSpec::HotterColder { .. } => "hotter_colder",
-            CardEffectSpec::NearestPlace { .. } => "nearest_place",
-            CardEffectSpec::SwapHands {} => "swap_hands",
-            CardEffectSpec::AssignChallenge { .. } => "assign_challenge",
-            CardEffectSpec::Lethargy { .. } => "lethargy",
-            CardEffectSpec::Stranded { .. } => "stranded",
-            CardEffectSpec::ReplaceHandCardBlocker { .. } => "replace_hand_card_blocker",
-            CardEffectSpec::Custom { .. } => "custom",
-        }
-    }
-}
-
-fn default_fragile_accel() -> u16 {
-    1200
-}
-fn default_dont_move_accel() -> u16 {
-    250
-}
-fn default_dont_move_gyro() -> u16 {
-    45
-}
-fn default_speed_window() -> u16 {
-    15
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(remote = "Self", tag = "type", rename_all = "snake_case")]
 pub enum CardActionSpec {
     AddCash {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1374,12 +1009,12 @@ pub enum CardActionSpec {
         #[serde(default = "default_draw_count")]
         count: u16,
     },
-    GrantCurseCard {
-        #[serde(default = "default_true")]
+    /// A card of a type that's bought unseen, for nothing.
+    #[serde(skip)]
+    GrantCard {
+        deck: CardKind,
         risk_free: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         rarity_min: Option<u8>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         rarity_max: Option<u8>,
     },
     PlaceCall {
@@ -1405,6 +1040,55 @@ fn default_draw_count() -> u16 {
     1
 }
 
+/// [`CardActionSpec::GrantCard`] as a pack writes it.
+#[derive(Serialize, Deserialize)]
+struct Grant {
+    #[serde(rename = "type")]
+    name: String,
+    #[serde(default = "default_true")]
+    risk_free: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rarity_min: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rarity_max: Option<u8>,
+}
+
+/// The `type` of an action that grants a card of `kind`.
+fn grant_name(kind: CardKind) -> String {
+    format!("grant_{}_card", kind.id)
+}
+
+impl Serialize for CardActionSpec {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match *self {
+            Self::GrantCard { deck, risk_free, rarity_min, rarity_max } => {
+                Grant { name: grant_name(deck), risk_free, rarity_min, rarity_max }.serialize(serializer)
+            }
+            _ => Self::serialize(self, serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CardActionSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let name = value.get("type").and_then(serde_json::Value::as_str);
+        if let Some(name) = name.filter(|name| registry::find(registry::actions(), name).is_none()) {
+            let known: Vec<_> = registry::actions().iter().map(|entry| &*entry.type_name).collect();
+            let problem = format!("there's no action \"{name}\" in this game, which has {}", known.join(", "));
+            return Err(serde::de::Error::custom(problem));
+        }
+        let granted = CardKind::all().find(|kind| kind.is_mystery() && name == Some(&grant_name(*kind)));
+        match granted {
+            Some(deck) => serde_json::from_value(value).map(|Grant { risk_free, rarity_min, rarity_max, .. }| {
+                Self::GrantCard { deck, risk_free, rarity_min, rarity_max }
+            }),
+            None => Self::deserialize(value),
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 impl CardActionSpec {
     /// What the action does, in words for a Gamemaster running it by hand. An
     /// unset `to` is the team that completed the card, as for rewards.
@@ -1424,14 +1108,9 @@ impl CardActionSpec {
                 }
             }
             Self::DrawCards { deck, count } => {
-                let deck = match deck {
-                    CardKind::Challenge => "challenge",
-                    CardKind::Curse => "curse",
-                    CardKind::Powerup => "power-up",
-                };
-                format!("{} draws {count} {deck} card(s)", to(None))
+                format!("{} draws {count} {} card(s)", to(None), deck.one())
             }
-            Self::GrantCurseCard { .. } => format!("Give {} a curse card", to(None)),
+            Self::GrantCard { deck, .. } => format!("Give {} a {} card", to(None), deck.one()),
             Self::PlaceCall { to: who, clip, .. } => format!("Call {} with \"{clip}\"", to(*who)),
             Self::SendSms { to: who, body } => format!("Text {}: \"{body}\"", to(*who)),
             Self::Custom { handler, .. } => format!("Run \"{handler}\""),
@@ -1484,13 +1163,22 @@ pub struct PackSummary {
     pub description: String,
     pub enabled_by_default: bool,
     pub card_count: usize,
-    pub challenge_count: usize,
-    pub curse_count: usize,
-    pub powerup_count: usize,
+    /// How many cards it has of each type.
+    pub kinds: BTreeMap<CardKind, usize>,
     pub template_count: usize,
     pub channel_count: usize,
     pub error_count: usize,
     pub warning_count: usize,
+}
+
+/// How many cards there are of each of the game's types, including those with
+/// none.
+pub fn count_kinds(cards: impl IntoIterator<Item = CardKind>) -> BTreeMap<CardKind, usize> {
+    let mut counts: BTreeMap<_, _> = CardKind::all().map(|kind| (kind, 0)).collect();
+    for kind in cards {
+        *counts.entry(kind).or_default() += 1;
+    }
+    counts
 }
 
 impl LoadedPack {
@@ -1518,16 +1206,6 @@ impl LoadedPack {
     }
 
     pub fn summary(&self) -> PackSummary {
-        let mut challenge_count = 0;
-        let mut curse_count = 0;
-        let mut powerup_count = 0;
-        for c in &self.cards {
-            match c.kind {
-                CardKind::Challenge => challenge_count += 1,
-                CardKind::Curse => curse_count += 1,
-                CardKind::Powerup => powerup_count += 1,
-            }
-        }
         PackSummary {
             id: self.manifest.pack.id.clone(),
             name: self.manifest.pack.name.clone(),
@@ -1536,9 +1214,7 @@ impl LoadedPack {
             description: self.manifest.pack.description.clone(),
             enabled_by_default: self.manifest.pack.enabled_by_default,
             card_count: self.cards.len(),
-            challenge_count,
-            curse_count,
-            powerup_count,
+            kinds: count_kinds(self.cards.iter().map(|c| c.kind)),
             template_count: self.manifest.templates.len(),
             channel_count: self.manifest.effective_channels().len(),
             error_count: self.validation.errors.len(),
@@ -1814,25 +1490,33 @@ pub fn validate_pack(
         if let Some(ch) = &card.channel {
             match effective_channels.get(ch) {
                 None => report.errors.push(format!(
-                    "Card '{}' references unknown curse channel '{}'",
-                    card.id, ch
+                    "Card '{}' references unknown {} channel '{}'",
+                    card.id,
+                    one_of(|t| t.channels),
+                    ch
                 )),
                 Some(def)
-                    if card.kind == CardKind::Curse
+                    if card.kind.channels
                         && !def.clears_on_handoff
-                        && card.effects.iter().any(CardEffectSpec::is_box_curse) =>
+                        && card.effects.iter().any(|e| e.kind.on_holder) =>
                 {
                     report.warnings.push(format!(
-                        "Curse '{}' restricts The Box but channel '{}' doesn't clear on handoff, so the next Hunted would inherit it (set clears_on_handoff = true on the channel)",
-                        card.id, ch
+                        "{} '{}' restricts {} but channel '{}' doesn't clear on handoff, so the next {} would inherit it (set clears_on_handoff = true on the channel)",
+                        card.kind.name,
+                        card.id,
+                        held_thing(),
+                        ch,
+                        Role::holder().map_or("team", |role| role.name())
                     ))
                 }
                 Some(_) => {}
             }
-        } else if card.kind == CardKind::Curse {
+        } else if card.kind.channels {
             report.warnings.push(format!(
-                "Curse '{}' has no channel set (will not be grouped by any curse channel)",
-                card.id
+                "{} '{}' has no channel set (will not be grouped by any {} channel)",
+                card.kind.name,
+                card.id,
+                card.kind.one()
             ));
         }
 
@@ -1952,82 +1636,86 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             report.errors.push(format!("Card '{id}' rarity {r} must be in 1..=100"));
         }
     }
-    match card.kind {
-        CardKind::Curse if card.standing => validate_standing(card, report),
-        CardKind::Curse => {
-            if card.rarity.is_none() {
-                report.errors.push(format!(
-                    "Curse '{id}' needs a rarity (1..=100) for the Curse Shop"
-                ));
-            }
-            // A backfire makes the caster's choices at random, so a choice
-            // that can't be random keeps the curse out of backfires.
-            if card.can_backfire && card.backfire_picks().is_none() {
-                report.warnings.push(format!(
-                    "Curse '{id}' can't backfire: a backfire can't pick its text, map location or unlimited distance at random. Set can_backfire = false to say so."
-                ));
-            }
-        }
-        CardKind::Challenge | CardKind::Powerup => {
-            if card.rarity.is_some() {
-                report
-                    .warnings
-                    .push(format!("Card '{id}': rarity only applies to curses"));
-            }
-            if !card.can_backfire {
-                report
-                    .warnings
-                    .push(format!("Card '{id}': can_backfire only applies to curses"));
-            }
-            if card.channel.is_some() {
-                report
-                    .warnings
-                    .push(format!("Card '{id}': channel only applies to curses"));
-            }
-            if card.standing {
-                report
-                    .errors
-                    .push(format!("Card '{id}': standing only applies to curses"));
-            }
-        }
-    }
-    if card.kind == CardKind::Powerup {
-        if card.used_by.is_none() {
+    let kind = card.kind;
+    let (name, many) = (&kind.name, kind.many());
+    // Fields the card's type has no use for.
+    let only = |like: fn(&CardType) -> bool| format!("only applies to {}", those(like));
+    if card.standing && kind.can_stand {
+        validate_standing(card, report);
+    } else if kind.is_mystery() {
+        if card.rarity.is_none() {
             report.errors.push(format!(
-                "Power-up '{id}' must set used_by = \"hunter\", \"hunted\" or \"any\""
+                "{name} '{id}' needs a rarity (1..=100) for the {name} Shop"
             ));
         }
-        if card.copies != 1 {
+        // A backfire makes the caster's choices at random, so a choice
+        // that can't be random keeps the card out of backfires.
+        if card.can_backfire && card.backfire_picks().is_none() {
             report.warnings.push(format!(
-                "Power-up '{id}': copies has no effect because power-ups never run out"
+                "{name} '{id}' can't backfire: a backfire can't pick its text, map location or unlimited distance at random. Set can_backfire = false to say so."
             ));
         }
     } else {
-        if card.used_by.is_some() {
+        if card.rarity.is_some() {
             report
                 .warnings
-                .push(format!("Card '{id}': used_by only applies to power-ups"));
+                .push(format!("Card '{id}': rarity {}", only(CardType::is_mystery)));
         }
-        if card.economy.as_ref().is_some_and(|e| e.cost_cash.is_some()) {
-            report.warnings.push(format!(
-                "Card '{id}': cost_cash only applies to power-ups (curses are bought through the Curse Shop)"
-            ));
+        if !card.can_backfire {
+            report
+                .warnings
+                .push(format!("Card '{id}': can_backfire {}", only(CardType::is_mystery)));
         }
+    }
+    if card.channel.is_some() && !kind.channels {
+        report
+            .warnings
+            .push(format!("Card '{id}': channel {}", only(|t| t.channels)));
+    }
+    if card.standing && !kind.can_stand {
+        report
+            .errors
+            .push(format!("Card '{id}': standing {}", only(|t| t.can_stand)));
+    }
+    if kind.by_role && card.used_by.is_none() {
+        report.errors.push(format!(
+            "{name} '{id}' must set used_by = {}",
+            any_of(&UsedBy::all())
+        ));
+    }
+    if !kind.runs_out() && card.copies != 1 {
+        report.warnings.push(format!(
+            "{name} '{id}': copies has no effect because {many} never run out"
+        ));
+    }
+    if !kind.by_role && card.used_by.is_some() {
+        report
+            .warnings
+            .push(format!("Card '{id}': used_by {}", only(|t| t.by_role)));
+    }
+    if !kind.is_sold() && card.economy.as_ref().is_some_and(|e| e.cost_cash.is_some()) {
+        let elsewhere = CardKind::first(CardType::is_mystery)
+            .map(|t| format!(" ({} are bought through the {} Shop)", t.many(), t.name))
+            .unwrap_or_default();
+        report.warnings.push(format!(
+            "Card '{id}': cost_cash {}{elsewhere}",
+            only(CardType::is_sold)
+        ));
     }
 
     // Who the card is played on.
-    match (card.kind, &card.targeting) {
-        (CardKind::Challenge, Some(_)) => report.errors.push(format!(
-            "Challenge '{id}' can't have [cards.targeting]: challenges aren't played on a team"
+    match (kind.target, &card.targeting) {
+        (TargetRule::Never, Some(_)) => report.errors.push(format!(
+            "{name} '{id}' can't have [cards.targeting]: {many} aren't played on a team"
         )),
-        (CardKind::Curse, None) => report.errors.push(format!(
-            "Curse '{id}' needs [cards.targeting] target = \"hunted\", \"hunter\" or \"any_team\""
+        (TargetRule::Required, None) => report.errors.push(format!(
+            "{name} '{id}' needs [cards.targeting] target = {}",
+            any_of(&TargetKind::one_team())
         )),
-        (CardKind::Curse, Some(t)) if matches!(t.target, TargetKind::None | TargetKind::AllHunters) => {
-            report.errors.push(format!(
-                "Curse '{id}' target must be \"hunted\", \"hunter\" or \"any_team\""
-            ))
-        }
+        (TargetRule::Required, Some(t)) if !t.target.is_one_team() => report.errors.push(format!(
+            "{name} '{id}' target must be {}",
+            any_of(&TargetKind::one_team())
+        )),
         _ => {}
     }
 
@@ -2045,7 +1733,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
                 "Card '{id}' asks for proof but has no target team to give it (set targeting.target)"
             ));
         }
-        if deadline.is_none() && (!card.blocks_claim() || card.assigns_challenge()) {
+        if deadline.is_none() && (!card.blocks_claim() || card.passes_card().is_some()) {
             report.errors.push(format!(
                 "Card '{id}' asks the target team for proof, so it needs targeting.deadline_secs (or targeting.blocks_claim)"
             ));
@@ -2054,14 +1742,15 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         report.errors.push(format!(
             "Card '{id}' has targeting.deadline_secs, but a standing card's proof comes from the player and has no deadline"
         ));
-    } else if deadline.is_some() && card.kind != CardKind::Challenge {
+    } else if deadline.is_some() && kind.is_played() {
         report.errors.push(format!(
             "Card '{id}' has targeting.deadline_secs but nothing for the target to prove (add [cards.verify])"
         ));
     }
-    if card.blocks_claim() && card.assigns_challenge() {
+    if let Some(passes) = card.passes_card().filter(|_| card.blocks_claim()) {
         report.errors.push(format!(
-            "Card '{id}': targeting.blocks_claim can't be used with assign_challenge"
+            "Card '{id}': targeting.blocks_claim can't be used with {}",
+            passes.id
         ));
     } else if card.blocks_claim() && !card.asks_target_for_proof() {
         report.warnings.push(format!(
@@ -2075,9 +1764,10 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
         .chain(card.checkpoints.iter().map(|cp| (format!("checkpoint '{}'", cp.id), &cp.verify)))
     {
         if let Some(GpsRuleSpec::ChosenPoint { input, .. }) = &v.gps_rule {
-            if card.kind == CardKind::Challenge {
+            if !kind.is_played() {
                 report.errors.push(format!(
-                    "Card '{id}' {scope}: ChosenPoint only applies to curses and power-ups (challenges have no play_inputs)"
+                    "Card '{id}' {scope}: ChosenPoint {} ({many} have no play_inputs)",
+                    only(CardType::is_played)
                 ));
             } else {
                 let has_loc = card
@@ -2107,15 +1797,16 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}': lands_within_secs only applies to the proof of a standing card"
         ));
     }
-    if card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity) && card.target() != TargetKind::Hunted {
+    if card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity) && !card.target().is_holder() {
         report.warnings.push(format!(
-            "Card '{id}': not_during_tag_immunity only applies to cards that target the Hunted"
+            "Card '{id}': not_during_tag_immunity only applies to cards that target {}",
+            the_holder()
         ));
     }
     match card.play_verb.as_deref().map(str::trim) {
-        Some(_) if card.kind == CardKind::Challenge => report
+        Some(_) if !kind.is_played() => report
             .warnings
-            .push(format!("Card '{id}': play_verb only applies to curses and power-ups")),
+            .push(format!("Card '{id}': play_verb {}", only(CardType::is_played))),
         Some("") => report
             .warnings
             .push(format!("Card '{id}': play_verb is blank, so its swipe says \"Play\"")),
@@ -2123,8 +1814,7 @@ fn validate_card_kind_fields(card: &CardDef, report: &mut ValidationReport) {
     }
 }
 
-/// A standing card lives in every hand, so the Curse Shop's fields don't
-/// apply, and its proof is the player's own.
+/// A standing card lives in every hand, so the shop's fields don't apply, and its proof is the player's own.
 fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
     let id = &card.id;
     let mut ignored = |field: &str| {
@@ -2157,10 +1847,14 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
         ));
     }
     // The proof flow can't ask whom to play it on, or for more than one proof.
-    if card.target() != TargetKind::Hunted {
-        report.errors.push(format!(
-            "Standing card '{id}' must target the Hunted (targeting.target = \"hunted\"): sending its proof can't choose a team"
-        ));
+    if !card.target().is_holder() {
+        report.errors.push(match Role::holder() {
+            Some(role) => format!(
+                "Standing card '{id}' must target the {} (targeting.target = \"{}\"): sending its proof can't choose a team",
+                role.name, role.id
+            ),
+            None => format!("Card '{id}' can't be standing: this game has no role that only one team has"),
+        });
     }
     if !card.checkpoints.is_empty() {
         report.errors.push(format!(
@@ -2174,7 +1868,8 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
     }
     if card.effects.is_empty() && card.on_play.is_empty() {
         report.errors.push(format!(
-            "Standing card '{id}' needs effects or on_play actions to put on the Hunted once its proof is approved"
+            "Standing card '{id}' needs effects or on_play actions to put on {} once its proof is approved",
+            the_holder()
         ));
     }
     let pays = card.economy.as_ref().is_some_and(|e| e.reward_cash != 0 || e.reward_time_secs != 0);
@@ -2185,14 +1880,19 @@ fn validate_standing(card: &CardDef, report: &mut ValidationReport) {
     }
 }
 
-/// Played, a curse or power-up does what its effects, its proof and its
-/// `on_play` say; with none of them it's spent for nothing.
+/// The one team that some rules are about, in words: "the Hunted".
+fn the_holder() -> String {
+    Role::holder().map_or_else(|| "a role that only one team has".into(), |role| Recipient::Role(role).describe())
+}
+
+/// Played, a card does what its effects, its proof and its `on_play` say; with
+/// none of them it's spent for nothing.
 pub const DOES_NOTHING: &str = "does nothing when played";
 
 fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
     let id = &card.id;
     let target = card.target();
-    let inert = matches!(card.kind, CardKind::Curse | CardKind::Powerup)
+    let inert = card.kind.is_played()
         && card.effects.is_empty()
         && card.verify.is_none()
         && card.checkpoints.is_empty()
@@ -2202,198 +1902,119 @@ fn validate_effects(card: &CardDef, report: &mut ValidationReport) {
             "Card '{id}' {DOES_NOTHING}: give it an effect, proof to send or an on_play action"
         ));
     }
-    let single_target = matches!(
-        target,
-        TargetKind::Hunted | TargetKind::Hunter | TargetKind::AnyTeam
-    );
     for eff in &card.effects {
-        let name = eff.type_name();
-        if card.kind == CardKind::Challenge {
+        let name = &eff.kind.id;
+        if !card.kind.is_played() {
             report.errors.push(format!(
-                "Challenge '{id}' can't have effects ({name}); put rewards in on_complete"
+                "{} '{id}' can't have effects ({name}); put rewards in on_complete",
+                card.kind.name
             ));
             continue;
         }
-        let positive_duration = |report: &mut ValidationReport, secs: u32| {
-            if secs == 0 {
-                report
-                    .errors
-                    .push(format!("Card '{id}' {name} duration_secs must be > 0"));
-            }
-        };
-        match eff {
-            CardEffectSpec::BoxFragile { duration_secs, .. }
-            | CardEffectSpec::BoxDontMove { duration_secs, .. } => {
-                positive_duration(report, *duration_secs);
-            }
-            CardEffectSpec::BoxSpeedLimit {
-                duration_secs,
-                max_speed_mps,
-                window_secs,
-                ..
-            } => {
-                positive_duration(report, *duration_secs);
-                if !max_speed_mps.is_finite() || *max_speed_mps <= 0.0 {
-                    report.errors.push(format!(
-                        "Card '{id}' box_speed_limit max_speed_mps must be finite and > 0"
-                    ));
-                }
-                if *window_secs == 0 {
-                    report.errors.push(format!(
-                        "Card '{id}' box_speed_limit window_secs must be > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::BoxProjection {
-                duration_secs,
-                bearing_deg,
-                distance_m,
-            } => {
-                positive_duration(report, *duration_secs);
-                check_bearing(card, report, name, bearing_deg);
-                check_distance(card, report, name, distance_m);
-            }
-            CardEffectSpec::BoxDecoy {
-                duration_secs,
-                bearing_deg,
-                distance_m,
-                speed_mps,
-            } => {
-                positive_duration(report, *duration_secs);
-                check_bearing(card, report, name, bearing_deg);
-                check_distance(card, report, name, distance_m);
-                if speed_mps.is_some_and(|s| !s.is_finite() || s <= 0.0) {
-                    report.errors.push(format!(
-                        "Card '{id}' box_decoy speed_mps must be finite and > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::Bearing { duration_secs }
-            | CardEffectSpec::Lethargy { duration_secs }
-            | CardEffectSpec::Stranded { duration_secs, .. } => {
-                positive_duration(report, *duration_secs);
-            }
-            CardEffectSpec::WithinRadius { radius_m } => {
-                if !radius_m.is_finite() || *radius_m <= 0.0 {
-                    report.errors.push(format!(
-                        "Card '{id}' within_radius radius_m must be finite and > 0"
-                    ));
-                }
-            }
-            CardEffectSpec::NearestPlace { place_type } => {
-                if place_type.trim().is_empty() {
-                    report.errors.push(format!(
-                        "Card '{id}' nearest_place needs a place_type (e.g. \"restaurant\")"
-                    ));
-                }
-            }
-            CardEffectSpec::AssignChallenge { input } => {
-                let ok = card
-                    .play_inputs
-                    .iter()
-                    .any(|i| i.key == *input && i.input_type == PlayInputType::OwnHandCard);
-                if !ok {
-                    report.errors.push(format!(
-                        "Card '{id}' assign_challenge input '{input}' must be an own_hand_card play input"
-                    ));
-                }
-            }
-            CardEffectSpec::ReplaceHandCardBlocker { remove_cost_cash } => {
-                if *remove_cost_cash < 0 {
-                    report.errors.push(format!(
-                        "Card '{id}' replace_hand_card_blocker remove_cost_cash must be >= 0"
-                    ));
-                }
-            }
-            CardEffectSpec::Custom { handler, .. } => {
-                if handler.trim().is_empty() {
-                    report
-                        .errors
-                        .push(format!("Card '{id}' custom effect needs a handler"));
-                }
-            }
-            CardEffectSpec::HotterColder { scale } => {
-                if !scale.is_valid() {
-                    report.errors.push(format!(
-                        "Card '{id}' hotter_colder hottest_m must be > 0 and less than coldest_m, and vary_pct at most 100"
-                    ));
-                }
-            }
-            CardEffectSpec::SwapHands {} | CardEffectSpec::Sector {} => {}
+        for (field, value) in eff.fields() {
+            check_field(card, report, eff, field, value);
         }
 
         // Effects that only make sense for one side or need one target team.
-        if eff.is_box_curse() && !(card.kind == CardKind::Curse && target == TargetKind::Hunted) {
+        if eff.kind.on_holder && !(card.kind.hostile && target.is_holder()) {
             report.errors.push(format!(
-                "Card '{id}' {name} needs The Box, so it must be a curse with targeting.target = \"hunted\""
+                "Card '{id}' {name} needs {}, so it must be a {} with targeting.target = \"{}\"",
+                held_thing(),
+                one_of(|t| t.hostile),
+                Role::holder().map_or_else(String::new, |role| role.id.clone())
             ));
-        }
-        let moves_signature = matches!(
-            eff,
-            CardEffectSpec::BoxProjection { .. } | CardEffectSpec::BoxDecoy { .. }
-        );
-        if moves_signature && card.used_by != Some(UsedBy::Hunted) {
+        } else if let Some(helps) = eff.kind.helps.as_ref().filter(|helps| {
+            !matches!(card.used_by, Some(UsedBy::Role(role)) if role.id == helps.role)
+        }) {
             report.warnings.push(format!(
-                "Card '{id}' {name} moves the Hunted's signature; set used_by = \"hunted\""
+                "Card '{id}' {name} {}; set used_by = \"{}\"",
+                helps.why, helps.role
             ));
-        }
-        let reads_signature = matches!(
-            eff,
-            CardEffectSpec::Bearing { .. }
-                | CardEffectSpec::Sector {}
-                | CardEffectSpec::WithinRadius { .. }
-                | CardEffectSpec::HotterColder { .. }
-                | CardEffectSpec::NearestPlace { .. }
-        );
-        if reads_signature && card.kind != CardKind::Powerup {
+        } else if !eff.kind.fits.allows(&card.kind) {
             report.warnings.push(format!(
-                "Card '{id}' {name} is a power-up effect but the card is a {:?}",
-                card.kind
+                "Card '{id}' {name} is a {} effect but the card is a {}",
+                one_of(|t| eff.kind.fits.allows(t)),
+                card.kind.name
             ));
         }
-        let needs_single_target = matches!(
-            eff,
-            CardEffectSpec::SwapHands {}
-                | CardEffectSpec::AssignChallenge { .. }
-                | CardEffectSpec::ReplaceHandCardBlocker { .. }
-        );
-        if needs_single_target && !single_target {
+        if eff.kind.needs_one_team() && !target.is_one_team() {
             report.errors.push(format!(
-                "Card '{id}' {name} needs one target team (hunted, hunter or any_team)"
+                "Card '{id}' {name} needs one target team ({})",
+                any_of(&TargetKind::one_team()).replace('"', "")
             ));
         }
     }
 }
 
-fn check_bearing(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
-    match v {
-        NumberOrInput::Number(n) => {
-            if !n.is_finite() || !(0.0..360.0).contains(n) {
-                report.errors.push(format!(
-                    "Card '{}' {effect} bearing_deg ({n}) must be in 0..360",
-                    card.id
-                ));
+/// Check what a pack filled in for one field of an effect.
+fn check_field(
+    card: &CardDef,
+    report: &mut ValidationReport,
+    eff: &CardEffectSpec,
+    field: &FieldDef,
+    value: &serde_json::Value,
+) {
+    let (name, key) = (&eff.kind.id, &*field.key);
+    let about = format!("Card '{}' {name} {key}", card.id);
+    let text = value.as_str().unwrap_or_default();
+    match field.kind {
+        FieldKind::Seconds | FieldKind::Integer | FieldKind::Number => {
+            let Some(n) = value.as_f64() else { return };
+            let (min, max) = field.bounds();
+            if let Some(min) = min.filter(|&min| n < min) {
+                let least = match field.kind {
+                    FieldKind::Seconds if min == 1.0 => "> 0".to_string(),
+                    _ => format!(">= {min}"),
+                };
+                report.errors.push(format!("{about} must be {least}"));
+            } else if let Some(max) = max.filter(|&max| n > max) {
+                report.errors.push(format!("{about} must be <= {max}"));
+            }
+            let limit = field.below.as_deref().and_then(|other| Some((other, eff.number(other)?)));
+            if let Some((other, _)) = limit.filter(|&(_, limit)| n >= limit) {
+                report.errors.push(format!("{about} must be less than {other}"));
             }
         }
-        NumberOrInput::Input { input } => {
-            check_input_ref(card, report, effect, "bearing_deg", input, PlayInputType::Direction)
+        FieldKind::Direction => check_bearing(card, report, name, key, value),
+        FieldKind::Distance => check_distance(card, report, name, key, value),
+        FieldKind::Text | FieldKind::LongText if !field.optional && text.trim().is_empty() => {
+            let example = match field.example.is_empty() {
+                true => String::new(),
+                false => format!(" (e.g. \"{}\")", field.example),
+            };
+            report.errors.push(format!("Card '{}' {name} needs a {key}{example}", card.id));
         }
+        FieldKind::HandCard => {
+            let want = PlayInputType::OwnHandCard;
+            if !card.play_inputs.iter().any(|i| i.key == text && i.input_type == want) {
+                report.errors.push(format!("{about} '{text}' must be an {} play input", want.id()));
+            }
+        }
+        _ => {}
     }
 }
 
-fn check_distance(card: &CardDef, report: &mut ValidationReport, effect: &str, v: &NumberOrInput) {
-    match v {
-        NumberOrInput::Number(n) => {
-            if !n.is_finite() || *n <= 0.0 {
-                report.errors.push(format!(
-                    "Card '{}' {effect} distance_m ({n}) must be finite and > 0",
-                    card.id
-                ));
-            }
+fn check_bearing(card: &CardDef, report: &mut ValidationReport, effect: &str, field: &str, v: &serde_json::Value) {
+    match NumberOrInput::deserialize(v) {
+        Ok(NumberOrInput::Number(n)) if !(0.0..360.0).contains(&n) => {
+            report.errors.push(format!("Card '{}' {effect} {field} ({n}) must be in 0..360", card.id));
         }
-        NumberOrInput::Input { input } => {
-            check_input_ref(card, report, effect, "distance_m", input, PlayInputType::Distance)
+        Ok(NumberOrInput::Input { input }) => {
+            check_input_ref(card, report, effect, field, &input, PlayInputType::Direction)
         }
+        _ => {}
+    }
+}
+
+fn check_distance(card: &CardDef, report: &mut ValidationReport, effect: &str, field: &str, v: &serde_json::Value) {
+    match NumberOrInput::deserialize(v) {
+        Ok(NumberOrInput::Number(n)) if n <= 0.0 => {
+            report.errors.push(format!("Card '{}' {effect} {field} ({n}) must be finite and > 0", card.id));
+        }
+        Ok(NumberOrInput::Input { input }) => {
+            check_input_ref(card, report, effect, field, &input, PlayInputType::Distance)
+        }
+        _ => {}
     }
 }
 
@@ -2441,7 +2062,7 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
         }
     }
 
-    if card.kind == CardKind::Challenge {
+    if !card.kind.is_played() {
         for (hook, list) in &lists {
             if !list.is_empty()
                 && matches!(
@@ -2450,20 +2071,24 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
                 )
             {
                 report.warnings.push(format!(
-                    "Challenge '{id}' {} never runs: challenges aren't played on a team",
-                    hook.field()
+                    "{} '{id}' {} never runs: {} aren't played on a team",
+                    card.kind.name,
+                    hook.field(),
+                    card.kind.many()
                 ));
             }
         }
     }
-    if !card.on_expire.is_empty() && deadline.is_none() && card.kind != CardKind::Challenge {
+    if !card.on_expire.is_empty() && deadline.is_none() && card.kind.is_played() {
         report.warnings.push(format!(
             "Card '{id}' on_expire only runs when a deadline passes, but the card has no targeting.deadline_secs"
         ));
     }
-    if !card.on_violation.is_empty() && !card.effects.iter().any(CardEffectSpec::can_be_broken) {
+    if !card.on_violation.is_empty() && !card.effects.iter().any(|e| e.kind.breakable) {
+        let breakable: Vec<_> = EffectKind::all().filter(|kind| kind.breakable).map(|kind| kind.id.clone()).collect();
         report.warnings.push(format!(
-            "Card '{id}' on_violation only runs for a Box curse or stranded, but the card has neither"
+            "Card '{id}' on_violation only runs for an effect the target can break ({}), but the card has none",
+            breakable.join(", ")
         ));
     }
 
@@ -2489,27 +2114,32 @@ fn validate_actions(card: &CardDef, report: &mut ValidationReport) {
                             .errors
                             .push(format!("Card '{id}' {field} draw_cards count must be >= 1"));
                     }
-                    if *deck == CardKind::Powerup {
+                    if !deck.runs_out() {
                         report.errors.push(format!(
-                            "Card '{id}' {field} draw_cards can't use the power-up deck: power-ups are bought, not drawn"
+                            "Card '{id}' {field} draw_cards can't use the {} deck: {} {}",
+                            deck.one(),
+                            deck.many(),
+                            if deck.is_sold() { "are bought, not drawn" } else { "never run out, so they have none" }
                         ));
                     }
                 }
-                CardActionSpec::GrantCurseCard {
+                CardActionSpec::GrantCard {
+                    deck,
                     rarity_min,
                     rarity_max,
                     ..
                 } => {
+                    let name = grant_name(*deck);
                     let in_range = |r: &Option<u8>| r.is_none_or(|r| (1..=100).contains(&r));
                     if !in_range(rarity_min) || !in_range(rarity_max) {
                         report.errors.push(format!(
-                            "Card '{id}' {field} grant_curse_card rarity bounds must be in 1..=100"
+                            "Card '{id}' {field} {name} rarity bounds must be in 1..=100"
                         ));
                     }
                     if let (Some(lo), Some(hi)) = (rarity_min, rarity_max) {
                         if lo > hi {
                             report.errors.push(format!(
-                                "Card '{id}' {field} grant_curse_card rarity_min ({lo}) > rarity_max ({hi})"
+                                "Card '{id}' {field} {name} rarity_min ({lo}) > rarity_max ({hi})"
                             ));
                         }
                     }
@@ -2673,22 +2303,22 @@ fn validate_verify(
             card_id
         ));
     }
-    // With no gps_rule, auto_gps accepts any fresh fix (e.g. *Radar*), so it needs one.
+    // With no gps_rule, auto_gps accepts any fresh fix, so it needs one.
     if v.reviewer == ReviewerMode::AutoGps && v.capture != CaptureMode::Gps && !v.require_gps {
         report.errors.push(format!(
             "Card '{}' {scope}: reviewer = \"auto_gps\" needs a GPS fix (capture = \"gps\" or require_gps = true)",
             card_id
         ));
     }
-    if let Some(max) = v.max_secs.filter(|max| *max > crate::capture::MAX_CLIP_SECS) {
+    if let Some(max) = v.max_secs.filter(|max| *max > MAX_CLIP_SECS) {
         report.errors.push(format!(
             "{ctx}: max_secs ({max}) is over the {} s limit for a clip",
-            crate::capture::MAX_CLIP_SECS
+            MAX_CLIP_SECS
         ));
     }
     // The phone stops a clip at max_secs, or the default when it's unset.
     if let Some(min) = v.min_secs {
-        let max = v.max_secs.unwrap_or(crate::capture::DEFAULT_MAX_SECS);
+        let max = v.max_secs.unwrap_or(DEFAULT_MAX_SECS);
         if min > max {
             report.errors.push(format!(
                 "Card '{}' {scope}: min_secs ({min}) > max_secs ({max})",
@@ -2793,6 +2423,7 @@ pub fn parse_aspect_ratio(raw: &str) -> Option<(f32, f32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::role::tests::role;
 
     #[test]
     fn evidence_summary_names_the_capture_and_its_length() {
@@ -2876,8 +2507,8 @@ mod tests {
         };
         let (card, report) = check(serde_json::json!({}));
         assert!(report.errors.is_empty() && report.warnings.is_empty(), "{report:?}");
-        assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_tag_immunity());
-        assert!(!card.backfire_eligible(TeamRole::Hunted));
+        assert!(card.proof_to_play() && !card.asks_target_for_proof() && card.waits_out_immunity());
+        assert!(!card.backfire_eligible(role("hunted")));
         assert_eq!((card.stock_summary().as_str(), card.verb()), ("Always in hand", "Tag"));
 
         // Any proof will do, and the card says what lands.

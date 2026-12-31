@@ -3,6 +3,7 @@
 async fn main() {
     use axum::{Extension, Router};
     use card_studio::{
+        card_game::{self, CardGame},
         standalone::{shell, StandaloneStudioApp},
         storage::{self, CardStudioState},
     };
@@ -20,7 +21,28 @@ async fn main() {
             "WARNING: PACKS_DIR not set and Cargo.toml not found in cwd — run from crates/card-studio or pass PACKS_DIR=/abs/path/to/packs"
         );
     }
-    storage::ensure_starter_pack(&packs_dir_raw);
+    // The game whose packs these are: this repo's, or the one these name.
+    let read = |path: String| std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let named = std::env::var("CARD_GAME").ok();
+    let other_game = named.is_some();
+    let game = named.map_or_else(|| include_str!("../../../card-game.toml").into(), read);
+    card_game::install(CardGame::parse(&game).unwrap_or_else(|e| panic!("CARD_GAME: {e}")));
+    // The pack it starts from when there are none.
+    let starter = match std::env::var("STARTER_PACK") {
+        Ok(dir) => Some(storage::StarterPack {
+            manifest: read(format!("{dir}/pack.toml")),
+            cards: read(format!("{dir}/cards.toml")),
+        }),
+        // This repo's cards mean nothing in another game.
+        Err(_) if other_game => None,
+        Err(_) => Some(storage::StarterPack {
+            manifest: include_str!("../../../src/starter_pack/pack.toml").into(),
+            cards: include_str!("../../../src/starter_pack/cards.toml").into(),
+        }),
+    };
+    if let Some(starter) = starter {
+        storage::ensure_starter_pack(&packs_dir_raw, &starter);
+    }
     let canonical_packs = std::fs::canonicalize(&packs_dir_raw)
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or(packs_dir_raw);

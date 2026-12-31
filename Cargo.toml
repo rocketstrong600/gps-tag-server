@@ -9,65 +9,13 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 leptos = { version = "0.8.0", features = ["nightly"] }
 leptos_router = { version = "0.8.0", features = ["nightly"] }
-axum = { version = "0.8.0", optional = true, features = ["macros", "multipart"] }
+axum = { version = "0.8.0", optional = true, features = ["macros"] }
 console_error_panic_hook = { version = "0.1", optional = true }
 leptos_axum = { version = "0.8.0", optional = true }
 leptos_meta = { version = "0.8.0" }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros", "fs", "io-util"], optional = true }
-tokio-stream = { version = "0.1", features = ["sync"], optional = true }
 wasm-bindgen = { version = "0.2.106", optional = true }
-wasm-bindgen-futures = { version = "0.4", optional = true }
-# Map openings that stop when their component goes (Abortable).
-futures = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 js-sys = { version = "0.3", optional = true }
-web-sys = { version = "0.3", features = [
-    "Blob",
-    "BlobEvent",
-    "BlobPropertyBag",
-    "CanvasRenderingContext2d",
-    "Document",
-    "DomException",
-    "Element",
-    "EventSource",
-    "File",
-    "FileList",
-    "FormData",
-    "Geolocation",
-    "Headers",
-    "HtmlCanvasElement",
-    "HtmlDialogElement",
-    "HtmlDivElement",
-    "HtmlInputElement",
-    "HtmlMediaElement",
-    "HtmlVideoElement",
-    "MediaDevices",
-    "MediaQueryList",
-    "MediaRecorder",
-    "MediaRecorderOptions",
-    "MediaStream",
-    "MediaStreamConstraints",
-    "MediaStreamTrack",
-    "MediaTrackSettings",
-    "MessageEvent",
-    "MutationObserver",
-    "MutationObserverInit",
-    "Navigator",
-    "PositionOptions",
-    "RecordingState",
-    "ProgressEvent",
-    "RequestInit",
-    "ResizeObserver",
-    "Response",
-    "ScrollBehavior",
-    "ScrollToOptions",
-    "Storage",
-    "Url",
-    "VisibilityState",
-    "Window",
-    "XmlHttpRequest",
-    "XmlHttpRequestEventTarget",
-    "XmlHttpRequestUpload",
-], optional = true }
 
 sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
 rumqttd =  { version = "0.20.0", optional = true }
@@ -75,57 +23,57 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
 box-proto = { path = "crates/box-proto" }
 card-studio = { path = "crates/card-studio" }
+flow = { path = "crates/flow" }
+map = { path = "crates/map" }
+messages = { path = "crates/messages" }
+proof = { path = "crates/proof" }
+ui-kit = { path = "crates/ui-kit" }
 rand = { version = "0.9", optional = true }
+async-trait = { version = "0.1", optional = true }
 cfg-if = "1.0.5"
-axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
 toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", optional = true }
 tower-http = { version = "0.6", features = ["fs"], optional = true }
-# The Decision Model client. rustls with ring, like the MQTT broker, so no system OpenSSL.
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
 base64 = { version = "0.22", optional = true }
-image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
-argon2 = { version = "0.6.0", optional = true }
 sha2 = { version = "0.10", optional = true }
-zip = { version = "2", default-features = false, features = ["deflate"], optional = true }
-# IANA time zones for game clocks, with the tz database built in so hosts need no zoneinfo.
-jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
-# Magnetic north against true north, for the compass on Dowsing.
-world_magnetic_model = { version = "1.2025.0", optional = true }
+
+[dev-dependencies]
+# Asks the real Decision Model (src/server/decision_tests.rs).
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [features]
 hydrate = [
     "leptos/hydrate",
     "card-studio/hydrate",
+    "flow/hydrate",
+    "map/hydrate",
+    "messages/hydrate",
+    "proof/hydrate",
+    "ui-kit/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
-    "dep:wasm-bindgen-futures",
-    "dep:futures",
     "dep:js-sys",
-    "dep:web-sys",
 ]
 ssr = [
     "card-studio/ssr",
+    "flow/ssr",
+    "map/ssr",
+    "messages/ssr",
+    "proof/ssr",
+    "ui-kit/ssr",
     "box-proto/auth",
+    "dep:async-trait",
     "dep:rand",
     "dep:axum",
-    "dep:axum-extra",
     "dep:tokio",
-    "dep:tokio-stream",
     "dep:leptos_axum",
     "dep:sqlx",
     "dep:rumqttd",
     "dep:toml",
-    "dep:jiff",
     "dep:uuid",
     "dep:tower-http",
-    "dep:reqwest",
     "dep:base64",
-    "dep:image",
-    "dep:argon2",
     "dep:sha2",
-    "dep:zip",
-    "dep:world_magnetic_model",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",

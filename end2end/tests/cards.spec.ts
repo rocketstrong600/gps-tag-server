@@ -121,8 +121,8 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     // Hold the submitted request until the new role has committed.
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    await red.route("**" + routes.buy_curse, async route => { await gate; await route.continue(); }, { times: 1 });
-    const sent = red.waitForRequest(req => req.url().endsWith(routes.buy_curse));
+    await red.route("**" + routes.buy_unseen, async route => { await gate; await route.continue(); }, { times: 1 });
+    const sent = red.waitForRequest(req => req.url().endsWith(routes.buy_unseen));
     await draw.tap();
     await sent;
     await changeHolder(buyer.team);
@@ -133,12 +133,12 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(draw).toBeEnabled();
     await draw.tap();
     await expect(red.locator(".hud-cash")).toContainText("$647");
-    await expect(red.locator(".card-slot .active-curse")).toHaveCount(1);
-    await expect(mate.locator(".card-slot .active-curse")).toHaveCount(1);
+    await expect(red.locator(".card-slot .active-hostile")).toHaveCount(1);
+    await expect(mate.locator(".card-slot .active-hostile")).toHaveCount(1);
     await expect.poll(flights).toBeGreaterThan(0);
     await changeHolder(holder);
-    await expect(red.locator(".card-slot .active-curse")).toHaveCount(0);
-    await expect(mate.locator(".card-slot .active-curse")).toHaveCount(0);
+    await expect(red.locator(".card-slot .active-hostile")).toHaveCount(0);
+    await expect(mate.locator(".card-slot .active-hostile")).toHaveCount(0);
 
     await red.setViewportSize({width: 844, height: 390});
     await expect(red.locator(".fan-nav")).toBeInViewport({ ratio: 0.95 });
@@ -149,7 +149,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
     await expect(choice(mate)).toBeVisible();
     // A refusal is on screen however the phone is held, and the card can go again.
     await red.setViewportSize({width: 568, height: 320});
-    await red.route(/pick_mandatory_challenge/, route => route.abort(), { times: 1 });
+    await red.route(/pick_mandatory_card/, route => route.abort(), { times: 1 });
     await red.locator(".claim-lock-notice button").tap();
     await choice(red).getByRole("button", {name: /^Rainbows/}).tap();
     await choice(red).getByRole("button", {name: "Lock in"}).press("Enter");
@@ -308,7 +308,7 @@ test("live shops, handoff, mandatory cards and GM approval", async ({ browser, b
       const card = red.getByRole("dialog").locator(".swipe-up").first();
       const box = (await card.boundingBox())!;
       const cash = await red.locator(".hud-cash").textContent();
-      const bought = red.waitForResponse(r => r.url().endsWith(routes.buy_power_up));
+      const bought = red.waitForResponse(r => r.url().endsWith(routes.buy_card));
       const touch = await finger(red, box.x + box.width / 2, box.y + box.height / 2);
       await touch.move([0, -30], [0, -80], [0, -140]);
       await touch.up();

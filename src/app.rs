@@ -1,3 +1,5 @@
+use card_studio::{card_game::CardGameData, gm::AdminPacksPage};
+use flow::ui::{provide_screens, AdminGamePage, AdminHome, ConnectionWarning, HomePage, SpectatorPage};
 use leptos::prelude::*;
 use leptos_meta::{provide_meta_context, HashedStylesheet, MetaTags, Title};
 use leptos_router::{
@@ -6,13 +8,10 @@ use leptos_router::{
 };
 
 use crate::ui::{
-    admin::{game::AdminGamePage, packs::AdminPacksPage, AdminHome},
     claim::ClaimPage,
     dev_bar::DevDiagnosticsBar,
-    events::provide_live_events,
-    player::HomePage,
-    spectator::SpectatorPage,
-    ConnectionWarning,
+    events::{provide_live_events, stale},
+    GpsTagScreens,
 };
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
@@ -28,6 +27,7 @@ pub fn shell(options: LeptosOptions) -> impl IntoView {
                 <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
                 <AutoReload options=options.clone() />
                 <HashedStylesheet id="leptos" options=options.clone() />
+                <CardGameData />
                 <HydrationScripts options />
                 <MetaTags />
             </head>
@@ -58,7 +58,8 @@ fn NotFound() -> impl IntoView {
 #[component]
 pub fn App() -> impl IntoView {
     provide_meta_context();
-    provide_live_events();
+    provide_live_events(stale);
+    provide_screens(GpsTagScreens);
 
     view! {
         <Title text="GPS Tag" />

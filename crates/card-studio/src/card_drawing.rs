@@ -6,14 +6,13 @@
 //! game sit in the same place as the shapes here.
 //!
 //! The shapes take their colours from custom properties the drawing's layer
-//! sets by tone (`style/card-reading.css`). The caption speaks for the
+//! sets by tone (`style/reading.css`). The caption speaks for the
 //! drawing, except for the temperature scale which names its lit level.
+use flow::gps::{turn_deg, FACING_DEG};
 use leptos::prelude::*;
+use proof::decision::CheckOutcome;
 
-use crate::{
-    decision::CheckOutcome,
-    gps::{turn_deg, Heat, FACING_DEG},
-};
+use crate::card_table::Heat;
 
 /// Whether the art behind a drawing is light, which wants dark ink, or dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -164,7 +163,7 @@ pub fn Reading(
 /// north stays at the top.
 ///
 /// Give a heading that isn't wrapped at 360 (see
-/// [`follow_heading`](crate::gps::follow_heading)), or the dial spins the long
+/// [`follow_heading`](flow::gps::follow_heading)), or the dial spins the long
 /// way round as it passes north.
 #[component]
 pub fn CompassDial(
@@ -174,7 +173,7 @@ pub fn CompassDial(
     // The needle takes the short way to a new bearing as well.
     let needle = Memo::new(move |last: Option<&Option<f64>>| {
         let next = bearing.get()?;
-        Some(crate::gps::follow_heading(last.copied().flatten(), next, 1.))
+        Some(flow::gps::follow_heading(last.copied().flatten(), next, 1.))
     });
     let facing = Memo::new(move |_| match (heading.get(), bearing.get()) {
         (Some(heading), Some(bearing)) => turn_deg(heading, bearing).abs() <= FACING_DEG,

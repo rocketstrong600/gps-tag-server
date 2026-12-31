@@ -1,0 +1,46 @@
+//! Whether a checkpoint can take evidence right now. Proof asks when it opens
+//! the camera and again when it records what was sent.
+use super::*;
+use crate::card_table::{CardStatus, CheckpointState};
+use proof::Spec;
+
+/// What an open checkpoint asks for, of a card the team holds or one
+/// played on the team that's waiting for proof, or why it can't take evidence:
+/// the card is gone, or the step is approved or waiting on an earlier one.
+pub async fn open_checkpoint(
+    conn: &mut sqlx::SqliteConnection,
+    game: i64,
+    team: i64,
+    instance: i64,
+    checkpoint: &str,
+) -> Result<Spec> {
+    let held = Held::load(&mut *conn, game, team, instance).await?;
+    held.provable(&mut *conn).await?;
+    let asks = held
+        .card
+        .asks(checkpoint, &held.vars)
+        .ok_or_else(|| ServerFnError::new("This card has no such checkpoint"))?;
+    // A single-step card closes when it is approved, so only cards with
+    // checkpoints have approvals to check.
+    if !held.card.checkpoints.is_empty() {
+        let approved: Vec<String> = sqlx::query_scalar(
+            "SELECT checkpoint_id FROM checkpoint_approvals WHERE instance_id = ?",
+        )
+        .bind(instance)
+        .fetch_all(&mut *conn)
+        .await?;
+        let status = CardStatus::for_card(&held.card, None, |key| {
+            approved.iter().any(|done| done == key)
+        });
+        match status.checkpoint(checkpoint) {
+            CheckpointState::Open => {}
+            CheckpointState::Approved => {
+                return Err(ServerFnError::new("This checkpoint is already approved"))
+            }
+            CheckpointState::Locked => {
+                return Err(ServerFnError::new("Finish the earlier checkpoint first"))
+            }
+        }
+    }
+    Ok(asks)
+}

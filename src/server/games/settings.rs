@@ -1,160 +1,94 @@
-use card_studio::rules::ShopSettings;
-use leptos::prelude::ServerFnError;
-use sqlx::{types::Json, Row, SqliteConnection, SqlitePool};
+use card_studio::server::settings;
+use sqlx::SqliteConnection;
 
-use crate::{
-    api::games::MAX_HAND_LIMIT,
-    models::{GameSession, GameSettings},
-};
+use crate::models::{Game, GmOnly};
 
-/// Read the GM-only fields in the same transaction as the public game data.
-pub(crate) async fn load(
-    conn: &mut SqliteConnection,
-    game: &GameSession,
-) -> Result<(GameSettings, String, String), sqlx::Error> {
-    let row = sqlx::query(
-        "SELECT spectator_code, claim_code, starting_challenges, challenge_discard_fee,
-                curse_discard_fee, curse_steps_json, curse_rarity_sigma
-         FROM game_sessions WHERE id = ?",
-    )
-    .bind(game.id)
-    .fetch_one(conn)
-    .await?;
-    let settings = GameSettings {
-        challenge_hand_limit: game.challenge_hand_limit,
-        curse_hand_limit: game.curse_hand_limit,
-        powerup_hand_limit: game.powerup_hand_limit,
-        time_zone: game.time_zone.clone(),
-        starting_challenges: row.try_get("starting_challenges")?,
-        challenge_discard_fee: row.try_get("challenge_discard_fee")?,
-        curse_discard_fee: row.try_get("curse_discard_fee")?,
-        shop: ShopSettings {
-            curse_steps: row.try_get::<Json<_>, _>("curse_steps_json")?.0,
-            curse_rarity_sigma: row.try_get("curse_rarity_sigma")?,
-        },
-    };
-    Ok((
-        settings,
-        row.try_get("spectator_code")?,
-        row.try_get("claim_code")?,
-    ))
-}
-
-pub(crate) async fn save(
-    pool: &SqlitePool,
-    game_id: i64,
-    settings: GameSettings,
-    default_zone: &str,
-) -> Result<bool, ServerFnError> {
-    let limit_ok = |n: i64| (1..=MAX_HAND_LIMIT).contains(&n);
-    if !limit_ok(settings.challenge_hand_limit)
-        || !limit_ok(settings.curse_hand_limit)
-        || settings.powerup_hand_limit.is_some_and(|n| !limit_ok(n))
-    {
-        return Err(ServerFnError::new(format!(
-            "Hand limits must be between 1 and {MAX_HAND_LIMIT}. Leave the power-up limit empty for no limit."
-        )));
-    }
-    if !(0..=settings.challenge_hand_limit).contains(&settings.starting_challenges) {
-        return Err(ServerFnError::new(
-            "Starting challenges must be between zero and the challenge hand limit",
-        ));
-    }
-    if settings.challenge_discard_fee.min(settings.curse_discard_fee) < -1 {
-        return Err(ServerFnError::new(
-            "Enter a non-negative discard fee or -1 to disable discarding",
-        ));
-    }
-    let time_zone = settings
-        .time_zone
-        .as_deref()
-        .map(str::trim)
-        .filter(|tz| !tz.is_empty())
-        .unwrap_or(default_zone);
-    crate::server::config::check_time_zone(time_zone).map_err(ServerFnError::new)?;
-    let shop = settings.shop;
-    shop.validate().map_err(ServerFnError::new)?;
-
-    // Test the status in the write itself so a simultaneous game start cannot
-    // leave the dealt hand and its settings out of sync.
-    sqlx::query_scalar(
-        "UPDATE game_sessions
-         SET challenge_hand_limit = ?, curse_hand_limit = ?, powerup_hand_limit = ?,
-             time_zone = ?, starting_challenges = ?, challenge_discard_fee = ?,
-             curse_discard_fee = ?, curse_steps_json = ?, curse_rarity_sigma = ?
-         WHERE id = ? AND status = 'setup' RETURNING is_active",
-    )
-    .bind(settings.challenge_hand_limit)
-    .bind(settings.curse_hand_limit)
-    .bind(settings.powerup_hand_limit)
-    .bind(time_zone)
-    .bind(settings.starting_challenges)
-    .bind(settings.challenge_discard_fee)
-    .bind(settings.curse_discard_fee)
-    .bind(Json(shop.curse_steps))
-    .bind(shop.curse_rarity_sigma)
-    .bind(game_id)
-    .fetch_optional(pool)
-    .await?
-    .ok_or_else(|| ServerFnError::new("Game settings can only change during setup"))
+/// What only the Gamemaster sees of `game`.
+pub(crate) async fn gm_only(conn: &mut SqliteConnection, game: &Game) -> Result<GmOnly, sqlx::Error> {
+    let claim_code = sqlx::query_scalar("SELECT claim_code FROM game_sessions WHERE id = ?")
+        .bind(game.id)
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(GmOnly { settings: settings::of_game(conn, game).await?, claim_code })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use card_studio::rules::CurseStep;
+    use crate::{models::GameSettings, server::gps_tag::GpsTag};
+    use flow::server::{Config, EventBus, Flow};
+    use sqlx::SqlitePool;
+    use card_studio::{model::CardTypeSettings, rules::{MysteryOdds, MysteryStep}};
+
+    fn set<'a>(settings: &'a mut GameSettings, kind: &str) -> &'a mut CardTypeSettings {
+        settings.cards.iter_mut().find(|s| s.kind.id == kind).unwrap()
+    }
 
     async fn read(pool: &SqlitePool) -> GameSettings {
         let game = crate::server::games::game_on(pool, 1).await.unwrap().unwrap();
         let mut conn = pool.acquire().await.unwrap();
-        load(&mut conn, &game).await.unwrap().0
+        gm_only(&mut conn, &game).await.unwrap().settings
     }
 
     #[tokio::test]
     async fn card_settings_use_the_shared_defaults_and_lock_on_start() {
         let pool = crate::server::test_pool().await;
+        let flow = Flow::new(pool.clone(), EventBus::new(), Config::default(), GpsTag::offline(&pool).await);
         sqlx::query("INSERT INTO game_sessions (game_name, spectator_code, claim_code) VALUES ('Test','s','c')")
             .execute(&pool).await.unwrap();
         let mut settings = read(&pool).await;
-        assert_eq!(settings.starting_challenges, 3);
-        assert_eq!((settings.challenge_discard_fee, settings.curse_discard_fee), (20, 20));
-        assert_eq!(settings.shop, ShopSettings::default());
-        settings.starting_challenges = 0;
-        settings.challenge_discard_fee = -1;
-        settings.curse_discard_fee = 35;
-        settings.challenge_hand_limit = 2;
-        settings.powerup_hand_limit = Some(3);
+        let numbers: Vec<_> =
+            settings.cards.iter().map(|s| (s.kind.id.as_str(), s.hand_limit, s.starting, s.discard_fee)).collect();
+        assert_eq!(numbers, [
+            ("challenge", Some(5), 3, Some(20)),
+            ("curse", Some(3), 0, Some(20)),
+            ("powerup", None, 0, None),
+        ]);
+        let odds = set(&mut settings, "curse").odds.clone().unwrap();
+        assert_eq!((odds.min_spend(), odds.max_spend(), odds.rarity_sigma), (50, 350, 22.0));
+        let challenge = set(&mut settings, "challenge");
+        challenge.starting = 0;
+        challenge.discard_fee = Some(-1);
+        challenge.hand_limit = Some(2);
+        set(&mut settings, "powerup").hand_limit = Some(3);
         settings.time_zone = Some("Australia/Brisbane".into());
-        settings.shop = ShopSettings {
-            curse_steps: vec![
-                CurseStep {
+        set(&mut settings, "curse").discard_fee = Some(35);
+        set(&mut settings, "curse").odds = Some(MysteryOdds {
+            steps: vec![
+                MysteryStep {
                     spend: 65,
                     rarity: 16.5,
                     backfire: 0.07,
                 },
-                CurseStep {
+                MysteryStep {
                     spend: 185,
                     rarity: 70.0,
                     backfire: 0.65,
                 },
             ],
-            curse_rarity_sigma: 18.5,
-        };
-        assert!(!save(&pool, 1, settings.clone(), "UTC").await.unwrap());
+            rarity_sigma: 18.5,
+        });
+        assert!(!settings::save(&flow, 1, settings.clone()).await.unwrap());
         assert_eq!(read(&pool).await, settings);
 
-        let mut bad = settings.clone();
-        bad.shop.curse_steps[0].spend = 185;
-        assert!(save(&pool, 1, bad, "UTC").await.is_err());
-        let mut bad = settings.clone();
-        bad.starting_challenges = 3;
-        assert!(save(&pool, 1, bad, "UTC").await.is_err());
-        let mut bad = settings.clone();
-        bad.challenge_discard_fee = -2;
-        assert!(save(&pool, 1, bad, "UTC").await.is_err());
-        let mut bad = settings.clone();
-        bad.curse_discard_fee = -2;
-        assert!(save(&pool, 1, bad, "UTC").await.is_err());
+        type Change = fn(&mut CardTypeSettings);
+        let refused: [(&str, Change, &str); 9] = [
+            ("curse", |s| s.odds.as_mut().unwrap().steps[0].spend = 185, "different spend"),
+            ("challenge", |s| s.starting = 3, "Starting challenges must be between zero and the challenge hand limit"),
+            ("challenge", |s| s.discard_fee = Some(-2), "non-negative discard fee"),
+            ("curse", |s| s.discard_fee = Some(-2), "non-negative discard fee"),
+            ("powerup", |s| s.hand_limit = Some(51), "between 1 and 50"),
+            ("curse", |s| s.hand_limit = None, "Curses need a hand limit"),
+            ("curse", |s| s.starting = 1, "Starting curses"),
+            ("curse", |s| s.odds = None, "Curse odds are missing"),
+            ("powerup", |s| s.discard_fee = Some(5), "Power-ups can't be discarded"),
+        ];
+        for (kind, change, problem) in refused {
+            let mut bad = settings.clone();
+            change(set(&mut bad, kind));
+            let error = settings::save(&flow, 1, bad).await.unwrap_err().to_string();
+            assert!(error.contains(problem), "{error}");
+        }
 
         for status in ["running", "paused", "completed"] {
             sqlx::query("UPDATE game_sessions SET status = ?")
@@ -163,8 +97,8 @@ mod tests {
                 .await
                 .unwrap();
             let mut changed = settings.clone();
-            changed.starting_challenges = 1;
-            assert!(save(&pool, 1, changed, "UTC").await.is_err());
+            set(&mut changed, "challenge").starting = 1;
+            assert!(settings::save(&flow, 1, changed).await.is_err());
             assert_eq!(read(&pool).await, settings);
         }
     }

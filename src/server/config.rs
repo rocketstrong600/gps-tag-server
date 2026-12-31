@@ -1,5 +1,6 @@
+use map::server::places::Services;
 use serde::{Deserialize, Serialize};
-use std::{fs, io::ErrorKind, path::Path};
+use std::{fs, io::ErrorKind, path::Path, time::Duration};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 // A misspelt key would otherwise leave its default in force, such as a
@@ -60,6 +61,10 @@ pub struct ServerConfig {
     /// its own copy, which the Gamemaster can change during setup.
     pub time_zone: String,
 }
+
+/// What the server calls itself to the map services.
+pub const USER_AGENT: &str = "gps-tag-server/0.1";
+
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
@@ -93,6 +98,26 @@ impl Default for ServerConfig {
 }
 
 impl ServerConfig {
+    /// The settings Flow has a use for.
+    pub fn flow(&self) -> flow::server::Config {
+        flow::server::Config {
+            admin_password: self.admin_password.clone(),
+            secure_cookies: self.effective_secure_cookies(),
+            log_codes: self.effective_log_conf_codes(),
+            time_zone: self.time_zone.clone(),
+        }
+    }
+
+    /// The settings Proof has a use for.
+    pub fn proof(&self) -> proof::server::Config {
+        proof::server::Config {
+            uploads_dir: self.uploads_dir.clone(),
+            decision_model: self.decision_model.clone(),
+            decision_api_base: self.decision_api_base.clone(),
+            decision_api_key: set(&self.decision_api_key).map(str::to_owned),
+        }
+    }
+
     pub fn effective_secure_cookies(&self) -> bool {
         !self.dev_mode || self.secure_cookies
     }
@@ -101,14 +126,16 @@ impl ServerConfig {
         self.dev_mode && self.dev_log_conf_codes
     }
 
-    /// The Decision Model's API key, if one is set.
-    pub fn decision_key(&self) -> Option<&str> {
-        set(&self.decision_api_key)
-    }
-
-    /// The Google Maps Platform key, if one is set.
-    pub fn google_places_key(&self) -> Option<&str> {
-        set(&self.google_places_key)
+    /// The map services *Take-Out* asks.
+    pub fn places(&self) -> Services {
+        Services {
+            google_key: set(&self.google_places_key).map(str::to_owned),
+            google_base: self.google_places_base.clone(),
+            photon_url: self.photon_url.clone(),
+            overpass_urls: self.places_api_urls.clone(),
+            patience: Duration::from_secs(self.places_timeout_secs.max(1)),
+            user_agent: USER_AGENT.to_string(),
+        }
     }
 
     /// Base URL sent to hardware boxes for `/api/box/logic.wasm` and `/api/box/audio/{name}`.
@@ -163,14 +190,6 @@ fn set(value: &Option<String>) -> Option<&str> {
     value.as_deref().map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// Check that `name` is an IANA time zone in the built-in tz database.
-pub fn check_time_zone(name: &str) -> Result<(), String> {
-    jiff::tz::db()
-        .get(name)
-        .map(|_| ())
-        .map_err(|_| format!("Unknown time zone '{name}' (use an IANA name such as Australia/Brisbane)"))
-}
-
 pub fn open_config(path: impl AsRef<Path>) -> ServerConfig {
     let path = path.as_ref();
     match fs::read_to_string(path) {
@@ -211,6 +230,7 @@ fn write_new(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flow::server::games::check_time_zone;
 
     #[test]
     fn time_zones_must_be_iana_names() {

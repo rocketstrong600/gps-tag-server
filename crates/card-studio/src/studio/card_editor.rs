@@ -1,20 +1,23 @@
 use std::collections::BTreeMap;
 
-use super::controls::{sample_vars, EditorToolbar, FlipButton};
+use super::controls::{options, sample_vars, EditorToolbar, FlipButton};
 use super::registry_editor::{blank_items, ListBinding, RegistryList};
 use leptos::prelude::*;
+use proof::decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE};
+use serde_json::Value;
 
 use crate::{
     api::StudioSavePackCards,
+    card_game::{card_game, Recipe},
+    card_type::{those, CardKind, CardType, TargetRule},
     card_view::{CardView, PackFontsStyle},
-    decision::{DEFAULT_CHOICE_MIN_CONFIDENCE, DEFAULT_FAIL_CONFIDENCE, DEFAULT_PASS_CONFIDENCE},
     registry,
     schema::{
-        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardEffectSpec, CardKind,
-        CardUsageSpec, CardVarSpec, CheckpointDef, CheckpointMode, EvidenceShareMode,
-        GpsRuleSpec, LoadedPack, PlayInputSpec, PlayInputType, Recipient, RelativeGpsKind,
-        ReviewerMode, TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption,
-        VerifyChoiceSpec, VerifySpec,
+        ActionHook, CaptureMode, CardActionSpec, CardDef, CardEconomy, CardUsageSpec,
+        CardVarSpec, CheckpointDef, CheckpointMode, Choice, EvidenceShareMode,
+        GpsRuleSpec, LoadedPack, Near, PlayInputSpec, PlayInputType, ReviewerMode, Role,
+        TargetKind, TargetingSpec, UsedBy, VerifyCheckSpec, VerifyChoiceOption, VerifyChoiceSpec,
+        VerifySpec,
     },
 };
 
@@ -31,15 +34,6 @@ fn default_deadline(c: &mut CardDef, asked_before: bool) {
     }
 }
 
-fn recipient_label(r: Recipient) -> &'static str {
-    match r {
-        Recipient::SelfTeam => "your team",
-        Recipient::Target => "the target team",
-        Recipient::Hunted => "whoever holds The Box",
-        Recipient::AllHunters => "every Hunter team",
-    }
-}
-
 /// Generate the lowest unused `<prefix>-<n>` ID that doesn't collide with `existing`.
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
     let set: std::collections::HashSet<&'a str> = existing.collect();
@@ -50,6 +44,16 @@ fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> 
             return candidate;
         }
         n += 1;
+    }
+}
+
+const FIXED_POINT: GpsRuleSpec = GpsRuleSpec::Point { lat: -33.8688, lon: 151.2093, radius_m: 50.0 };
+
+/// The rule a GPS check starts with.
+fn default_gps_rule() -> GpsRuleSpec {
+    match Near::all().first() {
+        Some(&kind) => GpsRuleSpec::Relative { kind, radius_m: 100.0 },
+        None => FIXED_POINT,
     }
 }
 
@@ -164,15 +168,15 @@ fn form_shape(card: &CardDef) -> CardDef {
         *r = 0;
     }
     // These lists redraw themselves (see `registry_editor`); only their types matter here.
-    blank_items(registry::EFFECTS, &mut c.effects);
-    blank_items(registry::PLAY_INPUTS, &mut c.play_inputs);
+    blank_items(registry::effects(), &mut c.effects);
+    blank_items(registry::play_inputs(), &mut c.play_inputs);
     for list in [
         &mut c.on_play,
         &mut c.on_complete,
         &mut c.on_violation,
         &mut c.on_expire,
     ] {
-        blank_items(registry::ACTIONS, list);
+        blank_items(registry::actions(), list);
     }
     c
 }
@@ -182,15 +186,16 @@ fn optional_text(raw: String) -> Option<String> {
 }
 
 fn new_blank_card(id: String, default_tpl: String) -> CardDef {
-    CardDef {
+    let kind = CardKind::first_or_any(CardType::is_proved);
+    let mut card = CardDef {
         id,
-        kind: CardKind::Challenge,
+        kind,
         category: "Tourist".to_string(),
         channel: None,
         template: default_tpl,
         front_image: None,
         back_image: None,
-        title: "New challenge".to_string(),
+        title: format!("New {}", kind.one()),
         body: "Describe what the team must do to complete this card.".to_string(),
         badge: None,
         hide_regions: Vec::new(),
@@ -203,13 +208,13 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         used_by: None,
         tags: Vec::new(),
         checkpoint_mode: CheckpointMode::AnyOrder,
-        economy: Some(CardEconomy {
+        economy: kind.is_proved().then_some(CardEconomy {
             reward_cash: 50,
             reward_time_secs: 0,
             cost_cash: None,
         }),
         vars: BTreeMap::new(),
-        verify: Some(default_verify()),
+        verify: kind.is_proved().then(default_verify),
         checkpoints: Vec::new(),
         targeting: None,
         play_inputs: Vec::new(),
@@ -219,48 +224,85 @@ fn new_blank_card(id: String, default_tpl: String) -> CardDef {
         on_violation: Vec::new(),
         on_complete: Vec::new(),
         on_expire: Vec::new(),
-    }
+    };
+    fit_to_kind(&mut card);
+    card
 }
 
 /// Change a card's type and fill in, or clear, the fields that only that type uses.
 fn set_card_kind(c: &mut CardDef, kind: CardKind) {
-    if c.kind == kind {
-        return;
-    }
-    c.kind = kind;
-    match kind {
-        CardKind::Challenge => {
-            c.rarity = None;
-            c.can_backfire = true;
-            c.used_by = None;
-            c.channel = None;
-            c.targeting = None;
-            c.standing = false;
-            c.play_verb = None;
-            c.map_indicator_secs = None;
-        }
-        CardKind::Curse => {
-            c.rarity.get_or_insert(25);
-            c.used_by = None;
-            let t = c.targeting.get_or_insert_with(TargetingSpec::default);
-            if matches!(t.target, TargetKind::None | TargetKind::AllHunters) {
-                t.target = TargetKind::Hunted;
-            }
-        }
-        CardKind::Powerup => {
-            c.rarity = None;
-            c.can_backfire = true;
-            c.copies = 1;
-            c.channel = None;
-            c.standing = false;
-            c.used_by.get_or_insert(UsedBy::Hunter);
-        }
+    if c.kind != kind {
+        c.kind = kind;
+        fit_to_kind(c);
     }
 }
 
-/// Make a curse a standing card, or put it back in the deck. A standing card
-/// drops the Curse Shop fields it doesn't use, and is aimed at the Hunted
-/// with a proof to play it by. Checkpoints stay until the author picks a
+/// Turn `c` into the card `recipe` describes. It keeps its text and its
+/// effects, and only gets the recipe's actions where it has none of its own.
+fn apply_recipe(c: &mut CardDef, kind: CardKind, recipe: &Recipe) {
+    set_card_kind(c, kind);
+    c.badge = None;
+    c.economy = None;
+    c.verify = None;
+    c.checkpoints.clear();
+    let Ok(Value::Object(mut card)) = serde_json::to_value(&*c) else { return };
+    for (key, value) in &recipe.card {
+        let mut value = value.clone();
+        if let (Some(Value::Array(has)), Value::Array(adds)) = (card.get(key), &mut value) {
+            adds.retain(|new| match key.as_str() {
+                "effects" => has.iter().all(|old| registry::type_of(old) != registry::type_of(new)),
+                _ => has.is_empty(),
+            });
+            adds.splice(0..0, has.iter().cloned());
+        }
+        card.insert(key.clone(), value);
+    }
+    if let Ok(card) = serde_json::from_value(Value::Object(card)) {
+        *c = card;
+    }
+}
+
+fn fit_to_kind(c: &mut CardDef) {
+    let kind = c.kind;
+    if kind.is_mystery() {
+        c.rarity.get_or_insert(25);
+    } else {
+        c.rarity = None;
+        c.can_backfire = true;
+    }
+    if !kind.runs_out() {
+        c.copies = 1;
+    }
+    if !kind.channels {
+        c.channel = None;
+    }
+    if !kind.can_stand {
+        c.standing = false;
+    }
+    if kind.by_role {
+        c.used_by.get_or_insert(UsedBy::all()[0]);
+    } else {
+        c.used_by = None;
+    }
+    match kind.target {
+        TargetRule::Never => c.targeting = None,
+        TargetRule::Optional => {}
+        TargetRule::Required => {
+            let t = c.targeting.get_or_insert_with(TargetingSpec::default);
+            if !t.target.is_one_team() {
+                t.target = TargetKind::one_team()[0];
+            }
+        }
+    }
+    if !kind.is_played() {
+        c.play_verb = None;
+        c.map_indicator_secs = None;
+    }
+}
+
+/// Make a card one that every team holds all game, or put it back in the deck.
+/// A standing card drops the shop's fields it doesn't use, and is aimed at the one
+/// team that needs no choosing, with a proof to play it by. Checkpoints stay until the author picks a
 /// single step, so nothing is lost. Back in the deck, the proof is the
 /// target's to send, against a deadline.
 fn set_standing(c: &mut CardDef, standing: bool) {
@@ -274,7 +316,7 @@ fn set_standing(c: &mut CardDef, standing: bool) {
             c.verify.get_or_insert_with(default_verify);
         }
         let t = c.targeting.get_or_insert_with(TargetingSpec::default);
-        t.target = TargetKind::Hunted;
+        t.target = TargetKind::one_team()[0];
         t.deadline_secs = None;
     } else {
         c.rarity.get_or_insert(25);
@@ -283,26 +325,6 @@ fn set_standing(c: &mut CardDef, standing: bool) {
         }
         // Becoming standing cleared the deadline, so put one back if needed.
         default_deadline(c, false);
-    }
-}
-
-fn target_to_str(t: TargetKind) -> &'static str {
-    match t {
-        TargetKind::None => "none",
-        TargetKind::Hunted => "hunted",
-        TargetKind::Hunter => "hunter",
-        TargetKind::AnyTeam => "any_team",
-        TargetKind::AllHunters => "all_hunters",
-    }
-}
-
-fn target_from_str(s: &str) -> TargetKind {
-    match s {
-        "hunted" => TargetKind::Hunted,
-        "hunter" => TargetKind::Hunter,
-        "any_team" => TargetKind::AnyTeam,
-        "all_hunters" => TargetKind::AllHunters,
-        _ => TargetKind::None,
     }
 }
 
@@ -481,7 +503,7 @@ pub fn PackCardEditor(
                     on:click=move |_| {
                         let default_tpl = manifest
                             .with_value(|m| m.templates.keys().next().cloned())
-                            .unwrap_or_else(|| "challenge_default".to_string());
+                            .unwrap_or_else(|| format!("{}_default", CardKind::first_or_any(|_| true).id));
                         let mut next_idx = 0;
                         cards_sig.update(|list| {
                             let new_id = next_unique_id("new-card", list.iter().map(|c| c.id.as_str()));
@@ -588,11 +610,6 @@ pub fn PackCardEditor(
                             filtered
                                 .into_iter()
                                 .map(|(idx, c)| {
-                                    let kind_badge = match c.kind {
-                                        CardKind::Challenge => ("Challenge", "badge-cyan"),
-                                        CardKind::Curse => ("Curse", "badge-rose"),
-                                        CardKind::Powerup => ("Power-up", "badge-amber"),
-                                    };
                                     view! {
                                         <button type="button" disabled=editing_json
                                             aria-pressed=move || (selected_idx.get() == Some(idx)).to_string()
@@ -609,7 +626,7 @@ pub fn PackCardEditor(
                                         >
                                             <span class="min-w-0">
                                                 <span class="flex flex-wrap items-center gap-1.5">
-                                                    <span class=kind_badge.1>{kind_badge.0}</span>
+                                                    <span class=c.kind.colour.badge()>{c.kind.name.clone()}</span>
                                                     <span class="truncate text-xs font-semibold text-slate-100">
                                                         {c.title}
                                                     </span>
@@ -687,23 +704,16 @@ pub fn PackCardEditor(
                                                 "Kind"
                                                 <select form="studio-save"
                                                     class="input"
-                                                    prop:value=match card.kind {
-                                                        CardKind::Challenge => "challenge",
-                                                        CardKind::Curse => "curse",
-                                                        CardKind::Powerup => "powerup",
-                                                    }
+                                                    prop:value=card.kind.id.clone()
                                                     on:change=move |ev| {
-                                                        let k = match event_target_value(&ev).as_str() {
-                                                            "curse" => CardKind::Curse,
-                                                            "powerup" => CardKind::Powerup,
-                                                            _ => CardKind::Challenge,
-                                                        };
-                                                        update_selected(Box::new(move |c| set_card_kind(c, k)));
+                                                        if let Some(k) = CardKind::find(&event_target_value(&ev)) {
+                                                            update_selected(Box::new(move |c| set_card_kind(c, k)));
+                                                        }
                                                     }
                                                 >
-                                                    <option value="challenge">"Challenge"</option>
-                                                    <option value="curse">"Curse"</option>
-                                                    <option value="powerup">"Power-Up"</option>
+                                                    {CardKind::all()
+                                                        .map(|kind| view! { <option value=kind.id.clone()>{kind.name.clone()}</option> })
+                                                        .collect_view()}
                                                 </select>
                                             </label>
 
@@ -742,9 +752,9 @@ pub fn PackCardEditor(
                                                 </select>
                                             </label>
 
-                                            {(card.kind == CardKind::Curse || card.channel.is_some()).then(|| view! {
+                                            {(card.kind.channels || card.channel.is_some()).then(|| view! {
                                                 <label class="field-label">
-                                                    "Curse channel"
+                                                    {format!("{} channel", CardKind::first_or_any(|t| t.channels).name)}
                                                     <select form="studio-save"
                                                         class="input"
                                                         prop:value=card.channel.clone().unwrap_or_default()
@@ -817,7 +827,7 @@ pub fn PackCardEditor(
 
                                         // Fields that only apply to some card types.
                                         <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-center">
-                                            {(card.kind == CardKind::Curse).then(|| view! {
+                                            {card.kind.can_stand.then(|| view! {
                                                 <label class="field-label">
                                                     "Where it lives"
                                                     <select form="studio-save"
@@ -835,7 +845,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && !card.standing).then(|| {
+                                            {(card.kind.is_mystery() && !card.standing).then(|| {
                                                 // Live reads: rarity is left out of `form_shape`.
                                                 let rarity = move || {
                                                     cards_sig.with(|l| l.get(idx).and_then(|c| c.rarity)).unwrap_or(25)
@@ -859,7 +869,7 @@ pub fn PackCardEditor(
                                                 }
                                             })}
 
-                                            {(card.kind != CardKind::Powerup && !card.standing).then(|| view! {
+                                            {(card.kind.runs_out() && !card.standing).then(|| view! {
                                                 <label class="field-label">
                                                     "Stock"
                                                     <input form="studio-save"
@@ -878,7 +888,7 @@ pub fn PackCardEditor(
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Curse && !card.standing).then(|| view! {
+                                            {(card.kind.is_mystery() && !card.standing).then(|| view! {
                                                 <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer">
                                                     <input form="studio-save"
                                                         type="checkbox"
@@ -888,40 +898,28 @@ pub fn PackCardEditor(
                                                             update_selected(Box::new(move |c| c.can_backfire = b));
                                                         }
                                                     />
-                                                    "Can backfire on a Curse Shop buyer"
+                                                    {format!("Can backfire on a {} Shop buyer", card.kind.name)}
                                                 </label>
                                             })}
 
-                                            {(card.kind == CardKind::Powerup).then(|| view! {
+                                            {card.kind.by_role.then(|| view! {
                                                 <label class="field-label">
                                                     "Used by"
                                                     <select form="studio-save"
                                                         class="input"
-                                                        prop:value=match card.used_by {
-                                                            Some(UsedBy::Hunter) => "hunter",
-                                                            Some(UsedBy::Hunted) => "hunted",
-                                                            Some(UsedBy::Any) => "any",
-                                                            None => "",
-                                                        }
+                                                        prop:value=card.used_by.map(Choice::id).unwrap_or_default()
                                                         on:change=move |ev| {
-                                                            let u = match event_target_value(&ev).as_str() {
-                                                                "hunter" => Some(UsedBy::Hunter),
-                                                                "hunted" => Some(UsedBy::Hunted),
-                                                                "any" => Some(UsedBy::Any),
-                                                                _ => None,
-                                                            };
+                                                            let u = UsedBy::find(&event_target_value(&ev));
                                                             update_selected(Box::new(move |c| c.used_by = u));
                                                         }
                                                     >
                                                         <option value="">"Choose…"</option>
-                                                        <option value="hunter">"Hunters"</option>
-                                                        <option value="hunted">"The Hunted"</option>
-                                                        <option value="any">"Either side"</option>
+                                                        {options(&UsedBy::all())}
                                                     </select>
                                                 </label>
                                             })}
 
-                                            {(card.kind != CardKind::Challenge).then(|| view! {
+                                            {card.kind.is_played().then(|| view! {
                                                 <label class="field-label">
                                                     "Swipe word (optional)"
                                                     <input form="studio-save"
@@ -996,51 +994,37 @@ pub fn PackCardEditor(
                                         </div>
 
                                         // Who the card is played on, and how long they have to answer it.
-                                        {(card.kind != CardKind::Challenge).then(|| {
-                                            let is_curse = card.kind == CardKind::Curse;
+                                        {(card.kind.target != TargetRule::Never).then(|| {
+                                            let needs_team = card.kind.target == TargetRule::Required;
                                             let target = card.target();
                                             let deadline = card.deadline_secs();
                                             let blocks_claim = card.blocks_claim();
-                                            let assigns = card.assigns_challenge();
+                                            let assigns = card.passes_card().is_some();
                                             let can_block_claim = (!assigns && card.asks_target_for_proof()) || blocks_claim;
                                             let show_deadline = card.asks_target_for_proof() || deadline.is_some();
                                             let immunity = card.targeting.as_ref().is_some_and(|t| t.not_during_tag_immunity);
-                                            let options: &[(TargetKind, &str)] = if card.standing {
-                                                // Sending its proof can't choose a team.
-                                                &[(TargetKind::Hunted, "The Hunted")]
-                                            } else if is_curse {
-                                                &[
-                                                    (TargetKind::Hunted, "The Hunted"),
-                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
-                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
-                                                ]
-                                            } else {
-                                                &[
-                                                    (TargetKind::None, "Nobody (helps the player's team)"),
-                                                    (TargetKind::Hunted, "The Hunted"),
-                                                    (TargetKind::Hunter, "A Hunter team (player picks)"),
-                                                    (TargetKind::AnyTeam, "Any other team (player picks)"),
-                                                    (TargetKind::AllHunters, "Every Hunter team"),
-                                                ]
+                                            let mut targets = match needs_team {
+                                                true => TargetKind::one_team(),
+                                                false => TargetKind::all(),
                                             };
+                                            if card.standing {
+                                                // Sending its proof can't choose a team.
+                                                targets.retain(|t| t.is_holder());
+                                            }
+                                            let holder = Role::holder();
                                             view! {
                                                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-3 items-start">
                                                     <label class="field-label">
                                                         "Played on"
                                                         <select form="studio-save"
                                                             class="input"
-                                                            prop:value=target_to_str(target)
+                                                            prop:value=target.id()
                                                             on:change=move |ev| {
-                                                                let t = target_from_str(&event_target_value(&ev));
+                                                                let t = TargetKind::find(&event_target_value(&ev)).unwrap_or_default();
                                                                 update_selected(Box::new(move |c| set_target(c, t)));
                                                             }
                                                         >
-                                                            {options
-                                                                .iter()
-                                                                .map(|(t, label)| view! {
-                                                                    <option value=target_to_str(*t)>{*label}</option>
-                                                                })
-                                                                .collect_view()}
+                                                            {options(&targets)}
                                                         </select>
                                                     </label>
 
@@ -1070,9 +1054,9 @@ pub fn PackCardEditor(
                                                                 }}
                                                             </span>
                                                         </label>
-                                                        {can_block_claim.then(|| view! {
+                                                        {holder.filter(|_| can_block_claim).map(|role| view! {
                                                             <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
-                                                                title="The target team can't claim The Box until this card is completed or cleared">
+                                                                title=format!("The target team can't claim {} until this card is completed or cleared", role.thing())>
                                                                 <input form="studio-save"
                                                                     type="checkbox"
                                                                     prop:checked=blocks_claim
@@ -1083,14 +1067,14 @@ pub fn PackCardEditor(
                                                                         }));
                                                                     }
                                                                 />
-                                                                "Blocks claiming The Box"
+                                                                {format!("Blocks claiming {}", role.thing())}
                                                             </label>
                                                         })}
                                                     })}
 
-                                                    {(target == TargetKind::Hunted || immunity).then(|| view! {
+                                                    {holder.filter(|_| target.is_holder() || immunity).and_then(|role| Some((role, role.immunity.clone()?))).map(|(role, protection)| view! {
                                                         <label class="inline-flex items-center gap-2 pt-4 text-xs text-slate-300 cursor-pointer"
-                                                            title="Like a tag, it waits until the Hunted's tag immunity runs out">
+                                                            title=format!("It waits until the {}'s {protection} runs out", role.name)>
                                                             <input form="studio-save"
                                                                 type="checkbox"
                                                                 prop:checked=immunity
@@ -1101,7 +1085,7 @@ pub fn PackCardEditor(
                                                                     }));
                                                                 }
                                                             />
-                                                            "Not during tag immunity"
+                                                            {format!("Not during {protection}")}
                                                         </label>
                                                     })}
                                                 </div>
@@ -1375,7 +1359,10 @@ pub fn PackCardEditor(
                                                                 />
                                                             </label>
                                                             <p class="text-xs text-slate-400 sm:col-span-2 sm:pt-6">
-                                                                "The player's proof plays this card. Approved later than this, or after The Box has changed hands, it doesn't land. Time paused doesn't count."
+                                                                {format!(
+                                                                    "The player's proof plays this card. Approved later than this, or after {} has changed hands, it doesn't land. Time paused doesn't count.",
+                                                                    Role::holder().map_or("the role", Role::thing)
+                                                                )}
                                                             </p>
                                                         </div>
                                                     })}
@@ -1385,7 +1372,7 @@ pub fn PackCardEditor(
                                                         play_inputs=Memo::new(move |_| {
                                                             cards_sig.with(|l| l.get(idx).map(|c| c.play_inputs.clone()).unwrap_or_default())
                                                         })
-                                                        allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                        allow_chosen_point=card.kind.is_played() && !card.standing
                                                         add_play_input=Callback::new(move |t: PlayInputType| {
                                                             let mut key = String::new();
                                                             cards_sig.update(|l| {
@@ -1537,7 +1524,7 @@ pub fn PackCardEditor(
                                                                             play_inputs=Memo::new(move |_| {
                                                                                 cards_sig.with(|l| l.get(idx).map(|c| c.play_inputs.clone()).unwrap_or_default())
                                                                             })
-                                                                            allow_chosen_point=card.kind != CardKind::Challenge && !card.standing
+                                                                            allow_chosen_point=card.kind.is_played() && !card.standing
                                                                             add_play_input=Callback::new(move |t: PlayInputType| {
                                                                                 let mut key = String::new();
                                                                                 cards_sig.update(|l| {
@@ -1566,7 +1553,7 @@ pub fn PackCardEditor(
                                                 .into_any()
                                             }
                                             _ => view! {
-                                                <p class="meta-text">"No verification step (typical for instant curses & power-ups)."</p>
+                                                <p class="meta-text">{format!("No verification step (typical for instant {}).", those(CardType::is_played))}</p>
                                             }
                                             .into_any(),
                                         }}
@@ -1591,50 +1578,28 @@ pub fn PackCardEditor(
                                     </div>
 
                                     <fieldset class="flex flex-wrap gap-1.5" disabled=editing_json>
-                                        <button
-                                            type="button"
-                                            class="badge-rose cursor-pointer"
-                                            on:click=move |_| {
-                                                let has_curse_tpl = manifest
-                                                    .with_value(|m| m.templates.contains_key("curse_default"));
-                                                update_selected(Box::new(move |c| {
-                                                    // Complete, role-appropriate Fragile Box curse recipe.
-                                                    set_card_kind(c, CardKind::Curse);
-                                                    c.rarity = Some(75);
-                                                    c.badge = None;
-                                                    if has_curse_tpl {
-                                                        c.template = "curse_default".to_string();
+                                        {card_game().recipes.iter().filter_map(|recipe| {
+                                            let kind = CardKind::find(&recipe.kind)?;
+                                            Some(view! {
+                                                <button
+                                                    type="button"
+                                                    class=format!("{} cursor-pointer", kind.colour.badge())
+                                                    on:click=move |_| {
+                                                        let template = format!("{}_default", kind.id);
+                                                        let has_template = manifest
+                                                            .with_value(|m| m.templates.contains_key(&template));
+                                                        update_selected(Box::new(move |c| {
+                                                            apply_recipe(c, kind, recipe);
+                                                            if has_template {
+                                                                c.template = template;
+                                                            }
+                                                        }));
                                                     }
-                                                    c.channel = Some("box_movement".to_string());
-                                                    c.economy = None;
-                                                    c.verify = None;
-                                                    c.checkpoints.clear();
-                                                    c.targeting = Some(TargetingSpec {
-                                                        target: TargetKind::Hunted,
-                                                        deadline_secs: None,
-                                                        ..TargetingSpec::default()
-                                                    });
-                                                    if !c.effects.iter().any(|e| matches!(e, CardEffectSpec::BoxFragile { .. })) {
-                                                        c.effects.push(CardEffectSpec::BoxFragile {
-                                                            warmup_secs: 15,
-                                                            duration_secs: 300,
-                                                            max_accel_mg: 1200,
-                                                            max_gyro_dps: 0,
-                                                            ends_on_violation: false,
-                                                        });
-                                                    }
-                                                    if c.on_violation.is_empty() {
-                                                        c.on_violation.push(CardActionSpec::AddTimeSecs {
-                                                            to: None,
-                                                            delta: -120,
-                                                            reason: Some("Fragile Box shock violation".to_string()),
-                                                        });
-                                                    }
-                                                }));
-                                            }
-                                        >
-                                            "Recipe: Fragile Box Curse"
-                                        </button>
+                                                >
+                                                    {format!("Recipe: {} {}", recipe.name, kind.name)}
+                                                </button>
+                                            })
+                                        }).collect_view()}
                                         <button
                                             type="button"
                                             class="badge-cyan cursor-pointer"
@@ -1772,9 +1737,9 @@ pub fn PackCardEditor(
 /// show depends on the card's type, target and effects, all part of `form_shape`.
 fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef) -> impl IntoView {
     let kind = card.kind;
-    let played = kind != CardKind::Challenge;
+    let played = kind.is_played();
     let target = card.target();
-    let can_be_broken = card.effects.iter().any(CardEffectSpec::can_be_broken);
+    let can_be_broken = card.effects.iter().any(|e| e.kind.breakable);
     let asks_proof = card.asks_target_for_proof();
 
     let play_inputs = Memo::new(move |_| {
@@ -1791,7 +1756,6 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         });
         key
     });
-    let default_to = |hook: ActionHook| recipient_label(hook.default_recipient(target));
 
     let effects = ListBinding::new(cards, idx, |c| &c.effects, |c, v| {
         let asked = c.asks_target_for_proof();
@@ -1801,11 +1765,11 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
     let inputs = ListBinding::new(cards, idx, |c| &c.play_inputs, |c, v| c.play_inputs = v);
 
     // (hook, title, help, shown)
-    let hooks: [(ActionHook, &'static str, &'static str, bool); 4] = [
+    let hooks: [(ActionHook, &'static str, String, bool); 4] = [
         (
             ActionHook::OnPlay,
             "When played",
-            "Runs as soon as the card is played.",
+            "Runs as soon as the card is played.".into(),
             played || !card.on_play.is_empty(),
         ),
         (
@@ -1815,19 +1779,20 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
                 "Runs once the target's proof is approved."
             } else {
                 "Rewards on top of the cash and time above."
-            },
+            }
+            .into(),
             !played || asks_proof || !card.on_complete.is_empty(),
         ),
         (
             ActionHook::OnViolation,
             "On each violation",
-            "Runs when the target breaks the curse, as reported by The Box or the Gamemaster.",
+            format!("Runs each time the target breaks the {}. The Gamemaster can say so too.", kind.one()),
             can_be_broken || !card.on_violation.is_empty(),
         ),
         (
             ActionHook::OnExpire,
             "If the deadline passes",
-            "Runs once for each target team that misses its deadline.",
+            "Runs once for each target team that misses its deadline.".into(),
             (played && (asks_proof || card.deadline_secs().is_some())) || !card.on_expire.is_empty(),
         ),
     ];
@@ -1846,13 +1811,13 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
                 _ => ListBinding::new(cards, idx, |c| &c.on_expire, |c, v| c.on_expire = v),
             };
             view! {
-                <RegistryList title help add_label="+ Add action" entries=registry::ACTIONS
-                    card_kind=kind list play_inputs add_play_input default_to=default_to(hook) />
+                <RegistryList title help add_label="+ Add action" entries=registry::actions()
+                    card_kind=kind list play_inputs add_play_input default_to=hook.default_recipient(target) />
             }
         })
         .collect_view();
 
-    let usage = (kind == CardKind::Powerup).then(|| {
+    let usage = kind.is_helpful().then(|| {
         let usage = card.usage.clone();
         let set_usage = move |f: Box<dyn FnOnce(&mut Option<CardUsageSpec>)>| {
             cards.update(|l| {
@@ -1924,10 +1889,10 @@ fn effects_and_actions(cards: RwSignal<Vec<CardDef>>, idx: usize, card: &CardDef
         <section class="card space-y-6">
             <p class="field-label">{if played { "Effects and actions" } else { "Completion actions" }}</p>
             {played.then(|| view! {
-                <RegistryList title="Effects" add_label="+ Add effect" entries=registry::EFFECTS
+                <RegistryList title="Effects" add_label="+ Add effect" entries=registry::effects()
                     help="What the card does while it is active."
                     card_kind=kind list=effects play_inputs add_play_input />
-                <RegistryList title="Play inputs" add_label="+ Add input" entries=registry::PLAY_INPUTS
+                <RegistryList title="Play inputs" add_label="+ Add input" entries=registry::play_inputs()
                     help="What the player chooses when they play the card. Effects can use these values."
                     card_kind=kind list=inputs play_inputs add_play_input />
             })}
@@ -1957,19 +1922,10 @@ fn tags_hint(tags: &[String]) -> String {
 /// Whether `card` produces a live map indicator. Gates the Map indicator
 /// control purely on capability while preserving any stored value independently.
 fn has_map_indicator(card: &CardDef) -> bool {
-    if card.kind == CardKind::Challenge {
+    if !card.kind.is_played() {
         return false;
     }
-    let has_intel_effect = card.effects.iter().any(|e| {
-        matches!(
-            e,
-            CardEffectSpec::Sector {}
-                | CardEffectSpec::WithinRadius { .. }
-                | CardEffectSpec::Bearing { .. }
-                | CardEffectSpec::HotterColder { .. }
-        )
-    });
-    if has_intel_effect {
+    if card.effects.iter().any(|e| e.kind.on_map) {
         return true;
     }
     card.verify
@@ -1992,7 +1948,7 @@ fn VerifyEditor(
     tags: Vec<String>,
     /// Live play inputs on the selected card, so `ChosenPoint` tracks key/label renames.
     play_inputs: Memo<Vec<PlayInputSpec>>,
-    /// Challenges never collect `play_inputs`, so `ChosenPoint` only applies to curses/power-ups.
+    /// Only played cards collect `play_inputs`, so `ChosenPoint` only applies to them.
     allow_chosen_point: bool,
     /// Creates and appends a new play input on the selected card, returning its key.
     add_play_input: Callback<PlayInputType, String>,
@@ -2043,10 +1999,7 @@ fn VerifyEditor(
                                 v.reviewer = r;
                                 if r == ReviewerMode::AutoGps && v.gps_rule.is_none() {
                                     v.require_gps = true;
-                                    v.gps_rule = Some(GpsRuleSpec::Relative {
-                                        kind: RelativeGpsKind::WithinBoxM,
-                                        radius_m: 100.0,
-                                    });
+                                    v.gps_rule = Some(default_gps_rule());
                                 }
                             }));
                         }
@@ -2062,23 +2015,13 @@ fn VerifyEditor(
                     "Share evidence with"
                     <select form="studio-save"
                         class="input"
-                        prop:value=match verify.share_evidence_with {
-                            EvidenceShareMode::None => "none",
-                            EvidenceShareMode::Caster => "caster",
-                            EvidenceShareMode::AllHunters => "all_hunters",
-                        }
+                        prop:value=verify.share_evidence_with.id()
                         on:change=move |ev| {
-                            let s = match event_target_value(&ev).as_str() {
-                                "caster" => EvidenceShareMode::Caster,
-                                "all_hunters" => EvidenceShareMode::AllHunters,
-                                _ => EvidenceShareMode::None,
-                            };
+                            let s = EvidenceShareMode::find(&event_target_value(&ev)).unwrap_or_default();
                             update_selected.run(Box::new(move |v| v.share_evidence_with = s));
                         }
                     >
-                        <option value="none">"Team and Gamemaster only"</option>
-                        <option value="caster">"Forward to caster (scrying)"</option>
-                        <option value="all_hunters">"All Hunters"</option>
+                        {options(&EvidenceShareMode::all())}
                     </select>
                 </label>
             </div>
@@ -2183,10 +2126,7 @@ fn VerifyEditor(
 
             // Auto GPS / Geofence Rule Editor
             {(verify.reviewer == ReviewerMode::AutoGps || verify.gps_rule.is_some()).then(|| {
-                let rule = verify.gps_rule.clone().unwrap_or(GpsRuleSpec::Relative {
-                    kind: RelativeGpsKind::WithinBoxM,
-                    radius_m: 100.0,
-                });
+                let rule = verify.gps_rule.clone().unwrap_or_else(default_gps_rule);
                 let is_point = matches!(rule, GpsRuleSpec::Point { .. });
                 let is_relative = matches!(rule, GpsRuleSpec::Relative { .. });
                 let is_chosen = matches!(rule, GpsRuleSpec::ChosenPoint { .. });
@@ -2201,31 +2141,26 @@ fn VerifyEditor(
                                     class=if is_point { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
                                     on:click=move |_| {
                                         update_selected.run(Box::new(|v| {
-                                            v.gps_rule = Some(GpsRuleSpec::Point {
-                                                lat: -33.8688,
-                                                lon: 151.2093,
-                                                radius_m: 50.0,
-                                            });
+                                            v.gps_rule = Some(FIXED_POINT);
                                         }));
                                     }
                                 >
                                     "Fixed point"
                                 </button>
-                                <button
-                                    type="button"
-                                    aria-pressed=is_relative.to_string()
-                                    class=if is_relative { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
-                                    on:click=move |_| {
-                                        update_selected.run(Box::new(|v| {
-                                            v.gps_rule = Some(GpsRuleSpec::Relative {
-                                                kind: RelativeGpsKind::WithinBoxM,
-                                                radius_m: 100.0,
-                                            });
-                                        }));
-                                    }
-                                >
-                                    "Relative to Box"
-                                </button>
+                                {Near::all().into_iter().map(|near| view! {
+                                    <button
+                                        type="button"
+                                        aria-pressed=is_relative.to_string()
+                                        class=if is_relative { "badge-cyan cursor-pointer" } else { "badge-muted cursor-pointer" }
+                                        on:click=move |_| {
+                                            update_selected.run(Box::new(move |v| {
+                                                v.gps_rule = Some(GpsRuleSpec::Relative { kind: near, radius_m: 100.0 });
+                                            }));
+                                        }
+                                    >
+                                        {format!("Relative to {}", near.label())}
+                                    </button>
+                                }).collect_view()}
                                 {(allow_chosen_point || is_chosen).then(|| view! {
                                     <button
                                         type="button"
@@ -2315,11 +2250,11 @@ fn VerifyEditor(
                                 </div>
                             }
                             .into_any(),
-                            GpsRuleSpec::Relative { radius_m, .. } => view! {
+                            GpsRuleSpec::Relative { radius_m, kind } => view! {
                                 <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
                                     <p class="field-label">
                                         "Measured from"
-                                        <span class="block pt-2 text-sm text-slate-300">"The Box's real location"</span>
+                                        <span class="block pt-2 text-sm text-slate-300">{format!("{}'s real location", kind.label())}</span>
                                     </p>
                                     <label class="field-label">
                                         "Radius (m)"
@@ -2701,7 +2636,7 @@ fn VerifyEditor(
                                                 VerifyChoiceOption {
                                                     id: "gold".to_string(),
                                                     label: "Gold ($90)".to_string(),
-                                                    criteria: "Exceeds all challenge criteria.".to_string(),
+                                                    criteria: "Exceeds all the criteria.".to_string(),
                                                     reject: false,
                                                     on_choose: vec![CardActionSpec::AddCash {
                                                         to: None,
@@ -2712,7 +2647,7 @@ fn VerifyEditor(
                                                 VerifyChoiceOption {
                                                     id: "other".to_string(),
                                                     label: "Reject".to_string(),
-                                                    criteria: "Anything else, or the challenge is not met.".to_string(),
+                                                    criteria: "Anything else, or the criteria are not met.".to_string(),
                                                     reject: true,
                                                     on_choose: Vec::new(),
                                                 },
@@ -2946,6 +2881,26 @@ mod tests {
     use super::*;
     use crate::rules::test_card;
     use serde_json::json;
+
+    #[test]
+    fn a_recipe_fills_in_a_card() {
+        for recipe in &card_game().recipes {
+            let mut card = test_card(json!({ "kind": "challenge", "title": "Mine", "economy": { "reward_cash": 5 } }));
+            apply_recipe(&mut card, CardKind::find(&recipe.kind).unwrap(), recipe);
+            assert_eq!((card.kind.id.as_str(), card.title.as_str()), (recipe.kind.as_str(), "Mine"));
+            assert!(card.economy.is_none() && card.effects.len() == 1 && card.on_violation.len() == 1);
+            // What the card already does stays, and isn't there twice.
+            let before = card.clone();
+            apply_recipe(&mut card, before.kind, recipe);
+            assert_eq!(card, before);
+            // Nor does it add to what the card already does when it's broken.
+            let text = json!([{ "type": "send_sms", "body": "Careful!" }]);
+            let mut card = test_card(json!({ "kind": recipe.kind, "on_violation": text }));
+            let before = card.clone();
+            apply_recipe(&mut card, before.kind, recipe);
+            assert_eq!(card.on_violation, before.on_violation);
+        }
+    }
 
     #[test]
     fn has_map_indicator_gates_purely_by_card_capabilities() {

@@ -4,9 +4,11 @@ Isolated development sandbox for iterating on mobile card interactions (`CardFan
 
 This crate runs independently of `gps-tag-server`. It supplies sample data, a simulated clock, test controls and local actions to the [shared card table](../card-studio/src/card_table.rs). The [table model](../card-studio/src/card_table/model.rs) and [motion components](../card-studio/src/card_motion.rs) live in Card Studio. See [Cards as the player interface](../../docs/CARD_MOTION.md) for the integration guide and test scenarios.
 
+The lab has GPS Tag's [card types](../../docs/CARD_GAME.md#card-types) and one of its own, *Trap*. That type is only in [`src/card-game.toml`](src/card-game.toml), so it shows that a type needs no code.
+
 ## Run
 
-From the repository root, rebuild the shared stylesheet if `style/card-motion.css` changed:
+From the repository root, rebuild the shared stylesheet if anything in `crates/card-studio/style` changed:
 
 ```bash
 npm run build

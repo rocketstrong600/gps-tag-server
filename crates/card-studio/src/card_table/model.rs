@@ -6,27 +6,30 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use flow::{duration::format_duration, gps::Position};
+
 use crate::{
     card_motion::Arrival,
+    card_type::{one_of, CardKind, CardType, Source},
     card_view::resolve_asset_url,
-    gps::{Heat, Position},
-    rules::{CurseOdds, ShopSettings},
+    rules::{MysteryOdds, OddsBands},
     schema::{
-        CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, CurseChannelDef, LoadedPack,
+        CaptureMode, CardDef, CardTemplateDef, ChannelDef, CheckpointMode, LoadedPack,
         PackFontDef, SINGLE_STEP_CHECKPOINT,
     },
 };
 
-/// The Curse Shop's odds for one spend, quoted against the live deck at one
+/// A mystery buy's odds for one spend, quoted against the live deck at one
 /// shop revision. The shop shows a quote, and lets the team buy, only while
 /// both still match, so a slider move or a deck change never shows old odds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OddsQuote {
     pub team_id: i64,
+    pub kind: CardKind,
     pub spend: i64,
     pub revision: u64,
-    /// `None` when no curse is left to draw.
-    pub odds: Option<CurseOdds>,
+    /// `None` when nothing is left to draw.
+    pub odds: Option<OddsBands>,
 }
 
 /// One draw of a card. A copy reshuffled into the deck comes back as a new
@@ -38,7 +41,8 @@ pub type InstanceId = i64;
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CardCatalog {
     pub packs: BTreeMap<String, PackStyle>,
-    pub backs: PileBacks,
+    /// The artwork on top of each pile whose cards are unseen.
+    pub backs: BTreeMap<CardKind, String>,
 }
 
 impl CardCatalog {
@@ -48,7 +52,7 @@ impl CardCatalog {
             .is_some_and(|style| style.templates.contains_key(&face.card().template))
     }
 
-    /// Prefer a pile's named template, then a template in use by that kind.
+    /// Prefer the template named after a pile's type, then a template in use by that kind.
     pub fn from_pack(pack: &LoadedPack, asset_base_url: Option<String>) -> Self {
         let id = pack.manifest.pack.id.clone();
         let style = PackStyle {
@@ -57,22 +61,22 @@ impl CardCatalog {
             channels: pack.manifest.effective_channels(),
             templates: pack.manifest.templates.clone(),
         };
-        let back = |kind, template: &str| {
+        let back = |kind: CardKind| {
             style
-                .back_url(&id, template)
+                .back_url(&id, &kind.id)
                 .or_else(|| {
                     pack.cards
                         .iter()
                         .filter(|c| c.kind == kind)
                         .find_map(|c| style.back_url(&id, &c.template))
                 })
-                .or_else(|| style.back_url(&id, &format!("{template}_default")))
+                .or_else(|| style.back_url(&id, &format!("{}_default", kind.id)))
                 .unwrap_or_default()
         };
-        let backs = PileBacks {
-            challenge: back(CardKind::Challenge, "challenge"),
-            curse: back(CardKind::Curse, "curse"),
-        };
+        let backs = CardKind::all()
+            .filter(|kind| kind.has_pile())
+            .map(|kind| (kind, back(kind)))
+            .collect();
         Self {
             packs: BTreeMap::from([(id, style)]),
             backs,
@@ -92,7 +96,7 @@ pub struct PackStyle {
     pub asset_base_url: Option<String>,
     pub fonts: BTreeMap<String, PackFontDef>,
     /// Built-in channels merged with the pack's own.
-    pub channels: BTreeMap<String, CurseChannelDef>,
+    pub channels: BTreeMap<String, ChannelDef>,
     pub templates: BTreeMap<String, CardTemplateDef>,
 }
 
@@ -107,13 +111,6 @@ impl PackStyle {
     }
 }
 
-/// The artwork on top of each draw pile.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct PileBacks {
-    pub challenge: String,
-    pub curse: String,
-}
-
 pub use super::face::*;
 
 /// How the fan lays out the hand. Only the viewer's view changes; the server
@@ -124,7 +121,7 @@ pub enum HandOrder {
     /// always holds at the end.
     #[default]
     Dealt,
-    /// Challenges, then curses, then power-ups, each in dealt order.
+    /// In the order the game lists its types, each in dealt order.
     Type,
 }
 
@@ -152,8 +149,97 @@ impl HandOrder {
     }
 }
 
+/// How a team stands with one of the game's types: its pile or shop on the
+/// table, and the game's numbers for it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Supply {
+    pub kind: CardKind,
+    /// How many places in the hand the team's cards of the type take up.
+    pub held: u32,
+    /// How many there are. `None` means no hand limit.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// Cards left to draw, or `None` for a type that never runs out.
+    #[serde(default)]
+    pub left: Option<u32>,
+    /// What throwing one away costs, or `None` when they can't be thrown away.
+    #[serde(default)]
+    pub discard_fee: Option<i64>,
+    /// The effect that stops the team using these, while it runs.
+    #[serde(default)]
+    pub blocked: Option<String>,
+    /// What each spend is worth, for a mystery type.
+    #[serde(default)]
+    pub odds: Option<MysteryOdds>,
+    /// What's for sale face up.
+    #[serde(default)]
+    pub offers: Vec<ShopOffer>,
+}
+
+impl Supply {
+    /// None held and none left, with the numbers the type starts a game with.
+    pub fn new(kind: CardKind) -> Self {
+        Self {
+            kind,
+            held: 0,
+            limit: kind.hand_limit.and_then(|n| n.try_into().ok()),
+            left: kind.runs_out().then_some(0),
+            discard_fee: kind.discard_fee,
+            blocked: None,
+            odds: kind.odds.clone(),
+            offers: Vec::new(),
+        }
+    }
+
+    pub fn state(&self) -> PileState {
+        if self.left == Some(0) {
+            PileState::Empty
+        } else if self.limit.is_some_and(|limit| self.held >= limit) {
+            PileState::AtLimit
+        } else {
+            PileState::Ready
+        }
+    }
+
+    /// The count against the limit, such as `3/5`.
+    pub fn count(&self) -> String {
+        match self.limit {
+            Some(limit) => format!("{}/{limit}", self.held),
+            None => self.held.to_string(),
+        }
+    }
+
+    /// The same for a screen reader: "3 of 5".
+    pub fn spoken_count(&self) -> String {
+        match self.limit {
+            Some(limit) => format!("{} of {limit}", self.held),
+            None => self.held.to_string(),
+        }
+    }
+
+    /// The least and the most a mystery buy can cost.
+    pub fn spends(&self) -> (i64, i64) {
+        self.odds.as_ref().map_or((0, 0), |odds| (odds.min_spend(), odds.max_spend()))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PileState {
+    Ready,
+    AtLimit,
+    Empty,
+}
+
+/// A card for sale face up. It never runs out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ShopOffer {
+    pub card_id: String,
+    pub face: CardFace,
+    pub price: i64,
+}
+
 /// One team's cards, piles and shops.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TableState {
     /// Bumped by every write to the team's table. A client ignores a response
     /// older than the state it shows.
@@ -162,31 +248,34 @@ pub struct TableState {
     #[serde(default)]
     pub shop_revision: u64,
     pub cards: Vec<TableCard>,
-    pub challenges: DeckPile,
-    pub curses: DeckPile,
-    pub shop: ShopSettings,
-    #[serde(default)]
-    pub power_offers: Vec<PowerOffer>,
-    /// Unlimited shop stock, optionally limited space for unused power-ups.
-    #[serde(default)]
-    pub power_limit: Option<u32>,
-    /// A mandatory challenge blocking the team's claims.
+    /// One for each of the game's types, in its order.
+    #[serde(default = "no_supplies")]
+    pub supplies: Vec<Supply>,
+    /// A mandatory card blocking the team's claims.
     #[serde(default)]
     pub claim_lock: Option<ClaimLock>,
-    /// An active card (e.g. a claim-blocking curse) that stops this team from
-    /// claiming The Box until completed or cleared.
+    /// An active card that stops this team from claiming what the
+    /// holder has until it's completed or cleared.
     #[serde(default)]
     pub claim_blocked_by: Option<InstanceId>,
-    /// What throwing a held challenge away costs, or `None` when the game
-    /// turns discarding off.
-    #[serde(default)]
-    pub discard_fee: Option<i64>,
-    /// The same for a curse the team hasn't played.
-    #[serde(default)]
-    pub curse_discard_fee: Option<i64>,
-    /// A curse (*Lethargy*) stops the team using power-ups.
-    #[serde(default)]
-    pub powerups_blocked: bool,
+}
+
+fn no_supplies() -> Vec<Supply> {
+    CardKind::all().map(Supply::new).collect()
+}
+
+/// An empty hand and empty piles.
+impl Default for TableState {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            shop_revision: 0,
+            cards: Vec::new(),
+            supplies: no_supplies(),
+            claim_lock: None,
+            claim_blocked_by: None,
+        }
+    }
 }
 
 impl TableState {
@@ -196,16 +285,18 @@ impl TableState {
         self.revision >= current.revision
     }
 
-    pub fn power_count(&self) -> u32 {
-        self.cards
-            .iter()
-            .filter(|c| c.face.card.kind == CardKind::Powerup && c.status.seal.is_none() && !c.returned())
-            .count() as u32
+    /// The table's pile or shop of `kind`, and its numbers.
+    pub fn supply(&self, kind: CardKind) -> Supply {
+        self.supplies.iter().find(|s| s.kind == kind).cloned().unwrap_or_else(|| Supply::new(kind))
     }
 
-    pub fn power_full(&self) -> bool {
-        self.power_limit
-            .is_some_and(|limit| self.power_count() >= limit)
+    /// The same, to change.
+    pub fn supply_mut(&mut self, kind: CardKind) -> &mut Supply {
+        let at = self.supplies.iter().position(|s| s.kind == kind).unwrap_or_else(|| {
+            self.supplies.push(Supply::new(kind));
+            self.supplies.len() - 1
+        });
+        &mut self.supplies[at]
     }
 
     pub fn card(&self, id: InstanceId) -> Option<&TableCard> {
@@ -216,22 +307,18 @@ impl TableState {
         self.cards.iter().map(|c| c.instance_id).collect()
     }
 
-    /// The hand's cards in `order`. By type, the cards a curse put on the
-    /// holder (curses in effect and the challenges they force) lead their
+    /// The hand's cards in `order`. By type, the cards another team's play put
+    /// on the holder (the ones in effect, and what they force) lead their
     /// type. Sorting is stable, so each group keeps the order its cards were
     /// dealt in.
     pub fn ordered_ids(&self, order: HandOrder) -> Vec<InstanceId> {
         let mut cards: Vec<&TableCard> = self.cards.iter().collect();
         cards.sort_by_key(|c| {
-            let type_rank = match (order, c.face.card().kind) {
-                (HandOrder::Dealt, _) | (_, CardKind::Challenge) => 0,
-                (_, CardKind::Curse) => 1,
-                (_, CardKind::Powerup) => 2,
-            };
-            let cursed = c.status.seal.as_ref().is_some_and(|s| s.kind.is_curse());
+            let by_type = order == HandOrder::Type;
+            let forced = c.status.seal.as_ref().is_some_and(|s| s.kind.is_hostile());
             // Every team has one, so it never stands ahead of a team's own.
             let standing = c.face.card().standing && c.status.seal.is_none();
-            (type_rank, order == HandOrder::Type && !cursed, standing)
+            (by_type.then_some(c.face.card().kind), by_type && !forced, standing)
         });
         cards.into_iter().map(|c| c.instance_id).collect()
     }
@@ -252,7 +339,7 @@ impl TableState {
             add(format!("Destination: {}", dest.label()));
         }
         if let Some(seal) = &status.seal {
-            add(seal.kind.spoken());
+            add(seal.kind.spoken(card.kind));
             add(match seal.countdown.remaining(now) {
                 Some(secs) => format!("{} remaining", format_duration(secs)),
                 None => seal.countdown.text(now),
@@ -290,49 +377,50 @@ impl TableState {
     }
 
     /// What throwing this card away costs now, or `None` if it can't go: only
-    /// a curse the team hasn't played, or a held challenge it doesn't have to
-    /// do, and that never while a mandatory pick is pending.
+    /// a card to play that the team hasn't, or one to do that it doesn't have
+    /// to, and that never while a mandatory pick is pending.
     pub fn discard_price(&self, id: InstanceId) -> Option<i64> {
         let card = self.card(id)?;
-        if card.face.card.kind == CardKind::Curse {
+        let kind = card.face.card.kind;
+        let fee = self.supply(kind).discard_fee?;
+        if kind.is_played() {
             let unplayed = !card.face.card.standing && card.status.seal.is_none() && card.status.in_play.is_none();
-            return self.curse_discard_fee.filter(|_| unplayed);
+            return unplayed.then_some(fee);
         }
         let assigned = card
             .status
             .seal
             .as_ref()
             .is_some_and(|seal| matches!(seal.kind, SealKind::Assigned { .. }));
-        let free = card.face.card.kind == CardKind::Challenge
-            && !assigned
+        let free = !assigned
             && !self.is_claim_lock(id)
             && !self.pick_pending();
-        free.then_some(self.discard_fee?)
+        free.then_some(fee)
     }
 
-    /// The team's challenges it can choose its mandatory one from: any it
-    /// holds, even one on the clock.
+    /// The cards the team can choose its mandatory one from: any it holds that
+    /// is done by proving it, even one on the clock.
     pub fn pickable(&self) -> Vec<InstanceId> {
         self.cards
             .iter()
-            .filter(|c| c.face.card.kind == CardKind::Challenge)
+            .filter(|c| c.face.card.kind.is_proved())
             .map(|c| c.instance_id)
             .collect()
     }
 
-    /// The team's challenges a play can hand over: none it has to do itself.
+    /// The team's cards a play can hand over: none it has to do itself.
     pub fn passable(&self) -> Vec<InstanceId> {
         self.cards
             .iter()
             .filter(|c| {
-                c.face.card.kind == CardKind::Challenge && c.status.seal.is_none() && !self.is_claim_lock(c.instance_id)
+                c.face.card.kind.can_pass && c.status.seal.is_none() && !self.is_claim_lock(c.instance_id)
             })
             .map(|c| c.instance_id)
             .collect()
     }
 
     /// Whether the held card `id` can be played from the hand at `now`:
-    /// `None` for a card that isn't played (a challenge, or a card already in
+    /// `None` for a card that isn't played (one that's proved, or already in
     /// play), else why it can't go now. A card that came back with an answer
     /// goes the same way, to the trash.
     pub fn play_check(&self, id: InstanceId, now: i64) -> Option<Result<(), PlayBlock>> {
@@ -342,7 +430,7 @@ impl TableState {
         }
         let kind = card.face.card.kind;
         let loose = card.status.seal.is_none() && card.status.in_play.is_none();
-        if kind == CardKind::Challenge || !loose {
+        if !kind.is_played() || !loose {
             return None;
         }
         // A standing card is played by sending its proof, one at a time.
@@ -350,18 +438,22 @@ impl TableState {
         let hands_over = card.face.card.play.as_ref().is_some_and(PlayShape::hands_over);
         Some(match card.status.block(now) {
             _ if judged => Err(PlayBlock::new("Waiting for a decision")),
-            _ if hands_over && self.pick_pending() => Err(PlayBlock::new("Pick your mandatory challenge first")),
-            _ if hands_over && self.passable().is_empty() => Err(PlayBlock::new("No challenge to pass on")),
-            _ if kind == CardKind::Powerup && self.powerups_blocked => {
-                Err(PlayBlock::new("Lethargy: power-ups are blocked"))
+            _ if hands_over && self.pick_pending() => {
+                Err(PlayBlock::new(format!("Pick your mandatory {} first", one_of(CardType::is_proved))))
             }
-            Some(block) => Err(block),
-            None => Ok(()),
+            _ if hands_over && self.passable().is_empty() => {
+                Err(PlayBlock::new(format!("No {} to pass on", one_of(|t| t.can_pass))))
+            }
+            block => match (self.supply(kind).blocked, block) {
+                (Some(by), _) => Err(PlayBlock::new(format!("{by}: {} are blocked", kind.many()))),
+                (None, Some(block)) => Err(block),
+                (None, None) => Ok(()),
+            },
         })
     }
 
-    /// What a curse has just done to a challenge the team already held, which
-    /// the card alone wouldn't make clear: put it on the clock because it
+    /// What another card has just done to one the team already held, which the
+    /// card alone wouldn't make clear: put it on the clock because it
     /// backfired, or run out. `before` is the table it's compared with.
     pub fn news(&self, before: &Self) -> Option<(InstanceId, String)> {
         self.cards.iter().find_map(|card| {
@@ -415,12 +507,12 @@ impl TableCard {
         matches!(self.status.in_play, Some(InPlay::Returned { .. }))
     }
 
-    /// What the card waits for this team to send: a challenge in the hand, or
-    /// a card played on the team. A standing card's proof is its play
+    /// What the card waits for this team to send: one in the hand to do, or a
+    /// card played on the team. A standing card's proof is its play
     /// ([`TableState::play_check`]).
     pub fn ask(&self) -> Option<Ask> {
         let card = &self.face.card;
-        if card.standing || (card.kind != CardKind::Challenge && self.status.seal.is_none()) {
+        if card.standing || (!card.kind.is_proved() && self.status.seal.is_none()) {
             return None;
         }
         let single = card.checkpoints.is_empty();
@@ -452,14 +544,15 @@ impl TableCard {
     /// How the card enters the hand the first time the table sees it.
     pub fn arrival(&self) -> Arrival {
         use AcquiredVia::*;
-        match (self.acquired_via, self.face.card.kind) {
-            (Backfire, _) => Arrival::Lottery { backfire: true },
+        let kind = self.face.card.kind;
+        match (self.acquired_via, kind.source) {
+            (Backfire, _) => Arrival::Lottery { kind, backfire: true },
             (Incoming, _) => Arrival::Incoming,
-            (Returned, _) => Arrival::Returned,
-            (Shop, CardKind::Curse) => Arrival::Lottery { backfire: false },
-            (_, CardKind::Challenge) => Arrival::Deal("challenge-stack"),
-            (_, CardKind::Curse) => Arrival::Reveal("curse-stack"),
-            (_, CardKind::Powerup) => Arrival::FaceUp("power-shop"),
+            (Returned, _) | (_, Source::Given) => Arrival::Returned,
+            (Shop, Source::Mystery) => Arrival::Lottery { kind, backfire: false },
+            (_, Source::Draw) => Arrival::Deal(kind),
+            (_, Source::Mystery) => Arrival::Reveal(kind),
+            (_, Source::Shop) => Arrival::FaceUp(kind),
         }
     }
 }
@@ -483,10 +576,10 @@ pub enum AcquiredVia {
     /// Part of the starting hand.
     Deal,
     Draw,
-    /// Granted by a completed challenge.
+    /// Granted by a completed card.
     Reward,
     Shop,
-    /// A curse bought from the shop that landed on the buyer.
+    /// Bought unseen, and it landed on the buyer.
     Backfire,
     /// Granted by the gamemaster.
     Gm,
@@ -511,16 +604,16 @@ pub struct CardStatus {
     /// What a card in play still lets its holder do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_play: Option<InPlay>,
-    /// Why a held card can't be played on anyone right now, such as a photo
-    /// tag while the Hunted are immune.
+    /// Why a held card can't be played on anyone right now, such as while
+    /// the holder is immune.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocked: Option<PlayBlock>,
     /// For a card whose player chooses the team: the teams it can't land on
     /// yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub team_waits: Vec<(i64, Wait)>,
-    /// A curse had this challenge on the clock and the team missed it. It's
-    /// an ordinary challenge again.
+    /// Another card had this one on the clock and the team missed it. It's an
+    /// ordinary card again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub missed: Option<Missed>,
     /// A GPS spot this card asks the team to visit (e.g. a chosen map point or
@@ -561,10 +654,10 @@ impl CardDestination {
     }
 }
 
-/// A curse's deadline the team missed.
+/// A deadline another card set, and the team missed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missed {
-    /// The curse, by title.
+    /// That card, by title.
     pub by: String,
     /// What it cost, if anything: "5 min".
     pub lost: Option<String>,
@@ -583,7 +676,7 @@ impl Missed {
 /// Why a card can't be played now.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlayBlock {
-    /// What holds it: a curse channel's name, "Tag immunity", or how the
+    /// What holds it: a channel's name, "Tag immunity", or how the
     /// game stands, such as "Your team holds The Box".
     pub reason: String,
     /// What it waits for, if waiting helps. Any other block lasts until the
@@ -629,8 +722,8 @@ impl PlayBlock {
     }
 }
 
-/// A wait until a card can be played on a team. It never says which curse
-/// is in the way or who played it.
+/// A wait until a card can be played on a team. It never says which card is
+/// in the way or who played it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wait {
     pub kind: WaitKind,
@@ -638,7 +731,7 @@ pub struct Wait {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ends: Option<Countdown>,
     /// Seconds more once that clock has run out: a channel's cooldown, after
-    /// the curse that fills it.
+    /// the card that fills it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub then_secs: i64,
 }
@@ -654,17 +747,17 @@ pub enum WaitKind {
     Busy,
     /// The channel's cooldown is running.
     Cooldown,
-    /// The Hunted's tag immunity is running.
+    /// The holder's immunity is running.
     Immunity,
 }
 
 impl Wait {
-    /// How long a curse may outstay its clock before its end is anyone's
+    /// How long a card may outstay its clock before its end is anyone's
     /// guess: time for the server to end it and say so.
     const GRACE_SECS: i64 = 5;
 
     /// Whether it still stands at `now`. A cooldown or immunity lifts with its
-    /// clock. A full channel opens only once the server says so: the curse
+    /// clock. A full channel opens only once the server says so: the card
     /// may be waiting on a proof that's being checked.
     pub fn holds(&self, now: i64) -> bool {
         self.kind == WaitKind::Busy || !matches!(self.ends, Some(Countdown::Running { ends_at }) if ends_at <= now)
@@ -679,7 +772,7 @@ impl Wait {
         Some(ends.remaining(now)? + self.then_secs).filter(|secs| *secs > 0)
     }
 
-    /// The time left: "02:56", or "about 05:00" behind a curse, which can
+    /// The time left: "02:56", or "about 05:00" behind a card, which can
     /// end early.
     fn time(&self, now: i64) -> Option<String> {
         let time = format_duration(self.secs(now)?);
@@ -716,11 +809,51 @@ impl Wait {
     }
 }
 
-/// The holder's actions on a power-up or curse that's in play.
+/// How near a reading says something is, coldest first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Heat {
+    ReallyCold,
+    Cold,
+    Lukewarm,
+    Warm,
+    Hot,
+    ReallyHot,
+    Burning,
+    OnFire,
+}
+
+impl Heat {
+    pub const ALL: [Self; 8] = [
+        Self::ReallyCold,
+        Self::Cold,
+        Self::Lukewarm,
+        Self::Warm,
+        Self::Hot,
+        Self::ReallyHot,
+        Self::Burning,
+        Self::OnFire,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReallyCold => "Really cold",
+            Self::Cold => "Cold",
+            Self::Lukewarm => "Lukewarm",
+            Self::Warm => "Warm",
+            Self::Hot => "Hot",
+            Self::ReallyHot => "Really hot",
+            Self::Burning => "Burning",
+            Self::OnFire => "You're on fire",
+        }
+    }
+}
+
+/// The holder's actions on a card that's in play.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum InPlay {
-    /// *Dowsing*: read the bearing to the signature while it lasts.
+    /// Read the bearing to whatever it points at while it lasts.
     Bearing,
     /// Presses used out of `total`, and the wait before the next one.
     Charges {
@@ -734,7 +867,7 @@ pub enum InPlay {
         #[serde(default)]
         said: String,
     },
-    /// A curse filling a hand slot until the team pays `cost` to clear it.
+    /// A card filling a hand slot until the team pays `cost` to clear it.
     Blocker { cost: i64 },
     /// Played, and back with the proof it asked other teams for, until the
     /// team puts it away. It takes no place in the hand.
@@ -748,8 +881,8 @@ pub struct SharedProof {
     pub media: Option<(i64, CaptureMode)>,
     /// What they typed.
     pub answer: Option<String>,
-    /// Where it was sent from. Never from a team that held The Box then,
-    /// whose phone was where The Box was.
+    /// Where it was sent from. Never from the team that was the holder
+    /// then, whose phone was where the thing it held was.
     pub fix: Option<Position>,
 }
 
@@ -816,7 +949,7 @@ impl CardStatus {
         wait.holds(now).then_some(*wait)
     }
 
-    /// Sequential challenges expose only the first unfinished checkpoint.
+    /// Sequential cards expose only the first unfinished checkpoint.
     pub fn for_card(card: &CardDef, seal: Option<Seal>, approved: impl Fn(&str) -> bool) -> Self {
         let mut locked = false;
         let checkpoints = card
@@ -974,17 +1107,17 @@ impl Seal {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SealKind {
-    /// A curse in effect on the holder.
-    Curse,
+    /// A card in effect against the holder.
+    Hostile,
     /// The holder crossed a road they mustn't, and has this long to go back.
     GetBack,
-    /// A power-up the holder is using.
+    /// A card the holder is using.
     Benefit,
-    /// A challenge the holder accepted against the clock.
+    /// A card the holder accepted against the clock.
     Deadline,
-    /// A challenge a curse forced on the holder.
+    /// A card another one forced on the holder.
     Assigned {
-        /// The curse, by title.
+        /// The one that did, by title.
         by: String,
         /// The holder's own purchase did it, not another team.
         #[serde(default)]
@@ -999,7 +1132,7 @@ impl SealKind {
     /// The short label on the seal.
     pub fn label(&self) -> String {
         match self {
-            Self::Curse => "ϟ Active".into(),
+            Self::Hostile => "ϟ Active".into(),
             Self::GetBack => "ϟ Get back".into(),
             Self::Benefit => "Active".into(),
             Self::Deadline => "Due in".into(),
@@ -1007,7 +1140,7 @@ impl SealKind {
         }
     }
 
-    /// Where a forced challenge came from and what missing it costs, neither
+    /// Where a forced card came from and what missing it costs, neither
     /// of which its own face says.
     pub fn story(&self) -> Option<String> {
         let Self::Assigned { by, backfired, cost } = self else {
@@ -1023,21 +1156,28 @@ impl SealKind {
         })
     }
 
-    /// What the seal means, for a screen reader.
-    pub fn spoken(&self) -> String {
+    /// What the team has to do now, when that's more use than the card's title.
+    pub fn errand(&self) -> Option<&'static str> {
+        matches!(self, Self::GetBack).then_some("Go back across the road")
+    }
+
+    /// What the seal means on a card of `kind`, for a screen reader.
+    pub fn spoken(&self, kind: CardKind) -> String {
         match self {
-            Self::Curse => "Active curse".into(),
+            Self::Hostile | Self::Benefit => format!("Active {}", kind.one()),
             Self::GetBack => "You crossed a road. Go back".into(),
-            Self::Benefit => "Active power-up".into(),
             Self::Deadline => "Deadline".into(),
-            Self::Assigned { by, backfired: true, .. } => format!("{by} backfired. Assigned challenge"),
-            Self::Assigned { by, .. } => format!("{by}. Assigned challenge"),
+            Self::Assigned { by, backfired: true, .. } => {
+                format!("{by} backfired. Assigned {}", kind.one())
+            }
+            Self::Assigned { by, .. } => format!("{by}. Assigned {}", kind.one()),
         }
     }
 
-    /// Curses glow on the table, whether in effect or forcing a challenge.
-    pub fn is_curse(&self) -> bool {
-        matches!(self, Self::Curse | Self::GetBack | Self::Assigned { .. })
+    /// Another team's card glows on the table, whether in effect or forcing
+    /// something else.
+    pub fn is_hostile(&self) -> bool {
+        matches!(self, Self::Hostile | Self::GetBack | Self::Assigned { .. })
     }
 }
 
@@ -1103,75 +1243,20 @@ impl Countdown {
     }
 }
 
-/// A draw pile: what's left in it and how many of its kind the team holds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeckPile {
-    pub left: u32,
-    pub held: u32,
-    /// `None` means no hand limit.
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
-impl DeckPile {
-    pub fn state(self) -> PileState {
-        if self.left == 0 {
-            PileState::Empty
-        } else if self.limit.is_some_and(|limit| self.held >= limit) {
-            PileState::AtLimit
-        } else {
-            PileState::Ready
-        }
-    }
-
-    /// The count against the limit, such as `3/5`.
-    pub fn count(self) -> String {
-        match self.limit {
-            Some(limit) => format!("{}/{limit}", self.held),
-            None => self.held.to_string(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PileState {
-    Ready,
-    AtLimit,
-    Empty,
-}
-
-/// A power-up for sale. Power-ups never run out.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct PowerOffer {
-    pub card_id: String,
-    pub face: CardFace,
-    pub price: i64,
-}
-
-/// A team that has to finish a challenge before it can claim The Box.
+/// A team that has to finish a card before it can claim what the holder has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimLock {
     /// Tells this lock from the ones before and after it.
     #[serde(default)]
     pub id: i64,
-    /// `None` until the team picks the challenge.
+    /// `None` until the team picks the card.
     pub instance_id: Option<InstanceId>,
-}
-
-/// `m:ss`, or `h:mm:ss` from an hour.
-pub fn format_duration(total_secs: i64) -> String {
-    let s = total_secs.max(0);
-    let (hours, mins, secs) = (s / 3600, (s % 3600) / 60, s % 60);
-    if hours > 0 {
-        format!("{hours}:{mins:02}:{secs:02}")
-    } else {
-        format!("{mins:02}:{secs:02}")
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card_type::tests::kind;
     use crate::rules::test_card;
     use crate::schema::{PlayInputType, SINGLE_STEP_CHECKPOINT};
     use serde_json::json;
@@ -1359,7 +1444,7 @@ mod tests {
         };
         let mut sealed = card(4, json!({"kind": "curse"}));
         sealed.status.seal = Some(Seal {
-            kind: SealKind::Curse,
+            kind: SealKind::Hostile,
             countdown: Countdown::AwaitingVerdict,
             appeal_until: None,
         });
@@ -1377,7 +1462,7 @@ mod tests {
         assert_eq!(state.play_check(2, 0), Some(Ok(())));
         assert_eq!(state.play_check(3, 0), Some(Ok(())));
         assert_eq!(state.play_check(4, 0), None, "a card in play isn't played again");
-        state.powerups_blocked = true;
+        state.supply_mut(kind("powerup")).blocked = Some("Lethargy".into());
         assert!(matches!(state.play_check(3, 0), Some(Err(_))));
         assert_eq!(state.play_check(2, 0), Some(Ok(())), "Lethargy leaves curses alone");
 
@@ -1417,7 +1502,7 @@ mod tests {
                 card(3, "curse"),
                 card(4, "challenge"),
                 card(5, "powerup"),
-                sealed(6, "curse", SealKind::Curse),
+                sealed(6, "curse", SealKind::Hostile),
                 sealed(7, "challenge", SealKind::Assigned { by: "Hex".into(), backfired: false, cost: None }),
                 sealed(8, "challenge", SealKind::Deadline),
             ],
@@ -1443,7 +1528,7 @@ mod tests {
         assert_eq!(state.ordered_ids(HandOrder::Dealt), [2, 3, 4, 1]);
         assert_eq!(state.ordered_ids(HandOrder::Type), [2, 3, 1, 4]);
         // In effect on this team, it counts like any other curse.
-        state.cards[0].status.seal = Some(Seal::new(SealKind::Curse, Countdown::Running { ends_at: 9 }));
+        state.cards[0].status.seal = Some(Seal::new(SealKind::Hostile, Countdown::Running { ends_at: 9 }));
         assert_eq!(state.ordered_ids(HandOrder::Dealt), [1, 2, 3, 4]);
         assert_eq!(state.ordered_ids(HandOrder::Type), [2, 1, 3, 4]);
     }
@@ -1482,28 +1567,21 @@ mod tests {
             revision: String::new(),
         };
         let catalog = CardCatalog::from_pack(&pack, Some("/game/assets/".into()));
-        assert_eq!(catalog.backs.challenge, "/game/assets/tour.svg");
-        assert_eq!(catalog.backs.curse, "/game/assets/curse.svg");
+        assert_eq!(catalog.backs[&kind("challenge")], "/game/assets/tour.svg");
+        assert_eq!(catalog.backs[&kind("curse")], "/game/assets/curse.svg");
         let json = serde_json::to_string(&catalog).unwrap();
         assert_eq!(serde_json::from_str::<CardCatalog>(&json).unwrap(), catalog);
     }
 
     #[test]
     fn piles_report_empty_before_full() {
-        let pile = |left, held, limit| DeckPile { left, held, limit }.state();
-        assert_eq!(pile(0, 5, Some(5)), PileState::Empty);
-        assert_eq!(pile(3, 5, Some(5)), PileState::AtLimit);
-        assert_eq!(pile(3, 6, Some(5)), PileState::AtLimit);
-        assert_eq!(pile(3, 9, None), PileState::Ready);
-        assert_eq!(
-            DeckPile {
-                left: 1,
-                held: 2,
-                limit: None
-            }
-            .count(),
-            "2"
-        );
+        let pile = |left, held, limit| Supply { left, held, limit, ..Supply::new(kind("challenge")) };
+        assert_eq!(pile(Some(0), 5, Some(5)).state(), PileState::Empty);
+        assert_eq!(pile(Some(3), 5, Some(5)).state(), PileState::AtLimit);
+        assert_eq!(pile(Some(3), 6, Some(5)).state(), PileState::AtLimit);
+        assert_eq!(pile(Some(3), 9, None).state(), PileState::Ready);
+        assert_eq!(pile(None, 9, None).state(), PileState::Ready, "it never runs out");
+        assert_eq!((pile(None, 2, None).count(), pile(None, 2, Some(4)).count()), ("2".into(), "2/4".into()));
     }
 
     #[test]
@@ -1517,8 +1595,6 @@ mod tests {
         assert_eq!(Countdown::UntilCleared.remaining(0), None);
         assert_eq!(Countdown::UntilCleared.text(0), "until cleared");
         assert_eq!(Countdown::Paused { remaining_secs: 65 }.text(0), "01:05");
-        assert_eq!(format_duration(65), "01:05");
-        assert_eq!(format_duration(3725), "1:02:05");
     }
 
     #[test]
@@ -1575,7 +1651,7 @@ mod tests {
                     }),
                 },
             }],
-            powerups_blocked: true,
+            supplies: vec![Supply { blocked: Some("Lethargy".into()), ..Supply::new(kind("powerup")) }],
             claim_lock: Some(ClaimLock {
                 id: 3,
                 instance_id: Some(7),
@@ -1591,7 +1667,7 @@ mod tests {
 
         let mut old = json;
         let fields = old.as_object_mut().unwrap();
-        for added in ["revision", "power_offers", "power_limit", "claim_lock", "powerups_blocked"] {
+        for added in ["revision", "supplies", "claim_lock"] {
             fields.remove(added);
         }
         fields["cards"][0].as_object_mut().unwrap().remove("status");
@@ -1669,13 +1745,11 @@ mod tests {
                 acquired_via: AcquiredVia::Returned,
                 status: CardStatus { in_play: Some(InPlay::Returned { proofs }), ..CardStatus::default() },
             }],
-            power_limit: Some(1),
-            powerups_blocked: true,
+            supplies: vec![Supply { blocked: Some("Lethargy".into()), ..Supply::new(kind("powerup")) }],
             ..TableState::default()
         };
         let photo = table(vec![proof(CaptureMode::Photo, None)]);
-        // It leaves room for a power-up, and Lethargy doesn't hold it.
-        assert!(!photo.power_full());
+        // Lethargy doesn't hold it.
         assert_eq!(photo.play_check(1, 0), Some(Ok(())));
         let shown = |t: &TableState| {
             let in_play = t.cards[0].status.in_play.clone().unwrap();

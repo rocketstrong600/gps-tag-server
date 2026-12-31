@@ -1,16 +1,19 @@
-//! The Risky Curse Shop (`docs/CARD_PACKS.md` §6). A game sets what each spend
-//! is worth: the rarity a draw centres on, and the chance it backfires.
+//! Cards bought unseen (`docs/CARD_PACKS.md` §6). A game sets what each spend is
+//! worth: the rarity a draw centres on, and the chance it backfires.
 use rand::Rng;
 use serde::{Deserialize, Serialize};
 
-use crate::schema::{CardDef, CardKind, TeamRole};
+use crate::{
+    card_type::{CardKind, CardType},
+    schema::{CardDef, Role},
+};
 
 /// The most steps a game's odds can have.
-pub const MAX_CURSE_STEPS: usize = 10;
+pub const MAX_MYSTERY_STEPS: usize = 10;
 
-/// What one spend is worth in the Curse Shop.
+/// What one spend is worth.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CurseStep {
+pub struct MysteryStep {
     pub spend: i64,
     /// The rarity a draw centres on, from 1 to 100.
     pub rarity: f64,
@@ -18,57 +21,38 @@ pub struct CurseStep {
     pub backfire: f64,
 }
 
-/// A game's Curse Shop numbers, fixed once the game starts.
+/// A game's numbers for one mystery type, fixed once the game starts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ShopSettings {
+#[serde(deny_unknown_fields)]
+pub struct MysteryOdds {
     /// Cheapest first; the first is the minimum spend. Between two steps the
     /// odds move in a straight line, and after the last they stay put.
-    pub curse_steps: Vec<CurseStep>,
+    pub steps: Vec<MysteryStep>,
     /// How far from its centre a draw strays.
-    pub curse_rarity_sigma: f64,
+    pub rarity_sigma: f64,
 }
 
-impl Default for ShopSettings {
-    /// The more a team pays, the rarer the curse and the safer the draw.
-    fn default() -> Self {
-        let step = |spend, rarity, backfire| CurseStep {
-            spend,
-            rarity,
-            backfire,
-        };
-        Self {
-            curse_steps: vec![
-                step(50, 20.0, 0.40),
-                step(100, 50.0, 0.25),
-                step(200, 80.0, 0.10),
-                step(350, 95.0, 0.05),
-            ],
-            curse_rarity_sigma: 22.0,
-        }
-    }
-}
-
-impl ShopSettings {
-    /// The least a curse can cost.
+impl MysteryOdds {
+    /// The least a card can cost.
     pub fn min_spend(&self) -> i64 {
-        self.curse_steps.first().map_or(0, |s| s.spend)
+        self.steps.first().map_or(0, |s| s.spend)
     }
 
-    /// The most a curse can cost: paying more would change nothing.
+    /// The most a card can cost: paying more would change nothing.
     pub fn max_spend(&self) -> i64 {
-        self.curse_steps.last().map_or(0, |s| s.spend)
+        self.steps.last().map_or(0, |s| s.spend)
     }
 
     /// What `spend` is worth. Below the minimum it reads like the minimum.
-    fn at(&self, spend: i64) -> CurseStep {
-        let steps = &self.curse_steps;
+    fn at(&self, spend: i64) -> MysteryStep {
+        let steps = &self.steps;
         let next = steps.partition_point(|s| s.spend <= spend);
         let last = next.checked_sub(1).map(|i| steps[i]);
         match (last, steps.get(next).copied()) {
             (Some(a), Some(b)) => {
                 let along = (spend - a.spend) as f64 / (b.spend - a.spend) as f64;
                 let between = |a: f64, b: f64| a + (b - a) * along;
-                CurseStep {
+                MysteryStep {
                     spend,
                     rarity: between(a.rarity, b.rarity),
                     backfire: between(a.backfire, b.backfire),
@@ -76,7 +60,7 @@ impl ShopSettings {
             }
             (Some(step), None) | (None, Some(step)) => step,
             // `validate` refuses a shop with no steps.
-            (None, None) => CurseStep {
+            (None, None) => MysteryStep {
                 spend,
                 rarity: 1.0,
                 backfire: 0.0,
@@ -94,23 +78,23 @@ impl ShopSettings {
         self.at(spend).backfire.clamp(0.0, 1.0)
     }
 
-    /// Draw weight of a curse with `copies_left` copies still in the deck.
+    /// Draw weight of a card with `copies_left` copies still in the deck.
     pub fn weight(&self, rarity: u8, copies_left: u32, spend: i64) -> f64 {
         self.log_weight(rarity, copies_left, spend)
             .map_or(0.0, f64::exp)
     }
 
-    /// The weight's natural log. Draws compare log weights, so a curse far from
+    /// The weight's natural log. Draws compare log weights, so a card far from
     /// the centre never underflows to a zero chance while it has copies left.
     fn log_weight(&self, rarity: u8, copies_left: u32, spend: i64) -> Option<f64> {
         (copies_left > 0).then(|| {
             let distance = f64::from(rarity) - self.rarity_centre(spend);
-            let sigma = self.curse_rarity_sigma;
+            let sigma = self.rarity_sigma;
             f64::from(copies_left).ln() - distance * distance / (2.0 * sigma * sigma)
         })
     }
 
-    /// Each curse's chance of being drawn at `spend`. Empty when nothing is left.
+    /// Each card's chance of being drawn at `spend`. Empty when nothing is left.
     fn distribution<'d, 'c, K>(
         &self,
         spend: i64,
@@ -126,7 +110,7 @@ impl ShopSettings {
             .iter()
             .map(|(_, l)| *l)
             .fold(f64::NEG_INFINITY, f64::max);
-        // Scaled against the likeliest curse, which gets exactly 1, so the total
+        // Scaled against the likeliest card, which gets exactly 1, so the total
         // is at least 1 before normalising.
         let scaled: Vec<_> = logs
             .into_iter()
@@ -136,10 +120,10 @@ impl ShopSettings {
         scaled.into_iter().map(|(e, w)| (e, w / total)).collect()
     }
 
-    /// The same draw with no chance of backfiring, for risk-free curse rewards.
+    /// The same draw with no chance of backfiring, for risk-free rewards.
     pub fn risk_free(&self) -> Self {
         let mut shop = self.clone();
-        for step in &mut shop.curse_steps {
+        for step in &mut shop.steps {
             step.backfire = 0.0;
         }
         shop
@@ -147,20 +131,20 @@ impl ShopSettings {
 
     /// The bands for `spend` alone, before the deck is known. Use
     /// [`Self::preview`] when it is.
-    pub fn odds(&self, spend: i64) -> CurseOdds {
-        CurseOdds {
+    pub fn odds(&self, spend: i64) -> OddsBands {
+        OddsBands {
             rarity: RarityBand::of(self.rarity_centre(spend)),
             risk: RiskBand::of(self.backfire_chance(spend)),
         }
     }
 
-    /// What the shop shows for `spend` given the live draw pile: the band of the
+    /// What the shop shows for `spend` given the live draw pile of `kind`: the band of the
     /// rarity a draw would likely give, and the risk that spend carries. Only the
     /// bands reach players, never the pile. The risk stays up when nothing left
     /// can hit the buyer, so a purchase that can't backfire still feels like a
-    /// gamble. `None` when the pile is out of curses.
-    pub fn preview<K>(&self, spend: i64, deck: &[DeckEntry<'_, K>]) -> Option<CurseOdds> {
-        let draw = self.distribution(spend, curses(deck));
+    /// gamble. `None` when the pile has run out.
+    pub fn preview<K>(&self, kind: CardKind, spend: i64, deck: &[DeckEntry<'_, K>]) -> Option<OddsBands> {
+        let draw = self.distribution(spend, in_stock(kind, deck));
         if draw.is_empty() {
             return None;
         }
@@ -168,23 +152,24 @@ impl ShopSettings {
             .iter()
             .map(|(e, share)| share * f64::from(e.rarity()))
             .sum();
-        Some(CurseOdds {
+        Some(OddsBands {
             rarity: RarityBand::of(likely),
             risk: RiskBand::of(self.backfire_chance(spend)),
         })
     }
 
-    /// Buy one mystery curse. The backfire roll comes first; a backfire draws only
-    /// curses that can hit the buyer, and if none are left the purchase goes
-    /// ahead as a normal draw, which nothing tells the buyer. Both draws use the
-    /// same spend weighting.
-    pub fn draw_curse<K: Copy>(
+    /// Buy one card of `kind`, unseen. The backfire roll comes first; a backfire
+    /// draws only cards that can hit the buyer, and if none are left the
+    /// purchase goes ahead as a normal draw, which nothing tells the buyer. Both
+    /// draws use the same spend weighting.
+    pub fn draw<K: Copy>(
         &self,
+        kind: CardKind,
         spend: i64,
-        buyer: TeamRole,
+        buyer: Role,
         deck: &[DeckEntry<'_, K>],
         rng: &mut impl Rng,
-    ) -> Result<CurseDraw<K>, ShopError> {
+    ) -> Result<MysteryDraw<K>, ShopError> {
         if spend < self.min_spend() {
             return Err(ShopError::BelowMinimum(self.min_spend()));
         }
@@ -192,30 +177,30 @@ impl ShopSettings {
             return Err(ShopError::AboveMaximum(self.max_spend()));
         }
         if rng.random_bool(self.backfire_chance(spend)) {
-            let eligible = curses(deck).filter(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
+            let eligible = in_stock(kind, deck).filter(|e| e.can_hit_buyer && e.card.backfire_eligible(buyer));
             if let Some(entry) = pick(self.distribution(spend, eligible), rng) {
-                return Ok(CurseDraw::Backfire(entry.key));
+                return Ok(MysteryDraw::Backfire(entry.key));
             }
         }
-        pick(self.distribution(spend, curses(deck)), rng)
-            .map(|entry| CurseDraw::Curse(entry.key))
-            .ok_or(ShopError::OutOfStock)
+        pick(self.distribution(spend, in_stock(kind, deck)), rng)
+            .map(|entry| MysteryDraw::Card(entry.key))
+            .ok_or(ShopError::OutOfStock(kind))
     }
 
     /// Problems that would make the shop misbehave, for Game Setup to refuse.
-    pub fn validate(&self) -> Result<(), String> {
-        let steps = &self.curse_steps;
-        let sigma = self.curse_rarity_sigma;
+    pub fn validate(&self, kind: &CardType) -> Result<(), String> {
+        let steps = &self.steps;
+        let sigma = self.rarity_sigma;
         let problem = if steps.is_empty() {
-            "The Curse Shop needs at least one step".into()
-        } else if steps.len() > MAX_CURSE_STEPS {
-            format!("The Curse Shop can have at most {MAX_CURSE_STEPS} steps")
+            format!("The {} Shop needs at least one step", kind.name)
+        } else if steps.len() > MAX_MYSTERY_STEPS {
+            format!("The {} Shop can have at most {MAX_MYSTERY_STEPS} steps", kind.name)
         } else if steps[0].spend < 0 {
-            "A curse can't cost less than $0".into()
+            format!("A {} can't cost less than $0", kind.one())
         } else if steps.windows(2).any(|s| s[0].spend >= s[1].spend) {
-            "Each Curse Shop step needs a different spend, cheapest first".into()
+            format!("Each {} Shop step needs a different spend, cheapest first", kind.name)
         } else if steps.iter().any(|s| !(1.0..=100.0).contains(&s.rarity)) {
-            "Curse rarities must be between 1 and 100".into()
+            format!("{} rarities must be between 1 and 100", kind.name)
         } else if steps.iter().any(|s| !(0.0..=1.0).contains(&s.backfire)) {
             "Backfire chances must be between 0% and 100%".into()
         } else if !(sigma.is_finite() && sigma > 0.0) {
@@ -227,15 +212,16 @@ impl ShopSettings {
     }
 }
 
-/// Curses in the pile with copies left.
-fn curses<'d, 'c, K>(
+/// Cards of `kind` in the pile with copies left.
+fn in_stock<'d, 'c, K>(
+    kind: CardKind,
     deck: &'d [DeckEntry<'c, K>],
 ) -> impl Iterator<Item = &'d DeckEntry<'c, K>> + Clone {
     deck.iter()
-        .filter(|e| e.card.kind == CardKind::Curse && e.copies_left > 0)
+        .filter(move |e| e.card.kind == kind && e.copies_left > 0)
 }
 
-/// One curse definition in the live draw pile.
+/// One card definition in the live draw pile.
 #[derive(Clone, Copy, Debug)]
 pub struct DeckEntry<'a, K> {
     /// The caller's handle for this card, returned by the draw.
@@ -244,22 +230,22 @@ pub struct DeckEntry<'a, K> {
     /// Copies in the draw pile. Copies held by teams or in play don't count.
     pub copies_left: u32,
     /// Whether a backfire could work on the buyer as things stand: the same
-    /// curse isn't already on them, and what it picks at random exists.
+    /// card isn't already on them, and what it picks at random exists.
     pub can_hit_buyer: bool,
 }
 
 impl<K> DeckEntry<'_, K> {
-    /// Curses always have a rarity once validated; treat a missing one as the commonest.
+    /// These always have a rarity once validated; treat a missing one as the commonest.
     fn rarity(&self) -> u8 {
         self.card.rarity.unwrap_or(1)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CurseDraw<K> {
-    /// A playable curse for the buyer's inventory.
-    Curse(K),
-    /// A curse that applies to the buyer straight away. No playable card.
+pub enum MysteryDraw<K> {
+    /// A card for the buyer to play.
+    Card(K),
+    /// A card that applies to the buyer straight away. Nothing to play.
     Backfire(K),
 }
 
@@ -267,7 +253,7 @@ pub enum CurseDraw<K> {
 pub enum ShopError {
     BelowMinimum(i64),
     AboveMaximum(i64),
-    OutOfStock,
+    OutOfStock(CardKind),
 }
 
 impl std::fmt::Display for ShopError {
@@ -275,7 +261,7 @@ impl std::fmt::Display for ShopError {
         match self {
             Self::BelowMinimum(min) => write!(f, "The minimum spend is ${min}."),
             Self::AboveMaximum(max) => write!(f, "The most you can spend is ${max}."),
-            Self::OutOfStock => f.write_str("There are no curses left to draw."),
+            Self::OutOfStock(kind) => write!(f, "There are no {} left to draw.", kind.many()),
         }
     }
 }
@@ -283,7 +269,7 @@ impl std::fmt::Display for ShopError {
 impl std::error::Error for ShopError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CurseOdds {
+pub struct OddsBands {
     pub rarity: RarityBand,
     pub risk: RiskBand,
 }
@@ -365,8 +351,17 @@ fn pick<T>(distribution: Vec<(T, f64)>, rng: &mut impl Rng) -> Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rules::test_card;
+    use crate::{role::tests::role, rules::test_card};
     use rand::{rngs::StdRng, SeedableRng};
+
+    fn kind() -> CardKind {
+        crate::card_type::tests::kind("curse")
+    }
+
+    /// The odds of the sample types' mystery buy.
+    fn usual() -> MysteryOdds {
+        kind().odds.clone().unwrap()
+    }
 
     fn curse(id: &str, rarity: u8, target: &str, can_backfire: bool) -> CardDef {
         test_card(serde_json::json!({
@@ -379,17 +374,17 @@ mod tests {
     }
 
     /// A shop with the given `(spend, rarity, backfire)` steps.
-    fn shop(steps: &[(i64, f64, f64)]) -> ShopSettings {
-        ShopSettings {
-            curse_steps: steps
+    fn shop(steps: &[(i64, f64, f64)]) -> MysteryOdds {
+        MysteryOdds {
+            steps: steps
                 .iter()
-                .map(|&(spend, rarity, backfire)| CurseStep {
+                .map(|&(spend, rarity, backfire)| MysteryStep {
                     spend,
                     rarity,
                     backfire,
                 })
                 .collect(),
-            ..ShopSettings::default()
+            ..usual()
         }
     }
 
@@ -414,17 +409,17 @@ mod tests {
 
     #[test]
     fn by_default_paying_more_is_rarer_and_safer() {
-        let shop = ShopSettings::default();
+        let shop = usual();
         assert_eq!(
             shop.odds(50),
-            CurseOdds {
+            OddsBands {
                 rarity: RarityBand::Common,
                 risk: RiskBand::High
             }
         );
         assert_eq!(
             shop.odds(shop.max_spend()),
-            CurseOdds {
+            OddsBands {
                 rarity: RarityBand::VeryRare,
                 risk: RiskBand::Low
             }
@@ -438,14 +433,14 @@ mod tests {
     #[test]
     fn a_single_step_is_a_fixed_price() {
         let shop = shop(&[(80, 45.0, 0.25)]);
-        assert_eq!(shop.validate(), Ok(()));
+        assert_eq!(shop.validate(&kind()), Ok(()));
         assert_eq!((shop.min_spend(), shop.max_spend()), (80, 80));
         assert_eq!(shop.odds(80), shop.odds(500));
     }
 
     #[test]
     fn weight_scales_with_stock_and_peaks_at_the_centre() {
-        let shop = ShopSettings::default();
+        let shop = usual();
         assert_eq!(shop.weight(20, 0, 50), 0.0);
         assert!((shop.weight(20, 3, 50) - 3.0).abs() < 1e-12);
         assert!(shop.weight(20, 1, 50) > shop.weight(80, 1, 50));
@@ -454,7 +449,7 @@ mod tests {
 
     #[test]
     fn draws_respect_minimum_stock_and_backfire_eligibility() {
-        let shop = ShopSettings::default();
+        let shop = usual();
         let fragile = curse("fragile", 60, "hunted", true);
         let lethargy = curse("lethargy", 40, "hunter", true);
         let opted_out = curse("stranded", 30, "any_team", false);
@@ -480,49 +475,49 @@ mod tests {
         ];
         let mut rng = StdRng::seed_from_u64(7);
         assert_eq!(
-            shop.draw_curse(49, TeamRole::Hunter, &deck, &mut rng),
+            shop.draw(kind(), 49, role("hunter"), &deck, &mut rng),
             Err(ShopError::BelowMinimum(50))
         );
         assert_eq!(
-            shop.draw_curse(351, TeamRole::Hunter, &deck, &mut rng),
+            shop.draw(kind(), 351, role("hunter"), &deck, &mut rng),
             Err(ShopError::AboveMaximum(350))
         );
         // A certain backfire on a Hunter can only be Lethargy.
         let always = self::shop(&[(50, 20.0, 1.0)]);
         for _ in 0..200 {
             assert_eq!(
-                always.draw_curse(50, TeamRole::Hunter, &deck, &mut rng),
-                Ok(CurseDraw::Backfire("lethargy"))
+                always.draw(kind(), 50, role("hunter"), &deck, &mut rng),
+                Ok(MysteryDraw::Backfire("lethargy"))
             );
         }
         // With nothing that can hit the buyer, a backfire becomes a normal draw.
         let only_hunted = [deck[0], deck[2]];
         for _ in 0..200 {
             assert!(matches!(
-                always.draw_curse(50, TeamRole::Hunter, &only_hunted, &mut rng),
-                Ok(CurseDraw::Curse(_))
+                always.draw(kind(), 50, role("hunter"), &only_hunted, &mut rng),
+                Ok(MysteryDraw::Card(_))
             ));
         }
         // Nor can a curse the buyer already has on them.
         let mut cursed = deck;
         cursed[1].can_hit_buyer = false;
         assert!(matches!(
-            always.draw_curse(50, TeamRole::Hunter, &cursed, &mut rng),
-            Ok(CurseDraw::Curse(_))
+            always.draw(kind(), 50, role("hunter"), &cursed, &mut rng),
+            Ok(MysteryDraw::Card(_))
         ));
         let empty = deck.map(|e| DeckEntry {
             copies_left: 0,
             ..e
         });
         assert_eq!(
-            shop.draw_curse(50, TeamRole::Hunter, &empty, &mut rng),
-            Err(ShopError::OutOfStock)
+            shop.draw(kind(), 50, role("hunter"), &empty, &mut rng),
+            Err(ShopError::OutOfStock(kind()))
         );
     }
 
     #[test]
     fn draws_follow_the_weights() {
-        let shop = ShopSettings::default().risk_free();
+        let shop = usual().risk_free();
         let common = curse("common", 20, "any_team", true);
         let rare = curse("rare", 90, "any_team", true);
         let deck = [
@@ -544,8 +539,8 @@ mod tests {
             let draws = 4_000;
             let rare = (0..draws)
                 .filter(|_| {
-                    shop.draw_curse(spend, TeamRole::Hunter, &deck, &mut rng)
-                        == Ok(CurseDraw::Curse(1))
+                    shop.draw(kind(), spend, role("hunter"), &deck, &mut rng)
+                        == Ok(MysteryDraw::Card(1))
                 })
                 .count();
             rare as f64 / draws as f64
@@ -565,9 +560,9 @@ mod tests {
     #[test]
     fn a_far_off_curse_is_still_drawn_when_it_is_all_that_is_left() {
         // exp(-3200) underflows to zero; log weights keep it drawable.
-        let shop = ShopSettings {
-            curse_rarity_sigma: 1.0,
-            ..ShopSettings::default()
+        let shop = MysteryOdds {
+            rarity_sigma: 1.0,
+            ..usual()
         };
         assert_eq!(shop.weight(100, 1, 50), 0.0);
         let rare = curse("rare", 100, "any_team", true);
@@ -580,16 +575,16 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(1);
         for _ in 0..50 {
             assert!(shop
-                .draw_curse(50, TeamRole::Hunter, &deck, &mut rng)
+                .draw(kind(), 50, role("hunter"), &deck, &mut rng)
                 .is_ok());
         }
-        let always = ShopSettings {
-            curse_steps: self::shop(&[(50, 20.0, 1.0)]).curse_steps,
+        let always = MysteryOdds {
+            steps: self::shop(&[(50, 20.0, 1.0)]).steps,
             ..shop
         };
         assert_eq!(
-            always.draw_curse(50, TeamRole::Hunter, &deck, &mut rng),
-            Ok(CurseDraw::Backfire("rare"))
+            always.draw(kind(), 50, role("hunter"), &deck, &mut rng),
+            Ok(MysteryDraw::Backfire("rare"))
         );
     }
 
@@ -604,7 +599,7 @@ mod tests {
             can_hit_buyer: true,
         }];
         // Only commons left: spending more can't promise a rare curse.
-        let rich = shop.preview(5_000, &deck).unwrap();
+        let rich = shop.preview(kind(), 5_000, &deck).unwrap();
         assert_eq!(rich.rarity, RarityBand::Common);
         assert_eq!(rich.risk, RiskBand::VeryHigh);
         // A curse that can't hit the buyer looks just as risky.
@@ -612,26 +607,26 @@ mod tests {
             can_hit_buyer: false,
             ..deck[0]
         }];
-        assert_eq!(shop.preview(5_000, &harmless), Some(rich));
+        assert_eq!(shop.preview(kind(), 5_000, &harmless), Some(rich));
         let empty = [DeckEntry {
             copies_left: 0,
             ..deck[0]
         }];
-        assert_eq!(shop.preview(50, &empty), None);
+        assert_eq!(shop.preview(kind(), 50, &empty), None);
     }
 
     #[test]
     fn settings_validation_refuses_broken_numbers() {
-        assert_eq!(ShopSettings::default().validate(), Ok(()));
-        let spread = |curse_rarity_sigma| ShopSettings {
-            curse_rarity_sigma,
-            ..ShopSettings::default()
+        assert_eq!(usual().validate(&kind()), Ok(()));
+        let spread = |rarity_sigma| MysteryOdds {
+            rarity_sigma,
+            ..usual()
         };
         let broken = [
             spread(0.0),
             spread(f64::NAN),
             shop(&[]),
-            shop(&[(50, 20.0, 0.1); MAX_CURSE_STEPS + 1]),
+            shop(&[(50, 20.0, 0.1); MAX_MYSTERY_STEPS + 1]),
             shop(&[(50, 20.0, 0.1), (50, 30.0, 0.1)]),
             shop(&[(100, 20.0, 0.1), (50, 30.0, 0.1)]),
             shop(&[(-1, 20.0, 0.1)]),
@@ -641,7 +636,7 @@ mod tests {
             shop(&[(50, 20.0, -0.1)]),
         ];
         for settings in broken {
-            assert!(settings.validate().is_err(), "{settings:?}");
+            assert!(settings.validate(&kind()).is_err(), "{settings:?}");
         }
     }
 }

@@ -91,14 +91,14 @@ with server() as (url, password, db):
             card_id="photo-tag", included="false")
     teams = []
     for num, name in enumerate(("Red", "Blue"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         team = player.call("create_team", team_name=name)["id"]
         teams.append(dict(team=team, name=name, cookies=cookies(player)))
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
         conn.execute("UPDATE teams SET photo_jpeg = ?", ((ROOT / "end2end/photo.jpg").read_bytes(),))
     gm.call("admin_start_game", game_id=game)
     red = teams[0]

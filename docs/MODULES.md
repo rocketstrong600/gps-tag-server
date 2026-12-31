@@ -1,6 +1,9 @@
 # Splitting the project into parts
 
-**Status: approved 29 December 2026. Step 1 comes first; nothing here has been built yet.**
+**Status: approved 29 December 2026. All eight steps are built. [`UI_KIT.md`](UI_KIT.md),
+[`FLOW.md`](FLOW.md), [`PROOF.md`](PROOF.md), [`CARDS.md`](CARDS.md), [`MAP.md`](MAP.md) and
+[`MESSAGES.md`](MESSAGES.md) describe the parts, and [`games/assassin`](../games/assassin/README.md) is a
+small game made of them, to copy.**
 
 The aim is a set of parts that GPS Tag is made out of, so that a new wide game can use the
 parts it wants and add only its own rules. A new game is its own small Rust project. It isn't
@@ -15,12 +18,12 @@ curses or power-ups. Only GPS Tag does.
 
 | Part | What it holds | Where it is now |
 |---|---|---|
-| **UI kit** | Buttons, drawers, page layouts, base styles | `src/ui/buttons.rs`, `src/ui/drawer.rs`, `style/input.css` |
-| **Flow** | Games, teams, players, sign-in, lobby, start/pause/end, pause-aware timers, cash and score ledger, live updates, game log, spectators, the Gamemaster and player page frames | `src/server/{games,teams,login,events,ledger,effects}`, most of `src/api` and `src/ui/{admin,player}` |
-| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `src/server/{ai,submissions,review,media}`, `src/ui/camera`, and `capture`, `decision` and `gps` in `card-studio` |
-| **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio`, `src/server/cards`, `src/ui/{hand,play}` |
-| **Map** | Map view, drawn sectors, place search, compass | `src/ui/map`, `src/ui/compass.rs`, `src/server/{sectors,places}` |
-| **Messages** | Message queue, delivery tracking, retries. How a message is sent (Box modem, webhook) plugs in | `src/server/comms.rs` |
+| **UI kit** | Buttons, drawers, page layouts, base styles | `crates/ui-kit` |
+| **Flow** | Games, teams, players, sign-in, lobby, start/pause/end, pause-aware timers, cash and score ledger, live updates, game log, spectators, the Gamemaster and player page frames | `crates/flow` |
+| **Proof** | Camera, uploads, AI decisions, Gamemaster review, appeals | `crates/proof` |
+| **Cards** | Pack format, Card Studio, the hand and table, animations, decks, shops, playing a card | `crates/card-studio` |
+| **Map** | Map view, drawn sectors, place search, compass | `crates/map` |
+| **Messages** | Message queue, delivery tracking, retries. How a message is sent (Box modem, webhook) plugs in | `crates/messages` |
 
 **Stays in GPS Tag:** The Box, claiming and tag immunity, Hunter/Hunted, time held as the
 score, *Projection* and *Decoy*, the road check, the three card types and the rules text.
@@ -71,12 +74,12 @@ team you were assigned", the score is catches, and approving a catch assigns the
 
 ## 3. Card types that aren't hard-coded
 
-`CardKind` is a fixed list of three, checked in about 170 places across 25 files, plus the
-database's own rules. Almost none of those checks care that a card *is* a curse. They want to
+`CardKind` was a fixed list of three, checked in about 170 places across 25 files, plus the
+database's own rules. Almost none of those checks cared that a card *was* a curse. They wanted to
 know something about it: is it bought blind, does it run out, is it played on someone?
 
-So each type becomes a short definition that answers those questions, and the code reads the
-answer. The three we have now:
+So each type is a short definition that answers those questions, and the code reads the
+answer. GPS Tag's three:
 
 | | Challenge | Curse | Power-up |
 |---|---|---|---|
@@ -91,31 +94,18 @@ answer. The three we have now:
 | **Card says which role may use it** | No | No | Yes |
 | **Who played it stays secret until it ends** | No | Yes | No |
 
-A definition also holds the type's name, plural, colour, card back, sort order and hint text. As a
-file (field names are a sketch):
-
-```toml
-[types.curse]
-name = "Curse"
-plural = "Curses"
-colour = "rose"
-get = "mystery"         # draw, mystery, shop or given
-stock = "limited"       # limited or unlimited
-use = "play"            # play or prove
-target = "required"     # required, optional or never
-channels = true
-can_stand = true
-secret_until_over = true
-```
+A definition also holds the type's name, plural, colour and plain card art. They're in
+[`card-game.toml`](../card-game.toml), and [`CARD_GAME.md`](CARD_GAME.md) explains each setting.
 
 - **A new type is a new block in the file, with no code.** A new *way* of getting or using
   cards, such as an auction, is still code: one new option that every game can then use.
 - **The game owns the types, and packs name them.** Cards keep `kind = "curse"`, so
   today's packs load unchanged. The same challenge pack can then work under different rules in
   another game. A pack that names a type the game doesn't have is refused with a clear message.
-- **Hand limits, starting deal, discard fee and odds are set per type** on the Setup tab,
-  replacing fixed columns such as `curse_hand_limit`. The definitions are copied into the
-  database when a game starts, as cards and curse channels already are.
+- **Hand limits, starting deal, discard fee and odds are set per type** on the Setup tab, and
+  the database keeps them in a row per type instead of columns such as `curse_hand_limit`. The
+  rest of a definition isn't copied into the database, because it's built into the server and
+  the code that reads it.
 - **The table draws whatever piles the types need,** not one challenge pile, one curse pile and
   one power-up shop.
 - **Card Studio shows fields by property.** Rarity appears for any mystery-buy type, not "if
@@ -123,16 +113,18 @@ secret_until_over = true
 
 ### Effects and actions
 
-Effects are a fixed list too, and it includes The Box. Card Studio already builds its forms from a
-table of effects (`registry.rs`). That table becomes something a game can add to:
+Effects were a fixed list too, and it included The Box. Now the game lists them in its file, with
+the fields a pack fills in. Card Studio builds its forms from that. The card engine runs the ones
+that only move cards about, and the game has the code for its own:
 
 - **Built into Cards:** swap hands, assign a card, block a type of card, fill a hand slot, pay
   or charge, draw cards.
 - **Added by GPS Tag:** the Box curses, *Projection*, *Decoy*, *Stranded*, and the location
   cards that read The Box.
 
-Effects that name a type today take it as a setting. *Lethargy* becomes "block cards of this type",
-set to power-ups.
+Effects that named a type take it as a setting. *Lethargy* is "block cards of this type", set to
+power-ups. GPS Tag's answers to section 2 for cards, and the code for its effects, are in
+[`src/server/gps_tag.rs`](../src/server/gps_tag.rs) and the folder beside it.
 
 ---
 
@@ -143,14 +135,14 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
 
 | | Step | Size | What you get |
 |---|---|---|---|
-| 1 | Card types become data | Large | New card types without code, in GPS Tag too |
-| 2 | The game supplies roles, targets and effects | Medium | Cards stops knowing about Hunters and The Box |
-| 3 | Flow's core moves out | Large | Games, teams, sign-in, timers and score for any game |
-| 4 | Proof moves out | Medium | Photo, video, GPS and AI checks for any game |
-| 5 | The rest of Cards moves out | Medium | The full card game as one part |
-| 6 | Screens and styles move out | Large | Lobby, hand, scoreboard and Gamemaster pages to reuse |
-| 7 | Map and Messages move out | Medium | Both become optional |
-| 8 | Each part owns its tables; build a sample game | Medium | Proof that a new game needs no GPS Tag code |
+| 1 | Card types become data (done) | Large | New card types without code, in GPS Tag too |
+| 2 | The game supplies roles, targets and effects (done) | Medium | Cards stops knowing about Hunters and The Box |
+| 3 | Flow's core moves out (done) | Large | Games, teams, sign-in, timers and score for any game |
+| 4 | Proof moves out (done) | Medium | Photo, video, GPS and AI checks for any game |
+| 5 | The rest of Cards moves out (done) | Medium | The full card game as one part |
+| 6 | Screens and styles move out (done) | Large | Lobby, hand, scoreboard and Gamemaster pages to reuse |
+| 7 | Map and Messages move out (done) | Medium | Both become optional |
+| 8 | Each part owns its tables; build a sample game (done) | Medium | Proof that a new game needs no GPS Tag code |
 
 **1. Card types become data.** This comes first because nothing else has to move for it.
    1. Write the three definitions in code and replace each type check with the property it
@@ -164,34 +156,50 @@ GPS Tag works and could go live after every step. Steps 1 and 2 change code wher
    card code names a GPS Tag type.
 
 **2. The game supplies roles, targets and effects.** `TeamRole`, `TargetKind`, `Recipient` and the
-effect list become names the game registers, with its code behind them. `signature()` in
-`src/server/cards/play.rs` is already the one place that says where location cards point, so
-it becomes the game's answer.
+effect list become names the game registers, with its code behind them. `signature()`, the one
+place that says where location cards point, becomes the game's answer.
 *Done when* the test from step 1 also covers The Box, Hunter and Hunted.
 
 **3. Flow's core moves out.** It goes before Proof and Cards because nearly every table links to a
 game, team or player. `src/models.rs` and `AppState` are shared by everything, so each part gets
 its own types and state, and the app joins them. The live-update events split the same way.
+*Done when* a game that isn't GPS Tag runs from start to end on Flow alone, and a test fails if Flow
+names something of GPS Tag's.
 
 **4. Proof moves out.** A submission points at "what it's for" instead of always at a card. Today
 Proof calls seven functions in the card code; those become one "proof was decided" call to whoever
-asked for it.
+asked for it. Distances and bearings go to Flow, because Proof and Map both measure with them and
+neither may use the other.
+*Done when* a game with no cards takes and judges proof, and a test fails if Proof names a card or
+something of GPS Tag's.
 
-**5. The rest of Cards moves out.** `src/server/cards` and the hand and play screens join
-`card-studio`.
+**5. The rest of Cards moves out.** The card engine, its server functions and the hand and play
+screens join `card-studio`. What the hand draws with GPS Tag's map and compass stays behind, as the
+game's answer to what the hand asks. The small pieces every page shares go to Flow, and the sheet a team
+sends proof from goes to Proof.
+*Done when* a game that isn't GPS Tag deals, plays and pays out cards on Cards, Proof and Flow alone.
 
 **6. Screens and styles move out.** The page frames get slots that the game fills: top bar, tabs,
-score rows. Each part takes its own styles, and `style/game-table.css`, now a catch-all, gets
+score rows. Each part takes its own styles, and `style/game-table.css`, which was a catch-all, gets
 divided between them.
+*Done when* a game that isn't GPS Tag opens every page on Flow alone, and its Gamemaster's page with
+the cards added.
 
-**7. Map and Messages move out.** A game without Messages shows its notices on screen only.
+**7. Map and Messages move out.** A game without Messages shows its notices on screen only. The live map
+gets a game's marks already drawn, so it doesn't have to know what they are.
+*Done when* a game that isn't GPS Tag texts its players on Messages and Flow alone, and shows what it
+likes on Map and Flow alone.
 
-**8. Own tables, sample game.** Three links point the wrong way and get turned round: timers to
-cards, submissions to cards, and `game_sessions` to GPS Tag's own settings. Then each part has
-its own migrations. The sample is a very small game with its own card types and no Box, kept in
-the repo and tested with everything else.
+**8. Own tables, sample game.** Each part has its own migrations, which a game runs as it opens its
+database. Three links pointed the wrong way: timers to cards, submissions to cards, and `game_sessions`
+to GPS Tag's own settings. Steps 3 to 5 had turned them round already. A submission says who asked for
+it and by what number, and whatever is above a table adds its own columns to it, so Flow and Proof don't
+name any of them and no rows had to move. The sample is [Assassin](../games/assassin/README.md), a very
+small game with its own card types and no Box, kept in the repo and tested with everything else.
+*Done when* the sample is played from sign-up to the second target in a browser, with none of GPS Tag's
+code.
 
-A new game with cards is possible after step 5, with its own screens. Step 6 is what makes it quick.
+A new game needs little more than its rules, its card file and the words on its pages.
 
 ---
 

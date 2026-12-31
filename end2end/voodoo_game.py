@@ -26,7 +26,7 @@ with srv:
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="starter-pack", enabled="false")
     players = {}
     for num, name in enumerate(("Red", "Blue"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)

@@ -1,13 +1,18 @@
 //! Controls shared by the pack editors. Drafts stay mounted when a save completes.
 use std::collections::BTreeMap;
 
+use ui_kit::failure;
 use leptos::prelude::*;
 
 use crate::{
     api::StudioSavePackManifest,
-    errors::failure,
-    schema::{CardDef, LoadedPack, PackManifest},
+    schema::{CardDef, Choice, LoadedPack, PackManifest},
 };
+
+/// A `<select>`'s options for something packs say in one word.
+pub(super) fn options<T: Choice>(choices: &[T]) -> impl IntoView + use<T> {
+    choices.iter().map(|choice| view! { <option value=choice.id()>{choice.label()}</option> }).collect_view()
+}
 
 pub(super) fn sample_vars(card: &CardDef) -> BTreeMap<String, String> {
     let mut vars = BTreeMap::from([("current_time".to_string(), "14:35".to_string())]);

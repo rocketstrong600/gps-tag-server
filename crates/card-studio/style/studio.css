@@ -1,0 +1,85 @@
+/* Card Studio, a game's card settings, and the card itself. */
+@layer components {
+    /* A locked game setting: its name over its value. */
+    .setting-tile {
+        @apply flex flex-col gap-0.5 rounded-lg border border-slate-800 bg-slate-950/50 px-3 py-2;
+    }
+    .setting-label {
+        @apply text-xs text-slate-400;
+    }
+    .setting-value {
+        @apply text-base font-semibold text-slate-100 tabular-nums;
+    }
+
+    /* The odds of a card bought unseen: a row for each spend. */
+    .odds-steps {
+        @apply w-full max-w-md table-fixed text-left text-sm font-semibold tabular-nums text-slate-100;
+        th { @apply pb-1 text-xs font-normal text-slate-400; }
+        td { @apply py-1 pr-2; }
+        :is(th, td):nth-child(4) { @apply w-11 pr-0; }
+        .input { @apply mt-0 px-2.5; }
+        .btn-ghost { @apply w-full justify-center px-0; }
+    }
+
+    /* =====================================================================
+     * Game Card renderer (CardView proportional frame + 3D flip)
+     * ===================================================================== */
+    .studio {
+        overflow-wrap: anywhere;
+    }
+    .studio-toolbar {
+        @apply sticky top-2 z-20 space-y-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 shadow-lg;
+    }
+    .studio-preview {
+        @apply min-w-0 space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-4 lg:sticky lg:top-24;
+    }
+    .studio :is(input, textarea, select, button, a) {
+        scroll-margin-top: 8rem;
+    }
+    .studio :is(button, a, input[type="range"]) {
+        @apply min-h-9;
+    }
+    .studio :focus-visible {
+        @apply outline-2 outline-offset-2 outline-cyan-400;
+    }
+    .studio :is(input[type="checkbox"], input[type="range"]) {
+        @apply accent-cyan-400;
+    }
+    .game-card-stage {
+        perspective: 1100px;
+        position: relative;
+        width: 100%;
+    }
+    .game-card-flip {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        transform-style: preserve-3d;
+        transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .game-card-flip.is-flipped {
+        transform: rotateY(180deg);
+    }
+    .game-card-face {
+        position: absolute;
+        inset: 0;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        container-type: size;
+        overflow: hidden;
+        border-radius: 14px;
+        box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+    }
+    .game-card-back {
+        transform: rotateY(180deg);
+    }
+
+    @media (pointer: coarse) {
+        .studio :is(button, a, input[type="range"]) { min-height: 44px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .game-card-flip {
+            transition: none;
+        }
+    }
+}

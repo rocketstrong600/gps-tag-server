@@ -2,13 +2,13 @@
 use crate::lab::LIMIT;
 use card_studio::{
     card_table::{
-        AcquiredVia, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, DeckPile,
-        InstanceId, PowerOffer, Seal, SealKind, TableActions, TableCard, TableSelection,
-        TableState,
+        AcquiredVia, CardFace, CardStatus, CheckpointState, ClaimLock, Countdown, InstanceId, Seal,
+        SealKind, ShopOffer, Supply, TableActions, TableCard, TableSelection, TableState,
     },
+    card_type::CardType,
     card_view::interpolate_vars,
-    rules::{CardGrant, Payout, ShopSettings},
-    schema::{CardDef, CardEffectSpec, CardKind, LoadedPack},
+    rules::{CardGrant, Payout},
+    schema::{CardDef, CardKind, LoadedPack},
 };
 use leptos::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,13 +67,20 @@ pub(crate) enum Sample {
     Sprint,
     Clothes,
     Stranded,
-    Power(usize),
+    /// A card straight from the pack: what the shop sells, and the piles the
+    /// lab has no script for.
+    Pack(usize),
     Assigned,
     NotIt,
     SlowDown,
 }
 use Sample::*;
 pub(crate) const DEALS: [Sample; 6] = [Monument, Triangle, Gym, Postbox, Umbrella, Clothes];
+
+/// The type the lab's own script deals: free, and proved for a reward.
+fn dealt() -> CardKind {
+    CardKind::first_or_any(|kind: &CardType| kind.is_drawn() && kind.is_proved())
+}
 
 impl Sample {
     // Ordinary challenges do not have acceptance deadlines in the pack yet.
@@ -91,7 +98,7 @@ impl Sample {
             Clothes => "new-clothes",
             Stranded => "stranded",
             SlowDown => "slow-down",
-            Power(i) => return lab.pack.with_value(|p| p.cards[i].clone()),
+            Pack(i) => return lab.pack.with_value(|p| p.cards[i].clone()),
             Assigned => "dihydrogen-monoxide",
             NotIt => "not-it",
         };
@@ -194,6 +201,8 @@ pub(crate) struct Lab {
     pub error: RwSignal<String>,
     pub pending: RwSignal<bool>,
     pub drawn: RwSignal<usize>,
+    /// How many have been drawn from the other piles, by type.
+    others: RwSignal<BTreeMap<CardKind, usize>>,
     pub stock: RwSignal<usize>,
     pub clock: LabClock,
     pub paused: RwSignal<Option<i64>>,
@@ -215,6 +224,7 @@ impl Lab {
             error: RwSignal::new(String::new()),
             pending: RwSignal::new(false),
             drawn: RwSignal::new(START),
+            others: RwSignal::new(BTreeMap::new()),
             stock: RwSignal::new(CURSE_STOCK),
             clock: lab_clock(),
             paused: RwSignal::new(None),
@@ -258,6 +268,7 @@ impl Lab {
                 .collect(),
         );
         self.drawn.set(START);
+        self.others.set(BTreeMap::new());
         self.stock.set(CURSE_STOCK);
         self.balance.set(220);
         self.bonus.set(0);
@@ -297,14 +308,37 @@ impl Lab {
         })
     }
 
-    pub fn powers(self) -> Vec<Sample> {
+    /// The pack's cards of `kind`, as many of each as it has copies.
+    fn pack_cards(self, kind: CardKind) -> Vec<Sample> {
         self.pack.with_value(|p| {
-            p.cards
-                .iter()
-                .enumerate()
-                .filter_map(|(i, c)| (c.kind == CardKind::Powerup).then_some(Power(i)))
-                .collect()
+            let cards = p.cards.iter().enumerate().filter(|(_, c)| c.kind == kind);
+            cards.flat_map(|(i, c)| (0..c.copies).map(move |_| Pack(i))).collect()
         })
+    }
+
+    /// The top of a pile the lab has no script for.
+    fn next_other(self, kind: CardKind) -> Option<Sample> {
+        let drawn = self.others.with_untracked(|o| o.get(&kind).copied().unwrap_or_default());
+        self.pack_cards(kind).get(drawn).copied()
+    }
+
+    fn took_other(self, kind: CardKind) {
+        self.others.update(|o| *o.entry(kind).or_default() += 1);
+    }
+
+    fn draw_other(self, kind: CardKind) {
+        let Some(sample) = self.next_other(kind) else { return };
+        self.took_other(kind);
+        self.push(sample, AcquiredVia::Draw);
+        self.notice.set(format!("Drew {}.", sample.card(self).title));
+    }
+
+    fn buy_unseen(self, kind: CardKind, spend: i64) {
+        if kind == Stranded.card(self).kind {
+            self.buy(Stranded, spend);
+        } else if self.next_other(kind).is_some_and(|sample| self.buy(sample, spend)) {
+            self.took_other(kind);
+        }
     }
 
     fn push(self, sample: Sample, via: AcquiredVia) -> InstanceId {
@@ -427,10 +461,8 @@ impl Lab {
 
     fn activate(self, id: InstanceId, sample: Sample) -> bool {
         for effect in sample.card(self).effects {
-            if let CardEffectSpec::Lethargy { duration_secs }
-            | CardEffectSpec::Bearing { duration_secs } = effect
-            {
-                self.start(id, TimerKind::Effect, duration_secs);
+            if let Some(secs) = effect.whole("duration_secs") {
+                self.start(id, TimerKind::Effect, secs as u32);
                 return true;
             }
         }
@@ -452,17 +484,16 @@ impl Lab {
         }
     }
 
-    /// A card swiped up from the hand: a power-up goes to work, a curse
-    /// leaves as if played on another team.
+    /// A card swiped up from the hand: a helpful one goes to work, a hostile
+    /// one leaves as if played on another team.
     pub fn play(self, id: InstanceId) {
         let Some(item) = self.held(id) else { return };
         let card = item.sample.card(self);
-        match card.kind {
-            CardKind::Powerup => self.use_power(item),
-            _ => {
-                self.remove(id);
-                self.notice.set(format!("{} played on another team.", card.title));
-            }
+        if card.kind.is_helpful() {
+            self.use_power(item);
+        } else {
+            self.remove(id);
+            self.notice.set(format!("{} played on another team.", card.title));
         }
     }
 
@@ -521,22 +552,13 @@ impl Lab {
         self.bonus.update(|b| *b += payout.time_secs);
         for grant in payout.grants {
             let count = match grant {
-                CardGrant::Draw {
-                    deck: CardKind::Challenge,
-                    count,
-                } => {
+                CardGrant::Draw { deck, count } if deck == dealt() => {
                     self.draw(count.into(), true);
                     continue;
                 }
-                CardGrant::Draw {
-                    deck: CardKind::Curse,
-                    count,
-                } => count,
-                CardGrant::Curse { .. } => 1,
-                CardGrant::Draw {
-                    deck: CardKind::Powerup,
-                    ..
-                } => continue,
+                CardGrant::Draw { deck, count } if deck.is_mystery() => count,
+                CardGrant::Mystery { .. } => 1,
+                CardGrant::Draw { .. } => continue,
             };
             for _ in 0..usize::from(count).min(self.stock.get_untracked()) {
                 self.stock.update(|s| *s -= 1);
@@ -545,12 +567,13 @@ impl Lab {
         }
     }
 
-    pub fn buy(self, sample: Sample, price: i64) {
+    /// Whether the team could buy it.
+    pub fn buy(self, sample: Sample, price: i64) -> bool {
         let outcome = self.outcome.get_untracked();
         if self.paused.get_untracked().is_some()
             || (sample == Stranded && self.stock.get_untracked() == 0)
         {
-            return;
+            return false;
         }
         if self.balance.get_untracked() < price || outcome == "fail" {
             self.error.set(
@@ -561,7 +584,7 @@ impl Lab {
                 }
                 .into(),
             );
-            return;
+            return false;
         }
         self.balance.update(|v| *v -= price);
         if sample == Stranded {
@@ -588,6 +611,7 @@ impl Lab {
                 .set(format!("{} added to hand.", sample.card(self).title));
         }
         self.close();
+        true
     }
 
     pub fn held(self, id: InstanceId) -> Option<Held> {
@@ -598,7 +622,7 @@ impl Lab {
     pub fn buy_power(self, card_id: &str) {
         let found = self.pack.with_value(|p| {
             p.cards.iter().enumerate().find_map(|(i, c)| {
-                (c.id == card_id).then(|| (Power(i), c.economy.as_ref().and_then(|e| e.cost_cash)))
+                (c.id == card_id).then(|| (Pack(i), c.economy.as_ref().and_then(|e| e.cost_cash)))
             })
         });
         if let Some((sample, Some(price))) = found {
@@ -617,7 +641,7 @@ impl Lab {
             .into_iter()
             .map(|held| {
                 let card = held.visible_card(self);
-                let curse = card.kind == CardKind::Curse;
+                let hostile = card.kind.hostile;
                 let seal = self.timer(held.id).map(|timer| {
                     let kind = match timer.kind {
                         TimerKind::Assigned => SealKind::Assigned {
@@ -626,7 +650,7 @@ impl Lab {
                             cost: None,
                         },
                         TimerKind::Accepted => SealKind::Deadline,
-                        TimerKind::Effect if curse => SealKind::Curse,
+                        TimerKind::Effect if hostile => SealKind::Hostile,
                         TimerKind::Effect => SealKind::Benefit,
                     };
                     let countdown = match paused_at {
@@ -648,54 +672,55 @@ impl Lab {
                 }
             })
             .collect::<Vec<_>>();
-        let curses_held = cards
-            .iter()
-            .filter(|c| c.face.card().kind == CardKind::Curse && c.status.seal.is_none())
-            .count();
-        let power_offers = self
-            .powers()
-            .into_iter()
-            .filter_map(|sample| {
-                let card = sample.card(self);
-                let price = card.economy.as_ref()?.cost_cash?;
-                Some(PowerOffer {
-                    card_id: card.id.clone(),
-                    price,
-                    face: face(sample, card),
-                })
-            })
-            .collect();
+        let held = |kind: CardKind| {
+            let of_kind = cards.iter().filter(|c| c.face.card().kind == kind && c.status.seal.is_none());
+            of_kind.count() as u32
+        };
+        let supply = |kind: CardKind| {
+            let supply = Supply { held: held(kind), discard_fee: None, ..Supply::new(kind) };
+            if kind == dealt() {
+                Supply {
+                    left: Some((DEALS.len() - self.drawn.get()) as u32),
+                    held: self.challenges() as u32,
+                    limit: Some(LIMIT as u32),
+                    ..supply
+                }
+            } else if kind == Stranded.card(self).kind {
+                Supply { left: Some(self.stock.get() as u32), limit: None, ..supply }
+            } else if kind.has_pile() {
+                let drawn = self.others.with(|o| o.get(&kind).copied().unwrap_or_default());
+                Supply { left: Some((self.pack_cards(kind).len() - drawn) as u32), ..supply }
+            } else {
+                let offers = self.pack_cards(kind).into_iter().filter_map(|sample| {
+                    let card = sample.card(self);
+                    let price = card.economy.as_ref()?.cost_cash?;
+                    Some(ShopOffer {
+                        card_id: card.id.clone(),
+                        price,
+                        face: face(sample, card),
+                    })
+                });
+                Supply { offers: offers.collect(), ..supply }
+            }
+        };
         TableState {
-            revision: 0,
-            shop_revision: 0,
-            cards,
-            challenges: DeckPile {
-                left: (DEALS.len() - self.drawn.get()) as u32,
-                held: self.challenges() as u32,
-                limit: Some(LIMIT as u32),
-            },
-            curses: DeckPile {
-                left: self.stock.get() as u32,
-                held: curses_held as u32,
-                limit: None,
-            },
-            shop: ShopSettings::default(),
-            power_offers,
-            power_limit: None,
+            supplies: CardKind::all().map(supply).collect(),
             claim_lock: self
                 .progress
                 .with(|p| (p.owes_pick || p.mandatory.is_some()).then_some(ClaimLock { id: 1, instance_id: p.mandatory })),
-            discard_fee: None,
-            curse_discard_fee: None,
-            powerups_blocked: false,
+            cards,
+            ..TableState::default()
         }
     }
 
     pub fn actions(self) -> TableActions {
         TableActions {
-            draw: Some(Callback::new(move |()| self.draw(1, false))),
-            buy_curse: Some(Callback::new(move |spend| self.buy(Stranded, spend))),
-            buy_power: Some(Callback::new(move |card_id: String| {
+            draw: Some(Callback::new(move |kind| match kind == dealt() {
+                true => self.draw(1, false),
+                false => self.draw_other(kind),
+            })),
+            buy_unseen: Some(Callback::new(move |(kind, spend)| self.buy_unseen(kind, spend))),
+            buy: Some(Callback::new(move |card_id: String| {
                 self.buy_power(&card_id)
             })),
             checkpoint: Callback::new(move |(id, key): (InstanceId, String)| {

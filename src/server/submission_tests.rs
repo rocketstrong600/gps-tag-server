@@ -1,6 +1,6 @@
 //! The submission service against a real SQLite file, so `BEGIN IMMEDIATE`,
 //! the schema's checks and the card-close trigger behave as in a game.
-use card_studio::capture::{CaptureMeta, CaptureProfile, GpsFix};
+use proof::capture::{CaptureMeta, CaptureProfile, GpsFix};
 use serde_json::json;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
@@ -8,7 +8,12 @@ use sqlx::{
 };
 use std::time::Duration;
 
-use super::submissions::{self, Answer, Media, Step, UploadMeta};
+use super::{gps_tag::GpsTag, test_proof::TestProof};
+use card_studio::proving::card_step;
+use proof::server::{
+    submissions::{self, Answer, Media, UploadMeta},
+    Ask, Proof,
+};
 
 const NOW: i64 = 1_800_000_000;
 const RED: i64 = 1;
@@ -26,6 +31,7 @@ const BLUE_PHOTO: i64 = 5;
 
 struct Game {
     pool: SqlitePool,
+    proof: Proof,
     path: std::path::PathBuf,
 }
 
@@ -47,6 +53,7 @@ fn challenge(id: &str, extra: serde_json::Value) -> String {
 }
 
 async fn game() -> Game {
+    crate::card_packs::install_card_game();
     let path = std::env::temp_dir().join(format!("gps-submissions-{}.db", uuid::Uuid::new_v4()));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
@@ -59,7 +66,7 @@ async fn game() -> Game {
         )
         .await
         .unwrap();
-    sqlx::migrate!().run(&pool).await.unwrap();
+    crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, is_active, status, spectator_code, claim_code)
             VALUES (1, 'Test', 1, 'running', 's', 'c');
@@ -126,7 +133,8 @@ async fn game() -> Game {
         .await
         .unwrap();
     }
-    Game { pool, path }
+    let proof = TestProof::new(GpsTag::offline(&pool).await, &pool, Default::default()).proof;
+    Game { pool, proof, path }
 }
 
 fn photo_meta() -> UploadMeta {
@@ -172,36 +180,26 @@ impl Game {
         instance: i64,
         step: &str,
     ) -> Result<String, String> {
-        let step = Step {
-            game: 1,
-            team,
-            instance,
-            checkpoint: step,
-        };
-        submissions::issue_token(&self.pool, session, step, NOW)
+        let ask = Ask { game: 1, team, subject: card_step(instance, step) };
+        submissions::issue_token(&self.proof, session, &ask, NOW)
             .await
             .map(|t| t.token)
             .map_err(message)
     }
 
     async fn upload(&self, session: &str, token: &str, media: &Media) -> Result<i64, String> {
-        submissions::claim(&self.pool, session, token, &media.meta, NOW)
+        submissions::claim(&self.proof, session, token, &media.meta, NOW)
             .await
             .map_err(message)?;
-        submissions::record_upload(&self.pool, session, token, media, NOW + 5)
+        submissions::record_upload(&self.proof, session, token, media, NOW + 5)
             .await
             .map(|r| r.id)
             .map_err(message)
     }
 
     async fn answer(&self, instance: i64, step: &str, answer: Answer) -> Result<i64, String> {
-        let step = Step {
-            game: 1,
-            team: RED,
-            instance,
-            checkpoint: step,
-        };
-        submissions::record_answer(&self.pool, "red", step, answer, NOW)
+        let ask = Ask { game: 1, team: RED, subject: card_step(instance, step) };
+        submissions::record_answer(&self.proof, "red", &ask, answer, NOW)
             .await
             .map(|r| r.id)
             .map_err(message)
@@ -223,13 +221,8 @@ impl Game {
 #[tokio::test]
 async fn a_photo_goes_from_token_to_the_decision_queue() {
     let game = game().await;
-    let step = Step {
-        game: 1,
-        team: RED,
-        instance: PHOTO,
-        checkpoint: "default",
-    };
-    let ticket = submissions::issue_token(&game.pool, "red", step, NOW)
+    let ask = Ask { game: 1, team: RED, subject: card_step(PHOTO, "default") };
+    let ticket = submissions::issue_token(&game.proof, "red", &ask, NOW)
         .await
         .unwrap();
     assert!(matches!(ticket.profile, CaptureProfile::Photo { .. }));
@@ -396,13 +389,13 @@ async fn an_upload_that_began_in_time_lands_after_a_pause_or_its_token() {
     let game = game().await;
     let token = game.ticket("red", RED, PHOTO, "default").await.unwrap();
     let media = photo(photo_meta());
-    submissions::claim(&game.pool, "red", &token, &media.meta, NOW)
+    submissions::claim(&game.proof, "red", &token, &media.meta, NOW)
         .await
         .unwrap();
     // The game pauses and the token runs out while it's still uploading.
     game.sql("UPDATE game_sessions SET status = 'paused'").await;
     let finished = NOW + submissions::TOKEN_TTL_SECS + 60;
-    let id = submissions::record_upload(&game.pool, "red", &token, &media, finished)
+    let id = submissions::record_upload(&game.proof, "red", &token, &media, finished)
         .await
         .unwrap()
         .id;
@@ -416,9 +409,10 @@ async fn an_upload_that_began_in_time_lands_after_a_pause_or_its_token() {
     // A token is still spent once.
     assert_eq!(
         message(
-            submissions::record_upload(&game.pool, "red", &token, &media, finished)
+            submissions::record_upload(&game.proof, "red", &token, &media, finished)
                 .await
-                .unwrap_err()
+                .err()
+                .unwrap()
         ),
         "This capture has expired. Open the camera again."
     );
@@ -530,9 +524,9 @@ async fn media_is_for_the_team_and_gamemasters() {
     let media = photo(photo_meta());
     let id = game.upload("red", &token, &media).await.unwrap();
     let find = |admin: Option<&'static str>, player: Option<&'static str>| {
-        let pool = game.pool.clone();
+        let proof = game.proof.clone();
         async move {
-            submissions::media_for(&pool, admin, player, id, NOW)
+            submissions::media_for(&proof, admin, player, id, NOW)
                 .await
                 .unwrap()
                 .map(|(path, _)| path)

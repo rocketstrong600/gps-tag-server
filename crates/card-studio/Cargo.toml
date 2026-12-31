@@ -12,7 +12,10 @@ leptos_meta = { version = "0.8.0" }
 leptos_router = { version = "0.8.0", features = ["nightly"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1"
-# Only the `Rng` trait: callers bring the generator (seeded in tests, OS-backed on the server).
+flow = { path = "../flow" }
+proof = { path = "../proof" }
+ui-kit = { path = "../ui-kit" }
+# Browsers only need the `Rng` trait; the server brings the generator.
 rand = { version = "0.9", default-features = false }
 
 # Hydrate / browser-only dependencies
@@ -49,6 +52,8 @@ web-sys = { version = "0.3", features = [
     "ResizeObserver",
     "ScrollBehavior",
     "ScrollToOptions",
+    "Storage",
+    "VisibilityState",
     "File",
     "FileList",
     "FormData",
@@ -64,8 +69,12 @@ web-sys = { version = "0.3", features = [
 ], optional = true }
 
 # SSR / server-only dependencies
+async-trait = { version = "0.1", optional = true }
 axum = { version = "0.8.0", optional = true, features = ["macros", "multipart"] }
+# IANA time zones for game clocks, with the tz database built in so hosts need no zoneinfo.
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"], optional = true }
 leptos_axum = { version = "0.8.0", optional = true }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "macros"], optional = true }
 toml = { version = "1.2.3", optional = true }
 uuid = { version = "1.29.3", features = ["v4"], optional = true }
@@ -74,11 +83,15 @@ zip = { version = "2", default-features = false, features = ["deflate"], optiona
 
 [dev-dependencies]
 rand = { version = "0.9", default-features = false, features = ["std_rng"] }
+tower = { version = "0.5", features = ["util"] }
 
 [features]
 default = []
 standalone = []
 hydrate = [
+    "flow/hydrate",
+    "proof/hydrate",
+    "ui-kit/hydrate",
     "leptos/hydrate",
     "dep:console_error_panic_hook",
     "dep:wasm-bindgen",
@@ -87,13 +100,22 @@ hydrate = [
     "dep:web-sys",
 ]
 ssr = [
+    "dep:async-trait",
     "dep:axum",
+    "dep:jiff",
     "dep:leptos_axum",
+    "dep:sqlx",
     "dep:tokio",
     "dep:toml",
     "dep:uuid",
     "dep:sha2",
     "dep:zip",
+    "rand/std",
+    "rand/std_rng",
+    "rand/os_rng",
+    "flow/ssr",
+    "proof/ssr",
+    "ui-kit/ssr",
     "leptos/ssr",
     "leptos_meta/ssr",
     "leptos_router/ssr",

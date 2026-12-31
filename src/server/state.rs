@@ -1,23 +1,22 @@
 use axum::extract::FromRef;
+use flow::server::Flow;
 use leptos::config::LeptosOptions;
-use sqlx::SqlitePool;
+use map::server::Map;
+use messages::server::Messages;
+use proof::server::Proof;
 
-use crate::server::{
-    ai::Decisions, comms::CommsQueue, config::ServerConfig, effects::EffectsManager,
-    events::EventBus, login::Logins, mqtt::BoxManager,
-};
+use crate::server::{cards::Cards, config::ServerConfig, mqtt::BoxManager};
 
 /// Derive FromRef to allow multiple items in state, using Axum's
 /// SubStates pattern.
 #[derive(FromRef, Debug, Clone)]
 pub struct AppState {
     pub leptos_options: LeptosOptions,
-    pub pool: SqlitePool,
+    pub flow: Flow,
     pub server_config: ServerConfig,
-    pub events: EventBus,
     pub boxes: BoxManager,
-    pub comms: CommsQueue,
-    pub effects: EffectsManager,
-    pub decisions: Decisions,
-    pub logins: Logins,
+    pub messages: Messages,
+    pub map: Map,
+    pub proof: Proof,
+    pub cards: Cards,
 }

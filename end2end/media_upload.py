@@ -4,7 +4,6 @@ The evidence upload over real HTTP: the multipart form, the type and size
 checks, and playback with range requests, against a throwaway local server.
 """
 
-import base64
 import json
 import re
 import secrets
@@ -13,7 +12,7 @@ import sqlite3
 import time
 from urllib import error, request
 
-from live_game import BINARY, ROOT, Session, client_routes, server
+from live_game import BINARY, ROOT, Session, card_step, client_routes, server
 
 JPEG = b"\xff\xd8\xff\xe0" + secrets.token_bytes(40_000)
 PNG = b"\x89PNG\r\n\x1a\n" + secrets.token_bytes(1_000)
@@ -65,11 +64,12 @@ def exercise(url, password, database):
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     teams = []
     for num, (player, name) in enumerate([(red, "Red"), (blue, "Blue")], 1):
+        player.invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         teams.append(player.call("create_team", team_name=name)["id"])
-    # Full photos have a separate, GM-only read path. No submission is created.
+    # Everyone playing can see a team, and nobody else. No submission is created.
     def photo_path():
         photo = red.call("get_lobby_roster")["photo"]
         return f"/api/team-photo/{game}/{teams[0]}/{photo['version']}"
@@ -84,39 +84,40 @@ def exercise(url, password, database):
     assert send(red, "PUT", path, portrait, headers)[0] == 204
     assert send(red, "PUT", path, portrait, headers)[0] == 409  # another phone's stale take
     path = photo_path()
-    for viewer in [stranger, red, blue]:
-        assert send(viewer, "GET", path)[0] == 404
-    status, response, image = send(gm, "GET", path)
-    assert status == 200 and response["Cache-Control"] == "private, no-store" and image == portrait
+    for size in ["", "/small"]:
+        assert send(stranger, "GET", path + size)[0] == 404
+    for viewer in [gm, red, blue]:
+        status, response, image = send(viewer, "GET", path)
+        assert status == 200 and response["Cache-Control"].startswith("private,") and image == portrait
     assert send(red, "PUT", path, portrait + b"new", headers)[0] == 204
     assert send(gm, "GET", path)[0] == 404
     path = photo_path()
     with sqlite3.connect(database) as db:
         assert not db.execute("SELECT 1 FROM submissions").fetchone()
-    assert blue.call("get_team_bubbles", game_id=game) == {}
+    photos = {str(teams[0]): int(path.split("/")[-1])}
+    assert blue.call("get_team_photos", game_id=game) == photos
     # The pack has one copy of the card under test, so deal nothing at the start.
     with sqlite3.connect(database) as db:
-        db.execute("UPDATE game_sessions SET starting_challenges = 0")
+        db.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
     gm.call("admin_start_game", game_id=game)
     assert send(red, "PUT", path, portrait, headers)[0] == 409
     assert send(gm, "GET", path)[2] == portrait + b"new"
-    bubbles = blue.call("get_team_bubbles", game_id=game)
-    assert list(bubbles) == [str(teams[0])]
-    preview = base64.b64decode(bubbles[str(teams[0])].split(",")[1])
+    assert blue.call("get_team_photos", game_id=game) == photos
+    preview = send(blue, "GET", path + "/small")[2]
     assert preview.startswith(b"\xff\xd8") and preview != portrait and not preview.endswith(b"new")
-    stranger.call("get_team_bubbles", game_id=game, reject="Unauthorized")
-    blue.call("get_team_bubbles", game_id=game + 1, reject="Unauthorized")
-    print("Full team photos are private, with separate thumbnails for players after the start")
+    stranger.call("get_team_photos", game_id=game, reject="Unauthorized")
+    blue.call("get_team_photos", game_id=game + 1, reject="Unauthorized")
+    print("Players see each other's team photos, and strangers don't")
     team = teams[0]
     card = next(row for row in gm.call("admin_list_game_cards", game_id=game) if row["card"]["id"] == "rainbows")
     gm.call("admin_grant_card", game_id=game, team_id=team, game_card_id=card["game_card_id"])
     hand = red.call("get_team_table")["cards"]
     instance = next(c["instance_id"] for c in hand if c["face"]["card"]["title"] == "Rainbows")
 
-    ticket = red.call("open_capture", instance_id=instance, checkpoint_id="red")
+    ticket = red.call("open_capture", as_json=True, subject=card_step(instance, "red"))
     assert ticket["profile"]["kind"] == "photo" and ticket["profile"]["max_edge"] == 1600, ticket
-    blue.call("open_capture", instance_id=instance, checkpoint_id="red", reject="Card not found")
-    red.call("open_capture", instance_id=instance, checkpoint_id="orange", reject="earlier checkpoint")
+    blue.call("open_capture", as_json=True, subject=card_step(instance, "red"), reject="Card not found")
+    red.call("open_capture", as_json=True, subject=card_step(instance, "orange"), reject="earlier checkpoint")
     token = ticket["token"]
     print("Capture token issued")
 
@@ -146,7 +147,7 @@ def exercise(url, password, database):
     assert len(stored) == 1 and stored[0].suffix == ".jpg" and stored[0].read_bytes() == JPEG, stored
     status, _, body = upload(red, token, ("image/jpeg", JPEG))
     assert status == 410 and b"expired" in body, (status, body)
-    red.call("open_capture", instance_id=instance, checkpoint_id="red", reject="already waiting")
+    red.call("open_capture", as_json=True, subject=card_step(instance, "red"), reject="already waiting")
     print("Photo stored and queued; the token is spent")
 
     # This server has no Decision Model key, so the worker hands it to the Gamemaster.
@@ -178,13 +179,14 @@ def exercise(url, password, database):
     code = gm.call("get_admin_game", id=game)["Authorized"]["spectator_code"]
     spectator.call("spectator_join", code=code)
     assert "photo" not in spectator.call("get_spectator_roster", game_id=game)
-    spectator.call("get_team_bubbles", game_id=game, reject="Unauthorized")
-    assert send(spectator, "GET", path)[0] == 404
+    spectator.call("get_team_photos", game_id=game, reject="Unauthorized")
+    for size in ["", "/small"]:
+        assert send(spectator, "GET", path + size)[0] == 404
     gm.call("admin_complete_game", game_id=game)
     public = stranger.call("get_scoreboard", game_id=game, viewer_mode="player")
-    assert public["status"] == "completed" and "data:image" not in str(public)
-    stranger.call("get_team_bubbles", game_id=game, reject="Unauthorized")
-    assert blue.call("get_team_bubbles", game_id=game) == bubbles
+    assert public["status"] == "completed"
+    stranger.call("get_team_photos", game_id=game, reject="Unauthorized")
+    assert blue.call("get_team_photos", game_id=game) == photos
     print("Spectators and public results get neither size of the team photo")
 
 

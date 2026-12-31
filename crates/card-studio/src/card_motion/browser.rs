@@ -1,5 +1,5 @@
 //! Browser side of the card motion. Nothing here runs per frame. Each path is
-//! measured once and handed to the CSS keyframes in `style/card-motion.css` as
+//! measured once and handed to the CSS keyframes in `style/motion.css` as
 //! custom properties. The browser plays the motion and this module tidies up
 //! when it finishes, or as soon as the player touches the screen. If the page
 //! scrolls or is laid out again meanwhile, an arriving card's path is measured
@@ -242,7 +242,7 @@ impl State {
             lit: self
                 .slots
                 .iter()
-                .map(|s| s.query_selector(".active-curse").ok().flatten().is_some())
+                .map(|s| s.query_selector(".active-hostile").ok().flatten().is_some())
                 .collect(),
         };
         self.dots.maybe_update(|dots| {
@@ -305,7 +305,7 @@ fn settle(state: &Rc<RefCell<State>>) {
 }
 
 /// The fan was laid out again, as when the phone turns, or its keyboard closes
-/// on the shop a curse was just bought from. Cards on their way in carry on to
+/// on the shop a card was just bought from. Cards on their way in carry on to
 /// where the fan is now; anything else settles.
 fn relayout(state: &Rc<RefCell<State>>) {
     let flying = state.borrow().flights.iter().any(Flight::airborne);
@@ -662,7 +662,7 @@ impl Course {
 struct Flight {
     slot: HtmlElement,
     copy: HtmlElement,
-    /// The shuffled backs that hide a curse until it's drawn.
+    /// The shuffled backs that hide a card until it's drawn.
     backs: Vec<HtmlElement>,
     distance: f64,
     /// Put the real card in its place at once.
@@ -691,7 +691,7 @@ impl Flight {
         if entrance.kind != "face-up" {
             let _ = classes.add_1("turn");
         }
-        // The red of a curse.
+        // The red of a hostile card.
         if entrance.kind == "incoming" || entrance.kind == "backfire" {
             let _ = classes.add_1("incoming");
         }

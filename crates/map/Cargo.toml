@@ -1,0 +1,67 @@
+[package]
+name = "map"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flow = { path = "../flow" }
+ui-kit = { path = "../ui-kit" }
+leptos = { version = "0.8.0", features = ["nightly"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+
+# Browser only
+# Map openings that stop when their component goes (Abortable).
+futures = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2.106", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", features = [
+    "Document",
+    "Element",
+    "Event",
+    "EventTarget",
+    "HtmlDialogElement",
+    "HtmlDivElement",
+    "HtmlElement",
+    "Window",
+], optional = true }
+
+# Server only
+async-trait = { version = "0.1", optional = true }
+leptos_axum = { version = "0.8.0", optional = true }
+# The map services. rustls with ring, so no system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
+# Magnetic north against true north, for a compass.
+world_magnetic_model = { version = "1.2025.0", optional = true }
+
+[dev-dependencies]
+any_spawner = { version = "0.3", features = ["tokio"] }
+axum = "0.8.0"
+tower = { version = "0.5", features = ["util"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "io-util"] }
+
+[features]
+hydrate = [
+    "flow/hydrate",
+    "ui-kit/hydrate",
+    "leptos/hydrate",
+    "dep:futures",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+ssr = [
+    "flow/ssr",
+    "ui-kit/ssr",
+    "leptos/ssr",
+    "dep:async-trait",
+    "dep:leptos_axum",
+    "dep:reqwest",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:world_magnetic_model",
+]

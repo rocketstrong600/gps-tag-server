@@ -32,7 +32,7 @@ packs/
 ```
 
 - **Pack ID:** The directory name (`[a-z0-9_-]+`, e.g. `melbourne-base`).
-- **Asset URLs:** Served by `gps-tag-server` at `GET /api/packs/{pack_id}/assets/{rel_path}` with strict path-traversal & canonical symlink containment checks (matching `src/server/audio.rs`).
+- **Asset URLs:** Served by `gps-tag-server` to the Gamemaster at `GET /api/packs/{pack_id}/assets/{rel_path}` with strict path-traversal & canonical symlink containment checks (matching `src/server/audio.rs`).
 - **`.zip` Import/Export:** Exporting zips the pack directory cleanly; importing validates `pack.toml`, all referenced assets, file-size limits, and card schemas before extracting atomically into `packs_dir`.
 
 ---
@@ -284,7 +284,7 @@ pass_confidence = 0.75               # per-check override: more lenient on the p
 
 ### Fields by Card Type
 
-Each card type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
+A game's card types and their rules are in a file of their own ([The Card Game File](CARD_GAME.md)); this document describes GPS Tag's. Each type uses some fields and not others. The validator warns about a field that has no effect on that type, and errors when a required one is missing.
 
 | Field | Challenge | Curse | Power-up |
 | --- | --- | --- | --- |
@@ -688,7 +688,7 @@ remove_cost_cash = 50                # team must pay $50 to discard this blocker
 
 ### Effect Reference (`[[cards.effects]]`)
 
-Only curses and power-ups have effects. Every `duration_secs` must be above 0 and is how long the effect lasts. Card Studio builds its effect forms from `crates/card-studio/src/registry.rs`, so a new effect type also needs a row there (the registry tests fail until it has one).
+Only curses and power-ups have effects. Every `duration_secs` must be above 0 and is how long the effect lasts. The effects and their fields are listed in the game's own file, which also says how to add one ([The Card Game File](CARD_GAME.md#effects)); these are GPS Tag's.
 
 **The signature** is the location The Box reports to Hunters. *Decoy* and *Projection* move it, and every location power-up reads it rather than The Box's real position, so a well-timed *Projection* fools *Dowsing* too. The validator warns when a signature-reading effect is on anything but a power-up.
 
@@ -805,7 +805,7 @@ flowchart TD
 
 ### How the Decisions API Works
 
-The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** and returns **calibrated probabilities**. The shared input is the evidence, then the card's title and body (with the checkpoint's label, for a checkpoint), then the team's label when the card has a `label_prompt`, marked as the team's own claim, then the optional `context` text. So a question can refer to "the task" or "what the team says it shows". Each question is answered on its own: questions never see each other or their own keys. The API applies no thresholds and never combines answers, so the server does both in `card_studio::decision` (`questions` builds the request, `evaluate` judges the response).
+The [Gemini Decisions API](https://aistudio.google.com/docs/decisions-api) evaluates typed questions over one **shared input** and returns **calibrated probabilities**. The shared input is the evidence, then the card's title and body (with the checkpoint's label, for a checkpoint), then the team's label when the card has a `label_prompt`, marked as the team's own claim, then the optional `context` text. So a question can refer to "the task" or "what the team says it shows". Each question is answered on its own: questions never see each other or their own keys. The API applies no thresholds and never combines answers, so the server does both in `proof::decision` (`questions` builds the request, `evaluate` judges the response).
 
 | Card field | Decisions API |
 | :--- | :--- |
@@ -899,7 +899,7 @@ Instead of picking a specific curse for a fixed price, a team buys a **mystery c
 
 Hunters and the Hunted use the same backfire probability for a given spend. The shop quotes the team's chosen whole-dollar spend against the current curse stock and holder. The purchase transaction checks that quote before drawing or taking cash. A stale quote requires a fresh confirmation. Private hand changes on other teams leave it valid.
 
-The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`curse_steps_json` on `game_sessions`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
+The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of them (`game_card_types.odds_json`). They lock when the game starts. The defaults make a dearer curse both rarer and safer:
 
 | Spend | Rarity | Backfire |
 | ---: | ---: | ---: |
@@ -919,7 +919,7 @@ The Gamemaster edits the steps under **Curse Shop** in Setup, from one to ten of
      ```text
      weight(c) = copies_left(c) * exp(-((c.rarity - rarity(spend))^2) / (2 * sigma^2))
      ```
-   - `sigma` is the **Rarity spread** setting (`curse_rarity_sigma = 22.0`). A higher one lets a draw stray further from the step's rarity.
+   - `sigma` is the **Rarity spread** setting (`rarity_sigma = 22.0`). A higher one lets a draw stray further from the step's rarity.
 
 2. **Backfire:**
    - Every Curse Shop purchase independently rolls a **backfire check** with the chance its spend has from the steps.
@@ -998,4 +998,4 @@ A dedicated Gamemaster authoring page integrated into `gps-tag-server`:
 - **Curse Channels Editor:** Manage `[channels.*]` in `pack.toml` with user-friendly names, descriptions, colors/icons, `max_active`, `cooldown_secs` and `clears_on_handoff`, with a live preview of how channel chips and Ready/Active/Cooldown status rows appear to players.
 - **Asset & Font Manager:** Upload/preview shared front images, back images, and `.woff2`/`.ttf` fonts into `packs/<id>/assets/`.
 - **Template Editor:** Live side-by-side preview of `CardView` (front & back flip toggle) with sliders/numeric inputs for region `x/y/w/h` and font hints (`font`, `size_cqh`, `weight`, `align`, `color`, `shadow`, `overflow`).
-- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, **Where it lives** (in the deck, or in every hand as a standing card, which is played by its single proof on the Hunted, with an optional **Must be approved within**), `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof and **Not during tag immunity** for the Hunted; **Swipe word** (`play_verb`) for curses and power-ups; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[cards.usage]` charges for power-ups, and form editors for `[[cards.effects]]`, `[[cards.play_inputs]]` and each action list (`on_play`, `on_complete`, `on_violation`, `on_expire`). Those forms are drawn from the registry in `crates/card-studio/src/registry.rs`: each effect, action and play input type has a label, a summary, the card types it belongs on and typed fields, so nobody has to write effect JSON. Number fields can switch to a play input, and picking "New … input" creates one. Adding something that asks the target for proof fills in a 3-minute deadline. A raw JSON drawer stays available for `[cards.vars]` and anything the forms don't cover. Card Studio writes clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.
+- **Card Editor:** Form editor for card metadata whose fields follow the card type: a friendly **Channel** dropdown, **Where it lives** (in the deck, or in every hand as a standing card, which is played by its single proof on the Hunted, with an optional **Must be approved within**), `rarity` slider and `can_backfire` toggle for curses; **Stock** (`copies`) for challenges and curses; **Used by** for power-ups; **Played on** (`targeting.target`) for curses and power-ups, plus a **Deadline** when the target must send proof and **Not during tag immunity** for the Hunted; **Swipe word** (`play_verb`) for curses and power-ups; a badge field showing the derived badge as its placeholder; template picker, artwork overrides and "Text drawn on the card" toggles (`hide_regions`), text fields + `[cards.vars]` fill-in pools, economy / `[[cards.on_complete]]` rewards, one verification editor shared by single-step `[cards.verify]` and each `[[cards.checkpoints]]` step (reviewer, capture, `share_evidence_with`, `gm_notes`, and for the AI reviewer: `context`, the live-capture check, yes/no questions with `yes_means` / `no_means`, pass / fail confidence limits per card and per question, questions needed to pass, and choice rewards with their minimum confidence), `[cards.usage]` charges for power-ups, and form editors for `[[cards.effects]]`, `[[cards.play_inputs]]` and each action list (`on_play`, `on_complete`, `on_violation`, `on_expire`). The effect forms come from the game's file and the rest from `crates/card-studio/src/registry.rs`: each effect, action and play input type has a label, a summary, the card types it belongs on and typed fields, so nobody has to write effect JSON. Number fields can switch to a play input, and picking "New … input" creates one. Adding something that asks the target for proof fills in a 3-minute deadline. A raw JSON drawer stays available for `[cards.vars]` and anything the forms don't cover. Card Studio writes clean, nicely formatted TOML back to `packs/<id>/` so you can switch seamlessly between Card Studio and a text editor.

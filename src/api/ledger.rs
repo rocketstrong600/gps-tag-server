@@ -1,236 +1,26 @@
 use leptos::prelude::*;
 
-use crate::models::{ClaimPageState, LedgerAdjustment, LedgerCurrency, Scoreboard, ViewerMode};
+pub use flow::api::ledger::*;
+
+use crate::models::ClaimPageState;
 
 #[cfg(feature = "ssr")]
 use rand::{rngs::StdRng, SeedableRng};
-#[cfg(feature = "ssr")]
-use std::collections::HashMap;
 
 #[cfg(feature = "ssr")]
 use crate::{
     api::{
         auth::{active_player_on, require_admin},
         boxes, db,
-        effects::game_view,
         events,
     },
-    models::{
-        BoxHold, GameStatus, HoldEndReason, HoldStartReason, LedgerSourceType, ServerEvent, Team,
-        TeamScore,
-    },
+    models::{GameStatus, HoldEndReason, HoldStartReason, ServerEvent},
     server::{
         games::{active_game_on, generate_claim_code},
-        ledger::{
-            close_open_hold_tx, immunity_secs, open_hold_tx, record_ledger_tx, record_time_delta_tx,
-            remaining_immunity_secs,
-        },
-        teams::ensure_holder_tx,
+        ledger::{close_open_hold_tx, ensure_holder_tx, open_hold_tx, remaining_immunity_secs},
         unix_now,
     },
 };
-
-/// Get per-team hold totals, economy balances, active curse counts, and hold history.
-/// Accessible to Gamemasters, verified players in the game, authorized spectators, or anyone once Completed.
-#[server]
-pub async fn get_scoreboard(
-    game_id: i64,
-    viewer_mode: ViewerMode,
-    spectator_code: Option<String>,
-) -> Result<Scoreboard, ServerFnError> {
-    use crate::server::effects::EffectViewer;
-    let mut tx = db()?.begin().await?;
-    let (game, viewer) =
-        game_view(&mut tx, game_id, viewer_mode, spectator_code.as_deref()).await?;
-    let (can_see_all_cash, viewer_team_id) = match viewer {
-        EffectViewer::Player { team_id } => (false, team_id),
-        _ => (true, None),
-    };
-    let now = unix_now();
-
-    let teams: Vec<Team> = sqlx::query_as(
-        "SELECT id, game_id, team_name
-         FROM teams
-         WHERE game_id = ?
-         ORDER BY id ASC",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let history: Vec<BoxHold> = sqlx::query_as(
-        "SELECT id, game_id, team_id, started_at, ended_at, start_reason, end_reason
-         FROM box_holds
-         WHERE game_id = ?
-         ORDER BY started_at DESC, id DESC",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let ledger_totals: Vec<(i64, LedgerCurrency, i64)> = sqlx::query_as(
-        "SELECT team_id, currency, COALESCE(SUM(delta), 0)
-         FROM team_ledger
-         WHERE game_id = ?
-         GROUP BY team_id, currency",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-
-    let mut cash_by_team: HashMap<i64, i64> = HashMap::new();
-    let mut bonus_secs_by_team: HashMap<i64, i64> = HashMap::new();
-    for (tid, currency, sum) in ledger_totals {
-        match currency {
-            LedgerCurrency::Cash => {
-                cash_by_team.insert(tid, sum);
-            }
-            LedgerCurrency::TimeSecs => {
-                bonus_secs_by_team.insert(tid, sum);
-            }
-        }
-    }
-
-    let active_curses: Vec<(i64, i64)> = sqlx::query_as(
-        "SELECT target_team_id, COUNT(*)
-         FROM timed_effects
-         WHERE game_id = ? AND kind = 'curse' AND status = 'active' AND target_team_id IS NOT NULL
-         GROUP BY target_team_id",
-    )
-    .bind(game_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let immunity_remaining_secs = immunity_secs(&mut tx, &game, now).await?;
-    tx.commit().await?;
-    let curse_count_by_team: HashMap<i64, i64> = active_curses.into_iter().collect();
-
-    let mut team_scores: Vec<TeamScore> = teams
-        .into_iter()
-        .map(|team| {
-            let mut banked_secs = 0i64;
-            let mut holding_since = None;
-            let mut hold_count = 0i64;
-
-            for hold in history.iter().filter(|h| h.team_id == team.id) {
-                if hold.start_reason != HoldStartReason::Resume {
-                    hold_count += 1;
-                }
-                match hold.ended_at {
-                    Some(end) => banked_secs += (end - hold.started_at).max(0),
-                    None => holding_since = Some(hold.started_at),
-                }
-            }
-
-            let bonus_secs = *bonus_secs_by_team.get(&team.id).unwrap_or(&0);
-            let cash = if can_see_all_cash || viewer_team_id == Some(team.id) {
-                Some(*cash_by_team.get(&team.id).unwrap_or(&0))
-            } else {
-                None
-            };
-            let active_curse_count = *curse_count_by_team.get(&team.id).unwrap_or(&0);
-
-            TeamScore {
-                team_id: team.id,
-                team_name: team.team_name,
-                banked_secs,
-                holding_since,
-                bonus_secs,
-                cash,
-                active_curse_count,
-                is_hunted: game.hunted_team_id == Some(team.id),
-                hold_count,
-            }
-        })
-        .collect();
-
-    team_scores.sort_by_key(|team| (std::cmp::Reverse(team.total_secs(now)), team.team_id));
-
-    Ok(Scoreboard {
-        immunity_remaining_secs,
-        game_id: game.id,
-        status: game.status,
-        hunted_team_id: game.hunted_team_id,
-        server_now: now,
-        teams: team_scores,
-        history,
-    })
-}
-
-/// Gamemaster manual cash or points adjustment for a team.
-#[server]
-pub async fn admin_adjust_team_ledger(
-    game_id: i64,
-    team_id: i64,
-    currency: LedgerCurrency,
-    delta: i64,
-    reason: String,
-) -> Result<LedgerAdjustment, ServerFnError> {
-    require_admin().await?;
-    if delta == 0 {
-        return Err(ServerFnError::new("Adjustment amount must be non-zero"));
-    }
-    let clean_reason = reason.trim();
-    if clean_reason.is_empty() {
-        return Err(ServerFnError::new(
-            "Enter a short reason for the adjustment",
-        ));
-    }
-
-    let pool = db()?;
-    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
-
-    let valid_team: bool =
-        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM teams WHERE id = ? AND game_id = ?)")
-            .bind(team_id)
-            .bind(game_id)
-            .fetch_one(&mut *tx)
-            .await?;
-    if !valid_team {
-        return Err(ServerFnError::new("Team does not belong to this game"));
-    }
-
-    let now = unix_now();
-    let adjustment = match currency {
-        LedgerCurrency::TimeSecs => {
-            record_time_delta_tx(
-                &mut tx,
-                game_id,
-                team_id,
-                delta,
-                clean_reason,
-                LedgerSourceType::Admin,
-                None,
-                now,
-            )
-            .await?
-        }
-        LedgerCurrency::Cash => {
-            record_ledger_tx(
-                &mut tx,
-                game_id,
-                team_id,
-                currency,
-                delta,
-                clean_reason,
-                LedgerSourceType::Admin,
-                None,
-                now,
-            )
-            .await?;
-            LedgerAdjustment {
-                currency,
-                requested: delta,
-                applied: delta,
-            }
-        }
-    };
-
-    tx.commit().await?;
-
-    let bus = events()?;
-    bus.emit_game(game_id, ServerEvent::ScoresChanged { game_id });
-    Ok(adjustment)
-}
 
 /// Inspect whether the current browser/player can claim The Box using a rolling NFC `code`.
 #[server]
@@ -253,14 +43,14 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
 
     if game.status != GameStatus::Running {
         return Ok(ClaimPageState::GameNotRunning {
-            game_name: game.game_name,
+            game_name: game.game_name.clone(),
             status: game.status,
         });
     }
 
     let Some(player) = active_player_on(&mut *tx).await? else {
         return Ok(ClaimPageState::NeedLogin {
-            game_name: game.game_name,
+            game_name: game.game_name.clone(),
         });
     };
 
@@ -313,7 +103,7 @@ pub async fn get_claim_page_state(code: String) -> Result<ClaimPageState, Server
     }
 
     Ok(ClaimPageState::ReadyToClaim {
-        game_name: game.game_name,
+        game_name: game.game.game_name,
         team_name,
         code: normalized,
     })
@@ -344,7 +134,7 @@ async fn claim_block_destination(
     let card: card_studio::schema::CardDef = serde_json::from_str(&def_json)?;
     let vars: std::collections::BTreeMap<String, String> =
         serde_json::from_str(&vars_json).unwrap_or_default();
-    let spots = crate::server::map_indicators::card_gps_targets(&card, &vars);
+    let spots = crate::server::cards::spots::card_gps_targets(&card, &vars);
     if spots.is_empty() {
         return Ok(None);
     }
@@ -364,10 +154,10 @@ async fn claim_block_destination(
     }) else {
         return Ok(None);
     };
-    let sectors = crate::server::sectors::list(&mut *conn, game_id)
+    let sectors = map::server::sectors::list(&mut *conn, game_id)
         .await
         .map_err(ServerFnError::new)?;
-    let place = crate::server::sectors::on_top(&sectors, target.pos)
+    let place = map::server::sectors::on_top(&sectors, target.pos)
         .map(|s| s.name.as_str())
         .unwrap_or("Marked spot");
     Ok(Some(format!("{place} · {:.0} m", target.radius_m)))
@@ -390,17 +180,18 @@ pub async fn claim_box_with_code(code: String) -> Result<String, ServerFnError> 
         .ok_or_else(|| ServerFnError::new("Unauthorized"))?;
     let state = crate::api::app_state()?;
     let (game_id, team_name, new_code, changes) =
-        claim_for_session(&state.pool, &token, &normalized).await?;
+        claim_for_session(&*state.cards.rules, &state.flow.pool, &token, &normalized).await?;
     state.boxes.sync_claim_nfc_all(&new_code);
     state.boxes.play_sound_all("success");
 
-    state.events.emit_game(game_id, ServerEvent::Handoff { game_id });
-    crate::server::cards::publish_game(&state, game_id, &changes);
+    state.flow.events.emit_game(game_id, ServerEvent::Handoff { game_id });
+    state.cards.publish(game_id, &changes);
     Ok(team_name)
 }
 
 #[cfg(feature = "ssr")]
 async fn claim_for_session(
+    rules: &dyn crate::server::cards::CardRules,
     pool: &sqlx::SqlitePool,
     token: &str,
     normalized: &str,
@@ -506,7 +297,7 @@ async fn claim_for_session(
 
     let mut rng = StdRng::from_os_rng();
     let changes =
-        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "claim", &mut rng).await?;
+        crate::server::cards::handoff_tx(rules, &mut tx, game_id, team_id, now, "claim", &mut rng).await?;
     tx.commit().await?;
     Ok((game_id, team_name, new_code, changes))
 }
@@ -575,9 +366,10 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
 
     ensure_holder_tx(&mut tx, game_id).await?;
     let mut rng = StdRng::from_os_rng();
+    let cards = crate::api::app_state()?.cards;
+    let reason = "admin_override";
     let changes =
-        crate::server::cards::handoff_tx(&mut tx, game_id, team_id, now, "admin_override", &mut rng)
-            .await?;
+        crate::server::cards::handoff_tx(&*cards.rules, &mut tx, game_id, team_id, now, reason, &mut rng).await?;
     sqlx::query("UPDATE game_sessions SET claim_code = ? WHERE id = ?")
         .bind(&new_code)
         .bind(game_id)
@@ -591,17 +383,19 @@ pub async fn admin_set_hunted(game_id: i64, team_id: i64) -> Result<(), ServerFn
     }
 
     events()?.emit_game(game_id, ServerEvent::Handoff { game_id });
-    crate::server::cards::publish_game(&crate::api::app_state()?, game_id, &changes);
+    cards.publish(game_id, &changes);
     Ok(())
 }
 
 #[cfg(all(test, feature = "ssr"))]
 mod tests {
     use super::*;
+    use crate::server::games::game_on;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 
     #[tokio::test]
     async fn simultaneous_claims_roll_the_code_once_and_preserve_reader_snapshot() {
+        crate::card_packs::install_card_game();
         let path = std::env::temp_dir().join(format!("gps-claim-{}.db", uuid::Uuid::new_v4()));
         let pool = SqlitePoolOptions::new()
             .max_connections(3)
@@ -613,7 +407,7 @@ mod tests {
             )
             .await
             .unwrap();
-        sqlx::migrate!().run(&pool).await.unwrap();
+        crate::server::tables::migrate(&mut *pool.acquire().await.unwrap()).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO game_sessions (id, game_name, status, is_active, spectator_code, claim_code)
              VALUES (1, 'Test', 'running', 1, 'SPECTATE', 'CLAIM');
@@ -625,14 +419,13 @@ mod tests {
              INSERT INTO box_holds (game_id,team_id,start_reason) VALUES (1,1,'game_start');",
         ).execute(&pool).await.unwrap();
         let mut reader = pool.begin().await.unwrap();
-        let (before, _) = game_view(&mut reader, 1, ViewerMode::Spectator, Some("SPECTATE"))
-            .await
-            .unwrap();
+        let before = game_on(&mut *reader, 1).await.unwrap().unwrap();
         assert_eq!(before.hunted_team_id, Some(1));
-        assert!(claim_for_session(&pool, "revoked", "CLAIM").await.is_err());
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        assert!(claim_for_session(&rules, &pool, "revoked", "CLAIM").await.is_err());
         let (blue, green) = tokio::join!(
-            claim_for_session(&pool, "blue", "CLAIM"),
-            claim_for_session(&pool, "green", "CLAIM"),
+            claim_for_session(&rules, &pool, "blue", "CLAIM"),
+            claim_for_session(&rules, &pool, "green", "CLAIM"),
         );
         let (winner, loser) = match (blue, green) {
             (Ok(_), Err(e)) => (2, e),
@@ -687,7 +480,8 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let refused = claim_for_session(&pool, "green", "CLAIM")
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        let refused = claim_for_session(&rules, &pool, "green", "CLAIM")
             .await
             .unwrap_err();
         assert!(
@@ -695,7 +489,7 @@ mod tests {
             "{refused}"
         );
 
-        claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap();
         let locks: Vec<(i64, Option<i64>)> = sqlx::query_as(
             "SELECT team_id, instance_id FROM team_challenge_locks WHERE cleared_at IS NULL ORDER BY team_id",
         )
@@ -731,7 +525,8 @@ mod tests {
         .await
         .unwrap();
 
-        let refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        let rules = crate::server::gps_tag::GpsTag::offline(&pool).await;
+        let refused = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap_err();
         assert!(
             refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
             "{refused}"
@@ -745,7 +540,7 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let still_refused = claim_for_session(&pool, "blue", "CLAIM").await.unwrap_err();
+        let still_refused = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap_err();
         assert!(
             still_refused.to_string().contains("Complete Voodoo Doll before claiming The Box"),
             "{still_refused}"
@@ -756,7 +551,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        let (_, team, _, _) = claim_for_session(&pool, "blue", "CLAIM").await.unwrap();
+        let (_, team, _, _) = claim_for_session(&rules, &pool, "blue", "CLAIM").await.unwrap();
         assert_eq!(team, "Blue");
     }
 }

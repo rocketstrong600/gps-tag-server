@@ -1,0 +1,276 @@
+# What the card code needs to know about GPS Tag.
+# docs/CARD_GAME.md says what each setting does.
+name = "GPS Tag"
+
+# The sides a team can be on. src/server/gps_tag.rs says who's on which.
+[[roles]]
+id = "hunter"
+name = "Hunter"
+plural = "Hunters"
+
+[[roles]]
+id = "hunted"
+name = "Hunted"
+plural = "Hunted"
+holds = "The Box"
+near = "within_box_m"
+immunity = "tag immunity"
+
+# The channels every pack has, unless it changes them.
+[channels.box_movement]
+name = "Box Movement"
+description = "Restricts how the Hunted team can move or handle The Box."
+icon = "box"
+color = "#ef4444"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 180
+clears_on_handoff = true
+
+[channels.task_prompt]
+name = "Photo & Task"
+description = "Requires the target to complete a timed photo, video, or location prompt."
+icon = "camera"
+color = "#f59e0b"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 120
+
+[channels.disruption]
+name = "Disruption"
+description = "Interferes with power-ups, cards, or team actions."
+icon = "bolt"
+color = "#a855f7"
+applies_to = "all"
+max_active = 1
+cooldown_secs = 90
+
+# Piles, hands and lists show the types in this order.
+[[types]]
+id = "challenge"
+name = "Challenge"
+plural = "Challenges"
+colour = "cyan"
+get = "draw"
+stock = "limited"
+use = "prove"
+target = "never"
+can_pass = true
+hand_limit = 5
+starting = 3
+discard_fee = 20
+art = { front = ["#0f172a", "#0284c7", "#38bdf8"], back = ["#0c1929", "#0284c7"], category = "#38bdf8", badge = "#34d399" }
+
+[[types]]
+id = "curse"
+name = "Curse"
+plural = "Curses"
+colour = "rose"
+get = "mystery"
+stock = "limited"
+use = "play"
+target = "required"
+hostile = true
+channels = true
+can_stand = true
+hand_limit = 3
+discard_fee = 20
+art = { front = ["#1c0d14", "#be123c", "#fb7185"], back = ["#1a0910", "#e11d48"], category = "#fda4af", badge = "#fb7185" }
+
+# The more a team pays, the rarer the curse and the safer the draw.
+[types.odds]
+rarity_sigma = 22.0
+steps = [
+    { spend = 50, rarity = 20.0, backfire = 0.40 },
+    { spend = 100, rarity = 50.0, backfire = 0.25 },
+    { spend = 200, rarity = 80.0, backfire = 0.10 },
+    { spend = 350, rarity = 95.0, backfire = 0.05 },
+]
+
+[[types]]
+id = "powerup"
+name = "Power-up"
+plural = "Power-ups"
+colour = "amber"
+get = "shop"
+stock = "unlimited"
+use = "play"
+target = "optional"
+by_role = true
+art = { front = ["#17132a", "#d97706", "#fbbf24"], back = ["#131024", "#f59e0b"], category = "#fcd34d", badge = "#22d3ee" }
+
+# What a played card can do. The card engine runs the ones that say what they
+# do. src/server/gps_tag has the code for the rest.
+[[effects]]
+id = "box_fragile"
+label = "Fragile Box"
+summary = "Sharp bumps to The Box count as violations."
+fits = "hostile"
+on_holder = true
+breakable = true
+fields = [
+    { key = "warmup_secs", label = "Warm-up (seconds)", help = "Grace time before the curse starts watching The Box.", kind = "seconds", min = 0, start = 15, default = 0 },
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 300 },
+    { key = "max_accel_mg", label = "Bump limit (mg)", help = "Acceleration at or above this counts as a violation. 1000 mg is 1 g; 0 turns the check off.", kind = "integer", min = 0, max = 65535, default = 1200 },
+    { key = "max_gyro_dps", label = "Turn limit (°/s)", help = "Rotation at or above this counts as a violation; 0 turns the check off.", kind = "integer", min = 0, max = 65535, default = 0 },
+    { key = "ends_on_violation", label = "End at the first violation", help = "Off: every violation runs the violation actions until the curse ends.", kind = "yes_no", default = false },
+]
+
+[[effects]]
+id = "box_dont_move"
+label = "Don't Move"
+summary = "The Box must stay still."
+fits = "hostile"
+on_holder = true
+breakable = true
+fields = [
+    { key = "warmup_secs", label = "Warm-up (seconds)", help = "Grace time before the curse starts watching The Box.", kind = "seconds", min = 0, start = 15, default = 0 },
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 120 },
+    { key = "max_accel_mg", label = "Bump limit (mg)", help = "Acceleration at or above this counts as a violation. 1000 mg is 1 g; 0 turns the check off.", kind = "integer", min = 0, max = 65535, default = 250 },
+    { key = "max_gyro_dps", label = "Turn limit (°/s)", help = "Rotation at or above this counts as a violation; 0 turns the check off.", kind = "integer", min = 0, max = 65535, default = 45 },
+    { key = "ends_on_violation", label = "End at the first violation", help = "Off: every violation runs the violation actions until the curse ends.", kind = "yes_no", default = true },
+]
+
+[[effects]]
+id = "box_speed_limit"
+label = "Speed limit"
+summary = "The Box must stay under a speed."
+fits = "hostile"
+on_holder = true
+breakable = true
+fields = [
+    { key = "warmup_secs", label = "Warm-up (seconds)", help = "Grace time before the curse starts watching The Box.", kind = "seconds", min = 0, start = 15, default = 0 },
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 600 },
+    { key = "max_speed_mps", label = "Speed limit (m/s)", help = "Walking pace is about 1.4 m/s.", kind = "number", min = 0.1, start = 1.5 },
+    { key = "window_secs", label = "Averaging window (seconds)", help = "Speed is averaged over this long.", kind = "seconds", max = 65535, default = 15 },
+    { key = "ends_on_violation", label = "End at the first violation", help = "Off: every violation runs the violation actions until the curse ends.", kind = "yes_no", default = false },
+]
+
+[[effects]]
+id = "box_projection"
+label = "Projection"
+summary = "The signature Hunters see stays a set distance and direction from the Hunted."
+fits = "helpful"
+helps = { role = "hunted", why = "moves the Hunted's signature" }
+fields = [
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 600 },
+    { key = "bearing_deg", label = "Direction (°)", help = "0 is north, 90 is east.", kind = "direction", start = 0 },
+    { key = "distance_m", label = "Distance (m)", help = "How far from the Hunted's real position.", kind = "distance", start = 300 },
+]
+
+[[effects]]
+id = "box_decoy"
+label = "Decoy"
+summary = "A false signature walks off and waits there."
+fits = "helpful"
+helps = { role = "hunted", why = "moves the Hunted's signature" }
+fields = [
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 600 },
+    { key = "bearing_deg", label = "Direction (°)", help = "0 is north, 90 is east.", kind = "direction", start = 0 },
+    { key = "distance_m", label = "Distance (m)", help = "How far from the Hunted's real position.", kind = "distance", start = 300 },
+    { key = "speed_mps", label = "Speed (m/s)", help = "Leave blank for walking pace.", kind = "number", min = 0.1, optional = true },
+]
+
+[[effects]]
+id = "bearing"
+label = "Dowsing (bearing)"
+summary = "Shows the bearing from the player to the signature."
+fits = "helpful"
+reads_position = true
+compass = true
+on_map = true
+fields = [
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 60 },
+]
+
+# Older packs give a `sectors` count, which is ignored.
+[[effects]]
+id = "sector"
+label = "Echo (sector)"
+summary = "Names the sector of the game's map that holds the signature. The Gamemaster draws the sectors on the game's Setup tab."
+fits = "helpful"
+on_map = true
+
+[[effects]]
+id = "within_radius"
+label = "Within radius"
+summary = "Tells the player whether the signature is within a radius of them."
+fits = "helpful"
+reads_position = true
+on_map = true
+fields = [
+    { key = "radius_m", label = "Radius (m)", kind = "number", min = 1, start = 500 },
+]
+
+[[effects]]
+id = "hotter_colder"
+label = "Hotter / colder"
+summary = "How hot or cold the player is, in eight steps from really cold to on fire. Give the card usage charges."
+fits = "helpful"
+reads_position = true
+on_map = true
+fields = [
+    { key = "hottest_m", label = "On fire within (m)", kind = "number", min = 1, below = "coldest_m", default = 40 },
+    { key = "coldest_m", label = "Really cold beyond (m)", help = "The other steps are spread between the two.", kind = "number", min = 1, default = 2000 },
+    { key = "vary_pct", label = "Vary by up to (%)", help = "Each card played moves both distances by a random share up to this, so a word doesn't give away an exact distance. 0 keeps them fixed.", kind = "integer", min = 0, max = 100, default = 50 },
+]
+
+[[effects]]
+id = "nearest_place"
+label = "Nearest place"
+summary = "Names the nearest place of a type to the signature."
+fits = "helpful"
+fields = [
+    { key = "place_type", label = "Place type", kind = "text", example = "restaurant", start = "restaurant" },
+]
+
+[[effects]]
+id = "swap_hands"
+label = "Swap hands"
+summary = "Swap challenge hands with the target team."
+does = "swap_hands"
+
+[[effects]]
+id = "assign_challenge"
+label = "Assign a challenge"
+summary = "The target must complete a challenge the player picks from their hand, before the deadline."
+does = "pass_card"
+
+[[effects]]
+id = "lethargy"
+label = "Lethargy"
+summary = "The target can't use power-ups."
+does = { block_cards = "powerup" }
+
+[[effects]]
+id = "stranded"
+label = "Stranded"
+summary = "The target can't cross a road."
+breakable = true
+fields = [
+    { key = "duration_secs", label = "Duration (seconds)", help = "How long the effect lasts.", kind = "seconds", start = 300 },
+    { key = "get_back_secs", label = "Time to get back (seconds)", help = "If its GPS says they crossed, The Box beeps for this long before the curse is broken. 0 leaves it to the Gamemaster.", kind = "integer", min = 0, max = 300, optional = true, start = 30, default = 0 },
+]
+
+[[effects]]
+id = "replace_hand_card_blocker"
+label = "Hand blocker"
+summary = "Takes up a hand slot until the team pays to discard it."
+does = "fill_slot"
+
+[[effects]]
+id = "custom"
+label = "Custom handler"
+summary = "Calls a custom handler with your parameters."
+does = "by_hand"
+
+# Card Studio's shortcut for filling in a card.
+[[recipes]]
+name = "Fragile Box"
+kind = "curse"
+[recipes.card]
+rarity = 75
+channel = "box_movement"
+targeting = { target = "hunted" }
+effects = [{ type = "box_fragile", warmup_secs = 15, duration_secs = 300 }]
+on_violation = [{ type = "add_time_secs", delta = -120, reason = "Fragile Box shock violation" }]

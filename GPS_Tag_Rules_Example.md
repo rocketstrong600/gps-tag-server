@@ -14,11 +14,11 @@ The team with the most time at the end of the game wins. You can be on the other
 
 ## Starting the game
 
-Sign up on the website with your name, phone number and PIN. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
+Open the Gamemaster’s invite link, or type its code on the website, and sign up with your name, phone number and PIN. The invite works until the game starts. Verify your number and join the game. The Gamemaster can let everyone pick their own teams, assign teams or shuffle everyone into teams at random.
 
 Once your team’s together, tap **Take team photo** in the lobby. Get everyone in the shot so the Gamemaster can see who’s on your team and what you’re wearing. One photo does the whole team. You can retake it before the game starts. If someone joins or leaves before then, take a new one.
 
-Players see a small round copy beside your team’s name on the scoreboard and when choosing a team to play a card on. Only the Gamemaster can open the full photo. They can check it against your proof for cards like *Selfie!* and *Paparazzi*. The AI never sees your team photo.
+Everyone playing sees your photo beside your team’s name in the lobby, on the scoreboard and in the log. Tap one on the scoreboard to fill the screen and see who you’re up against. The Gamemaster can check it against your proof for cards like *Selfie!* and *Paparazzi*. Spectators don’t get team photos and the AI never sees them.
 
 The Gamemaster picks the card packs, starting cash, the starting hand, hand limits, the throw-away fee, Curse Shop prices and odds, tag immunity, whether photo tags are allowed and how often teams can be cursed. Once the game starts, the cards are fixed for that game. You can keep editing a pack in Card Studio for the next game without changing a card someone is already holding.
 

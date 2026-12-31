@@ -1,0 +1,439 @@
+/* The looks every page shares: layout, type, buttons, forms, badges, tabs,
+   dialogs and drawers. An app imports this after its parts' own styles (see
+   docs/UI_KIT.md). */
+@layer base {
+    html {
+        color-scheme: dark;
+    }
+
+    body {
+        @apply bg-slate-950 text-slate-100 antialiased selection:bg-cyan-500/30 selection:text-cyan-100;
+    }
+}
+
+@layer components {
+    /* =====================================================================
+     * Page containers & structural layout
+     * ===================================================================== */
+    .page-narrow {
+        @apply mx-auto max-w-md px-4 py-6 sm:py-8 space-y-6;
+    }
+    .page-wide {
+        @apply mx-auto max-w-2xl px-4 py-6 sm:py-8 space-y-6;
+    }
+    .page-dashboard {
+        @apply mx-auto max-w-5xl px-4 py-6 sm:py-8 space-y-6;
+    }
+    .tab-count {
+        @apply ml-1.5 inline-flex min-w-5 items-center justify-center rounded-full bg-cyan-500 px-1.5 text-[11px] font-bold text-slate-950;
+    }
+    .page-header {
+        @apply flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-4;
+    }
+    .divider {
+        @apply border-t border-slate-800/80;
+    }
+
+    /* =====================================================================
+     * Typography
+     * ===================================================================== */
+    .page-title {
+        @apply text-2xl font-bold tracking-tight text-slate-100;
+    }
+    .section-title {
+        @apply text-lg font-semibold tracking-tight text-slate-100;
+    }
+    .section-subtitle {
+        @apply mt-0.5 text-sm text-slate-400;
+    }
+    .eyebrow {
+        @apply text-xs font-semibold uppercase tracking-wider text-cyan-400;
+    }
+    .meta-text {
+        @apply font-mono text-xs text-slate-400;
+    }
+    .loading-text {
+        @apply text-sm text-slate-400;
+    }
+
+    /* =====================================================================
+     * Surfaces & Cards
+     * ===================================================================== */
+    .card {
+        @apply rounded-2xl border border-slate-800/80 bg-slate-900/70 p-4 sm:p-6 shadow-xl shadow-black/30 backdrop-blur;
+    }
+    .card-subtle {
+        @apply rounded-xl border border-slate-800/70 bg-slate-950/60 p-4;
+    }
+    .card-footer {
+        @apply flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-4;
+    }
+
+    /* =====================================================================
+     * Form controls (outdoor-readable contrast + 16px mobile text to prevent iOS zoom)
+     * ===================================================================== */
+    .field-label {
+        @apply block text-xs font-medium uppercase tracking-wider text-slate-300;
+    }
+    label.field-label {
+        @apply min-w-0 text-sm font-medium normal-case tracking-normal;
+    }
+    .field-hint {
+        @apply mt-1 block text-xs font-normal normal-case tracking-normal text-slate-400;
+    }
+    .form-grid {
+        @apply grid grid-cols-1 gap-3 sm:grid-cols-2;
+    }
+    .form-actions {
+        @apply flex flex-wrap items-center justify-end gap-2;
+    }
+    .input, .input-code, .textarea {
+        @apply block min-w-0 font-normal normal-case tracking-normal;
+    }
+
+    /* The line that opens a folded section. */
+    .disclosure {
+        @apply cursor-pointer text-sm font-semibold text-slate-200;
+    }
+    .input {
+        @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-base sm:text-sm text-slate-100
+               placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
+               disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .input-code {
+        @apply mt-1.5 w-full rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-3 text-center
+               font-mono text-lg tracking-[0.35em] text-slate-100 placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
+               disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .textarea {
+        @apply mt-1.5 min-h-24 w-full resize-y rounded-lg border border-slate-700/80 bg-slate-950/80 px-3.5 py-2.5 text-base sm:text-sm text-slate-100
+               placeholder:text-slate-400 transition
+               focus:border-cyan-400 focus:ring-2 focus:ring-cyan-400/30 focus:outline-none
+               disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .upload-zone {
+        @apply flex cursor-pointer flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700
+               bg-slate-950/50 px-4 py-8 text-center text-sm text-slate-400 transition
+               hover:border-cyan-500/50 hover:bg-slate-900/60;
+    }
+
+    /* =====================================================================
+     * Buttons
+     * ===================================================================== */
+    .btn-primary {
+        @apply inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-semibold text-slate-950
+               shadow-sm shadow-cyan-500/20 transition
+               hover:bg-cyan-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-secondary {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800/80 px-3.5 py-2 text-sm font-medium text-slate-200
+               transition hover:border-slate-600 hover:bg-slate-800 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-success {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-semibold text-slate-950
+               shadow-sm shadow-emerald-500/20 transition
+               hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-warning {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-slate-950
+               shadow-sm shadow-amber-500/20 transition
+               hover:bg-amber-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-danger {
+        @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white
+               shadow-sm shadow-rose-600/20 transition
+               hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-danger-sm {
+        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white
+               transition hover:bg-rose-500 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-ghost {
+        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 px-3 py-1.5 text-xs font-medium text-slate-300
+               transition hover:border-slate-600 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/60 disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .btn-danger-ghost {
+        @apply inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-slate-700/90 px-3 py-1.5 text-xs font-medium text-slate-300
+               transition hover:border-rose-500/40 hover:bg-rose-500/10 hover:text-rose-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-50;
+    }
+
+    /* On or off: the knob slides right and the track lights up. The button is
+       wider than it looks, so it's easy to hit. */
+    .switch {
+        @apply relative inline-block h-11 w-14 shrink-0 cursor-pointer rounded-lg focus-visible:outline-2 focus-visible:outline-cyan-400 disabled:cursor-not-allowed disabled:opacity-50;
+    }
+    .switch::before, .switch::after {
+        content: "";
+        @apply absolute top-1/2 -translate-y-1/2 rounded-full transition;
+    }
+    .switch::before {
+        @apply inset-x-1 h-7 border border-slate-600 bg-slate-800;
+    }
+    .switch::after {
+        @apply left-2 h-5 w-5 bg-slate-300;
+    }
+    .switch[aria-checked="true"]::before {
+        @apply border-emerald-400 bg-emerald-600;
+    }
+    .switch[aria-checked="true"]::after {
+        @apply translate-x-5 bg-white;
+    }
+
+    /* =====================================================================
+     * Lists & Interactive Rows
+     * ===================================================================== */
+    .scroll-list {
+        @apply max-h-80 space-y-2 overflow-y-auto pr-1;
+    }
+    .panel-row, .panel-row-interactive, .panel-row-active, .panel-row-selected {
+        @apply flex min-w-0 items-center justify-between gap-3 rounded-xl border px-3 py-3 sm:px-4;
+        overflow-wrap: anywhere;
+    }
+    .panel-row, .panel-row-interactive {
+        @apply border-slate-800 bg-slate-950/60;
+    }
+    .panel-row-interactive {
+        @apply transition hover:border-cyan-500/50 hover:bg-slate-900;
+    }
+    .panel-row-active {
+        @apply border-emerald-500/40 bg-emerald-500/5 transition hover:border-emerald-400/70 hover:bg-emerald-500/10;
+    }
+    .panel-row-selected {
+        @apply border-cyan-500/50 bg-cyan-500/10 transition hover:border-cyan-400/80;
+    }
+    .empty-state {
+        @apply rounded-lg border border-dashed border-slate-800 py-8 text-center text-sm text-slate-400;
+    }
+
+    /* =====================================================================
+     * Status badges & indicator dots
+     * ===================================================================== */
+    .badge-emerald {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-300;
+    }
+    .badge-amber {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300;
+    }
+    .badge-rose {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-rose-500/30 bg-rose-500/10 px-2.5 py-0.5 text-xs font-medium text-rose-300;
+    }
+    .badge-cyan {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-cyan-500/30 bg-cyan-500/10 px-2.5 py-0.5 text-xs font-medium text-cyan-300;
+    }
+    .badge-muted {
+        @apply inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-xs font-medium text-slate-400;
+    }
+
+    /* One of a row of small choices, such as the log's filters. */
+    .chip {
+        @apply inline-flex cursor-pointer items-center justify-center rounded-full border border-slate-700 bg-slate-800/80 px-3 py-1 text-xs font-medium text-slate-300 transition hover:text-slate-100;
+    }
+    .chip[aria-pressed="true"] {
+        @apply border-cyan-500/40 bg-cyan-500/15 text-cyan-200;
+    }
+
+    /* Links down a long tab, in one line that scrolls sideways. Each lands
+       its section below the sticky bar. */
+    .jump-links {
+        @apply -mx-4 flex gap-2 overflow-x-auto px-4;
+        scrollbar-width: none;
+    }
+    .jump-links > * { @apply shrink-0; }
+    .status-dot-emerald {
+        @apply h-1.5 w-1.5 rounded-full bg-emerald-400;
+    }
+    .status-dot-amber {
+        @apply h-1.5 w-1.5 rounded-full bg-amber-400;
+    }
+    .status-dot-rose {
+        @apply h-1.5 w-1.5 rounded-full bg-rose-400;
+    }
+    .status-dot-muted {
+        @apply h-1.5 w-1.5 rounded-full bg-slate-500;
+    }
+
+    /* =====================================================================
+     * Feedback banners / alerts
+     * ===================================================================== */
+    .alert-success {
+        @apply rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-sm text-emerald-300;
+    }
+    .alert-error {
+        @apply rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-sm text-rose-300;
+    }
+    .alert-warning {
+        @apply rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-sm text-amber-300;
+    }
+    .alert-info {
+        @apply rounded-lg border border-cyan-500/30 bg-cyan-500/10 px-3.5 py-2.5 text-sm text-cyan-300;
+    }
+
+    /* =====================================================================
+     * Navigation, Tabs & Mobile HUD bar
+     * ===================================================================== */
+    .tab-bar {
+        /* Even widths while the names fit, then it scrolls sideways. */
+        @apply relative grid grid-flow-col gap-1 overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/80 p-1;
+        grid-auto-columns: minmax(max-content, 1fr);
+        scrollbar-width: none;
+    }
+    .tab {
+        @apply cursor-pointer rounded-lg px-2 py-2 text-center text-xs font-medium text-slate-400 transition hover:text-slate-200 sm:px-3;
+    }
+    .tab-active {
+        @apply cursor-pointer rounded-lg bg-slate-800 px-2 py-2 text-center text-xs font-semibold text-cyan-300 shadow-sm sm:px-3;
+    }
+
+    /* =====================================================================
+     * Telemetry, stats & timers
+     * ===================================================================== */
+    .stat-box {
+        @apply rounded-xl border border-slate-800/80 bg-slate-950/60 px-3.5 py-3;
+    }
+    .stat-label {
+        @apply text-[11px] font-medium uppercase tracking-wider text-slate-400;
+    }
+    .stat-value {
+        @apply mt-1 font-mono text-xl font-bold tabular-nums text-slate-100;
+    }
+    .timer {
+        @apply font-mono text-2xl font-bold tabular-nums tracking-tight text-slate-100;
+    }
+
+    /* =====================================================================
+     * Modals
+     * ===================================================================== */
+    /* Asks before something happens (`Confirm`). */
+    dialog.confirm {
+        @apply m-auto w-[min(92vw,26rem)] rounded-2xl border border-slate-700 bg-slate-900 p-5 text-left text-slate-100 shadow-2xl shadow-black/60;
+    }
+    dialog.confirm[open] {
+        @apply grid gap-3;
+    }
+    dialog.confirm::backdrop {
+        background: rgb(2 6 23 / 80%);
+    }
+    dialog.confirm .form-actions {
+        @apply mt-1;
+    }
+    @media (max-width: 22rem) {
+        .tab, .tab-active { padding-inline: .5rem; }
+    }
+
+    /* Pull-out drawers. The handles sit on the screen edges; tap to open. */
+    .drawer-handle {
+        position: fixed;
+        /* Level with the fan's dots, below the cards. */
+        bottom: 1rem;
+        z-index: 30;
+        min-height: 5.5rem;
+        width: 2.75rem;
+        display: grid;
+        place-items: center;
+        background: color-mix(in oklab, var(--color-slate-800) 92%, transparent);
+        border: 1px solid var(--color-slate-600);
+        color: var(--color-slate-200);
+        font-size: .72rem;
+        font-weight: 600;
+        letter-spacing: .05em;
+        cursor: pointer;
+        box-shadow: 0 6px 14px #0007;
+    }
+    .drawer-handle span { writing-mode: vertical-rl; }
+    .drawer-handle.left { left: 0; border-left: 0; border-radius: 0 .7rem .7rem 0; }
+    .drawer-handle.left span { rotate: 180deg; }
+    .drawer-handle.right { right: 0; border-right: 0; border-radius: .7rem 0 0 .7rem; }
+    .drawer-handle:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+    .side-drawer {
+        position: fixed;
+        inset-block: 0;
+        margin: 0;
+        padding: 0;
+        width: min(90vw, 26rem);
+        max-width: none;
+        height: 100dvh;
+        max-height: none;
+        border: 0;
+        background: var(--color-slate-950);
+        color: var(--color-slate-100);
+        overflow: hidden;
+    }
+    .side-drawer[open] { display: flex; flex-direction: column; }
+    .side-drawer.left { left: 0; right: auto; border-right: 1px solid var(--color-slate-800); }
+    .side-drawer.right { right: 0; left: auto; border-left: 1px solid var(--color-slate-800); }
+    .side-drawer::backdrop { background: #020617b3; }
+    .side-drawer.left[open] { animation: drawer-from-left 220ms ease-out; }
+    .side-drawer.right[open] { animation: drawer-from-right 220ms ease-out; }
+
+    /* A tapped photo, over everything. */
+    .photo-view {
+        position: fixed;
+        inset: 0;
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        max-width: none;
+        height: 100dvh;
+        max-height: none;
+        border: 0;
+        background: #000;
+        cursor: pointer;
+    }
+    .photo-view img { width: 100%; height: 100%; object-fit: contain; }
+    .photo-view button {
+        position: absolute;
+        top: .75rem;
+        right: .75rem;
+        min-height: 44px;
+        padding: 0 1.1rem;
+        border-radius: 999px;
+        border: 1px solid #fff8;
+        background: #0b1020d9;
+        color: #fff;
+        font-weight: 700;
+        cursor: pointer;
+    }
+    .photo-view button:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: 2px; }
+    .drawer-header {
+        display: flex;
+        justify-content: flex-end;
+        padding: .6rem .75rem 0;
+    }
+    .drawer-body {
+        flex: 1;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        display: flex;
+        flex-direction: column;
+        gap: 1rem;
+        padding: .25rem 1rem 1rem;
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .side-drawer[open] { animation: none; }
+    }
+    .drawer-body > * { flex-shrink: 0; }
+
+    @media (pointer: coarse) {
+        .btn-primary,
+        .btn-secondary,
+        .btn-success,
+        .btn-warning,
+        .btn-danger,
+        .btn-ghost,
+        .btn-danger-ghost,
+        .btn-danger-sm,
+        .tab,
+        .tab-active,
+        .input,
+        .chip {
+            min-height: 44px;
+        }
+        .chip, .tab, .tab-active { min-width: 44px; }
+        .disclosure { padding-block: .75rem; }
+    }
+}
+
+@keyframes drawer-from-left { from { translate: -100% 0; } }
+@keyframes drawer-from-right { from { translate: 100% 0; } }

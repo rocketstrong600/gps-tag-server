@@ -1,21 +1,20 @@
-//! The running game's heads-up display, above the card table: your team, role,
-//! time and cash; who holds The Box and whether it can be claimed; your cards
-//! that are running, each opening its card; and effects on your team that
-//! aren't on a card.
+//! GPS Tag's part of the heads-up display above the card table: your side, who
+//! holds The Box and whether it can be claimed, the map, and your cards that
+//! are running, each opening its card.
 //! A Hunter team's own claim lock is the notice above its table, with the card
-//! that lifts it. The scores and the history ledger are in the side drawers.
-use card_studio::card_table::{InstanceId, TableState};
+//! that lifts it. The scores and the log are in the side drawers.
+use card_studio::{
+    card_table::{InstanceId, TableState},
+    hand::{ActiveCards, LiveTable},
+};
+use flow::ui::{GameHud, HudParts, Playing};
 use leptos::prelude::*;
+use map::ui::PlayerMap;
 
 use crate::{
-    api::auth::PlayerLogout,
     duration::format_duration,
-    models::{GameSession, GameStatus, Player, Scoreboard, TimedEffectView},
-    ui::{
-        game_log::{effect_timer, EffectRules},
-        hand::{ActiveCards, LiveTable},
-        live_game::LiveGame,
-    },
+    models::{BoxScore, BoxScores, GameStatus, Scoreboard, TeamScore},
+    ui::events::{CardFeed, Feed},
 };
 
 /// Whether The Box can be claimed off its holder right now.
@@ -28,13 +27,10 @@ enum ClaimState {
 }
 
 #[component]
-pub fn GameHud(
+pub fn BoxHud(
+    play: Playing,
     locked: Signal<bool>,
     hunted: Signal<bool>,
-    game: GameSession,
-    player: Player,
-    live: LiveGame,
-    logout: ServerAction<PlayerLogout>,
     /// The team's table, whose running cards the HUD lists.
     table: Option<LiveTable<TableState>>,
     /// Opens a held card.
@@ -42,77 +38,40 @@ pub fn GameHud(
     /// Opens the player map focused on an indicator ID.
     map_focus: RwSignal<Option<String>>,
 ) -> impl IntoView {
-    let team_id = player.team_id;
-    let game_id = game.id;
-    let summary = move || {
-        live.scores.get().map(|result| match result {
-            Ok(scores) => {
-                view! { <TeamSummary locked=locked scores=scores team_id=team_id now=live.now /> }
-                    .into_any()
-            }
-            Err(_) => {
-                view! { <p class="alert-warning">"Could not load the scores."</p> }.into_any()
-            }
-        })
-    };
-    let effects = move || {
-        live.log.get().and_then(Result::ok).map(|log| {
-            let server_now = log.server_now;
-            log.active_effects
-                .into_iter()
-                .filter(|e| !e.on_card && team_id.is_some() && e.target_team_id == team_id)
-                .map(|effect| view! { <EffectChip effect=effect now=live.now server_now=server_now /> })
-                .collect_view()
-        })
-    };
+    let (game_id, now) = (play.game.id, play.live.now);
+    let map = play.player.team_id.map(|team_id| {
+        let watch = vec![CardFeed::Packs(game_id).into(), CardFeed::Intel { game_id, team_id }.into()];
+        view! {
+            <PlayerMap game_id=game_id role=Some(Feed::Holder(game_id).into()) watch=watch focus_indicator=map_focus />
+        }
+        .into_any()
+    });
+    let running =
+        table.map(|table| view! { <ActiveCards table=table holder=hunted now=now reveal=reveal /> }.into_any());
     view! {
-        <header class="game-hud">
-            <Transition fallback=|| view! { <p class="loading-text">"Checking the holder…"</p> }>
-                {summary}
-            </Transition>
-            <AccountMenu game=game player=player logout=logout />
-            {team_id.map(|team_id| view! { <crate::ui::map::PlayerMap game_id=game_id team_id=team_id focus_indicator=map_focus /> })}
-            <div class="hud-effects">
-                {table.map(|table| view! { <ActiveCards table=table hunted=hunted now=live.now reveal=reveal /> })}
-                <Transition fallback=|| ()>{effects}</Transition>
-            </div>
-        </header>
+        <GameHud play=play loading="Checking the holder…" tools=map going=running
+            parts=move |board: &Scoreboard, me: &TeamScore, now| parts(board, me, now, locked) />
     }
 }
 
-#[component]
-fn TeamSummary(
-    locked: Signal<bool>,
-    scores: Scoreboard,
-    team_id: Option<i64>,
-    now: RwSignal<i64>,
-) -> impl IntoView {
-    let Some(me) = scores
+/// The team's side, and whether The Box can be claimed.
+fn parts(board: &Scoreboard, me: &TeamScore, now: Signal<i64>, locked: Signal<bool>) -> HudParts {
+    let hunted = BoxScore::of(me).is_hunted;
+    let immunity_secs = BoxScores::of(board).immunity_remaining_secs;
+    let paused = board.status == GameStatus::Paused;
+    let holder = board
         .teams
         .iter()
-        .find(|t| Some(t.team_id) == team_id)
-        .cloned()
-    else {
-        return view! {
-            <p class="hud-row alert-info">"Ask the Gamemaster to assign you to a team."</p>
-        }
-        .into_any();
-    };
-    let hunted = me.is_hunted;
-    let paused = scores.status == GameStatus::Paused;
-    let holder = scores
-        .teams
-        .iter()
-        .find(|t| t.is_hunted)
+        .find(|t| BoxScore::of(t).is_hunted)
         .map(|t| t.team_name.clone());
-    let now = move || now.get().max(scores.server_now);
+    let asked_at = board.server_now;
     let immunity = move || {
         let elapsed = if paused {
             0
         } else {
-            (now() - scores.server_now).max(0)
+            (now.get() - asked_at).max(0)
         };
-        (scores.immunity_remaining_secs - elapsed).max(0)
+        (immunity_secs - elapsed).max(0)
     };
     let state = move || match immunity() {
         secs if paused => ClaimState::Paused(secs),
@@ -131,24 +90,9 @@ fn TeamSummary(
     } else {
         "Pull the ribbon, tap the NFC tag and press Confirm claim. Once it goes through, take The Box and put the pin back in."
     };
-    let score = me.clone();
-    view! {
-        <div class="hud-row">
-            <span class=if hunted { "badge-amber" } else { "badge-cyan" }>
-                {if hunted { "Hunted" } else { "Hunter" }}
-            </span>
-            <strong class="hud-team">{me.team_name}</strong>
-            <span class="hud-stat">
-                <svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <circle cx="12" cy="12" r="9" /><path d="M12 6v6l4 2" />
-                </svg>
-                <span class="sr-only">"Your time"</span>
-                {move || format_duration(score.total_secs(now()))}
-            </span>
-            {me.cash.map(|cash| view! {
-                <span class="hud-stat hud-cash"><span class="sr-only">"Team cash"</span>{format!("${cash}")}</span>
-            })}
-        </div>
+    let side = if hunted { "badge-amber" } else { "badge-cyan" };
+    let badge = view! { <span class=side>{if hunted { "Hunted" } else { "Hunter" }}</span> };
+    let panel = view! {
         <details class="hud-box">
             <summary>
                 <svg aria-hidden="true" class="shrink-0" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round">
@@ -176,58 +120,6 @@ fn TeamSummary(
                 _ => how,
             }}</p>
         </details>
-    }
-    .into_any()
-}
-
-/// An effect on the team that no card shows, such as one the Gamemaster set.
-#[component]
-fn EffectChip(effect: TimedEffectView, now: RwSignal<i64>, server_now: i64) -> impl IntoView {
-    let TimedEffectView {
-        label,
-        instructions,
-        consequence,
-        duration_secs,
-        remaining_secs,
-        started_at,
-        ..
-    } = effect;
-    let timer = move || match duration_secs {
-        0 => "Until cleared".to_string(),
-        _ => effect_timer(remaining_secs, started_at, now.get().max(server_now)),
     };
-    view! {
-        <details class="hud-effect">
-            <summary>
-                <span>{format!("ϟ {label}")}</span>
-                <span class="timer">{timer}</span>
-            </summary>
-            <EffectRules instructions=instructions consequence=consequence />
-        </details>
-    }
-}
-
-/// The game and player names and logging out, out of the way of play.
-#[component]
-fn AccountMenu(
-    game: GameSession,
-    player: Player,
-    logout: ServerAction<PlayerLogout>,
-) -> impl IntoView {
-    view! {
-        <div class="hud-menu">
-            <button type="button" aria-label="Account" popovertarget="account-panel">
-                <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                    <circle cx="12" cy="8" r="4" /><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" />
-                </svg>
-            </button>
-            <div id="account-panel" popover="auto" class="hud-menu-panel">
-                <p class="font-semibold text-slate-100">{player.player_name}</p>
-                <p class="meta-text">{game.game_name}</p>
-                <ActionForm action=logout>
-                    <button type="submit" disabled=logout.pending() class="btn-danger-ghost w-full">"Log out"</button>
-                </ActionForm>
-            </div>
-        </div>
-    }
+    HudParts { badge: Some(badge.into_any()), panel: Some(panel.into_any()) }
 }

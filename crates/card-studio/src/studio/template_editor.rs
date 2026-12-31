@@ -4,10 +4,12 @@ use super::controls::{sample_vars, ColorField, EditorToolbar, FlipButton, Manife
 use leptos::prelude::*;
 
 use crate::{
+    card_game::card_game,
     card_table::{ChecklistSample, PlayerCard, PlayerCheckpoint},
+    card_type::CardKind,
     card_view::{CardView, PackFontsStyle},
     schema::{
-        CaptureMode, CardDef, CardKind, CardTemplateDef, CheckpointMode, DetailsFaceDef,
+        CaptureMode, CardDef, CardTemplateDef, CheckpointMode, DetailsFaceDef,
         LoadedPack, TextAlign, TextOverflowMode, TextRegionDef, TextTransform, TextVAlign,
         DETAILS_LIST_REGION, DETAILS_READING_REGION,
     },
@@ -107,9 +109,9 @@ fn default_region() -> TextRegionDef {
 fn fallback_sample_card(tpl_key: &str) -> CardDef {
     CardDef {
         id: "preview-sample".to_string(),
-        kind: CardKind::Challenge,
+        kind: CardKind::first_or_any(|_| true),
         category: "Tourist".to_string(),
-        channel: Some("box_movement".to_string()),
+        channel: card_game().channels.keys().next().cloned(),
         template: tpl_key.to_string(),
         front_image: None,
         back_image: None,
@@ -275,7 +277,7 @@ pub fn PackTemplateEditor(
                                 let default_img = img_assets_new
                                     .first()
                                     .cloned()
-                                    .unwrap_or_else(|| "assets/front_challenge.svg".to_string());
+                                    .unwrap_or_else(|| format!("assets/front_{}.svg", CardKind::first_or_any(|_| true).id));
                                 let (cloned_regions, cloned_details) = manifest_sig
                                     .get_untracked()
                                     .templates
@@ -303,7 +305,7 @@ pub fn PackTemplateEditor(
                                 "New template key"
                                 <input required
                                     type="text"
-                                    placeholder="e.g. challenge_gold"
+                                    placeholder=format!("e.g. {}_gold", CardKind::first_or_any(|_| true).id)
                                     class="input sm:w-44 font-mono"
                                     prop:value=move || new_tpl_key.get()
                                     on:input=move |ev| new_tpl_key.set(event_target_value(&ev))
@@ -458,7 +460,7 @@ pub fn PackTemplateEditor(
                             </label>
                         </div>
                         <p class="text-xs text-slate-400">
-                            "A card turns to its details artwork to show a challenge's checkpoints. Draw it with a large clear area, and place the "
+                            "A card turns to its details artwork to show its checkpoints. Draw it with a large clear area, and place the "
                             <code class="font-mono">{DETAILS_LIST_REGION}</code>
                             " region over it. Without one, checkpoints show on a plain panel over the front. What a card tells its team, such as a compass or a map, goes in a "
                             <code class="font-mono">{DETAILS_READING_REGION}</code>

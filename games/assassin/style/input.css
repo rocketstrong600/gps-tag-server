@@ -1,0 +1,7 @@
+@import "tailwindcss";
+/* Tailwind only looks for classes in this folder by itself. */
+@source "../../../crates";
+@import "../../../crates/card-studio/style/cards.css";
+@import "../../../crates/proof/style/proof.css";
+@import "../../../crates/flow/style/flow.css";
+@import "../../../crates/ui-kit/style/kit.css";

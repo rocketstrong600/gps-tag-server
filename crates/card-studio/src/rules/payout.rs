@@ -23,7 +23,9 @@ pub enum CardGrant {
         deck: CardKind,
         count: u16,
     },
-    Curse {
+    /// One bought unseen, for nothing.
+    Mystery {
+        deck: CardKind,
         risk_free: bool,
         rarity_min: Option<u8>,
         rarity_max: Option<u8>,
@@ -75,11 +77,13 @@ impl Payout {
                 CardActionSpec::DrawCards { deck, count } => {
                     self.grants.push(CardGrant::Draw { deck, count })
                 }
-                CardActionSpec::GrantCurseCard {
+                CardActionSpec::GrantCard {
+                    deck,
                     risk_free,
                     rarity_min,
                     rarity_max,
-                } => self.grants.push(CardGrant::Curse {
+                } => self.grants.push(CardGrant::Mystery {
+                    deck,
                     risk_free,
                     rarity_min,
                     rarity_max,
@@ -157,6 +161,7 @@ impl CardDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::card_type::tests::kind;
     use crate::rules::test_card;
     use serde_json::json;
 
@@ -196,10 +201,11 @@ mod tests {
             done.grants,
             [
                 CardGrant::Draw {
-                    deck: CardKind::Challenge,
+                    deck: kind("challenge"),
                     count: 2
                 },
-                CardGrant::Curse {
+                CardGrant::Mystery {
+                    deck: kind("curse"),
                     risk_free: true,
                     rarity_min: None,
                     rarity_max: Some(40)

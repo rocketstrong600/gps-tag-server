@@ -18,7 +18,7 @@ test("reduced motion keeps the whole hand card and shop price visible", async ({
   await expect(page.locator(".card-lab")).toHaveAttribute("data-ready", "true");
   await expectSeparateFaces(page.getByRole("region", { name: "Hand" }));
   // WebKit can paint the mirrored back on top of a face-up pile.
-  await expect(page.locator("#power-shop .game-card-back").last()).toHaveCSS("opacity", "0");
+  await expect(page.locator("#powerup-stack .game-card-back").last()).toHaveCSS("opacity", "0");
   await page.getByLabel("Shop for power-ups").tap();
   const dialog = page.getByRole("dialog");
   await dialog.getByLabel("Next card").tap();

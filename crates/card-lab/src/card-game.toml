@@ -1,0 +1,16 @@
+
+# A type only the Card Lab has, after GPS Tag's own. No code knows about it: the
+# lab shows that a game can add a type by describing it.
+[[types]]
+id = "trap"
+name = "Trap"
+plural = "Traps"
+colour = "emerald"
+get = "draw"
+stock = "limited"
+use = "play"
+target = "required"
+hostile = true
+hand_limit = 2
+discard_fee = 0
+art = { front = ["#052e24", "#059669", "#34d399"], back = ["#04231c", "#10b981"], category = "#6ee7b7", badge = "#34d399" }

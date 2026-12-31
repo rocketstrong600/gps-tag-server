@@ -20,7 +20,7 @@ with server() as (url, password, db):
     gm.call("set_active_game", game_id=game)
     players = {}
     for num, name in enumerate(("Red", "Blue"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
@@ -30,7 +30,7 @@ with server() as (url, password, db):
             cookies=cookies(player),
         )
     # Give Red a teammate so the GM can reassign Red off the Hunted team mid-game.
-    red2 = Session(url, routes)
+    red2 = Session(url, routes).invited(gm, game)
     red2_id = red2.call("create_player", game_id=game, player_name="Red 2",
                         phone_contact="0400000003", pin="1234")["id"]
     gm.call("admin_verify_player", player_id=red2_id)
@@ -73,8 +73,8 @@ with server() as (url, password, db):
         ).fetchone()[0])
         base_def["map_indicator_secs"] = 300
         conn.execute(
-            "INSERT INTO game_cards(id, game_id, pack_id, card_key, kind, category, template_key, definition_json)"
-            " VALUES (900, ?, 'cairns', 'radar-test', 'powerup', 'Hunted', 'powerup', ?)",
+            "INSERT INTO game_cards(id, game_id, pack_id, card_key, kind, category, template_key, definition_json, unlimited)"
+            " VALUES (900, ?, 'cairns', 'radar-test', 'powerup', 'Hunted', 'powerup', ?, 1)",
             (game, json.dumps(base_def)),
         )
         conn.execute(
@@ -88,7 +88,7 @@ with server() as (url, password, db):
             (game, players["Blue"]["team"], now, now),
         )
         conn.execute(
-            "INSERT INTO submissions(id, game_id, team_id, player_id, instance_id, checkpoint_id, capture,"
+            "INSERT INTO submissions(id, game_id, team_id, player_id, subject_id, step_id, capture,"
             " lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)"
             " VALUES (900, ?, ?, ?, 900, 'default', 'gps', -16.922, 145.775, 10.0, ?, 'approved', 'gps', ?, ?)",
             (game, players["Blue"]["team"], players["Blue"]["player"], now, now, now),

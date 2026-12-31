@@ -18,7 +18,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from live_box import TestBox, eventually, public_key
-from live_game import ROOT, Session, TestServer, free_port
+from live_game import ROOT, Session, TestServer, card_step, free_port
 from media_upload import routes as media_routes, upload
 
 # The Box waits on the Cairns Esplanade.
@@ -75,12 +75,12 @@ def answer(gm, game, team, title):
         fix = dict(lat=team["at"][0], lon=team["at"][1], accuracy_m=9, age_ms=0)
         player.call("submit_answer", as_json=True, instance_id=instance, checkpoint_id="default", text=None, gps=fix)
     else:
-        token = player.call("open_capture", instance_id=instance, checkpoint_id="default")["token"]
+        token = player.call("open_capture", as_json=True, subject=card_step(instance))["token"]
         status, _, body = upload(player, token, ("image/jpeg", PHOTO), json.dumps(dict(width=240, height=320)))
         assert status == 200, (status, body)
         sent = json.loads(body)["submission_id"]
         # The server has no Decision Model key, so the photo waits for the Gamemaster.
-        eventually(lambda: any(item["id"] == sent for item in gm.call("admin_review_queue", game_id=game)))
+        eventually(lambda: any(item["attempt"]["id"] == sent for item in gm.call("admin_review_queue", game_id=game)))
         gm.call("admin_review_submission", as_json=True, game_id=game, submission_id=sent,
                 ruling=dict(Approve=dict(option=None)))
 
@@ -105,13 +105,13 @@ with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") 
     gm.call("admin_toggle_game_pack", game_id=game, pack_id="cairns-city", enabled="true")
     teams = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player, at=PLACES[name])
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0, powerup_hand_limit = NULL")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
         for name, west in (("Esplanade", 145.7761), ("Marina", 145.7801)):
             conn.execute("INSERT INTO game_sectors(game_id, name, outline_json) VALUES (?, ?, ?)",
                          (game, name, outline(west, -16.9206)))
@@ -147,7 +147,7 @@ with TestServer(config) as srv, tempfile.TemporaryDirectory(prefix="test-box-") 
         gm.call("admin_grant_card", game_id=game, team_id=blue, game_card_id=cards[pack, key])
         with sqlite3.connect(db) as conn:
             instance = conn.execute("SELECT max(id) FROM game_card_instances").fetchone()[0]
-            row = dict(game_id=game, team_id=blue, instance_id=instance, checkpoint_id="default", capture=capture,
+            row = dict(game_id=game, team_id=blue, subject_id=instance, step_id="default", capture=capture,
                        status="approved", decided_by="gm", decided_at=now + 60, **evidence)
             sent = conn.execute(f"INSERT INTO submissions({', '.join(row)}) VALUES ({', '.join('?' * len(row))})",
                                 tuple(row.values())).lastrowid

@@ -1,0 +1,47 @@
+# What the card code needs to know about Assassin.
+# docs/CARD_GAME.md says what each setting does.
+name = "Assassin"
+
+# Everyone is on the same side.
+[[roles]]
+id = "assassin"
+name = "Assassin"
+plural = "Assassins"
+
+[[types]]
+id = "mission"
+name = "Mission"
+plural = "Missions"
+colour = "cyan"
+get = "draw"
+stock = "limited"
+use = "prove"
+target = "never"
+hand_limit = 3
+starting = 2
+discard_fee = 5
+art = { front = ["#0f172a", "#0284c7", "#38bdf8"], back = ["#0c1929", "#0284c7"], category = "#38bdf8", badge = "#34d399" }
+
+[[types]]
+id = "gadget"
+name = "Gadget"
+plural = "Gadgets"
+colour = "amber"
+get = "shop"
+stock = "unlimited"
+use = "play"
+target = "optional"
+art = { front = ["#17132a", "#d97706", "#fbbf24"], back = ["#131024", "#f59e0b"], category = "#fcd34d", badge = "#22d3ee" }
+
+# The card engine runs this one.
+[[effects]]
+id = "jam"
+label = "Jammer"
+summary = "The target can't use gadgets."
+does = { block_cards = "gadget" }
+
+# The code for this one is in src/server.rs.
+[[effects]]
+id = "look_back"
+label = "Look back"
+summary = "Says which teams are after yours."

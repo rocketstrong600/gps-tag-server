@@ -1,0 +1,268 @@
+/* What's around the card table: the player's hand pane, the choices for a card
+   being played, handing one over, and the Gamemaster's hand panel. The table
+   itself is in motion.css. */
+@layer components {
+    /* A running card in the hand, coloured like its seal. */
+    .hud-card {
+        display: flex;
+        align-items: center;
+        gap: .5rem;
+        max-width: 100%;
+        padding: .3rem .6rem;
+        border: 1px solid var(--color-amber-300);
+        border-radius: .8rem;
+        background: var(--color-amber-950);
+        color: var(--color-amber-100);
+        font-size: .82rem;
+        cursor: pointer;
+    }
+    .hud-card.hostile { border-color: #ff8a96; background: color-mix(in oklab, var(--color-rose-700) 70%, transparent); color: white; }
+    .hud-card.benefit { border-color: var(--color-teal-300); background: color-mix(in oklab, var(--color-teal-800) 70%, transparent); color: white; }
+    .hud-card-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .hud-card .timer { flex-shrink: 0; font: inherit; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+
+    /* The fan sizes itself to its container, so the pane takes what the HUD
+       leaves. */
+    .hand-pane {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+    }
+    .hand-pane > .loading-text, .hand-pane > .table-failed { margin: auto; }
+    .table-failed {
+        display: grid;
+        justify-items: center;
+        gap: .6rem;
+        max-width: 20rem;
+        text-align: center;
+        color: var(--color-rose-200);
+    }
+    .claim-lock-notice {
+        margin-bottom: .6rem;
+        border: 1px solid color-mix(in oklab, var(--color-amber-400) 45%, transparent);
+        border-radius: .9rem;
+        background: color-mix(in oklab, var(--color-amber-950) 70%, transparent);
+        color: var(--color-amber-100);
+        font-size: .9rem;
+        overflow: hidden;
+    }
+    .claim-lock-notice > * {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .65rem;
+        width: 100%;
+        min-height: 44px;
+        padding: .4rem .9rem;
+        text-align: left;
+    }
+    .claim-lock-notice > button + button {
+        border-top: 1px solid color-mix(in oklab, var(--color-amber-400) 28%, transparent);
+    }
+    .claim-lock-timer {
+        flex-shrink: 0;
+        font-family: var(--font-mono);
+        font-size: .8rem;
+        font-variant-numeric: tabular-nums;
+        color: var(--color-amber-300);
+    }
+    .claim-lock-notice button { cursor: pointer; }
+    .claim-lock-notice button:focus-visible { outline: 2px solid var(--color-cyan-300); outline-offset: -2px; }
+    .claim-lock-notice [aria-hidden] { font: 1.6rem/1 system-ui; }
+    .inspect-actions button.confirm { color: var(--color-rose-300); }
+    .inspect-actions button.inspect-dest {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+        padding: .35rem .85rem;
+        border: 1px solid rgb(249 115 22 / .55);
+        border-radius: 999px;
+        background: rgb(249 115 22 / .14);
+        color: var(--color-orange-200, #fed7aa);
+        font-weight: 600;
+    }
+    .inspect-actions button.inspect-dest:active { background: rgb(249 115 22 / .26); }
+    .inspect-hint, .inspect-note, .inspect-error, .table-note, .table-error {
+        max-width: 23rem;
+        margin: .6rem auto 0;
+        text-align: center;
+        font-size: .85rem;
+    }
+
+    /* Clear of the drawer handles at the screen's edges. */
+    .table-note, .table-error { padding-inline: 2rem; }
+    .inspect-hint { color: var(--color-slate-400); }
+    .inspect-note, .table-note { color: var(--color-cyan-200); font-weight: 600; }
+    .inspect-error, .table-error { color: var(--color-rose-300); }
+    .inspect-error:empty, .inspect-hint:empty, .inspect-note:empty { display: none; }
+
+    /* A swiped card's choices, in a tray under the raised card. */
+    .play-tray {
+        position: fixed;
+        inset: auto 0 0;
+        z-index: 4;
+        max-height: 58dvh;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        display: grid;
+        gap: .7rem;
+        padding: 1rem max(1rem, calc((100vw - 26rem) / 2)) 0;
+        background: var(--color-slate-900);
+        border-top: 1px solid #fff2;
+        border-radius: 1.1rem 1.1rem 0 0;
+        box-shadow: 0 -12px 30px #000a;
+        animation: tray-in calc(200ms * var(--card-tempo, 1)) cubic-bezier(.28,.08,.2,1);
+    }
+    @keyframes tray-in { from { transform: translateY(100%); } }
+    .play-heading { font-weight: 700; text-align: center; color: var(--color-slate-100); }
+    .play-label { font-size: .85rem; color: var(--color-slate-400); margin-bottom: .35rem; }
+    .play-teams { display: grid; gap: .45rem; }
+    .play-teams button, .play-compass button, .play-buttons button {
+        min-height: 44px;
+        border-radius: .8rem;
+        background: var(--color-slate-800);
+        color: var(--color-slate-100);
+        font-weight: 600;
+    }
+    .play-teams button {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: .75rem;
+        padding: .55rem .9rem;
+        text-align: left;
+    }
+    .play-teams small { flex: none; font-weight: 500; color: var(--color-slate-400); font-variant-numeric: tabular-nums; }
+    :is(.play-teams, .play-compass) button[aria-checked="true"] {
+        background: var(--color-cyan-500);
+        color: var(--color-slate-950);
+    }
+    :is(.play-teams, .play-compass) button[aria-checked="true"] small { color: var(--color-slate-900); }
+    .play-tray button:disabled { opacity: .45; cursor: not-allowed; }
+
+    /* A team to wait for: still easy to read, as when is the point. */
+    .play-teams button.waiting { opacity: 1; background: none; box-shadow: inset 0 0 0 1px #fff2; color: var(--color-slate-300); }
+    .play-teams button.waiting small { color: var(--color-amber-200); }
+    .play-compass { display: grid; grid-template-columns: repeat(4, 1fr); gap: .4rem; }
+    .play-tray input[type="range"] { display: block; width: 100%; height: 44px; accent-color: var(--color-cyan-400); }
+    .play-text { width: 100%; min-height: 44px; padding-inline: .7rem; border-radius: .7rem; background: var(--color-slate-800); }
+    .play-distance { display: grid; grid-template-columns: 1fr 6.5rem; gap: .6rem; align-items: center; }
+    .play-exact { display: flex; align-items: center; gap: .4rem; color: var(--color-slate-400); }
+    .play-compass + .play-exact { margin-top: .45rem; }
+    .play-exact input { text-align: right; font-variant-numeric: tabular-nums; }
+    .play-buttons {
+        position: sticky;
+        bottom: 0;
+        display: flex;
+        gap: .6rem;
+        padding-block: .55rem calc(.85rem + env(safe-area-inset-bottom));
+        background: var(--color-slate-900);
+    }
+    .play-buttons button { flex: 1; color: var(--color-cyan-200); }
+    .play-buttons .play-go { flex: 2; background: var(--color-cyan-500); color: var(--color-slate-950); font-weight: 700; }
+    @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+        .play-tray { align-content: start; inset: 0 0 0 auto; width: min(50vw, 26rem); max-height: none; padding: 1rem 1rem 0; border-radius: 1.1rem 0 0 1.1rem; }
+        @keyframes tray-in { from { transform: translateX(100%); } }
+    }
+    @media (prefers-reduced-motion: reduce) {
+        .play-tray, .pass-on { animation: none; }
+    }
+
+    /* The card to hand over, in the shop's fan where the played card was. */
+    .pass-on {
+        position: fixed;
+        inset: 0;
+        z-index: 4;
+        display: grid;
+        grid-template-columns: min(95vw, 40rem);
+        place-content: center;
+        gap: .5rem;
+        outline: none;
+        animation: pass-on-in calc(180ms * var(--card-tempo, 1)) ease-out;
+    }
+    @keyframes pass-on-in { from { opacity: 0; transform: translateY(1.5rem); } }
+    .card-inspection:has(.pass-on) > .inspection-face { visibility: hidden; }
+    .pass-on .market-browse { height: min(100dvh - 124px, 124vw, 39rem); }
+
+    /* Room above the row, or its edge would cut off a card on its way up. */
+    .pass-on .fan-track { margin-top: -50dvh; padding-top: calc(50dvh + 20px); }
+    .pass-on-head {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: .5rem;
+        justify-self: center;
+        max-width: 100%;
+        padding-inline: 3rem;
+        position: relative;
+        z-index: 1;
+        min-height: 44px;
+        color: var(--color-slate-300);
+        transition: opacity calc(120ms * var(--card-tempo, 1));
+    }
+
+    /* A card on its way up passes over it. */
+    .pass-on:has(.swipe-up:is(.dragging, .thrown)) .pass-on-head { opacity: 0; }
+    .pass-on-head > :is(span:first-of-type, b) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pass-on-head b { color: white; }
+    .pass-on-head button {
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 44px;
+        min-height: 44px;
+        font-size: 1.6rem;
+        line-height: 1;
+        color: var(--color-cyan-200);
+    }
+    @media (orientation: landscape) and (max-height: 510px) and (min-width: 500px) {
+        .pass-on .market-browse { height: 96dvh; }
+        .pass-on-head { position: absolute; inset: .5rem auto auto .5rem; max-width: 30vw; padding-inline: 2.75rem 0; }
+    }
+
+    /* A report in the Log, which opens its card. */
+    .intel-row {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: .75rem;
+        width: 100%;
+        padding: .5rem .75rem;
+        border: 1px solid rgb(30 41 59 / .7);
+        border-radius: .5rem;
+        background: rgb(2 6 23 / .5);
+        font-size: .75rem;
+        text-align: left;
+        cursor: pointer;
+    }
+    .intel-row:hover { border-color: rgb(34 211 238 / .45); }
+    .intel-row:active { background: rgb(34 211 238 / .1); }
+    .intel-row:focus-visible { outline: 2px solid var(--color-cyan-400); outline-offset: -2px; }
+    .hand-pane > .card-fan { min-height: 14.5rem; }
+    .hand-pane .pile-action { white-space: nowrap; }
+
+    /* One team's table on the Gamemaster's page. */
+    .gm-table {
+        display: flex;
+        flex-direction: column;
+        height: min(36rem, 82dvh);
+        padding-top: .6rem;
+        border-radius: 1rem;
+        background: color-mix(in oklab, var(--color-slate-950) 65%, transparent);
+    }
+    .choice-form { width: min(90vw, 23rem); margin: .8rem auto 0; }
+
+    @media (max-height: 720px) {
+        .hand-pane .pile { width: 4.4rem; padding-bottom: 2.1rem; }
+        .claim-lock-notice { margin-bottom: .4rem; padding-block: .3rem; }
+    }
+    /* A small phone with the browser's bars showing: smaller decks, so the
+       hand and its dots stay on the screen. */
+    @media (max-height: 620px) {
+        .hand-pane .pile { width: 3.4rem; padding-bottom: 1.8rem; }
+        .hand-pane > .table-piles { margin-bottom: 0; }
+        .claim-lock-notice { font-size: .82rem; }
+    }
+    @media (pointer: coarse) {
+        .intel-row, .hud-card { min-height: 44px; }
+    }
+}

@@ -3,7 +3,7 @@ use sqlx::{Connection, SqliteConnection};
 
 async fn database() -> SqliteConnection {
     let mut db = SqliteConnection::connect("sqlite::memory:").await.unwrap();
-    sqlx::migrate!().run(&mut db).await.unwrap();
+    crate::server::tables::migrate(&mut db).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO game_sessions (id, game_name, spectator_code, claim_code)
             VALUES (1,'One','s','c'), (2,'Two','s2','c2');

@@ -41,13 +41,14 @@ with server() as (url, password, db):
                 max_active=1, cooldown_secs=cooldown)
     teams = {}
     for num, name in enumerate(("Red", "Blue", "Green"), 1):
-        player = Session(url, routes)
+        player = Session(url, routes).invited(gm, game)
         pid = player.call("create_player", game_id=game, player_name=name,
                           phone_contact=f"040000000{num}", pin="1234")["id"]
         gm.call("admin_verify_player", player_id=pid)
         teams[name] = dict(team=player.call("create_team", team_name=name)["id"], session=player)
     with sqlite3.connect(db) as conn:
-        conn.execute("UPDATE game_sessions SET starting_challenges = 0, curse_hand_limit = 9")
+        conn.execute("UPDATE game_card_types SET starting = 0 WHERE kind = 'challenge'")
+        conn.execute("UPDATE game_card_types SET hand_limit = 9 WHERE kind = 'curse'")
     blue = teams["Blue"]["team"]
     # Red sees Blue's small team photo in both the scoreboard and target picker.
     player = teams["Blue"]["session"]
@@ -107,7 +108,7 @@ with server() as (url, password, db):
         elif verb == "pick":
             session = teams[rest[0]]["session"]
             lock = session.call("get_team_table")["claim_lock"]
-            session.call("pick_mandatory_challenge", instance_id=held(*rest)[0], lock_id=lock["id"])
+            session.call("pick_mandatory_card", instance_id=held(*rest)[0], lock_id=lock["id"])
         elif verb == "finish":
             gm.call("admin_approve_card", game_id=game, team_id=teams[rest[0]]["team"],
                     instance_id=held(*rest)[0])

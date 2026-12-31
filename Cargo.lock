@@ -609,19 +609,25 @@ checksum = "bbbad30e4b4c14a39e3cc8aed085a12a327257c316619c93581e017bc52be591"
 name = "card-studio"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "axum 0.8.9",
  "console_error_panic_hook",
+ "flow",
+ "jiff",
  "js-sys",
  "leptos",
  "leptos_axum",
  "leptos_meta",
  "leptos_router",
+ "proof",
  "rand 0.9.5",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "sqlx",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "ui-kit",
  "uuid",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -1162,6 +1168,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow"
+version = "0.1.0"
+dependencies = [
+ "argon2",
+ "async-trait",
+ "axum 0.8.9",
+ "axum-extra",
+ "image",
+ "jiff",
+ "js-sys",
+ "leptos",
+ "leptos_axum",
+ "leptos_router",
+ "qrcode",
+ "rand 0.9.5",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "sqlx",
+ "tokio",
+ "tokio-stream",
+ "ui-kit",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "flume"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1396,22 +1431,22 @@ dependencies = [
 name = "gps-tag-server"
 version = "0.1.0"
 dependencies = [
- "argon2",
+ "async-trait",
  "axum 0.8.9",
- "axum-extra",
  "base64 0.22.1",
  "box-proto",
  "card-studio",
  "cfg-if",
  "console_error_panic_hook",
- "futures",
- "image",
- "jiff",
+ "flow",
  "js-sys",
  "leptos",
  "leptos_axum",
  "leptos_meta",
  "leptos_router",
+ "map",
+ "messages",
+ "proof",
  "rand 0.9.5",
  "reqwest",
  "rumqttd",
@@ -1420,15 +1455,11 @@ dependencies = [
  "sha2 0.10.9",
  "sqlx",
  "tokio",
- "tokio-stream",
  "toml 1.2.3+spec-1.1.0",
  "tower-http",
+ "ui-kit",
  "uuid",
  "wasm-bindgen",
- "wasm-bindgen-futures",
- "web-sys",
- "world_magnetic_model",
- "zip",
 ]
 
 [[package]]
@@ -2263,6 +2294,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "map"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flow",
+ "futures",
+ "js-sys",
+ "leptos",
+ "leptos_axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "ui-kit",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "world_magnetic_model",
+]
+
+[[package]]
 name = "matchers"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2298,6 +2351,20 @@ name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+
+[[package]]
+name = "messages"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flow",
+ "leptos",
+ "leptos_axum",
+ "serde",
+ "sqlx",
+ "tokio",
+ "ui-kit",
+]
 
 [[package]]
 name = "metrics"
@@ -2805,6 +2872,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "proof"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum 0.8.9",
+ "axum-extra",
+ "base64 0.22.1",
+ "flow",
+ "js-sys",
+ "leptos",
+ "leptos_axum",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower-http",
+ "ui-kit",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2819,6 +2911,12 @@ name = "pxfm"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quanta"
@@ -4442,6 +4540,15 @@ name = "ucd-trie"
 version = "0.1.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f20bdbfc9915686faa18fb5bbe8b4552778505defbf9f12289beefbc44092a6"
+
+[[package]]
+name = "ui-kit"
+version = "0.1.0"
+dependencies = [
+ "leptos",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "unicase"

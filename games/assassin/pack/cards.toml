@@ -1,0 +1,79 @@
+[[cards]]
+id = "star-jump"
+kind = "mission"
+category = "Mission"
+template = "mission_default"
+title = "Lift-off"
+body = "Take a photo of a teammate in mid-air."
+copies = 4
+
+[cards.economy]
+reward_cash = 20
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "first-postbox"
+kind = "mission"
+category = "Mission"
+template = "mission_default"
+title = "Dead Drop"
+body = "Take a photo of a postbox that nobody else has sent."
+copies = 4
+
+[cards.economy]
+reward_cash = 25
+
+[cards.verify]
+capture = "photo"
+reviewer = "gm_only"
+
+[[cards]]
+id = "old-sign"
+kind = "mission"
+category = "Mission"
+template = "mission_default"
+title = "Local Knowledge"
+body = "What's the oldest date you can find on a building or a sign?"
+copies = 4
+
+[cards.economy]
+reward_cash = 15
+
+[cards.verify]
+capture = "text"
+reviewer = "gm_only"
+
+[[cards]]
+id = "look-back"
+kind = "gadget"
+category = "Gadget"
+template = "gadget_default"
+title = "Rear-view Mirror"
+body = "Find out who's after you."
+
+[cards.economy]
+cost_cash = 30
+
+[[cards.effects]]
+type = "look_back"
+
+[[cards]]
+id = "jammer"
+kind = "gadget"
+category = "Gadget"
+template = "gadget_default"
+title = "Jammer"
+body = "Another team can't use gadgets for 10 minutes."
+
+[cards.economy]
+cost_cash = 20
+
+[cards.targeting]
+target = "any_team"
+
+[[cards.effects]]
+type = "jam"
+duration_secs = 600

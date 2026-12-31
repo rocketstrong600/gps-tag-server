@@ -1,0 +1,85 @@
+[package]
+name = "proof"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+flow = { path = "../flow" }
+ui-kit = { path = "../ui-kit" }
+leptos = { version = "0.8.0", features = ["nightly"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1"
+
+# Browser only
+js-sys = { version = "0.3", optional = true }
+wasm-bindgen = { version = "0.2.106", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+web-sys = { version = "0.3", features = [
+    "Blob",
+    "BlobEvent",
+    "BlobPropertyBag",
+    "CanvasRenderingContext2d",
+    "Document",
+    "DomException",
+    "FormData",
+    "Geolocation",
+    "HtmlCanvasElement",
+    "HtmlDialogElement",
+    "HtmlMediaElement",
+    "HtmlVideoElement",
+    "MediaDevices",
+    "MediaRecorder",
+    "MediaRecorderOptions",
+    "MediaStream",
+    "MediaStreamConstraints",
+    "MediaStreamTrack",
+    "MediaTrackSettings",
+    "Navigator",
+    "PositionOptions",
+    "ProgressEvent",
+    "RecordingState",
+    "Url",
+    "Window",
+    "XmlHttpRequest",
+    "XmlHttpRequestEventTarget",
+    "XmlHttpRequestUpload",
+], optional = true }
+
+# Server only
+async-trait = { version = "0.1", optional = true }
+axum = { version = "0.8.0", features = ["multipart"], optional = true }
+axum-extra = { version = "0.12.6", features = ["cookie"], optional = true }
+base64 = { version = "0.22", optional = true }
+leptos_axum = { version = "0.8.0", optional = true }
+# rustls with ring, so no system OpenSSL.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"], optional = true }
+sqlx = { version = "0.9.1", features = ["runtime-tokio", "sqlite"], optional = true }
+tokio = { version = "1", features = ["rt", "sync", "macros", "time", "fs", "io-util"], optional = true }
+tower-http = { version = "0.6", features = ["fs"], optional = true }
+uuid = { version = "1.29.3", features = ["v4"], optional = true }
+
+[features]
+hydrate = [
+    "flow/hydrate",
+    "ui-kit/hydrate",
+    "leptos/hydrate",
+    "dep:js-sys",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+]
+ssr = [
+    "flow/ssr",
+    "ui-kit/ssr",
+    "leptos/ssr",
+    "dep:async-trait",
+    "dep:axum",
+    "dep:axum-extra",
+    "dep:base64",
+    "dep:leptos_axum",
+    "dep:reqwest",
+    "dep:sqlx",
+    "dep:tokio",
+    "dep:tower-http",
+    "dep:uuid",
+]

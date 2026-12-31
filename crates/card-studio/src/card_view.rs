@@ -11,7 +11,7 @@ use leptos::prelude::*;
 use crate::card_drawing::{CardDrawing, DrawnOn, Tone};
 use crate::schema::{
     is_builtin_font, is_valid_css_color, is_valid_css_font_style, is_valid_css_font_weight,
-    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, CurseChannelDef, PackFontDef, TextAlign,
+    is_valid_pack_id, parse_aspect_ratio, CardTemplateDef, ChannelDef, PackFontDef, TextAlign,
     TextOverflowMode, TextRegionDef, TextTransform, TextVAlign, DETAILS_LIST_REGION, DETAILS_READING_REGION,
 };
 
@@ -259,7 +259,7 @@ pub fn PackFontsStyle(
 fn region_text_for_card(
     region_key: &str,
     card: &crate::card_table::PlayerCard,
-    channel: Option<&CurseChannelDef>,
+    channel: Option<&ChannelDef>,
     vars: &BTreeMap<String, String>,
 ) -> String {
     let raw = match region_key {
@@ -503,7 +503,7 @@ pub fn CardView(
     #[prop(into)] card: crate::card_table::PlayerCard,
     template: CardTemplateDef,
     #[prop(optional)] fonts: BTreeMap<String, PackFontDef>,
-    #[prop(default = None)] channel: Option<CurseChannelDef>,
+    #[prop(default = None)] channel: Option<ChannelDef>,
     #[prop(optional)] resolved_vars: BTreeMap<String, String>,
     #[prop(default = None)] asset_base_url: Option<String>,
     /// Optional controlled flip state (`true` = show card back).
@@ -694,7 +694,7 @@ pub fn CardView(
                     {details_layer}
                     {drawing_layer}
 
-                    // Friendly Curse Channel chip (shown bottom-left when template has no custom `channel` region)
+                    // Friendly channel chip (shown bottom-left when template has no custom `channel` region)
                     {floating_channel.map(|ch| {
                         let color = safe_css_color(&ch.color, "#ef4444");
                         let chip_style = format!(

@@ -5,13 +5,13 @@ use crate::{
     api::{
         boxes::{
             admin_box_wasm_info, admin_list_box_keys, admin_list_boxes, AdminBeepBox,
-            AdminPingBox, AdminPowerOffBox, AdminRegisterBoxKey, AdminRemoveBoxKey, AdminSyncBoxNfc,
-            AdminUpdateBoxWasm,
+            AdminPingBox, AdminPowerOffBox, AdminPrefetchBoxAudio, AdminRegisterBoxKey, AdminRemoveBoxKey,
+            AdminSyncBoxNfc, AdminUpdateBoxWasm,
         },
-        comms::AdminPrefetchBoxAudio,
     },
-    ui::{alert, error_note, failure, admin::controls::plural, buttons::Confirm, events::{use_live_events, Feed}},
+    ui::events::{use_live_events, Feed},
 };
+use ui_kit::{alert, error_note, failure, plural, Confirm};
 
 /// A Box's event in words, for the Gamemaster and for spectators, who are only
 /// sent the ones they may see.
@@ -34,7 +34,6 @@ pub(crate) fn describe_event(ev: &BoxEvent) -> String {
         BoxEvent::SmsReceived { from, text } => format!("Text from {from}: {text}"),
     }
 }
-
 fn done(text: String) -> AnyView {
     view! { <p class="alert-success" role="status">{text}</p> }.into_any()
 }

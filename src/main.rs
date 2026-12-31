@@ -3,16 +3,18 @@
 
 use cfg_if::cfg_if;
 cfg_if! {if #[cfg(feature = "ssr")] {
+use flow::server::{games::check_time_zone, invites, Flow};
 use gps_tag_server::server::{
-    ai, audio, box_keys, box_ota, comms::CommsQueue, config, cookies,
-    effects::EffectsManager,
+    audio, box_keys, box_ota, config,
     events::{self, EventBus},
-    login::Logins,
-    media, team_photos,
+    gps_tag::GpsTag,
+    team_photos,
     mqtt::BoxManager,
-    pack_snapshot, packs, places, roads, submissions,
+    packs, roads,
     state::AppState,
+    tables,
 };
+use map::server::places;
 use std::time::Duration;
 use sqlx::sqlite::{
     SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous,
@@ -27,6 +29,7 @@ async fn main() {
     use leptos::prelude::*;
     use leptos_axum::{generate_route_list, LeptosRoutes};
 
+    gps_tag_server::card_packs::install_card_game();
     let conf = get_configuration(None).unwrap();
     let addr = conf.leptos_options.site_addr;
     let leptos_options = conf.leptos_options;
@@ -39,7 +42,7 @@ async fn main() {
         }
         std::process::exit(1);
     }
-    if let Err(err) = config::check_time_zone(&server_config.time_zone) {
+    if let Err(err) = check_time_zone(&server_config.time_zone) {
         eprintln!("Invalid time_zone in Config.toml: {err}");
         std::process::exit(1);
     }
@@ -48,35 +51,14 @@ async fn main() {
     }
     audio::ensure_default_audio(&server_config.audio_dir);
     packs::ensure_starter_pack(&server_config.packs_dir);
-    media::sweep_partials(&server_config.uploads_dir);
 
     //setup and connect DB
     let pool = open(&server_config.db_path).await.unwrap();
 
-    let cleanup_pool = pool.clone();
-    tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(60 * 60)); // every hour
-        loop {
-            interval.tick().await;
-            if let Err(e) = sqlx::query(
-                "DELETE FROM auth_sessions WHERE created_at < unixepoch() - ?",
-            )
-            .bind(cookies::SESSION_MAX_AGE_SECS)
-            .execute(&cleanup_pool)
-            .await
-            {
-                eprintln!("Session cleanup failed: {e}");
-            }
-            if let Err(e) = submissions::clear_tokens(&cleanup_pool).await {
-                eprintln!("Capture token cleanup failed: {e}");
-            }
-        }
-    });
-
     // Generate the list of routes in your Leptos App
     let routes = generate_route_list(App);
 
-    let ctx_leptos_options = leptos_options.clone();
+    let shell_options = leptos_options.clone();
     let pkg_path = format!("/{}", leptos_options.site_pkg_dir);
     let pkg_files = client_files(&leptos_options);
     let vendor = vendor_files(&leptos_options);
@@ -87,27 +69,21 @@ async fn main() {
         .expect("failed to load registered box keys");
     let box_mgr = BoxManager::start(&server_config, pool.clone(), event_bus.clone(), box_keys)
         .expect("failed to start embedded MQTT broker");
-    let comms_queue = CommsQueue::new(pool.clone(), event_bus.clone());
 
-    let studio_state = packs::build_studio_state(&server_config.packs_dir, pool.clone());
-
-    let app_state = AppState {
+    let rules = GpsTag {
         leptos_options,
-        pool,
         server_config,
-        events: event_bus,
         boxes: box_mgr,
-        comms: comms_queue,
-        effects: EffectsManager::new(),
-        decisions: ai::Decisions::new(),
-        logins: Logins::default(),
+        messages: Default::default(),
+        worker: Default::default(),
     };
-    app_state.comms.start(app_state.clone());
+    let flow = Flow::new(pool, event_bus, rules.server_config.flow(), rules.clone());
+    let app_state = rules.state(&flow);
+    app_state.messages.start();
     app_state.boxes.serve_curses(app_state.clone());
-    app_state.decisions.start(app_state.clone());
-    submissions::abandon_all(&app_state.pool).await.expect("failed to clear cut-off uploads");
-    app_state.effects.start(app_state.clone());
-    places::keep_saved(app_state.clone());
+    app_state.proof.start().await.expect("failed to clear cut-off uploads");
+    flow.start();
+    places::keep_saved(app_state.map.clone(), app_state.server_config.places());
     roads::watch(app_state.clone());
 
     // Only registered Boxes may download game logic and voice clips.
@@ -121,21 +97,32 @@ async fn main() {
             box_keys::require_box_token,
         ));
 
+    // Leptos provides the whole state by itself. The parts' own functions look for their part of it.
+    let proof = app_state.proof.clone();
+    let cards = app_state.cards.clone();
+    let messages = app_state.messages.clone();
+    let map = app_state.map.clone();
+    let studio = cards.studio();
+    let provide_parts = move || {
+        provide_context(flow.clone());
+        provide_context(proof.clone());
+        provide_context(cards.clone());
+        provide_context(messages.clone());
+        provide_context(map.clone());
+    };
     let app = Router::<AppState>::new()
-        .route("/api/events", get(events::sse_handler))
+        .merge(events::routes())
+        .merge(invites::routes())
         .merge(box_routes)
         .merge(packs::routes())
-        .merge(media::routes())
+        .merge(proof::server::media::routes())
         .merge(team_photos::routes())
-        .route(
-            "/api/games/{game_id}/pack-assets/{pack_id}/{*rel_path}",
-            get(pack_snapshot::snapshot_asset_handler),
-        )
-        .leptos_routes(&app_state, routes, move || shell(ctx_leptos_options.clone()))
+        .merge(card_studio::server::snapshot::routes())
+        .leptos_routes_with_context(&app_state, routes, provide_parts.clone(), move || shell(shell_options.clone()))
         .nest(&pkg_path, pkg_files)
         .nest("/vendor", vendor)
-        .fallback(leptos_axum::file_and_error_handler::<AppState, _>(shell))
-        .layer(axum::Extension(studio_state))
+        .fallback(leptos_axum::file_and_error_handler_with_context::<AppState, _>(provide_parts, shell))
+        .layer(axum::Extension(studio))
         .with_state(app_state); // run our app with hyper
 
     // `axum::Server` is a re-export of `hyper::Server`
@@ -208,7 +195,7 @@ pub async fn open(path: &str) -> Result<SqlitePool, sqlx::Error> {
         .max_connections(16)
         .connect_with(options)
         .await?;
-    sqlx::migrate!().run(&pool).await?;
+    tables::migrate(&mut *pool.acquire().await?).await?;
 
     Ok(pool)
 }

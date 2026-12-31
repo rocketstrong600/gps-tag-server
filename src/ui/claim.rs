@@ -1,3 +1,4 @@
+use flow::ui::{server_clock, GameStatusBadge, LoginUI};
 use leptos::prelude::*;
 use leptos_router::{
     components::A,
@@ -12,14 +13,11 @@ use crate::{
     duration::format_duration,
     models::ClaimPageState,
     ui::{
-        alert, error_note, failure,
         events::{use_live_events, Feed},
         hand::hand_link,
-        live_game::server_clock,
-        player::auth::LoginUI,
-        GameStatusBadge,
     },
 };
+use ui_kit::{alert, error_note, failure};
 
 /// Mobile NFC landing page (`/claim/:code`).
 /// Uses an explicit confirm button so browser/OS URL prefetching can never accidentally claim The Box.
