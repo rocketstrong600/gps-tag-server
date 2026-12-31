@@ -154,6 +154,9 @@ own count of which have run. Two rules keep that safe:
 - **A part's later migrations only add.** A game or a part above may have added columns to the same
   table, and making the table again would lose them.
 
+Copy a part's `build.rs` beside your own `migrations` folder. Without it, Cargo doesn't notice a new
+migration until some code changes too.
+
 A game's own migrations can add tables that link to these, and columns:
 
 - To fill in its own columns on `game_sessions`, it passes them to `games::create`.
