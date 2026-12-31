@@ -1012,13 +1012,16 @@ fn seed_starter_pack(packs_dir: &str, starter: &StarterPack) -> Result<LoadedPac
         return Err(format!("Refusing to seed {pack_id}: '{}' already exists", dir.display()));
     }
     // It only gets its name once it's whole, so a start that was cut short does it again.
-    let staging = Path::new(packs_dir).join(format!(".{pack_id}"));
+    let staging = Path::new(packs_dir).join(format!(".{pack_id}-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(staging.join("assets")).map_err(|e| format!("Create {pack_id} dir failed: {e}"))?;
     write_plain_art(&staging)?;
     for (file, text) in [("pack.toml", &manifest_text), ("cards.toml", &starter.cards)] {
         fs::write(staging.join(file), text).map_err(|e| format!("Write {pack_id}/{file} failed: {e}"))?;
     }
-    fs::rename(&staging, &dir).map_err(|e| format!("Finish {pack_id} failed: {e}"))?;
+    if let Err(e) = fs::rename(&staging, &dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("Finish {pack_id} failed: {e}"));
+    }
     load_pack(packs_dir, pack_id)
 }
 
