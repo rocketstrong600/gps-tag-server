@@ -37,8 +37,6 @@ mod card_tests;
 #[cfg(test)]
 mod pack_snapshot_tests;
 #[cfg(test)]
-mod part_schema_tests;
-#[cfg(test)]
 mod submission_schema_tests;
 #[cfg(test)]
 mod submission_tests;

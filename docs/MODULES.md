@@ -209,9 +209,8 @@ A new game needs little more than its rules, its card file and the words on its 
   edited where it names something that was renamed.
 - **Both packs load, save and export the same** as before the step.
 - **Real game data keeps working.** Each database change is rehearsed on a copy of the live
-  database first. GPS Tag's 20 existing migrations stay as they are. When tables move to a part, its
-  first migration is marked as already applied (SQLx has `Migrator::skip` for this), and a
-  test checks that an old and a new database end up with the same tables.
+  database first. (Once the split was done, and before there was data to keep, all the migrations so
+  far were made into one for each part and one for GPS Tag.)
 - **No game rules get changed on the way.** Balance changes are separate work.
 - **One commit per change,** so any of them can be dropped.
 

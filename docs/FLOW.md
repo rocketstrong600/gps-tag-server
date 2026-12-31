@@ -165,10 +165,9 @@ A game's own migrations can add tables that link to these, and columns:
 - To read them on the server, it wraps `Game` in a struct with its own fields, as GPS Tag's
   `GameSession` does.
 
-GPS Tag is older than the parts, so its own migrations make each part's first tables. It counts those as
-run, and only runs the later ones ([`src/server/tables.rs`](../src/server/tables.rs)). A test checks that
-both ways make the same tables. Two names in there are GPS Tag's history: points are stored as
-`time_secs`, and timers are in `timed_effects`.
+GPS Tag does all of this in [`src/server/tables.rs`](../src/server/tables.rs) and
+[one migration](../migrations/0001_tables.sql). Two names in Flow's tables are its history: points are
+stored as `time_secs`, and timers are in `timed_effects`.
 
 ### Points
 

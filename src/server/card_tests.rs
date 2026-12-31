@@ -519,8 +519,8 @@ async fn mark_complete_settles_attempts_still_waiting() {
     let id = game.grant(RED, "steps").await;
     for (step, status) in [("clock", "needs_review"), ("bridge", "pending")] {
         sqlx::query(
-            "INSERT INTO submissions (game_id, team_id, subject_id, step_id, player_id,
-             capture, text_answer, status, next_attempt_at) VALUES (1, 1, ?, ?, 1, 'text', 'x', ?, 0)",
+            "INSERT INTO submissions (asked_by, game_id, team_id, subject_id, step_id, player_id,
+             capture, text_answer, status, next_attempt_at) VALUES ('card', 1, 1, ?, ?, 1, 'text', 'x', ?, 0)",
         )
         .bind(id)
         .bind(step)

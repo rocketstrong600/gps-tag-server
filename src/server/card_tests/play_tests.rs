@@ -1119,9 +1119,9 @@ mod prompts {
         /// the Gamemaster.
         async fn sent(&self, team: i64, instance: i64, ago: i64) -> i64 {
             sqlx::query_scalar(
-                "INSERT INTO submissions(game_id, team_id, subject_id, step_id, capture, status,
+                "INSERT INTO submissions(asked_by, game_id, team_id, subject_id, step_id, capture, status,
                     created_at, media_path, mime_type, bytes)
-                 VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
+                 VALUES ('card', 1, ?, ?, ?, 'photo', 'needs_review', ?, ?, 'image/jpeg', 10) RETURNING id",
             )
             .bind(team)
             .bind(instance)
@@ -1438,8 +1438,8 @@ mod prompts {
             let seal = game.table_of(BLUE).await.cards.iter().find_map(|c| c.status.seal.clone()).unwrap();
             assert!(matches!(seal.countdown, Countdown::Running { .. }), "{seal:?} before the {step}");
             let id: i64 = sqlx::query_scalar(
-                "INSERT INTO submissions(game_id, team_id, subject_id, step_id, capture, status, media_path,
-                    mime_type, bytes) VALUES (1, ?, ?, ?, 'photo', 'needs_review', ?, 'image/jpeg', 10) RETURNING id",
+                "INSERT INTO submissions(asked_by, game_id, team_id, subject_id, step_id, capture, status, media_path,
+                    mime_type, bytes) VALUES ('card', 1, ?, ?, ?, 'photo', 'needs_review', ?, 'image/jpeg', 10) RETURNING id",
             )
             .bind(BLUE)
             .bind(prompt)
@@ -2389,8 +2389,8 @@ async fn chosen_location_curse_blocks_claim_shows_target_spot_and_clears_on_gps(
 
     // Fulfilling the curse clears the claim block and removes the TargetSpot indicator.
     let sub: i64 = sqlx::query_scalar(
-        "INSERT INTO submissions (game_id, team_id, player_id, subject_id, step_id, capture, lat, lon, accuracy_m, located_at, status, created_at)
-         VALUES (1, ?, 1, ?, 'default', 'gps', ?, ?, 5.0, ?, 'pending', ?) RETURNING id",
+        "INSERT INTO submissions (asked_by, game_id, team_id, player_id, subject_id, step_id, capture, lat, lon, accuracy_m, located_at, status, created_at)
+         VALUES ('card', 1, ?, 1, ?, 'default', 'gps', ?, ?, 5.0, ?, 'pending', ?) RETURNING id",
     )
     .bind(RED)
     .bind(incoming_id)

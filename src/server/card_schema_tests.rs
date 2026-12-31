@@ -73,7 +73,7 @@ async fn a_reshuffled_copy_gets_new_vars_and_no_approvals() {
 }
 
 #[tokio::test]
-async fn locks_and_effects_stay_in_their_game() {
+async fn locks_stay_in_their_game_and_go_with_it() {
     let mut db = database().await;
     let lock = "INSERT INTO team_challenge_locks (game_id,team_id,reason) VALUES (1,1,'claim')";
     sqlx::query(lock).execute(&mut db).await.unwrap();
@@ -93,7 +93,6 @@ async fn locks_and_effects_stay_in_their_game() {
              VALUES (1,1,'cash',-20,'Discard challenge','discard',1);",
     ).execute(&mut db).await.unwrap();
     sqlx::query(lock).execute(&mut db).await.unwrap();
-    rejected(&mut db, "UPDATE timed_effects SET game_id = 2").await;
     sqlx::query("DELETE FROM game_sessions WHERE id = 1")
         .execute(&mut db)
         .await

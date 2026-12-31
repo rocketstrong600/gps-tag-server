@@ -88,9 +88,9 @@ with server() as (url, password, db):
             (game, players["Blue"]["team"], now, now),
         )
         conn.execute(
-            "INSERT INTO submissions(id, game_id, team_id, player_id, subject_id, step_id, capture,"
+            "INSERT INTO submissions(asked_by, id, game_id, team_id, player_id, subject_id, step_id, capture,"
             " lat, lon, accuracy_m, located_at, status, decided_by, decided_at, created_at)"
-            " VALUES (900, ?, ?, ?, 900, 'default', 'gps', -16.922, 145.775, 10.0, ?, 'approved', 'gps', ?, ?)",
+            " VALUES ('card', 900, ?, ?, ?, 900, 'default', 'gps', -16.922, 145.775, 10.0, ?, 'approved', 'gps', ?, ?)",
             (game, players["Blue"]["team"], players["Blue"]["player"], now, now, now),
         )
         conn.execute(

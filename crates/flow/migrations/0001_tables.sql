@@ -10,6 +10,9 @@ CREATE TABLE game_sessions (
         CHECK (team_alloc_rule IN ('user', 'admin', 'auto')),
     max_teams_rule INTEGER DEFAULT 2 CHECK (max_teams_rule IS NULL OR max_teams_rule > 0),
     spectator_code TEXT NOT NULL UNIQUE,
+    -- What a browser needs before it can sign up for the game or see that it's on.
+    -- A game made without one can't be joined.
+    invite_code TEXT NOT NULL DEFAULT '',
     starting_cash INTEGER NOT NULL DEFAULT 0 CHECK (starting_cash >= 0),
     -- IANA zone for the game's clock. NULL = the server's own.
     time_zone TEXT,
