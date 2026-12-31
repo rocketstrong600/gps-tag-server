@@ -26,6 +26,8 @@ use proof::server::{proof, review};
 
 /// What the proof of a catch is asked for by.
 pub const CATCH: &str = "catch";
+/// The one step of it. Proof approves each step of something once.
+pub const PHOTO: &str = "photo";
 
 /// Who a team is after, for that team.
 #[cfg_attr(feature = "ssr", derive(sqlx::FromRow))]

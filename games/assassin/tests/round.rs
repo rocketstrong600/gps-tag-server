@@ -2,7 +2,10 @@
 #![cfg(feature = "ssr")]
 use std::path::PathBuf;
 
-use assassin::{api::CATCH, server::AppState};
+use assassin::{
+    api::{CATCH, PHOTO},
+    server::AppState,
+};
 use card_studio::{
     card_table::{PlayRequest, TableState},
     server::{new_game_tx, reports, Action, Changes, Found},
@@ -71,10 +74,15 @@ async fn name(app: &AppState, team: i64) -> String {
     sqlx::query_scalar("SELECT team_name FROM teams WHERE id = ?").bind(team).fetch_one(&app.flow.pool).await.unwrap()
 }
 
+/// The team `team` is after, to prove by `step`.
+async fn catching(app: &AppState, team: i64, step: &str) -> Ask {
+    let (hunt, ..) = hunts(app).await.into_iter().find(|hunt| hunt.1 == team).unwrap();
+    Ask { game: 1, team, subject: Subject { asked_by: CATCH.into(), id: hunt, step: step.into() } }
+}
+
 /// Send a photo of the team `team` is after, and have the Gamemaster rule on it.
 async fn send_photo(app: &AppState, team: i64, ruling: GmRuling) -> Result<()> {
-    let (hunt, ..) = hunts(app).await.into_iter().find(|hunt| hunt.1 == team).unwrap();
-    let ask = Ask { game: 1, team, subject: Subject { asked_by: CATCH.into(), id: hunt, step: "photo".into() } };
+    let ask = catching(app, team, PHOTO).await;
     let (session, now) = (name(app, team).await, unix_now());
     let ticket = submissions::issue_token(&app.proof, &session, &ask, now).await?;
     let capture = CaptureMeta { width: Some(1600), height: Some(1200), ..CaptureMeta::default() };
@@ -158,6 +166,9 @@ async fn two_teams_keep_going_after_each_other() {
         assert_eq!(holds(&app, 1, LedgerCurrency::Score).await, points);
         assert_eq!(hunts(&app).await[0].2, 2);
     }
+    // One catch can't be sent twice under another name.
+    let again = catching(&app, 1, "again").await;
+    assert!(submissions::issue_token(&app.proof, "Red", &again, unix_now()).await.is_err());
 }
 
 #[tokio::test]

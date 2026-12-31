@@ -36,7 +36,7 @@ use sqlx::{
 };
 
 use crate::{
-    api::{HuntEvent, CATCH},
+    api::{HuntEvent, CATCH, PHOTO},
     app::{shell, App},
 };
 
@@ -218,7 +218,7 @@ impl Asker for Catches {
                 .bind(ask.team)
                 .fetch_one(&mut *conn)
                 .await?;
-        match on {
+        match on && ask.subject.step == PHOTO {
             true => self.asked(conn, ask, unix_now()).await,
             false => Err(ServerFnError::new("Your team is after someone else now")),
         }

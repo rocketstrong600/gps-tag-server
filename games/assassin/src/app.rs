@@ -33,7 +33,7 @@ use proof::{
 };
 use ui_kit::{error_note, ClientOnly, Side, SideDrawer};
 
-use crate::api::{get_hunt, get_hunts, get_review_queue, hunts, stale, CreateGame, Hunt, HuntEvent, ToReview, CATCH};
+use crate::api::{get_hunt, get_hunts, get_review_queue, hunts, stale, CreateGame, Hunt, HuntEvent, ToReview, CATCH, PHOTO};
 
 pub fn shell(options: LeptosOptions) -> impl IntoView {
     view! {
@@ -185,7 +185,7 @@ fn Target(
                     None => "Get a photo of them. Don't tell anyone.".to_string(),
                 };
                 let request = ProofRequest {
-                    subject: Subject { asked_by: CATCH.into(), id, step: "photo".into() },
+                    subject: Subject { asked_by: CATCH.into(), id, step: PHOTO.into() },
                     capture: CaptureMode::Photo,
                     require_gps: false,
                     label_prompt: None,
