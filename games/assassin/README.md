@@ -3,9 +3,9 @@
 A small wide game made of the parts in [`crates/`](../../crates), to copy when you start a new one.
 
 Each team is secretly after another. They take a photo of them, the Gamemaster checks it, and it's a
-point. Then they're given another team at random: not the one they just caught, and one that nobody is
-after, if there is one. Caught teams keep playing, and the most catches wins. Missions pay cash, and
-cash buys gadgets.
+point. Then they're given another team at random: not the one they just caught, unless it's the only
+other one, and one that nobody is after, if there is one. Caught teams keep playing, and the most
+catches wins. Missions pay cash, and cash buys gadgets.
 
 It uses [Flow](../../docs/FLOW.md), [Proof](../../docs/PROOF.md), [Cards](../../docs/CARDS.md) and the
 [UI kit](../../docs/UI_KIT.md). It leaves out Map and Messages, and nothing in it comes from GPS Tag.
