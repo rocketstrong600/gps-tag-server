@@ -72,6 +72,7 @@ test("a team is given a target, catches it and gets another", async ({ browser }
     const names = ["Alex", "Kim", "Sam"];
     await gm.getByRole("button", { name: "Invite players" }).click();
     const invite = await gm.getByText(`${url}/join/`).innerText();
+    await expect(gm.getByRole("img", { name: "The link as a QR code" }).locator("svg")).toBeVisible();
     await gm.getByRole("button", { name: "Close" }).click();
     // The address alone says nothing of the game. The Gamemaster's link does.
     const stranger = await open(browser, url);

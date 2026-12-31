@@ -127,6 +127,16 @@ pub async fn enter_invite(code: String) -> Result<(), ServerFnError> {
     cookies::set_cookie(INVITE_COOKIE, code)
 }
 
+/// `link` as a QR code for a phone's camera, in SVG.
+#[server]
+pub async fn admin_draw_qr(link: String) -> Result<String, ServerFnError> {
+    require_admin().await?;
+    let code = qrcode::QrCode::new(link).map_err(|e| ServerFnError::new(format!("Couldn’t draw the QR code: {e}")))?;
+    let svg = code.render::<qrcode::render::svg::Color>().build();
+    // It starts as a file of its own would, which a page can't have in it.
+    Ok(svg.split_once("?>").map_or(svg.clone(), |(_, svg)| svg.to_string()))
+}
+
 /// Give a game another invite. The old one stops working, for those who haven't
 /// signed up yet.
 #[server]

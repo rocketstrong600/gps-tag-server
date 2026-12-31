@@ -17,7 +17,7 @@ use crate::{
     api::{
         auth::{AdminLogin, AdminLogout},
         games::{
-            admin_start_check, get_admin_game, AdminCompleteGame, AdminPauseGame, AdminResumeGame,
+            admin_start_check, get_admin_game, AdminCompleteGame, AdminDrawQr, AdminPauseGame, AdminResumeGame,
             AdminRotateInviteCode, AdminStartGame, DeleteGame, SetActiveGame,
         },
         spectator::AdminRotateSpectatorCode,
@@ -336,8 +336,7 @@ pub fn AdminGamePage() -> impl IntoView {
                                             // Nobody can join once it has started.
                                             {(status == GameStatus::Setup).then(|| view! {
                                                 <InviteCode game_id=id code=invite_code shown=show_codes rotate=rotate_invite />
-                                            }
-                                                .into_any())}
+                                            })}
                                             <span class="meta-text">"Spectator code"</span>
                                             <code class="gm-code text-cyan-300">
                                                 {move || if show_codes.get() { spectator_code.clone() } else { "••••••••".to_string() }}
@@ -357,52 +356,10 @@ pub fn AdminGamePage() -> impl IntoView {
                                         </button>
                                     </section>
 
-                                    <section id="finish" class="card space-y-3 order-last" hidden=move || current.get() != Some(SETUP)>
-                                        <div class="space-y-1">
-                                            <h2 class="section-title">"Finish or remove"</h2>
-                                            <p class="text-sm text-slate-400">
-                                                "Players only see the active game. Ending a game stops the clocks for good."
-                                            </p>
-                                        </div>
-                                        <div class="flex flex-wrap gap-2">
-                                            {is_active.then(|| view! {
-                                                <button
-                                                    type="button"
-                                                    disabled=set_active.pending()
-                                                    class="btn-secondary"
-                                                    on:click=move |_| {
-                                                        set_active.dispatch(SetActiveGame { game_id: None });
-                                                    }
-                                                >
-                                                    "Deactivate"
-                                                </button>
-                                            })}
-                                            {(!is_active && status != GameStatus::Setup).then(|| view! {
-                                                <button
-                                                    type="button"
-                                                    disabled=set_active.pending()
-                                                    class="btn-primary w-auto"
-                                                    on:click=move |_| {
-                                                        set_active.dispatch(SetActiveGame { game_id: Some(id) });
-                                                    }
-                                                >
-                                                    "Set active"
-                                                </button>
-                                            })}
-                                            {matches!(status, GameStatus::Running | GameStatus::Paused).then(|| view! {
-                                                <Confirm label="End game" title="End the game?".to_string()
-                                                    text="The clocks stop for good and players see the final scores. A game that has ended can't be started again."
-                                                    action="End game" disabled=complete_game.pending()
-                                                    on_confirm=move |()| { complete_game.dispatch(AdminCompleteGame { game_id: id }); } />
-                                            })}
-                                            <div class="ml-auto">
-                                                <Confirm label="Delete game" title="Delete this game?".to_string()
-                                                    text=format!("Its {} go with it. This can't be undone.", gm_words().belongings)
-                                                    action="Delete game" disabled=delete_game.pending()
-                                                    on_confirm=move |()| { delete_game.dispatch(DeleteGame { id }); } />
-                                            </div>
-                                        </div>
-                                    </section>
+                                    <div class="order-last" hidden=move || current.get() != Some(SETUP)>
+                                        <Finish game_id=id is_active=is_active status=status
+                                            set_active=set_active complete_game=complete_game delete_game=delete_game />
+                                    </div>
                                 }
                                     .into_any()
                             }
@@ -415,6 +372,67 @@ pub fn AdminGamePage() -> impl IntoView {
     }
 }
 
+/// Ending the game, taking it away from players or deleting it.
+#[component]
+fn Finish(
+    game_id: i64,
+    is_active: bool,
+    status: GameStatus,
+    set_active: ServerAction<SetActiveGame>,
+    complete_game: ServerAction<AdminCompleteGame>,
+    delete_game: ServerAction<DeleteGame>,
+) -> AnyView {
+    view! {
+        <section id="finish" class="card space-y-3">
+            <div class="space-y-1">
+                <h2 class="section-title">"Finish or remove"</h2>
+                <p class="text-sm text-slate-400">
+                    "Players only see the active game. Ending a game stops the clocks for good."
+                </p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+                {is_active.then(|| view! {
+                    <button
+                        type="button"
+                        disabled=set_active.pending()
+                        class="btn-secondary"
+                        on:click=move |_| {
+                            set_active.dispatch(SetActiveGame { game_id: None });
+                        }
+                    >
+                        "Deactivate"
+                    </button>
+                })}
+                {(!is_active && status != GameStatus::Setup).then(|| view! {
+                    <button
+                        type="button"
+                        disabled=set_active.pending()
+                        class="btn-primary w-auto"
+                        on:click=move |_| {
+                            set_active.dispatch(SetActiveGame { game_id: Some(game_id) });
+                        }
+                    >
+                        "Set active"
+                    </button>
+                })}
+                {matches!(status, GameStatus::Running | GameStatus::Paused).then(|| view! {
+                    <Confirm label="End game" title="End the game?".to_string()
+                        text="The clocks stop for good and players see the final scores. A game that has ended can't be started again."
+                        action="End game" disabled=complete_game.pending()
+                        on_confirm=move |()| { complete_game.dispatch(AdminCompleteGame { game_id }); } />
+                })}
+                <div class="ml-auto">
+                    <Confirm label="Delete game" title="Delete this game?".to_string()
+                        text=format!("Its {} go with it. This can't be undone.", gm_words().belongings)
+                        action="Delete game" disabled=delete_game.pending()
+                        on_confirm=move |()| { delete_game.dispatch(DeleteGame { id: game_id }); } />
+                </div>
+            </div>
+        </section>
+    }
+    .into_any()
+}
+
 /// The invite's line among the codes, with a dialog for handing it out.
 #[component]
 fn InviteCode(
@@ -422,10 +440,11 @@ fn InviteCode(
     code: String,
     #[prop(into)] shown: Signal<bool>,
     rotate: ServerAction<AdminRotateInviteCode>,
-) -> impl IntoView {
+) -> AnyView {
     let dialog = NodeRef::<html::Dialog>::new();
     // Only the browser knows the address the site is on.
     let link = RwSignal::new(String::new());
+    let qr = ServerAction::<AdminDrawQr>::new();
     let copied = RwSignal::new(false);
     let path = format!("/join/{code}");
     let show = move |_| {
@@ -433,6 +452,9 @@ fn InviteCode(
         #[cfg(feature = "hydrate")]
         if let Some(dialog) = dialog.get_untracked() {
             link.set(window().location().origin().unwrap_or_default() + &path);
+            if !matches!(qr.value().get_untracked(), Some(Ok(_))) {
+                qr.dispatch(AdminDrawQr { link: link.get_untracked() });
+            }
             let _ = dialog.show_modal();
         }
         #[cfg(not(feature = "hydrate"))]
@@ -466,7 +488,10 @@ fn InviteCode(
                 on_confirm=move |()| { rotate.dispatch(AdminRotateInviteCode { game_id }); } />
             <dialog node_ref=dialog class="confirm" aria-label="Invite players">
                 <h2 class="section-title">"Invite players"</h2>
-                <p class="text-sm text-slate-300">"Anyone with this link can sign up until the game starts."</p>
+                <p class="text-sm text-slate-300">"Anyone with this link can sign up until the game starts. They can scan it here, or you can send it."</p>
+                {failure(qr.value())}
+                <div class="invite-qr" role="img" aria-label="The link as a QR code"
+                    inner_html=move || qr.value().get().and_then(Result::ok).unwrap_or_default()></div>
                 <p class="invite-link">{link}</p>
                 <div class="form-actions">
                     <button type="button" class="btn-secondary" on:click=hide>"Close"</button>
@@ -477,6 +502,7 @@ fn InviteCode(
             </dialog>
         </div>
     }
+    .into_any()
 }
 
 /// What isn't ready yet, in the start dialog.

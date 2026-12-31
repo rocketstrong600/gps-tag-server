@@ -27,6 +27,12 @@
         @apply w-fit rounded border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-sm font-semibold tracking-wider;
     }
 
+    .invite-qr {
+        @apply mx-auto aspect-square w-56 overflow-hidden rounded-lg bg-white;
+    }
+    .invite-qr svg {
+        @apply size-full;
+    }
     .invite-link {
         @apply rounded border border-slate-700/80 bg-slate-950 px-3 py-2 font-mono text-sm break-all text-slate-100 select-all;
     }
